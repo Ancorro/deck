@@ -58,7 +58,7 @@ DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "
             "chattools": True,
             "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True,
             "sendmode": "queue", "padfullshut": False,
-            "git_checkpoints": False, "acp_command": ""}
+            "git_checkpoints": False, "acp_command": "", "stt_model": "auto"}
 
 
 def settings() -> dict:
@@ -262,6 +262,11 @@ def _save_settings_locked(raw: dict) -> dict:
         s["git_checkpoints"] = bool(raw["git_checkpoints"])
     if "acp_command" in raw:  # command line for generic ACP (Agent Client Protocol) stdio agent
         s["acp_command"] = str(raw["acp_command"]).strip()[:300]
+    if "stt_model" in raw:  # modular voice-to-text backend/model selector forwarded to DECK_TRANSCRIBE_URL
+        val = str(raw["stt_model"] or "auto").strip()[:120]
+        if val and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}", val):
+            raise ValueError("invalid stt_model")
+        s["stt_model"] = val or "auto"
     if "plugins" in raw:  # {plugin_dir: {enabled: bool}}: merged like Antigravity's config.json plugins map
         if not isinstance(raw["plugins"], dict):
             raise ValueError("plugins must be an object of plugin_id: {enabled: bool}")

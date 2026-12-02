@@ -3,10 +3,12 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
 import time
+import urllib.parse
 from html import escape as html_escape
 from pathlib import Path
 
@@ -353,13 +355,94 @@ async def get_hosts(_):
     return web.json_response(settings.hosts())
 
 
+def _transcribe_ws_url() -> str:
+    if config.TRANSCRIBE_WS_URL:
+        return config.TRANSCRIBE_WS_URL
+    u = config.TRANSCRIBE_URL
+    if not u:
+        return ""
+    if u.startswith("http://"):
+        u = "ws://" + u[len("http://"):]
+    elif u.startswith("https://"):
+        u = "wss://" + u[len("https://"):]
+    return re.sub(r"/transcribe/?$", "/ws", u)
+
+
+def _with_stt_model(url: str, model: str = "") -> str:
+    picked = (model or settings.settings().get("stt_model") or "").strip()
+    if not picked or picked == "auto":
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}model={urllib.parse.quote(picked, safe='')}"
+
+
+async def transcribe_models(request):
+    """Query the configured modular STT service for its available models/backends."""
+    if not config.TRANSCRIBE_URL:
+        return web.json_response({"models": [], "configured": False})
+    import aiohttp
+    url = re.sub(r"/transcribe/?$", "/models", config.TRANSCRIBE_URL)
+    try:
+        async with request.app["peer_http"].get(url, timeout=aiohttp.ClientTimeout(total=5, sock_connect=2)) as r:
+            if r.status == 200:
+                return web.json_response({**(await r.json(content_type=None)), "configured": True})
+    except (TimeoutError, OSError, aiohttp.ClientError, ValueError):
+        pass
+    return web.json_response({"models": [], "configured": True})
+
+
+async def transcribe_ws(request):
+    """Bidirectional WebSocket proxy for live word-by-word STT (16 kHz Int16 PCM in, JSON {text, final} out)."""
+    url = _transcribe_ws_url()
+    if not url:
+        return web.json_response({"error": "no DECK_TRANSCRIBE_URL on this host"}, status=404)
+    url = _with_stt_model(url, request.query.get("model", ""))
+    import aiohttp
+    try:
+        upstream = await request.app["peer_http"].ws_connect(url, timeout=aiohttp.ClientTimeout(sock_connect=3))
+    except (TimeoutError, OSError, aiohttp.ClientError) as e:
+        return web.json_response({"error": f"streaming speech-to-text not reachable ({e.__class__.__name__})"}, status=502)
+    ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024)
+    await ws.prepare(request)
+
+    async def c2u():
+        async for msg in ws:
+            if msg.type == aiohttp.WSMsgType.BINARY:
+                await upstream.send_bytes(msg.data)
+            elif msg.type == aiohttp.WSMsgType.TEXT:
+                await upstream.send_str(msg.data)
+            elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                break
+        await upstream.close()
+
+    async def u2c():
+        async for msg in upstream:
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                await ws.send_str(msg.data)
+            elif msg.type == aiohttp.WSMsgType.BINARY:
+                await ws.send_bytes(msg.data)
+            elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                break
+        await ws.close()
+
+    try:
+        await asyncio.gather(c2u(), u2c(), return_exceptions=True)
+    finally:
+        if not upstream.closed:
+            await upstream.close()
+        if not ws.closed:
+            await ws.close()
+    return ws
+
+
 async def transcribe(request):
     if not config.TRANSCRIBE_URL:
         return web.json_response({"error": "no DECK_TRANSCRIBE_URL on this host"}, status=404)
     import aiohttp
     audio = await request.read()
     try:
-        async with request.app["peer_http"].post(config.TRANSCRIBE_URL, data=audio,
+        url = _with_stt_model(config.TRANSCRIBE_URL, request.query.get("model", ""))
+        async with request.app["peer_http"].post(url, data=audio,
                                                  headers={"Content-Type": request.content_type},
                                                  timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
             return web.json_response(await r.json(content_type=None), status=r.status)
@@ -539,6 +622,8 @@ def routes() -> list:
         web.get("/api/logins", get_logins),
         web.post("/api/logins/{tool}", start_login),
         web.post("/api/transcribe", transcribe),
+        web.get("/api/transcribe/models", transcribe_models),
+        web.get("/ws/transcribe", transcribe_ws),
         web.post("/api/update", update),
         web.get("/api/screen", get_screen),
         web.get("/vnc/{tail:.*}", vnc_bridge),

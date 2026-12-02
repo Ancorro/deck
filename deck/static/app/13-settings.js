@@ -247,6 +247,17 @@ function openSettings() {
   f.hosting.checked = prefs.hosting !== false; f.debug.checked = !!prefs.debug; f.scripts.checked = !!prefs.scripts;
   if (f.git_checkpoints) f.git_checkpoints.checked = !!prefs.git_checkpoints;
   if (f.acp_command) f.acp_command.value = prefs.acp_command || "";
+  if (f.stt_model) {
+    f.stt_model.value = prefs.stt_model || "auto";
+    if (prefs.transcribe) {
+      api("GET", "/api/transcribe/models").then((res) => {
+        const list = $("#sttmodels");
+        if (!list || !Array.isArray(res?.models) || !res.models.length) return;
+        const ids = [...new Set(["auto", ...res.models.map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean)])];
+        list.replaceChildren(...ids.map((id) => h("option", { value: id })));
+      }).catch(() => {});
+    }
+  }
   for (const a of AGENTS) if (a.effort) f[`effort-${a.id}`].value = prefs.effort?.[a.id] || "";
   for (const k of MODEL_AGENTS) f[`model-${k}`].value = prefs.model?.[k] || "";
   const claudeModels = api("GET", "/api/models/claude");

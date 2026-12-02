@@ -591,6 +591,8 @@
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
     <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
     <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label class="setrow stack">Voice model <small class="sethint">modular speech-to-text backend (auto picks Nemotron on GPU, Moonshine on CPU)</small><input name="stt_model" list="sttmodels" placeholder="auto" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <datalist id="sttmodels"><option value="auto"><option value="nemotron"><option value="moonshine"><option value="parakeet"><option value="granite"></datalist>
     </details>
     <p id="seterr" class="err"></p>
   </form>

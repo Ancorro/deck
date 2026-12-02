@@ -3,7 +3,7 @@
 import {
   $, AGENT_TYPES, api, attached, chatView, codeOn, copyText, h, hostBase, hostOf, hostRow,
   menuReq, poll, prefs, realName, renderList, reviewOn, sessions, setMenuReq, setMenuSession,
-  toast, uiZoom, view, wide, ws,
+  toast, uiZoom, view, wide, ws, wsPath,
 } from "./01-core.js";
 import { loadTabTrash } from "./05-tabs.js";
 import { say } from "./06-terminal.js";
@@ -902,6 +902,81 @@ if (Dictation) {
 } else if (Speech || navigator.mediaDevices?.getUserMedia) {
   const mic = $("#mic"), msg = $("#msg");
   let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
+  let sttWs = null, sttCtx = null, sttProc = null, sttStream = null;
+  const closeStreamAudio = () => {
+    try { sttProc?.disconnect(); } catch { /* ok */ }
+    sttProc = null;
+    try { sttCtx?.close(); } catch { /* ok */ }
+    sttCtx = null;
+    if (sttStream) { sttStream.getTracks().forEach((t) => t.stop()); sttStream = null; }
+  };
+  const downsample16k = (input, fromRate) => {
+    const outRate = 16000;
+    if (fromRate === outRate) {
+      const pcm = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
+      return pcm;
+    }
+    const ratio = fromRate / outRate, len = Math.max(1, Math.round(input.length / ratio));
+    const pcm = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      const start = Math.floor(i * ratio), end = Math.min(input.length, Math.floor((i + 1) * ratio));
+      let acc = 0, n = 0;
+      for (let j = start; j < end; j++) { acc += input[j]; n++; }
+      const s = n ? acc / n : 0;
+      pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+    }
+    return pcm;
+  };
+  const streamRecord = async () => {
+    const tok = ++whisperSeq, targetSession = draftFor;
+    let committed = sepBase(msg.value);
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
+    if (!listening || tok !== whisperSeq || draftFor !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
+    sttStream = stream;
+    const sock = new WebSocket(wsPath("/ws/transcribe"));
+    sttWs = sock;
+    let opened = false;
+    sock.onopen = () => {
+      if (!listening || tok !== whisperSeq || draftFor !== targetSession) { sock.close(); closeStreamAudio(); return; }
+      opened = true;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      sttCtx = new AC();
+      const src = sttCtx.createMediaStreamSource(stream);
+      sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
+      sttProc.onaudioprocess = (ev) => {
+        if (!listening || sock.readyState !== 1) return;
+        const pcm = downsample16k(ev.inputBuffer.getChannelData(0), sttCtx.sampleRate);
+        sock.send(pcm.buffer);
+      };
+      src.connect(sttProc);
+      sttProc.connect(sttCtx.destination);
+    };
+    sock.onmessage = (ev) => {
+      if (tok !== whisperSeq || draftFor !== targetSession) return;
+      let d;
+      try { d = JSON.parse(ev.data); } catch { return; }
+      if (d.error) { toast(`STT: ${d.error}`); stop(); return; }
+      const txt = (d.text || "").trim();
+      if (!txt) return;
+      msg.value = committed + txt;
+      fitMsg(msg);
+      if (d.final) committed = sepBase(msg.value);
+    };
+    sock.onerror = () => {
+      if (!opened && listening && tok === whisperSeq && draftFor === targetSession) {
+        // Upstream doesn't support live WebSocket streaming (e.g. POST-only WhisperWriter): fall back cleanly.
+        sttWs = null;
+        closeStreamAudio();
+        record();
+      }
+    };
+    sock.onclose = () => {
+      if (sttWs === sock) sttWs = null;
+      closeStreamAudio();
+    };
+  };
   const record = async () => {
     const tok = ++whisperSeq, targetSession = draftFor;
     const base = sepBase(msg.value);
@@ -935,6 +1010,19 @@ if (Dictation) {
     keep = send !== true;
     if (!keep) ++whisperSeq;
     if (media?.state === "recording") media.stop();
+    if (sttWs) {
+      const sock = sttWs;
+      sttWs = null;
+      closeStreamAudio();
+      if (keep && sock.readyState === 1) {
+        try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
+        setTimeout(() => { try { sock.close(); } catch { /* ok */ } }, 1200);
+      } else {
+        try { sock.close(); } catch { /* ok */ }
+      }
+    } else {
+      closeStreamAudio();
+    }
   };
   stopDictation = stop;
   const listen = () => {
@@ -960,7 +1048,7 @@ if (Dictation) {
     if (listening) { stop(); return; }
     if (!prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
     listening = true; mic.classList.add("on");
-    if (prefs.transcribe) record(); else listen();
+    if (prefs.transcribe) streamRecord(); else listen();
   };
   $("#say").addEventListener("submit", () => stop(true));
   sendBtn.addEventListener("pointerup", () => stop(true));

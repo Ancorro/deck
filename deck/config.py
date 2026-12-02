@@ -91,9 +91,11 @@ PORT = int(os.environ.get("DECK_PORT", "8787"))
 # deck-iroh (tunnel/) forwards here: requests on this port come from the internet, so they're never "local" and always
 # need a paired device, even before the first one is approved.
 TUNNEL_PORT = int(os.environ.get("DECK_TUNNEL_PORT", str(PORT + 1)))
-# Local speech-to-text for the browser mic (POST audio file -> {"text"}, e.g. WhisperWriter's /transcribe); unset =
+# Local speech-to-text for the browser mic (POST audio file -> {"text"}, e.g. WhisperWriter's /transcribe, or
+# live streaming WebSocket at /ws/transcribe derived from DECK_TRANSCRIBE_URL or DECK_TRANSCRIBE_WS_URL); unset =
 # browsers use their own speech recognition.
 TRANSCRIBE_URL = os.environ.get("DECK_TRANSCRIBE_URL", "").strip()
+TRANSCRIBE_WS_URL = os.environ.get("DECK_TRANSCRIBE_WS_URL", "").strip()
 IROH_ID = DATA / "iroh.id"  # this host's iroh key, while deck-iroh runs (pairing over iroh)
 REPO = Path(__file__).resolve().parent.parent  # this checkout (the update route pulls it)
 

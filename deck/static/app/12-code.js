@@ -1,12 +1,13 @@
 // ---- Code (PC): the chat on the left, a code editor on the right, and a file tree in the shelf's place ----
 import {
   $, HOME_HOST, api, attached, boardOn, codeOn, confirmTwice, fit, h, hostBase, hostOf,
-  reviewOn, sessions, setCodeOn, shownTheme, toast, view,
+  pluginsOn, reviewOn, sessions, setCodeOn, shownTheme, toast, view,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, syncSplit } from "./02-prefs.js";
 import { attachQuote } from "./09-composer.js";
 import { setReview, setWeb, webOn } from "./11-review.js";
 import { hostList } from "./13-settings.js";
+import { setPlugins } from "./13-plugins.js";
 
 let codeRoot = null, codePinned = false;
 const codeOpen = new Map();
@@ -34,6 +35,7 @@ function setCode(on) {
   setCodeOn(on);
   if (on && webOn) setWeb(false);
   if (on && reviewOn) setReview(false);
+  if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
   syncSplit();

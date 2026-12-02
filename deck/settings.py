@@ -40,7 +40,8 @@ SAMPLING_AGENTS = ("plan", "build")
 
 # Settings sheet choices and their defaults (a missing key means the default).
 CHOICES = {"agent": AGENTS,
-           "theme": ("system", "light", "dark"), "shelfnew": ("bottom", "top")}
+           "theme": ("system", "light", "dark"), "shelfnew": ("bottom", "top"),
+           "sendmode": ("queue", "now")}
 # The PC's margins beside the session pane are gone (user 2026-11-21: "make the side columns always at the edge, no
 # more adjsut margin"): their keys (padcw, feedcw, termw, b* for Minimize, full) are dropped, saved ones too.
 LAYOUT_WIDTHS = ("padw", "feedw")
@@ -56,12 +57,13 @@ DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "
             "shelfnew": "bottom", "shelfagents": False, "sessionagents": False,
             "chattools": True,
             "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True,
+            "sendmode": "queue",
             "git_checkpoints": False, "acp_command": ""}
 
 
 def settings() -> dict:
     """All settings with defaults filled in."""
-    s = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, **load_settings()}
+    s = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, "plugins": {}, **load_settings()}
     # layouts saved before a key was retired (the margins' widths) read without it
     known = lambda lay: {k: v for k, v in lay.items() if k in LAYOUT_FLAGS + LAYOUT_WIDTHS} if isinstance(lay, dict) else {}
     if "layout" in s:
@@ -258,6 +260,20 @@ def _save_settings_locked(raw: dict) -> dict:
         s["git_checkpoints"] = bool(raw["git_checkpoints"])
     if "acp_command" in raw:  # command line for generic ACP (Agent Client Protocol) stdio agent
         s["acp_command"] = str(raw["acp_command"]).strip()[:300]
+    if "plugins" in raw:  # {plugin_dir: {enabled: bool}}: merged like Antigravity's config.json plugins map
+        if not isinstance(raw["plugins"], dict):
+            raise ValueError("plugins must be an object of plugin_id: {enabled: bool}")
+        pmap = dict(s.get("plugins") or {})
+        for pid, cfg in raw["plugins"].items():
+            if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", pid):
+                raise ValueError(f"invalid plugin id: {pid!r}")
+            if cfg is None:
+                pmap.pop(pid, None)
+            elif isinstance(cfg, dict) and "enabled" in cfg:
+                pmap[pid] = {"enabled": bool(cfg["enabled"])}
+            else:
+                raise ValueError("plugin entry must be {enabled: bool} or null")
+        s["plugins"] = pmap
     # Page state shared by every browser and the Deck app on this host, so each opens where the last one left off.
     if "tabfolders" in raw:  # folders in the tab list: [{id, title, open, tabs: session names}] (05-tabs.js renderChips)
         if not isinstance(raw["tabfolders"], list):

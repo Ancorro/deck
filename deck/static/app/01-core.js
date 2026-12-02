@@ -77,6 +77,7 @@ let reconnectTimer;
 let reviewOn = false; // Review: the Chat view with a document beside the chat (PC)
 let codeOn = false; // Code: the Chat view with a code editor beside the chat and a file tree for the shelf (PC)
 let boardOn = false; // Board: the Chat view with the Board beside the chat (PC)
+let pluginsOn = false; // Plugins: Antigravity-compatible plugins and MCP App panes beside Chat (PC) or full-screen (phone)
 let chatNames = new Set(), chatView = null; // chat sessions by name; chatView: the open chat
 let menuReq = null; // the tool row's open menu (openMenu): {rid, btn}
 let menuSession = null; // the session that menu was opened in (placeHarness closes it when another is opened)
@@ -407,6 +408,7 @@ const setReconnectTimer = (v) => { reconnectTimer = v; };
 const setReviewOn = (v) => { reviewOn = v; };
 const setCodeOn = (v) => { codeOn = v; };
 const setBoardOn = (v) => { boardOn = v; };
+const setPluginsOn = (v) => { pluginsOn = v; };
 const setChatNames = (v) => { chatNames = v; };
 const setChatView = (v) => { chatView = v; };
 const setMenuReq = (v) => { menuReq = v; };
@@ -417,7 +419,7 @@ export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
   view, setView, buttons, setButtons, sessions, hostsSeen, syncSeen,
   term, setTerm, fit, setFit, ws, setWs, attached, setAttached, reconnectTimer, setReconnectTimer,
-  reviewOn, setReviewOn, codeOn, setCodeOn, boardOn, setBoardOn, chatNames, setChatNames, chatView, setChatView,
+  reviewOn, setReviewOn, codeOn, setCodeOn, boardOn, setBoardOn, pluginsOn, setPluginsOn, chatNames, setChatNames, chatView, setChatView,
   menuReq, setMenuReq, menuSession, setMenuSession, led, setLed, prefs, setPrefs,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,

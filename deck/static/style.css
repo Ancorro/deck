@@ -45,7 +45,7 @@
 /* the frame's colours, unless inside a pane */
 :root { --c-bg: var(--frame); --c-bg-2: var(--frame-2); --c-bg-3: var(--frame-3);
   --c-text: var(--frame-text); --c-text-2: var(--frame-text-2); --c-text-3: var(--frame-text-3); --c-line: var(--frame-line); }
-#term, #docpane, #codepane, #webpane, #screen, .fullread, #runtext, .lcd, .gframe .pane {
+#term, #docpane, #codepane, #webpane, #pluginpane, #screen, .fullread, #runtext, .lcd, .gframe .pane {
   --c-bg: var(--pane); --c-bg-2: var(--pane-2); --c-bg-3: var(--pane-3);
   --c-text: var(--pane-text); --c-text-2: var(--pane-text-2); --c-text-3: var(--pane-text-3); --c-line: var(--pane-line); }
 /* washes: a little of the text colour over the surface (hover, a quiet fill) */
@@ -795,7 +795,7 @@ div.cfile.err { color: var(--danger); }
 #docpane, #docgrip, #webpane, #codepane, #codetree, .tabbar button[data-view=review], .tabbar button[data-view=code], .tabbar button[data-view=web] { display: none; }
 @media (min-width: 1100px) {
   .tabbar button[data-view=review], .tabbar button[data-view=code], .tabbar button[data-view=web] { display: flex; }
-  #app.review :is(#docpane, #webpane, #codepane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
+  #app.review :is(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
     background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
   /* Code: the file tree takes the shelf's place */
   #app.coding #shelf { display: none; }
@@ -1272,3 +1272,45 @@ a.boardh { color: var(--link); } a.boardh::after { content: " ↗"; font-weight:
 .boardbinrow { display: flex; align-items: center; gap: 8px; }
 .boardbinrow span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #boardreadbody { max-height: calc(60vh / var(--uizoom, 1)); overflow: auto; }
+
+/* ---- Plugins (13-plugins.js): Antigravity-compatible plugins and MCP App panes ---- */
+@media (max-width: 1099px) {
+  #app.plugging #screencol { display: none; }
+  #pluginpane:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane); color: var(--pane-text); overflow: hidden; }
+}
+#plugintabs { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.plugintab { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-s);
+  background: transparent; color: var(--frame-text-2); font: 500 var(--fs) var(--ui); cursor: pointer; white-space: nowrap; transition: background var(--quick), color var(--quick); }
+.plugintab:hover { background: var(--wash); color: var(--frame-text); }
+.plugintab.on { background: var(--pane); color: var(--frame-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--frame-line); }
+.plugintabicon { width: 16px; height: 16px; border-radius: 4px; object-fit: contain; flex: none; }
+#pluginbody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.pluginframe { flex: 1; width: 100%; height: 100%; border: 0; background: var(--pane); }
+.pluginloading, .pluginerr { margin: auto; padding: 24px; text-align: center; color: var(--pane-text-2); font: 400 var(--fs)/1.5 var(--ui); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.plugincards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; padding: 14px; }
+.plugincard { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: var(--r-m); background: var(--frame);
+  border: 1px solid var(--frame-line); color: var(--frame-text); }
+.plugincard.off { opacity: .62; }
+.plugincardhead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.plugincardtitle { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.plugincardtitle b { font: 600 var(--fs-lg)/1.25 var(--ui); overflow-wrap: anywhere; }
+.pluginver { font: 500 var(--fs-sm) var(--mono); color: var(--frame-text-3); }
+.plugincardacts { flex: none; display: flex; gap: 6px; }
+.plugincarddesc { margin: 0; font: 400 var(--fs)/1.45 var(--ui); color: var(--frame-text-2); }
+.pluginlogo { width: 28px; height: 28px; border-radius: 6px; object-fit: contain; flex: none; }
+.pluginlogo.small { width: 22px; height: 22px; border-radius: 5px; }
+.pluginfallback { display: inline-flex; align-items: center; justify-content: center; background: var(--frame-2); color: var(--accent);
+  font: 600 var(--fs) var(--ui); border: 1px solid var(--frame-line); }
+.plugintabicon.pluginfallback { font-size: 11px; }
+.pluginbadges { display: flex; flex-wrap: wrap; gap: 5px; }
+.pluginbadge { padding: 2px 7px; border-radius: 999px; background: var(--frame-2); color: var(--frame-text-2); font: 500 var(--fs-sm) var(--mono); }
+.pluginprompts { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--frame-line); }
+.pluginprompt { text-align: left; padding: 5px 8px; border: 1px solid var(--frame-line); border-radius: var(--r-s); background: var(--pane);
+  color: var(--pane-text-2); font: 400 var(--fs-sm)/1.35 var(--ui); cursor: pointer; }
+.pluginprompt:hover { border-color: var(--accent); color: var(--pane-text); }
+.setplugins { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.setplugin { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.setplugininfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.setpluginhead { display: flex; align-items: baseline; gap: 6px; }
+.setplugininfo .sethint { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.setplugintog { flex: none; display: inline-flex; align-items: center; cursor: pointer; }

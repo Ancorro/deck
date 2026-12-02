@@ -34,6 +34,8 @@ NOTES = Path(os.path.expanduser(os.environ.get("DECK_NOTES", str(HOME / "deck-no
 INVENTORY = os.environ.get("DECK_INVENTORY", str(NOTES / "inventory.toml"))
 # One skills folder for every agent CLI (deck/skills.py links each skill into each agent's own folder)
 SKILLS = Path(os.path.expanduser(os.environ.get("DECK_SKILLS", str(DATA / "skills"))))
+# Plugin roots (Antigravity-compatible plugins: plugin.json, mcp_config.json, skills/, rules/, hooks.json)
+PLUGINS_ENV = os.environ.get("DECK_PLUGINS", "").strip()
 VNC_FILE = os.environ.get("DECK_VNC_FILE", str(DATA / "vnc.json"))
 # Computer sessions (agents.computer_args): how this host's desktop is driven; absent = none offered here
 COMPUTER_FILE = os.environ.get("DECK_COMPUTER_FILE", str(DATA / "computer.json"))  # {"password", "path"}; absent = no Screen tab

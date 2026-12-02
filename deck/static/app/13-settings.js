@@ -9,6 +9,7 @@ import { loadTabTrash, renderChips } from "./05-tabs.js";
 import { openSession, termTheme } from "./06-terminal.js";
 import { thinkBlock } from "./07-chat.js";
 import { loadShelf, shelfLive } from "./10-shelf.js";
+import { loadPlugins } from "./13-plugins.js";
 
 // Luminance contrast for text over --power accent (relative luminance threshold 0.18).
 function setPower(c) {
@@ -222,6 +223,7 @@ function openSettings() {
   const f = $("#setform").elements;
   f.theme.value = prefs.theme || "system";
   f.shelfnew.value = prefs.shelfnew || "bottom";
+  if (f.sendmode) f.sendmode.value = prefs.sendmode || "queue";
   f.folder.value = prefs.folder || ""; f.yolo.checked = !!prefs.yolo;
   f.chatjump.checked = prefs.chatjump !== false; f.chattools.checked = prefs.chattools !== false;
   f.thinkopen.checked = !!prefs.thinkopen; f.notesopen.checked = !!prefs.notesopen;
@@ -249,6 +251,7 @@ function openSettings() {
   renderStatusChips();
   renderKeyChips();
   renderProjects();
+  loadPlugins();
   renderLogins($("#setlogins"));
   renderAccent();
   $("#settings").showModal();

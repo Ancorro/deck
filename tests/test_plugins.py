@@ -1,0 +1,218 @@
+"""Tests for Antigravity-compatible plugin discovery, MCP Apps stdio bridge, API routes, and sendmode setting."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from deck import config, plugins, settings
+from deck.api import make_app
+
+MOCK_MCP_SERVER = r'''
+import json, sys
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "mock-plugin", "version": "0.1.0"},
+        }
+    elif method == "tools/list":
+        res = {
+            "tools": [
+                {
+                    "name": "open_demo",
+                    "title": "Open Demo",
+                    "description": "Opens demo app",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "_meta": {
+                        "ui": {"resourceUri": "ui://demo/app.html"},
+                        "com.google.antigravity/ui": {"entrypoints": [{"type": "aux_pane", "title": "Demo"}]},
+                    },
+                },
+                {
+                    "name": "echo_value",
+                    "title": "Echo",
+                    "description": "Echoes a value",
+                    "inputSchema": {"type": "object", "properties": {"v": {"type": "string"}}},
+                },
+            ]
+        }
+    elif method == "resources/list":
+        res = {
+            "resources": [
+                {"uri": "ui://demo/app.html", "name": "Demo UI", "mimeType": "text/html;profile=mcp-app"}
+            ]
+        }
+    elif method == "resources/read":
+        res = {
+            "contents": [
+                {"uri": params.get("uri"), "mimeType": "text/html;profile=mcp-app", "text": "<!doctype html><html><body>demo-ui</body></html>"}
+            ]
+        }
+    elif method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "open_demo":
+            res = {"content": [{"type": "text", "text": "opened"}], "structuredContent": {"ok": True}}
+        elif name == "echo_value":
+            res = {"content": [{"type": "text", "text": str(args.get("v", ""))}], "structuredContent": {"v": args.get("v")}}
+        else:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown tool"}}) + "\n")
+            sys.stdout.flush()
+            continue
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+def _make_demo_plugin(root: Path, pid: str = "demo-plugin", disabled: bool = False) -> Path:
+    pdir = root / pid
+    (pdir / "assets").mkdir(parents=True)
+    (pdir / "skills" / "demo-skill").mkdir(parents=True)
+    (pdir / "rules").mkdir(parents=True)
+    (pdir / "server").mkdir(parents=True)
+    (pdir / "ui" / "dist").mkdir(parents=True)
+    (pdir / "assets" / "logo.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+    (pdir / "skills" / "demo-skill" / "SKILL.md").write_text("---\nname: demo-skill\n---\n", encoding="utf-8")
+    (pdir / "rules" / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
+    (pdir / "hooks.json").write_text("{}", encoding="utf-8")
+    (pdir / "ui" / "dist" / "app.html").write_text("<html></html>", encoding="utf-8")
+    (pdir / "server" / "srv.py").write_text(MOCK_MCP_SERVER, encoding="utf-8")
+    (pdir / "plugin.json").write_text(json.dumps({
+        "name": pid,
+        "displayName": "Demo Plugin",
+        "version": "1.2.3",
+        "description": "A test MCP App plugin",
+        "logo": "assets/logo.svg",
+        "disabled": disabled,
+        "suggestedPrompts": ["Open Demo"],
+    }), encoding="utf-8")
+    (pdir / "mcp_config.json").write_text(json.dumps({
+        "mcpServers": {
+            "demo": {
+                "command": sys.executable,
+                "args": ["${PLUGIN_ROOT}/server/srv.py"],
+            }
+        }
+    }), encoding="utf-8")
+    return pdir
+
+
+def test_sendmode_setting(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    assert settings.settings()["sendmode"] == "queue"
+    settings.save_settings({"sendmode": "now"})
+    assert settings.settings()["sendmode"] == "now"
+    settings.save_settings({"sendmode": "queue"})
+    assert settings.settings()["sendmode"] == "queue"
+    with pytest.raises(ValueError):
+        settings.save_settings({"sendmode": "invalid"})
+
+
+def test_plugin_discovery_and_enabled_precedence(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    proot = tmp_path / "plugins"
+    _make_demo_plugin(proot, "alpha", disabled=False)
+    _make_demo_plugin(proot, "beta", disabled=True)
+    monkeypatch.setenv("DECK_PLUGINS", str(proot))
+
+    found = {p["id"]: p for p in plugins.discover()}
+    assert set(found) == {"alpha", "beta"}
+    assert found["alpha"]["enabled"] is True
+    assert found["alpha"]["hasUi"] is True
+    assert found["alpha"]["hasMcp"] is True
+    assert found["alpha"]["hasLogo"] is True
+    assert found["alpha"]["skills"] == ["demo-skill"]
+    assert found["alpha"]["rules"] == ["AGENTS.md"]
+    assert found["alpha"]["hasHooks"] is True
+    assert found["beta"]["enabled"] is False
+
+    # Settings override beats plugin.json's disabled flag
+    settings.save_settings({"plugins": {"beta": {"enabled": True}, "alpha": {"enabled": False}}})
+    found2 = {p["id"]: p for p in plugins.discover()}
+    assert found2["alpha"]["enabled"] is False
+    assert found2["beta"]["enabled"] is True
+
+
+def test_plugin_logo_blocks_traversal(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    proot = tmp_path / "plugins"
+    secret = tmp_path / "secret.txt"
+    secret.write_text("nope", encoding="utf-8")
+    pdir = _make_demo_plugin(proot, "evil")
+    (pdir / "plugin.json").write_text(json.dumps({"name": "evil", "logo": "../../secret.txt"}), encoding="utf-8")
+    monkeypatch.setenv("DECK_PLUGINS", str(proot))
+    assert plugins.logo_file("evil") is None
+
+
+@pytest.mark.asyncio
+async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    proot = tmp_path / "plugins"
+    _make_demo_plugin(proot, "demo-plugin")
+    monkeypatch.setenv("DECK_PLUGINS", str(proot))
+
+    app = make_app()
+    async with TestClient(TestServer(app)) as client:
+        # List
+        r = await client.get("/api/plugins")
+        assert r.status == 200
+        body = await r.json()
+        assert len(body["plugins"]) == 1
+        assert body["plugins"][0]["id"] == "demo-plugin"
+        assert "_dir" not in body["plugins"][0]
+
+        # Logo
+        r = await client.get("/api/plugins/demo-plugin/logo")
+        assert r.status == 200
+        assert "<svg" in await r.text()
+
+        # Open MCP App
+        r = await client.post("/api/plugins/demo-plugin/open", json={})
+        assert r.status == 200
+        opened = await r.json()
+        assert opened["server"] == "demo"
+        assert opened["tool"] == "open_demo"
+        assert opened["resourceUri"] == "ui://demo/app.html"
+        assert opened["toolResult"]["structuredContent"] == {"ok": True}
+
+        # UI HTML resource
+        r = await client.get("/api/plugins/demo-plugin/ui?server=demo&uri=ui://demo/app.html")
+        assert r.status == 200
+        assert "demo-ui" in await r.text()
+
+        # RPC tools/call
+        r = await client.post("/api/plugins/demo-plugin/rpc", json={
+            "server": "demo",
+            "method": "tools/call",
+            "params": {"name": "echo_value", "arguments": {"v": "hello"}},
+        })
+        assert r.status == 200
+        rpc = await r.json()
+        assert rpc["result"]["structuredContent"] == {"v": "hello"}
+
+        # Disallowed RPC method
+        r = await client.post("/api/plugins/demo-plugin/rpc", json={"method": "shutdown"})
+        assert r.status == 400
+
+        # Disable stops the server and blocks open
+        r = await client.post("/api/plugins/demo-plugin/toggle", json={"enabled": False})
+        assert r.status == 200
+        assert (await r.json())["plugin"]["enabled"] is False
+        r = await client.post("/api/plugins/demo-plugin/open", json={})
+        assert r.status == 400
+    await plugins.stop_all()

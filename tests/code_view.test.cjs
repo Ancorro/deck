@@ -29,7 +29,7 @@ test('Code is a view tab between Review and Web, with an editor pane and a tree 
 });
 
 test('every view switch knows Code: the tab, show(), the Screen, Board, Review and Web clear it', () => {
-  assert.match(prefs, /\["term", "review", "code", "web", "screen", "board"\]\.includes\(v\)/);
+  assert.match(prefs, /\["term", "review", "code", "web", "plugins", "screen", "board"\]\.includes\(v\)/);
   assert.match(prefs, /setCode\(v === "code"\)/);
   assert.match(prefs, /codeOn \? "code" : reviewOn \? "review"/);
   assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // Screen & Board

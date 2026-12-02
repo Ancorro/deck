@@ -242,6 +242,7 @@
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
         <button data-view="web"><span class="tl">Web</span></button>
+        <button data-view="plugins" id="pluginstab" hidden><span class="tl">Plugins</span></button>
         <button data-view="screen" id="screentab" hidden><span class="tl">Screen</span></button>
         <!-- Board last (user 2026-11-02: "make the board last view tab") -->
         <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
@@ -306,6 +307,15 @@
           <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
         </form>
         <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
+      </section>
+      <!-- Plugins view: Antigravity-compatible plugins and MCP App panes (13-plugins.js) -->
+      <section id="pluginpane" hidden>
+        <div class="dochead pluginhead">
+          <div id="plugintabs"></div>
+          <button type="button" id="pluginreload" class="ghost small" hidden aria-label="Reload plugin" title="Restart and reload plugin">↻</button>
+          <button type="button" id="pluginstop" class="ghost small" hidden aria-label="Stop plugin" title="Stop plugin server">Stop</button>
+        </div>
+        <div id="pluginbody"></div>
       </section>
       <!-- The screen column: the chat status bar, the screen (terminal or chat), then the key row and the message
            box under it (a chat takes them inside itself: 07-chat.js attachChat) -->
@@ -501,9 +511,14 @@
     <h4 class="setsub">Default effort <small class="sethint">new sessions and restarts; /effort in a chat overrides it</small></h4>
     <div id="setefforts"></div>
     </section>
-    <section class="setsec" data-sec="chat" data-hint="scroll behaviour">
+    <section class="setsec" data-sec="chat" data-hint="scroll behaviour, sending">
     <h3 class="setgroup">Chat</h3>
     <label class="setrow"><input type="checkbox" name="chatjump"> Jump to newest replies <small class="sethint">back in a chat you left at the bottom; off: where you left it</small></label>
+    <div class="setrow stack">Messages while busy <small class="sethint">Queue waits for the turn; Send now delivers immediately (Ctrl+Enter swaps)</small>
+    <div class="agentpick" role="radiogroup" aria-label="Messages while busy">
+      <label><input type="radio" name="sendmode" value="queue"><span>Queue</span></label>
+      <label><input type="radio" name="sendmode" value="now"><span>Send now</span></label>
+    </div></div>
     </section>
     <section class="setsec" data-sec="look" data-hint="theme, sizing, chat display, status line">
     <h3 class="setgroup">Appearance</h3>
@@ -545,6 +560,10 @@
     <h3 class="setgroup">Projects</h3>
     <!-- each project's main page (a pinned shelf link shown atop its chats): open it, or unset it (13-settings.js renderProjects) -->
     <div id="setprojects" class="setprojects"></div>
+    </section>
+    <section class="setsec" data-sec="plugins" data-hint="Antigravity plugins and MCP apps">
+    <h3 class="setgroup">Plugins</h3>
+    <div id="setplugins" class="setplugins"></div>
     </section>
     <section class="setsec" data-sec="more" data-hint="devices, guide, app">
     <h3 class="setgroup">More</h3>

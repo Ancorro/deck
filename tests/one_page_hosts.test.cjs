@@ -31,11 +31,11 @@ test('Settings → Hosts → Names and colours: every host a name and colour whe
   assert.match(chips, /h\("span", \{ class: "chname" \}, x\?\.aka \|\| host\)/); // the tab column shows the alias
 });
 
-test('Settings groups: Deck, Hosts, Logins, New sessions, Chat, Appearance, Projects, More, Advanced', () => {
+test('Settings groups: Deck, Hosts, Logins, New sessions, Chat, Appearance, Projects, Plugins, More, Advanced', () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   const from = html.indexOf('<form id="setform">'), form = html.slice(from, html.indexOf('</form>', from));
   assert.deepEqual([...form.matchAll(/<(?:h3|summary) class="setgroup">([^<]+)</g)].map((m) => m[1]),
-    ['Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Projects', 'More', 'Advanced']);
+    ['Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Projects', 'Plugins', 'More', 'Advanced']);
 });
 
 test('an opened shelf item has its Copy row at the top, above the text', () => {

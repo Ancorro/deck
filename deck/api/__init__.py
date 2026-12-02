@@ -6,6 +6,7 @@ from aiohttp import WSMsgType, web
 
 from .. import alerts, auth
 from .. import links as linked_pcs
+from .. import plugins as plugin_mgr
 from .. import site as site_state
 
 
@@ -53,9 +54,9 @@ async def ws_pipe(ws: web.WebSocketResponse, up) -> web.WebSocketResponse:
     return ws
 
 
-from . import access, git, host, sessions, shelf_board, site_peers, terminal  # noqa: E402
+from . import access, git, host, plugins, sessions, shelf_board, site_peers, terminal  # noqa: E402
 
-ROUTE_MODULES = (sessions, site_peers, shelf_board, git, terminal, access, host)
+ROUTE_MODULES = (sessions, site_peers, shelf_board, git, terminal, plugins, access, host)
 
 
 def make_app() -> web.Application:
@@ -84,6 +85,7 @@ def make_app() -> web.Application:
             linked_pcs.loop(app),
             host.phone_idle_loop(app),
             host.vnc_idle_loop(app),
+            plugin_mgr.idle_loop(app),
         )]
 
     async def stop(app):
@@ -91,6 +93,7 @@ def make_app() -> web.Application:
         for t in [*app["tasks"], *bg]:
             t.cancel()
         await asyncio.gather(*app["tasks"], *bg, return_exceptions=True)
+        await plugin_mgr.stop_all()
         linked_pcs.stop_all()
         await app["peer_http"].close()
 

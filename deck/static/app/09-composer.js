@@ -194,13 +194,16 @@ $("#say").onsubmit = (ev) => {
   submitMsg();
 };
 let stopDictation = () => {};
-function submitMsg() {
+function submitMsg({ forceSendNow = null } = {}) {
   stopDictation(true);
   if (chatView && attachedItems.some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
   const msg = $("#msg"), typed = withAttached(msg.value);
   if (chatView && !typed.trim()) return false;
+  const target = attached;
   const text = withReader(typed);
   if (!say(text)) { toast("Terminal not connected yet"); return false; }
+  const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
+  if (chatView && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
   msg.value = ""; fitMsg(msg);
   attachedItems = [];
   if (draftFor) sessionAttaches.delete(draftFor);
@@ -336,8 +339,7 @@ $("#msg").addEventListener("keydown", (ev) => {
   if (chatView && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
     if ($("#msg").value.trim() || attachedItems.length) {
-      const target = attached;
-      if (submitMsg()) setSendNowNext({ at: Date.now(), name: target });
+      submitMsg({ forceSendNow: prefs.sendmode !== "now" });
     } else sendWaitingNow();
   } else if (window.matchMedia("(pointer: fine)").matches) {
     ev.preventDefault();

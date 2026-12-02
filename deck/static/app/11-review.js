@@ -1,10 +1,11 @@
 // ---- Web (PC): a web page beside the chat, in the reader's place ----
-import { $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, reviewOn, setReviewOn, toast, view } from "./01-core.js";
+import { $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachQuote } from "./09-composer.js";
 import { DOCX, addDoc, downloadItem, fullItem, loadShelf, shelfLive, shelfOpen } from "./10-shelf.js";
 import { setCode } from "./12-code.js";
+import { setPlugins } from "./13-plugins.js";
 
 let webOn = false, webUrl = "";
 const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
@@ -27,6 +28,7 @@ function setWeb(on) {
   webOn = on;
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
+  if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
   syncSplit();
@@ -78,6 +80,7 @@ function setReview(on) {
   setReviewOn(on);
   if (on && webOn) setWeb(false);
   if (on && codeOn) setCode(false);
+  if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
   syncSplit();

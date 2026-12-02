@@ -14,6 +14,7 @@ import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
 import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
 import { codeDirty, codeFollow, setCode } from "./12-code.js";
 import { hostList, loadHosts, renderLogins, saveSetting } from "./13-settings.js";
+import { loadPlugins, openPluginApp, setPlugins } from "./13-plugins.js";
 
 let boardSeq = null;
 registerCoreHooks({
@@ -75,6 +76,7 @@ carryDeck();
 // ---- boot: the host's data, then the saved session ----
 loadButtons();
 loadHosts();
+loadPlugins();
 const prefsReady = loadPrefs();
 prefsReady.then(async () => {
   if (!prefs.fresh) return;
@@ -100,9 +102,11 @@ poll();
 try {
   const was = localStorage.getItem("deck-review"), page = localStorage.getItem("deck-web");
   const code = JSON.parse(localStorage.getItem("deck-code") || "null");
+  const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
   if (code?.on && wide.matches) setCode(true);
   else if (was && wide.matches) { setReview(true); if (was !== "1") openDoc(was); }
   else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
+  else if (plug?.on) { setPlugins(true); if (plug.id) loadPlugins().then(() => openPluginApp(plug.id)); }
 } catch { /* private mode */ }
 connectLive();
 setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);

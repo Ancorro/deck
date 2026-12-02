@@ -99,6 +99,6 @@ test('Screen and Board share the side-by-side right pane and divider on PC, and 
   assert.match(prefsJs, /before\(\$\("#screengrip"\), \$\("#view-screen"\)\);/);
   assert.match(prefsJs, /append\(\$\("#app"\), \$\("#view-board"\)\);/);
   assert.match(prefsJs, /screenOn \? \$\("#view-screen"\) : boardOn \? \$\("#view-board"\) : \$\("#docpane"\)/);
-  assert.match(css, /#app\.review :is\(#docpane, #webpane, #codepane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(css, /#app\.review :is\(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
   assert.match(css, /#app\.screening\.scrsolo #screencol, #app\.screening\.scrsolo #docgrip \{ display: none; \}/);
 });

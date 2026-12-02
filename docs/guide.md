@@ -196,7 +196,7 @@ A chat shows:
 - Tap one of your messages for **↩ Back to this**: "Let's go back to this" and the message go into the message box to edit and send. The same tap offers **Collapse** on a message longer than two lines (or with attached shelf items): it folds to its first two lines, and a tap on it shows it all again. Edit and Back to this open the phone's keyboard.
 - Files attached with `+`, dropped on the chat, or pasted into it (Ctrl+V: a screenshot, named `pasted-<time>.png`, or files copied from the file manager; pasted text stays text): uploaded to `DATA/chat/<session>.uploads/` on the session's host (`POST /api/sessions/{name}/upload`); the message names the path.
 
-Settings that affect chats: Jump to newest replies (`chatjump`: returning to a chat you left at its bottom jumps to the newest reply), Debug view (`debug`: also shows what Deck adds and hides: its instructions to the agent, stamps, reminders, hook output). Text size follows Settings → Appearance → Text size.
+Settings that affect chats: Jump to newest replies (`chatjump`: returning to a chat you left at its bottom jumps to the newest reply), Messages while busy (`sendmode`: `queue` waits for the turn, `now` sends immediately when supported, and `Ctrl+Enter` swaps), Debug view (`debug`: also shows what Deck adds and hides: its instructions to the agent, stamps, reminders, hook output). Text size follows Settings → Appearance → Text size.
 
 Naming: a chat is named by the agent (Claude, OpenCode, Pi) or, until then, by its first message (Codex never names one). Renaming the tab renames the conversation in the agent's own lists.
 
@@ -471,6 +471,12 @@ Text selected in the reader goes with the next message as a quote; `×` above th
 ## Settings
 
 Tap the Deck name. One page; every control saves the moment it changes (`PUT /api/settings` with just that field) and applies live. There is no Save or Cancel; Done closes it. An invalid value (for example a missing folder) shows its error and is not saved.
+
+### Plugins
+
+Deck discovers Antigravity-compatible plugins (subdirectories with `plugin.json`) in `DECK_PLUGINS` (path-separated) or, by default, `DATA/plugins` and `~/.gemini/config/plugins`. Enable or disable plugins in Settings → General → Plugins (`settings.plugins.<id>.enabled`, overriding `plugin.json`'s `disabled`).
+
+When plugins are present, a **Plugins** view tab appears beside **Web** (side-by-side with Chat on PC, full-screen on phones). Plugins that declare an MCP (Model Context Protocol) server in `mcp_config.json` with a `ui://` MCP App resource open interactively inside Deck: the server starts on demand over stdio, streams JSON-RPC tool calls and resource reads through `/api/plugins/{id}/rpc`, follows Deck's light/dark theme, and stops automatically after 10 minutes idle or when disabled.
 
 `GET /api/settings` returns all settings with defaults filled in, plus read-only fields (`fresh`, `agents` (agent types set up on this host), `agent_specs`, `notesname`, `transcribe`). `PUT` updates only the fields sent. Defaults are not stored: `DATA/settings.json` holds only changed values. Settings sync to every host, field by field, except the per-host keys marked below.
 

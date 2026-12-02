@@ -48,7 +48,8 @@ test("a chat shows its scroll bar", () => {
 test("Ctrl+Enter in a chat sends the waiting messages now", () => {
   const js = app("09-composer.js");
   assert.match(js, /chatView && \(ev\.ctrlKey \|\| ev\.metaKey\)/);
-  assert.match(js, /if \(submitMsg\(\)\) setSendNowNext\(\{ at: Date\.now\(\), name: target \}\);\s*\} else sendWaitingNow\(\)/);
+  assert.match(js, /submitMsg\(\{ forceSendNow: prefs\.sendmode !== "now" \}\);\s*\} else sendWaitingNow\(\)/);
+  assert.match(js, /if \(chatView && sendNow && !typed\.trim\(\)\.startsWith\("\/"\)\) setSendNowNext\(\{ at: Date\.now\(\), name: target \}\);/);
   const chat = app("07-chat.js");
   const body = chat.slice(chat.indexOf("function sendWaitingNow("), chat.indexOf("\n}", chat.indexOf("function sendWaitingNow(")));
   assert.match(body, /\.qnow:not\(\[disabled\]\)/);

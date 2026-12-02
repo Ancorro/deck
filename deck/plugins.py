@@ -151,7 +151,7 @@ def _builtin_shelf(prefs_map: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": "shelf",
         "name": "shelf",
-        "displayName": "Shelf & Review",
+        "displayName": "Review",
         "version": "",
         "description": "Document reader (Review) with saved turns, files, pinned links, and skill files (Shelf).",
         "author": "Deck",

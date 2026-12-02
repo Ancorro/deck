@@ -136,7 +136,7 @@ def test_plugin_discovery_and_enabled_precedence(tmp_path, monkeypatch):
     found = {p["id"]: p for p in plugins.discover()}
     assert set(found) == {"shelf", "alpha", "beta"}
     assert found["shelf"]["builtin"] is True
-    assert found["shelf"]["displayName"] == "Shelf & Review"
+    assert found["shelf"]["displayName"] == "Review"
     assert found["shelf"]["enabled"] is True
     assert found["shelf"]["hasUi"] is True
     assert found["alpha"]["enabled"] is True

@@ -136,7 +136,8 @@ def test_a_bridge_has_no_living_parent(tmp_path):
             parent = windows_parent(pid)
             assert parent and not windows_running(parent), "its launcher is still running: a tree kill would reach it"
         else:
-            assert int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]) != os.getpid()
+            ppid = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(pid)], text=True).strip())
+            assert ppid != os.getpid()
     finally:
         bridges.remove(name)
 

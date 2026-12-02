@@ -397,8 +397,10 @@ def test_native_info_slash_command_uses_print_call(agy, monkeypatch):
 
 
 def test_spawn_uses_acp_stdio_and_passes_yolo_flag(agy, monkeypatch):
+    from deck.bridge import util
     a = agy
     a.yolo, a.notes_synced = True, True
+    monkeypatch.setattr(util, "resolve", lambda _: ["agy"])
     started = []
     monkeypatch.setattr(a, "start", started.append, raising=False)
     REAL_SPAWN(a)

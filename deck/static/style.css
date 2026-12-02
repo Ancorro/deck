@@ -453,6 +453,9 @@ div.cfile.err { color: var(--danger); }
 .cthink, .ctool { color: var(--pane-text-2); font-size: var(--fs-chat-sm); }
 .cthink { padding: 0; margin: 0; color: var(--pane-text-2); }
 .cthink + .cthink { margin-top: -1px; }
+.cthink + .cthink > .cthinkhd,
+.cmsg:has(> .cthink:last-child) + .cmsg > .cthink:first-child > .cthinkhd { display: none; }
+.cmsg:has(> .cthink:last-child) + .cmsg > .cthink:first-child { margin-top: -1px; }
 .cthink.live { white-space: pre-wrap; font-style: italic; color: var(--pane-text-3); padding-left: 10px; border-left: 1px solid var(--pane-line); }
 .cthink summary { cursor: pointer; font-family: var(--ui); font-size: inherit; color: var(--pane-text-3); overflow-wrap: anywhere; list-style: none; display: inline-flex; align-items: center; gap: 5px; padding: 1px 4px; border-radius: 4px; }
 .cthink summary:hover { color: var(--pane-text-2); background: var(--wash); }

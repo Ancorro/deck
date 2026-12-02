@@ -541,6 +541,19 @@ function syncMsgClass(el) {
   el.classList.toggle("has-prose", hasProse);
   el.classList.toggle("only-steps", !hasProse && hasSteps);
 }
+function mergeConsecutiveThinks(blocks) {
+  const out = [];
+  for (const b of blocks) {
+    const prev = out[out.length - 1];
+    if (b?.kind === "think" && prev?.kind === "think") {
+      const a = prev.text || "", c = b.text || "";
+      out[out.length - 1] = { ...prev, text: a && c ? `${a}\n\n${c}` : (a || c) };
+    } else {
+      out.push(b);
+    }
+  }
+  return out;
+}
 function chatBlock(b) {
   if (b.kind === "text") { const el = h("div", { class: "cprose" }); el.innerHTML = chatMarkdown(b.text); return el; }
   if (b.kind === "think") return thinkBlock(b.text);
@@ -636,7 +649,7 @@ function chatEvent(ev) {
     if (ev.blocks) {
       const openThinks = new Set([...el.querySelectorAll("details.cthink")].map((d, i) => d.open ? i : -1).filter((i) => i >= 0));
       const openFolds = new Set([...el.querySelectorAll("details.cfold[open] > summary")].map((s) => s.textContent));
-      el.replaceChildren(...ev.blocks.map(chatBlock));
+      el.replaceChildren(...mergeConsecutiveThinks(ev.blocks).map(chatBlock));
       el.querySelectorAll("details.cthink").forEach((d, i) => { if (openThinks.has(i)) d.open = true; });
       el.querySelectorAll("details.cfold").forEach((d) => { if (openFolds.has(d.querySelector("summary")?.textContent)) d.open = true; });
       syncMsgClass(el);

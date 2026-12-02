@@ -30,3 +30,11 @@ test("Chat composer menus and Scripts pad buttons cache in localStorage", () => 
   assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);
   assert.match(padJs, /localStorage\.setItem\(BUTTONS_CACHE_KEY/);
 });
+
+test("consecutive thinking blocks collapse repeated Thinking tags", () => {
+  const css = fs.readFileSync(path.join(root, "deck/static/style.css"), "utf8");
+  assert.match(chatJs, /function mergeConsecutiveThinks\(blocks\)/);
+  assert.match(chatJs, /mergeConsecutiveThinks\(ev\.blocks\)\.map\(chatBlock\)/);
+  assert.match(css, /\.cthink \+ \.cthink > \.cthinkhd/);
+  assert.match(css, /\.cmsg:has\(> \.cthink:last-child\) \+ \.cmsg > \.cthink:first-child > \.cthinkhd \{ display: none; \}/);
+});

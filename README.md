@@ -11,11 +11,20 @@ so it keeps working when your phone sleeps or loses signal and when Deck restart
 the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
 
 <p>
-  <img src="docs/img/pad.png" alt="A phone with the tab column open over a chat: the Scripts section and each PC's sessions" width="260">
-  <img src="docs/img/terminal.png" alt="A Claude chat on a phone, with the key row and message box" width="260">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/pad-dark.png">
+    <img src="docs/img/pad.png" alt="A phone with the tab column open over a chat: the Scripts section and each PC's sessions" width="260">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/terminal-dark.png">
+    <img src="docs/img/terminal.png" alt="A Claude chat on a phone, with the key row and message box" width="260">
+  </picture>
 </p>
 
-![Deck on a PC: the tab column with sessions and scripts, a Claude chat, and the shelf](docs/img/desktop.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/desktop-dark.png">
+  <img src="docs/img/desktop.png" alt="Deck on a PC: the tab column with sessions and scripts, a Claude chat, and the shelf">
+</picture>
 
 ## What it does
 

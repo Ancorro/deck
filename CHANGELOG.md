@@ -7,13 +7,13 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 
 ### Changes
 - Added Antigravity-compatible plugin support (`deck/plugins.py`, `deck/api/plugins.py`, `deck/static/app/13-plugins.js`):
-  - Discovers plugins with `plugin.json` from `DECK_PLUGINS` or default roots (`DATA/plugins` and `~/.gemini/config/plugins`), alongside the built-in **Shelf** plugin (no longer pinned to the side of Chat), with **Settings → General → Plugins** toggles stored in `settings.plugins`.
-  - Gives each enabled GUI plugin (including **Shelf** and Antigravity MCP Apps) its own view tab in the top bar, opening in a right-hand split view beside Chat on PC (full-screen on phones) with no side shelf visible.
+  - Discovers plugins with `plugin.json` from `DECK_PLUGINS` or default roots (`DATA/plugins` and `~/.gemini/config/plugins`), alongside the built-in **Shelf & Review** plugin (combining the Review document reader and Shelf sidebar into one plugin), with **Settings → General → Plugins** toggles stored in `settings.plugins`.
+  - Gives native built-in plugins (**Shelf & Review**) their own view tab in the top bar, while grouping enabled external GUI plugins (Antigravity MCP Apps) into a **Plugins ▾** dropdown menu in the top bar, opening in a right-hand split view beside Chat on PC (full-screen on phones).
   - Hosts MCP Apps (`ui://.../app.html`) interactively in a sandboxed iframe bridged via JSON-RPC `postMessage` (`ui/initialize`, `tools/call`, `resources/read`, `ui/open-link`, `ui/message`, live theme sync) over lazy-started stdio MCP servers with 10-minute idle shutdown.
 - Added **Settings → General → Chat → Messages while busy** (`sendmode`: `queue` or `now`) to toggle whether messages typed while an agent works queue by default or deliver immediately (`Ctrl+Enter` swaps).
 - Added **Settings → Appearance → Layout & keys → Session column fully collapses** (`padfullshut`) so the PC session column can collapse to a thin edge strip instead of the icon rail.
 - Redesigned the PC chat composer into a rounded `Reply` pill with an in-pill Stop/Send button and a single unified footer row below (`+`, mic, and Harness chevron on the left; centered status line telemetry; live Model, Effort, and Mode controls on the right).
-- Added an ORX-inspired grouped provider/model picker (`GET /api/models`) with live search and in-session agent swapping (`POST /api/sessions/{name}/swap`), plus a `+` attachment picker to choose files/items directly from Shelf or upload from device.
+- Added an ORX-inspired grouped provider/model picker (`GET /api/models`) with disk + `localStorage` stale-while-revalidate caching, startup prewarming, live search, manual refresh (`↻`), and in-session agent swapping (`POST /api/sessions/{name}/swap`), plus a `+` attachment picker to choose files/items directly from Shelf or upload from device.
 
 ## 0.7.0 (2026-12-01)
 

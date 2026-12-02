@@ -1,6 +1,6 @@
 // ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
-  $, AGENT_NAME, api, attached, boardOn, chatView, copyText, h, hostOf, prefs, realName,
+  $, AGENT_NAME, api, attached, boardOn, chatView, copyText, h, hostOf, pluginsOn, prefs, realName,
   renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
 } from "./01-core.js";
 import { screenOn, show } from "./02-prefs.js";
@@ -52,7 +52,8 @@ async function fullItem(it) {
 }
 async function loadShelf() {
   const shelf = $("#shelf");
-  if (!screenOn && !boardOn) shelf.classList.toggle("shut", !shelfOpen);
+  if (pluginsOn && !wide.matches) shelf.classList.remove("shut");
+  else if (!screenOn && !boardOn) shelf.classList.toggle("shut", !shelfOpen);
   $("#shelfagents").checked = !!prefs.shelfagents;
   if (shelfDragging || $("#shelflist input:focus")) { shelfDeferred = true; return; }
   const seq = ++shelfSeq;
@@ -339,14 +340,14 @@ $("#shelfhead").onclick = () => {
   if (shelfOpen) loadShelf();
 };
 $("#shelf").addEventListener("click", (e) => {
-  if (wide.matches || !shelfOpen || Date.now() - shelfDragEnd < 500) return;
+  if (wide.matches || pluginsOn || !shelfOpen || Date.now() - shelfDragEnd < 500) return;
   if (e.target === $("#shelf") || e.target === $("#shelflist")) $("#shelfhead").click();
 });
 document.addEventListener("click", (e) => {
   if (wide.matches || e.target.closest("dialog, #tabmenu, .fullread")) return;
   let shut = false;
   if (padOpen && !e.target.closest("#padcol")) { $("#padhead").click(); shut = true; }
-  if (shelfOpen && !e.target.closest("#shelf") && Date.now() - shelfDragEnd >= 500) { $("#shelfhead").click(); shut = true; }
+  if (!pluginsOn && shelfOpen && !e.target.closest("#shelf") && Date.now() - shelfDragEnd >= 500) { $("#shelfhead").click(); shut = true; }
   if (shut) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && chatView) loadShelf(); });

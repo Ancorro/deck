@@ -136,6 +136,7 @@ def test_plugin_discovery_and_enabled_precedence(tmp_path, monkeypatch):
     found = {p["id"]: p for p in plugins.discover()}
     assert set(found) == {"shelf", "alpha", "beta"}
     assert found["shelf"]["builtin"] is True
+    assert found["shelf"]["displayName"] == "Shelf & Review"
     assert found["shelf"]["enabled"] is True
     assert found["shelf"]["hasUi"] is True
     assert found["alpha"]["enabled"] is True
@@ -232,6 +233,19 @@ async def test_all_models_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
     monkeypatch.setattr(agents, "agents_installed", lambda: ["claude"])
     monkeypatch.setattr(host_api, "_models_cache", {})
+    monkeypatch.setattr(host_api, "_models_empty_at", {})
+    monkeypatch.setattr(host_api, "_models_inflight", {})
+    monkeypatch.setattr(host_api, "_models_disk_loaded", None)
+
+    calls = 0
+    orig_local = host_api._local_models
+
+    async def counting_local(kind):
+        nonlocal calls
+        calls += 1
+        return await orig_local(kind)
+
+    monkeypatch.setattr(host_api, "_local_models", counting_local)
 
     app = make_app()
     async with TestClient(TestServer(app)) as client:
@@ -241,4 +255,22 @@ async def test_all_models_endpoint(tmp_path, monkeypatch):
         assert len(body["providers"]) == 1
         assert body["providers"][0]["id"] == "claude"
         assert any(m["model"] == "opus" for m in body["providers"][0]["models"])
+        assert calls == 1
+
+        # Second call hits memory cache without re-running CLI
+        r2 = await client.get("/api/models")
+        assert r2.status == 200
+        assert calls == 1
+
+        # Simulate server restart: clear in-memory cache, disk cache still serves immediately
+        host_api._models_cache.clear()
+        host_api._models_disk_loaded = None
+        r3 = await client.get("/api/models")
+        assert r3.status == 200
+        assert calls == 1
+
+        # ?fresh=1 forces refresh
+        r4 = await client.get("/api/models?fresh=1")
+        assert r4.status == 200
+        assert calls == 2
 

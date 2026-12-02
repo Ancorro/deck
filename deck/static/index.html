@@ -238,7 +238,6 @@
       <button id="hostbtn" class="hostbtn" aria-label="Settings" title="Settings"><span id="hostname" class="deckname">…</span><span class="power"></span><span class="word">deck</span></button>
       <nav class="tabbar" aria-label="Views">
         <button data-view="term"><span class="tl">Chat</span></button>
-        <button data-view="review" id="reviewtab"><span class="tl">Review</span></button>
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
         <button data-view="web"><span class="tl">Web</span></button>
@@ -380,7 +379,7 @@
           <div id="msgmenu" class="msgmenu" hidden></div>
           <div class="msgbar">
             <span class="mbl"><button type="button" data-cmd="/resume">Resume</button></span>
-            <span class="mbr"><button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/effort" class="chatonly noorch" hidden>Effort</button><button type="button" data-cmd="/mode" class="chatonly agyonly" hidden>Mode</button></span>
+            <span class="mbr"><button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/effort" class="chatonly noorch" hidden>Effort</button><button type="button" data-cmd="/mode" class="chatonly agyonly" hidden>Mode</button><button type="button" id="statusring" class="chatonly statusring" hidden aria-label="Context and usage" title="Context and usage"><svg class="sring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle class="sring-bg" cx="10" cy="10" r="7.5"/><circle class="sring-fg" cx="10" cy="10" r="7.5"/></svg></button></span>
           </div>
         </div>
         <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>

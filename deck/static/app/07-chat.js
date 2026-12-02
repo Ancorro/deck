@@ -45,24 +45,79 @@ function classifyStatus(ev) {
   }
   return out;
 }
+let lastStatusInfo = null;
+const statusInfo = () => lastStatusInfo;
+function prettyModelLabel(raw) {
+  if (!raw) return "Model";
+  const s = String(raw).trim();
+  if (!s) return "Model";
+  // Strip provider prefix like "openai/" or "anthropic/" for compact button display
+  const base = s.includes("/") ? s.split("/").pop() : s;
+  if (/\s/.test(base) && /[A-Z]/.test(base)) return base;
+  return base
+    .replace(/[-_]+/g, " ")
+    .replace(/\b(gpt)\b/gi, "GPT")
+    .replace(/\b(o[1-9]\w*)\b/gi, (m) => m.toLowerCase())
+    .replace(/\b(xhigh)\b/gi, "XHigh")
+    .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+function parseContextPct(list) {
+  for (const p of list || []) {
+    let m;
+    if ((m = p.match(/(?:ctx|context)\D*(\d+)%\s*left/i))) return Math.max(0, Math.min(100, 100 - +m[1]));
+    if ((m = p.match(/(?:ctx|context)\D*(\d+)%/i))) return Math.max(0, Math.min(100, +m[1]));
+  }
+  return null;
+}
 function renderStatusBar(ev) {
   const bar = $("#agentbar");
   const info = ev ? classifyStatus(ev) : null;
+  lastStatusInfo = info;
   bar.dataset.model = info?.model || "";
   const effortIdx = info ? info.other.findIndex((p) => /^(?:off|minimal|low|medium|high|xhigh|max)$/i.test(p)) : -1;
   const effortVal = effortIdx >= 0 ? info.other[effortIdx] : "";
   const mBtn = $('.msgbar button[data-cmd="/model"]');
-  if (mBtn) mBtn.textContent = info?.model || "Model";
+  if (mBtn) {
+    mBtn.dataset.raw = info?.model || "";
+    mBtn.textContent = prettyModelLabel(info?.model || "");
+    mBtn.title = info?.model ? `Model: ${info.model}` : "Choose model";
+  }
   const eBtn = $('.msgbar button[data-cmd="/effort"]');
-  if (eBtn) eBtn.textContent = effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort";
+  if (eBtn) {
+    eBtn.dataset.raw = effortVal || "";
+    eBtn.textContent = effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort";
+  }
   const modeBtn = $('.msgbar button[data-cmd="/mode"]');
   const shortMode = { "bypass permissions": "Auto", "accept edits": "Edits", bypass: "Auto", edits: "Edits" }[info?.mode] ?? (info?.mode || "");
   if (modeBtn) modeBtn.textContent = shortMode || "Mode";
+  const ringBtn = $("#statusring");
+  if (ringBtn) {
+    const pct = parseContextPct(info?.context);
+    const hasDetails = Boolean(info && (info.context.length || info.limits.length || info.cost.length || info.folder || info.other.some((v) => v !== effortVal)));
+    ringBtn.hidden = !hasDetails || prefs.statusbar === false;
+    if (!ringBtn.hidden) {
+      const circ = 2 * Math.PI * 7.5;
+      const fill = pct == null ? 0.08 : Math.max(0.04, pct / 100);
+      const fg = ringBtn.querySelector(".sring-fg");
+      if (fg) {
+        fg.style.strokeDasharray = `${circ.toFixed(2)}`;
+        fg.style.strokeDashoffset = `${(circ * (1 - fill)).toFixed(2)}`;
+      }
+      ringBtn.classList.toggle("warn", pct != null && pct >= 70 && pct < 90);
+      ringBtn.classList.toggle("danger", pct != null && pct >= 90);
+      const summary = [...(info.context || []), ...(info.limits || []), ...(info.cost || [])].join(" · ");
+      ringBtn.title = summary || "Context and usage";
+    }
+  }
   if (!info || prefs.statusbar === false) {
     bar.hidden = true;
     return placeHarness();
   }
   const inMsgBar = Boolean(wide.matches && $("#term")?.classList.contains("chat") && !$("#say")?.hidden);
+  if (inMsgBar) {
+    bar.hidden = true;
+    return placeHarness();
+  }
   const fmt = (prefs.statusfmt || "").trim();
   let items;
   if (fmt) {
@@ -80,15 +135,11 @@ function renderStatusBar(ev) {
     const enabled = Array.isArray(prefs.statusitems) ? prefs.statusitems : STATUS_DEFAULTS;
     items = [];
     for (const k of enabled) {
-      if (k === "model" && info.model) { if (!inMsgBar) items.push({ text: info.model, cls: "model" }); }
-      else if (k === "mode" && info.mode) { if (!inMsgBar) items.push({ text: info.mode, cls: "mode" }); }
+      if (k === "model" && info.model) items.push({ text: info.model, cls: "model" });
+      else if (k === "mode" && info.mode) items.push({ text: info.mode, cls: "mode" });
       else if ((k === "folder" || k === "host") && info[k]) items.push({ text: info[k], cls: "" });
       else if (Array.isArray(info[k])) {
-        for (const v of info[k]) {
-          if (!v) continue;
-          if (inMsgBar && k === "other" && v === effortVal) continue;
-          items.push({ text: v, cls: "" });
-        }
+        for (const v of info[k]) if (v) items.push({ text: v, cls: "" });
       }
     }
   }
@@ -819,6 +870,6 @@ const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
   attachChat, chatCache, chatShell, chatShown, connectChat, evictChat, noteChats,
-  parkChat, pruneChatCopies, refreshBars, refreshStatusBar, sendNowNext, sendWaitingNow,
-  setChatShell, setSendNowNext, thinkBlock, toolArg,
+  parkChat, parseContextPct, pruneChatCopies, refreshBars, refreshStatusBar, sendNowNext, sendWaitingNow,
+  setChatShell, setSendNowNext, statusInfo, thinkBlock, toolArg,
 };

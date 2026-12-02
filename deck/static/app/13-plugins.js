@@ -1,11 +1,11 @@
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, api, boardOn, codeOn, fit, h, pluginsOn, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
+  $, api, boardOn, codeOn, fit, h, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
-import { loadShelf } from "./10-shelf.js";
-import { openLink, setReview, setWeb, webOn } from "./11-review.js";
+import { loadShelf, shelfOpen } from "./10-shelf.js";
+import { openLink, setReviewPane, setWeb, webOn } from "./11-review.js";
 import { setCode } from "./12-code.js";
 
 const MCP_APPS_PROTOCOL = "2026-01-26";
@@ -175,13 +175,50 @@ function savePluginState() {
   } catch { /* fine */ }
 }
 
+function extUiPlugins() {
+  return pluginList.filter((p) => p.enabled && p.hasUi && !p.builtin);
+}
+
+function syncPluginTabs() {
+  const ext = extUiPlugins();
+  const activeExt = pluginsOn && view === "term" ? ext.find((p) => p.id === activePluginId) : null;
+  const drop = $("#plugindropbtn");
+  if (drop) {
+    drop.classList.toggle("on", !!activeExt);
+    const label = drop.querySelector(".tl");
+    if (label) label.textContent = activeExt ? activeExt.displayName : "Plugins";
+  }
+}
+
+function openPluginsMenu(btn) {
+  const ext = extUiPlugins();
+  if (!ext.length) return;
+  const r = btn.getBoundingClientRect();
+  popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
+    const isOn = pluginsOn && view === "term" && activePluginId === p.id;
+    const el = item("", () => {
+      setPlugins(true, p.id);
+      show("term");
+    });
+    el.className = `pluginmenuitem${isOn ? " on" : ""}`;
+    el.replaceChildren(
+      pluginLogo(p, "plugintabicon"),
+      h("span", { class: "pluginmenuname" }, p.displayName),
+      isOn ? h("span", { class: "pluginmenucheck", "aria-hidden": "true" }, "✓") : "");
+    return el;
+  }), btn);
+}
+
 function renderPluginViewTabs() {
   const nav = $(".tabbar");
   if (!nav) return;
-  const anchor = $("#screentab") || nav.querySelector('button[data-view="board"]');
-  for (const old of nav.querySelectorAll("button.plugintabbtn")) old.remove();
+  for (const old of nav.querySelectorAll("button.plugintabbtn, #plugindropbtn")) old.remove();
   const uiPlugins = pluginList.filter((p) => p.enabled && p.hasUi);
-  for (const p of uiPlugins) {
+  const nativePlugins = uiPlugins.filter((p) => p.builtin);
+  const extPlugins = uiPlugins.filter((p) => !p.builtin);
+
+  const codeAnchor = $("#codetab") || $("#screentab") || nav.querySelector('button[data-view="board"]');
+  for (const p of nativePlugins) {
     const btn = h("button", {
       type: "button",
       "data-view": `plugin:${p.id}`,
@@ -189,8 +226,22 @@ function renderPluginViewTabs() {
       class: `plugintabbtn${pluginsOn && view === "term" && activePluginId === p.id ? " on" : ""}`,
       title: p.description || p.displayName,
     }, h("span", { class: "tl" }, p.displayName));
-    nav.insertBefore(btn, anchor || null);
+    nav.insertBefore(btn, codeAnchor || null);
   }
+
+  if (extPlugins.length) {
+    const dropAnchor = $("#screentab") || nav.querySelector('button[data-view="board"]');
+    const drop = h("button", {
+      type: "button",
+      id: "plugindropbtn",
+      class: "plugindropbtn",
+      "aria-haspopup": "menu",
+      title: "Plugins",
+      onclick: (e) => { e.stopPropagation(); openPluginsMenu(e.currentTarget); },
+    }, h("span", { class: "tl" }, "Plugins"), h("span", { class: "plugindropcaret", "aria-hidden": "true" }, "▾"));
+    nav.insertBefore(drop, dropAnchor || null);
+  }
+  syncPluginTabs();
 }
 
 function setPlugins(on, pid = "") {
@@ -198,13 +249,15 @@ function setPlugins(on, pid = "") {
     const enabledUi = pluginList.filter((p) => p.enabled && p.hasUi);
     const chosen = (pid && enabledUi.some((p) => p.id === pid)) ? pid
       : (activePluginId && enabledUi.some((p) => p.id === activePluginId)) ? activePluginId
-        : (enabledUi[0]?.id || pid || "");
+        : (enabledUi[0]?.id || "");
     if (!chosen) {
       setPluginsOn(false);
+      setReviewPane(false);
       $("#app").classList.remove("plugging");
       $("#pluginpane").hidden = true;
       $("#shelf").hidden = true;
       syncSplit();
+      syncPluginTabs();
       savePluginState();
       return;
     }
@@ -212,20 +265,22 @@ function setPlugins(on, pid = "") {
   }
   setPluginsOn(on);
   if (on && webOn) setWeb(false);
-  if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
   $("#app").classList.toggle("plugging", on);
   if (!on) {
+    setReviewPane(false);
     $("#pluginpane").hidden = true;
     $("#shelf").hidden = true;
   } else if (activePluginId === "shelf") {
     $("#pluginpane").hidden = true;
+    setReviewPane(wide.matches);
     $("#shelf").hidden = false;
-    $("#shelf").classList.remove("shut");
+    $("#shelf").classList.toggle("shut", wide.matches ? !shelfOpen : false);
     loadShelf();
   } else {
+    setReviewPane(false);
     $("#shelf").hidden = true;
     $("#pluginpane").hidden = false;
     if (activeIframeFor !== activePluginId || !activeIframe) {
@@ -233,6 +288,7 @@ function setPlugins(on, pid = "") {
     }
   }
   syncSplit();
+  syncPluginTabs();
   savePluginState();
   fit?.fit();
 }
@@ -383,4 +439,4 @@ $("#pluginstop")?.addEventListener("click", async () => {
   toast("Plugin stopped");
 });
 
-export { activePlugin, loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins };
+export { activePlugin, loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins, syncPluginTabs };

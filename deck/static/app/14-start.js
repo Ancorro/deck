@@ -9,7 +9,7 @@ import { loadButtons, renderPad } from "./04-pad.js";
 import { renaming, renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
 import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies } from "./07-chat.js";
-import { hasAnyAttachments, useDraft } from "./09-composer.js";
+import { hasAnyAttachments, preloadModels, useDraft } from "./09-composer.js";
 import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
 import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
 import { codeDirty, codeFollow, setCode } from "./12-code.js";
@@ -77,6 +77,7 @@ carryDeck();
 loadButtons();
 loadHosts();
 loadPlugins();
+preloadModels();
 const prefsReady = loadPrefs();
 prefsReady.then(async () => {
   if (!prefs.fresh) return;
@@ -104,9 +105,15 @@ try {
   const code = JSON.parse(localStorage.getItem("deck-code") || "null");
   const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
   if (code?.on && wide.matches) setCode(true);
-  else if (was && wide.matches) { setReview(true); if (was !== "1") openDoc(was); }
   else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
-  else if (plug?.on) { loadPlugins().then(() => { setPlugins(true, plug.id || ""); show("term"); }); }
+  else if (plug?.on || (was && wide.matches)) {
+    const pid = plug?.on ? (plug.id || "") : "shelf";
+    loadPlugins().then(() => {
+      setPlugins(true, pid);
+      if (pid === "shelf" && was && was !== "1" && wide.matches) openDoc(was);
+      show("term");
+    });
+  }
 } catch { /* private mode */ }
 connectLive();
 setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);

@@ -76,18 +76,20 @@ function saveReview() {
   } catch { /* fine */ }
 }
 function clearDocWatch() { clearInterval(linkWatch); linkWatch = 0; }
-function setReview(on) {
+function setReviewPane(on) {
   setReviewOn(on);
-  if (on && webOn) setWeb(false);
-  if (on && codeOn) setCode(false);
-  if (on && pluginsOn) setPlugins(false);
-  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (on && boardOn) setBoard(false);
-  syncSplit();
   $("#docpane").hidden = !on;
   saveReview();
   if (on) { docTabsRender(); if (reviewCur) watchLinked(reviewCur); }
   else clearDocWatch();
+}
+function setReview(on) {
+  if (on) {
+    setPlugins(true, "shelf");
+    return;
+  }
+  setReviewPane(false);
+  syncSplit();
   fit?.fit();
 }
 
@@ -256,4 +258,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, openDoc, openLink, openWeb, setReview, setWeb, webOn };
+export { docFileUrl, docTitle, openDoc, openLink, openWeb, setReview, setReviewPane, setWeb, webOn };

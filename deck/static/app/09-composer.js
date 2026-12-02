@@ -7,7 +7,7 @@ import {
 } from "./01-core.js";
 import { loadTabTrash } from "./05-tabs.js";
 import { say } from "./06-terminal.js";
-import { chatShell, sendWaitingNow, setSendNowNext } from "./07-chat.js";
+import { chatShell, parseContextPct, sendWaitingNow, setSendNowNext, statusInfo } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
@@ -24,40 +24,184 @@ for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar bu
   if (!say(k.dataset.cmd)) toast("Terminal not connected yet");
 };
 const providerCache = new Map();
+const providerInflight = new Map();
+const MODELS_CACHE_KEY = "deck-models-cache";
+const MODELS_CLIENT_TTL = 30 * 60e3;
+function readStoredModels() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MODELS_CACHE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
+}
+function getCachedProviders(at) {
+  let hit = providerCache.get(at);
+  if (hit) return hit;
+  const stored = readStoredModels()[at];
+  if (stored && Array.isArray(stored.providers) && stored.providers.length) {
+    hit = { at: Number(stored.at) || 0, providers: stored.providers };
+    providerCache.set(at, hit);
+    return hit;
+  }
+  return null;
+}
+function saveCachedProviders(at, providers) {
+  const entry = { at: Date.now(), providers };
+  providerCache.set(at, entry);
+  try {
+    const all = readStoredModels();
+    all[at] = entry;
+    localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(all));
+  } catch { /* private mode / quota */ }
+}
+function fetchProviders(at, { fresh = false } = {}) {
+  const key = `${at}|${fresh ? "1" : "0"}`;
+  if (providerInflight.has(key)) return providerInflight.get(key);
+  const p = api("GET", `${at}/api/models${fresh ? "?fresh=1" : ""}`).then((res) => {
+    const providers = Array.isArray(res?.providers) ? res.providers : [];
+    if (providers.length) saveCachedProviders(at, providers);
+    return providers;
+  }).catch(() => null).finally(() => {
+    if (providerInflight.get(key) === p) providerInflight.delete(key);
+  });
+  providerInflight.set(key, p);
+  return p;
+}
+function preloadModels(at = "") {
+  const cached = getCachedProviders(at);
+  if (cached && Date.now() - cached.at < MODELS_CLIENT_TTL) return;
+  fetchProviders(at);
+}
+const FAV_MODELS_KEY = "deck-fav-models";
+function loadFavModels() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_MODELS_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch { return new Set(); }
+}
+function saveFavModels(set) {
+  try { localStorage.setItem(FAV_MODELS_KEY, JSON.stringify([...set])); } catch { /* private mode */ }
+}
+function svgEl(markup) {
+  const wrap = document.createElement("span");
+  wrap.className = "mpicon";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.innerHTML = markup;
+  return wrap;
+}
+function providerSvg(id) {
+  const icons = {
+    all: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1.1"/></svg>',
+    claude: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/></svg>',
+    codex: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 2.2l5 2.9v5.8L8 13.8l-5-2.9V5.1L8 2.2z"/><circle cx="8" cy="8" r="2.1"/></svg>',
+    agy: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2.2l1.6 4.2L13.8 8l-4.2 1.6L8 13.8l-1.6-4.2L2.2 8l4.2-1.6L8 2.2z"/></svg>',
+    opencode: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/><rect x="5.7" y="5.7" width="4.6" height="4.6" rx="0.8"/></svg>',
+    pi: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"><path d="M3 4.5h10M5.8 4.5v7.5M10.4 4.5v5.8c0 1 .6 1.7 1.5 1.7"/></svg>',
+  };
+  return svgEl(icons[id] || '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.2"/></svg>');
+}
+const EFFORT_SHORT = { low: "L", medium: "M", high: "H", xhigh: "XH", max: "Max", ultra: "U" };
+const EFFORT_RE = /\s*\((low|medium|high|xhigh|max|ultra)\)\s*$/i;
+function groupProviderModels(models) {
+  const list = (models && models.length) ? models : [{ model: "", displayName: "Default" }];
+  const grouped = [];
+  const byBase = new Map();
+  for (const m of list) {
+    const rawLabel = m.displayName || m.model || "Default";
+    const match = rawLabel.match(EFFORT_RE);
+    if (match) {
+      const baseName = rawLabel.replace(EFFORT_RE, "").trim();
+      const eff = match[1].toLowerCase();
+      let entry = byBase.get(baseName);
+      if (!entry) {
+        entry = { baseName, model: m.model || "", variants: [] };
+        byBase.set(baseName, entry);
+        grouped.push(entry);
+      }
+      entry.variants.push({ effort: eff, model: m.model || "", displayName: rawLabel });
+    } else {
+      grouped.push({ baseName: rawLabel, model: m.model || "", variants: null });
+    }
+  }
+  const order = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultra: 5 };
+  for (const g of grouped) {
+    if (g.variants) g.variants.sort((a, b) => (order[a.effort] ?? 9) - (order[b.effort] ?? 9));
+  }
+  return grouped;
+}
+function vendorOf(m) {
+  const id = m.model || "";
+  if (id.includes("/")) {
+    const v = id.split("/")[0].toLowerCase();
+    const map = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", meta: "Meta", qwen: "Qwen", deepseek: "DeepSeek", xai: "xAI", opencode: "OpenCode", mistral: "Mistral", moonshot: "Moonshot", zhipu: "Zhipu", stepfun: "StepFun", minimax: "MiniMax" };
+    return map[v] || (v[0].toUpperCase() + v.slice(1));
+  }
+  return "Models";
+}
+function cleanModelTitle(name) {
+  if (!name) return "Default";
+  return name.includes("/") ? name.split("/").slice(1).join("/") : name;
+}
 async function openModelPicker(btn) {
   closeMenu();
   if (!attached) { toast("No session open"); return; }
   const rid = `mp${Date.now()}`, pop = $("#msgmenu");
   const cur = sessions.find((x) => x.name === attached);
   const curType = cur?.type || "";
+  const curModelRaw = ($('.msgbar button[data-cmd="/model"]')?.dataset.raw || $("#agentbar")?.dataset.model || "").toLowerCase();
+  const curEffortRaw = ($('.msgbar button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
   const at = hostBase(hostOf(attached));
   setMenuReq({ rid, btn }); setMenuSession(attached);
   btn.setAttribute("aria-expanded", "true");
-  pop.classList.add("mmwide");
-  pop.replaceChildren(h("div", { class: "mmnote" }, "Loading providers & models…"));
-  pop.hidden = false;
-  placeMenu();
-  let providers = null;
-  const cached = providerCache.get(at);
-  if (cached && Date.now() - cached.at < 120e3) providers = cached.providers;
-  else {
-    try {
-      const res = await api("GET", `${at}/api/models`);
-      providers = Array.isArray(res?.providers) ? res.providers : [];
-      providerCache.set(at, { at: Date.now(), providers });
-    } catch {
-      providers = null;
-    }
+  pop.classList.add("mmpicker");
+  const cached = getCachedProviders(at);
+  let providers = cached?.providers || null;
+  if (!providers || !providers.length) {
+    pop.replaceChildren(h("div", { class: "mmnote" }, "Loading models…"));
+    pop.hidden = false;
+    placeMenu();
+    providers = await fetchProviders(at);
+  } else {
+    pop.hidden = false;
   }
   if (menuReq?.rid !== rid) return;
   if (!providers || !providers.length) {
-    pop.classList.remove("mmwide");
+    pop.classList.remove("mmpicker");
     return openMenu(btn);
   }
-  let activeProv = "all", query = "";
-  const search = h("input", { class: "mmsearch", type: "search", placeholder: "Filter providers or models…", autocomplete: "off" });
-  const tabs = h("div", { class: "mmtabs" });
-  const list = h("div", { class: "mmlist" });
+  const orderProviders = (list) => [...list].sort((a, b) => (a.id === curType ? -1 : b.id === curType ? 1 : 0));
+  let ordered = orderProviders(providers);
+  const favs = loadFavModels();
+  let activeProv = "all", query = "", focusIdx = -1;
+  const expanded = new Set();
+  const seedExpanded = () => {
+    for (const p of ordered) {
+      const g = groupProviderModels(p.models);
+      if (p.id === curType || g.length <= 12) expanded.add(`p:${p.id}`);
+    }
+  };
+  seedExpanded();
+  const search = h("input", { class: "mpsearch", type: "search", placeholder: "Search models…", autocomplete: "off" });
+  const refreshBtn = h("button", {
+    type: "button",
+    class: "mprefresh",
+    title: "Refresh models",
+    "aria-label": "Refresh models",
+    onclick: async () => {
+      refreshBtn.disabled = true;
+      const fresh = await fetchProviders(at, { fresh: true });
+      refreshBtn.disabled = false;
+      if (menuReq?.rid !== rid || !fresh || !fresh.length) return;
+      ordered = orderProviders(fresh);
+      seedExpanded();
+      render();
+    },
+  }, "↻");
+  const head = h("div", { class: "mphead" },
+    svgEl('<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></svg>'),
+    search, refreshBtn);
+  const rail = h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" });
+  const list = h("div", { class: "mplist" });
+  const foot = h("div", { class: "mpfoot", hidden: "" });
   const pickModel = async (prov, modelId) => {
     closeMenu();
     if (prov.id === curType) {
@@ -76,42 +220,279 @@ async function openModelPicker(btn) {
       toast(err.message || "Could not switch agent");
     }
   };
+  const isCurrentEntry = (prov, entry) => {
+    if (prov.id !== curType || !curModelRaw) return false;
+    const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const target = norm(curModelRaw);
+    if (entry.variants) {
+      return entry.variants.some((v) => norm(v.model) === target || norm(v.model).startsWith(target)) || norm(entry.baseName) === target;
+    }
+    return norm(entry.model) === target || norm(entry.baseName) === target;
+  };
+  const defaultVariant = (entry) => {
+    if (!entry.variants) return entry.model;
+    const byCur = curEffortRaw && entry.variants.find((v) => v.effort === curEffortRaw);
+    const byMed = entry.variants.find((v) => v.effort === "medium") || entry.variants.find((v) => v.effort === "high");
+    return (byCur || byMed || entry.variants[0]).model;
+  };
+  const makeRow = (prov, entry, { showProvTag = false } = {}) => {
+    const pickId = defaultVariant(entry);
+    const favKey = `${prov.id}:${pickId || entry.baseName}`;
+    const isFav = favs.has(favKey);
+    const active = isCurrentEntry(prov, entry);
+    const row = h("div", { class: `mprow${active ? " active" : ""}`, "data-pick": "1" },
+      h("button", { type: "button", class: "mprowmain", onclick: () => pickModel(prov, pickId) },
+        providerSvg(prov.id),
+        h("span", { class: "mpname" }, cleanModelTitle(entry.baseName)),
+        showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
+        active ? h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓") : ""),
+      entry.variants ? h("span", { class: "mpefforts" }, ...entry.variants.map((v) => {
+        const vActive = active && (curEffortRaw === v.effort || curModelRaw === v.model.toLowerCase());
+        return h("button", {
+          type: "button",
+          class: `mpeff${vActive ? " on" : ""}`,
+          title: `${entry.baseName} (${v.effort})`,
+          onclick: (e) => { e.stopPropagation(); pickModel(prov, v.model); },
+        }, EFFORT_SHORT[v.effort] || v.effort[0].toUpperCase());
+      })) : "",
+      h("button", {
+        type: "button",
+        class: `mpstar${isFav ? " on" : ""}`,
+        title: isFav ? "Remove favorite" : "Pin to favorites",
+        "aria-label": isFav ? "Remove favorite" : "Pin to favorites",
+        onclick: (e) => {
+          e.stopPropagation();
+          if (favs.has(favKey)) favs.delete(favKey); else favs.add(favKey);
+          saveFavModels(favs);
+          render();
+        },
+      }, isFav ? "★" : "☆"));
+    row._pick = () => pickModel(prov, pickId);
+    return row;
+  };
+  const makeGroupHead = (key, title, count, isOpen, extra = null) => h("button", {
+    type: "button",
+    class: `mpgroup${isOpen ? " open" : ""}`,
+    "aria-expanded": String(isOpen),
+    onclick: () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); render(); },
+  },
+    h("span", { class: "mpgtitle" }, title),
+    extra || "",
+    h("span", { class: "mpgmeta" },
+      count != null ? h("span", { class: "mpgcount" }, String(count)) : "",
+      h("span", { class: "mpgchev", "aria-hidden": "true" })));
+  let visibleRows = [];
+  const syncFocus = () => {
+    visibleRows.forEach((r, i) => r.classList.toggle("kbd", i === focusIdx));
+    if (focusIdx >= 0 && visibleRows[focusIdx]) visibleRows[focusIdx].scrollIntoView({ block: "nearest" });
+  };
   const render = () => {
     const q = query.trim().toLowerCase();
-    tabs.replaceChildren(
-      h("button", { type: "button", class: `mmtab${activeProv === "all" ? " on" : ""}`, onclick: () => { activeProv = "all"; render(); } }, "All"),
-      ...providers.map((p) => h("button", {
+    rail.replaceChildren(
+      h("button", {
         type: "button",
-        class: `mmtab${activeProv === p.id ? " on" : ""}${p.id === curType ? " cur" : ""}`,
-        onclick: () => { activeProv = p.id; render(); },
-      }, `${p.glyph || ""} ${p.name}`.trim())),
-    );
-    const rows = [];
-    for (const p of providers) {
-      if (activeProv !== "all" && activeProv !== p.id) continue;
-      const models = (p.models && p.models.length) ? p.models : [{ model: "", displayName: "Default" }];
-      const matched = q ? models.filter((m) =>
-        `${p.name} ${p.id} ${m.displayName || ""} ${m.model || ""}`.toLowerCase().includes(q)) : models;
-      if (!matched.length) continue;
-      rows.push(h("div", { class: "mmgroup" },
-        h("span", {}, `${p.glyph || ""} ${p.name}`.trim()),
-        p.id === curType ? h("span", { class: "mmbadge" }, "current") : ""));
-      for (const m of matched) {
-        const label = m.displayName || m.model || "Default";
-        const sub = m.model && m.model !== label ? m.model : "";
-        rows.push(h("button", { type: "button", class: "mmitem", onclick: () => pickModel(p, m.model || "") },
-          h("span", { class: "mmitemname" }, label),
-          sub ? h("span", { class: "mmitemsub" }, sub) : ""));
+        class: `mprailbtn${activeProv === "all" ? " on" : ""}`,
+        title: "All providers",
+        "aria-label": "All providers",
+        onclick: () => { activeProv = "all"; focusIdx = -1; render(); },
+      }, providerSvg("all")),
+      ...ordered.map((p) => h("button", {
+        type: "button",
+        class: `mprailbtn${activeProv === p.id ? " on" : ""}${p.id === curType ? " cur" : ""}`,
+        title: `${p.name}${p.id === curType ? " (current)" : ""}`,
+        "aria-label": p.name,
+        onclick: () => { activeProv = p.id; focusIdx = -1; render(); },
+      }, providerSvg(p.id))));
+    const nodes = [];
+    let hiddenCount = 0;
+    if (q) {
+      let shown = 0;
+      const MAX_SEARCH = 60;
+      for (const p of ordered) {
+        if (activeProv !== "all" && activeProv !== p.id) continue;
+        const grouped = groupProviderModels(p.models);
+        const matched = grouped.filter((entry) => {
+          const hay = `${p.name} ${p.id} ${entry.baseName} ${entry.model} ${(entry.variants || []).map((v) => v.model).join(" ")}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (!matched.length) continue;
+        nodes.push(h("div", { class: "mpgroup static" },
+          h("span", { class: "mpgtitle" }, p.name),
+          h("span", { class: "mpgcount" }, String(matched.length))));
+        for (const entry of matched) {
+          if (shown >= MAX_SEARCH) { hiddenCount++; continue; }
+          nodes.push(makeRow(p, entry));
+          shown++;
+        }
+      }
+    } else if (activeProv === "all") {
+      // Favorites first
+      const favEntries = [];
+      for (const p of ordered) {
+        for (const entry of groupProviderModels(p.models)) {
+          const fk = `${p.id}:${defaultVariant(entry) || entry.baseName}`;
+          if (favs.has(fk)) favEntries.push([p, entry]);
+        }
+      }
+      if (favEntries.length) {
+        nodes.push(h("div", { class: "mpgroup static" }, h("span", { class: "mpgtitle" }, "Favorites")));
+        for (const [p, entry] of favEntries) nodes.push(makeRow(p, entry, { showProvTag: true }));
+      }
+      for (const p of ordered) {
+        const grouped = groupProviderModels(p.models);
+        const key = `p:${p.id}`;
+        const isOpen = expanded.has(key);
+        const isLarge = grouped.length > 20;
+        nodes.push(makeGroupHead(key, p.name, grouped.length, isOpen, p.id === curType ? h("span", { class: "mmbadge" }, "current") : null));
+        if (isOpen) {
+          const cap = isLarge ? 12 : grouped.length;
+          for (const entry of grouped.slice(0, cap)) nodes.push(makeRow(p, entry));
+          if (grouped.length > cap) {
+            hiddenCount += grouped.length - cap;
+            nodes.push(h("button", {
+              type: "button",
+              class: "mpmore",
+              onclick: () => { activeProv = p.id; render(); },
+            }, `Browse all ${grouped.length} ${p.name} models ›`));
+          }
+        } else {
+          hiddenCount += grouped.length;
+        }
+      }
+    } else {
+      const p = ordered.find((x) => x.id === activeProv);
+      if (p) {
+        const grouped = groupProviderModels(p.models);
+        if (grouped.length > 20) {
+          const byVendor = new Map();
+          for (const entry of grouped) {
+            const v = vendorOf(entry);
+            if (!byVendor.has(v)) byVendor.set(v, []);
+            byVendor.get(v).push(entry);
+          }
+          const vendors = [...byVendor.entries()].sort((a, b) => b[1].length - a[1].length);
+          vendors.forEach(([vName, vItems], idx) => {
+            const vKey = `v:${p.id}:${vName}`;
+            if (idx < 2 && !expanded.has(`!${vKey}`)) expanded.add(vKey);
+            const isOpen = expanded.has(vKey);
+            nodes.push(h("button", {
+              type: "button",
+              class: `mpgroup${isOpen ? " open" : ""}`,
+              "aria-expanded": String(isOpen),
+              onclick: () => {
+                if (expanded.has(vKey)) { expanded.delete(vKey); expanded.add(`!${vKey}`); }
+                else { expanded.add(vKey); expanded.delete(`!${vKey}`); }
+                render();
+              },
+            },
+              h("span", { class: "mpgtitle" }, vName),
+              h("span", { class: "mpgmeta" },
+                h("span", { class: "mpgcount" }, String(vItems.length)),
+                h("span", { class: "mpgchev", "aria-hidden": "true" }))));
+            if (isOpen) {
+              for (const entry of vItems) nodes.push(makeRow(p, entry));
+            } else {
+              hiddenCount += vItems.length;
+            }
+          });
+        } else {
+          nodes.push(h("div", { class: "mpgroup static" },
+            h("span", { class: "mpgtitle" }, p.name),
+            p.id === curType ? h("span", { class: "mmbadge" }, "current") : ""));
+          for (const entry of grouped) nodes.push(makeRow(p, entry));
+        }
       }
     }
-    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "mmnote" }, "No matching models")]));
+    list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching models")]));
+    visibleRows = [...list.querySelectorAll('.mprow[data-pick="1"]')];
+    if (focusIdx >= visibleRows.length) focusIdx = visibleRows.length - 1;
+    syncFocus();
+    if (hiddenCount > 0) {
+      foot.hidden = false;
+      foot.textContent = `${hiddenCount} more — search to find`;
+    } else {
+      foot.hidden = true;
+    }
     placeMenu();
   };
-  search.oninput = () => { query = search.value; render(); };
-  pop.replaceChildren(search, tabs, list);
+  search.oninput = () => { query = search.value; focusIdx = query.trim() ? 0 : -1; render(); };
+  search.onkeydown = (e) => {
+    if (e.key === "ArrowDown" && visibleRows.length) {
+      e.preventDefault();
+      focusIdx = (focusIdx + 1) % visibleRows.length;
+      syncFocus();
+    } else if (e.key === "ArrowUp" && visibleRows.length) {
+      e.preventDefault();
+      focusIdx = focusIdx <= 0 ? visibleRows.length - 1 : focusIdx - 1;
+      syncFocus();
+    } else if (e.key === "Enter" && focusIdx >= 0 && visibleRows[focusIdx]) {
+      e.preventDefault();
+      visibleRows[focusIdx]._pick?.();
+    }
+  };
+  const body = h("div", { class: "mpbody" }, rail, h("div", { class: "mpright" }, list, foot));
+  pop.replaceChildren(head, body);
   render();
   search.focus();
+  if (cached && Date.now() - cached.at >= MODELS_CLIENT_TTL) {
+    fetchProviders(at).then((fresh) => {
+      if (menuReq?.rid !== rid || !fresh || !fresh.length) return;
+      if (JSON.stringify(fresh) === JSON.stringify(providers)) return;
+      providers = fresh;
+      ordered = orderProviders(fresh);
+      seedExpanded();
+      render();
+    });
+  }
 }
+function openStatusPopover(btn) {
+  if (menuReq?.btn === btn) { closeMenu(); return; }
+  closeMenu();
+  const info = statusInfo();
+  if (!info) return;
+  const rid = `st${Date.now()}`, pop = $("#msgmenu");
+  setMenuReq({ rid, btn }); setMenuSession(attached);
+  btn.setAttribute("aria-expanded", "true");
+  pop.classList.add("mmstatus");
+  const pct = parseContextPct(info.context);
+  const rows = [];
+  if (info.context.length || pct != null) {
+    const label = info.context.join(" · ") || `${pct}% used`;
+    rows.push(h("div", { class: "sthead" },
+      h("span", { class: "stlabel" }, "Context"),
+      h("span", { class: "stval" }, label)));
+    if (pct != null) {
+      rows.push(h("div", { class: "sttrack" },
+        h("div", {
+          class: `stfill${pct >= 90 ? " danger" : pct >= 70 ? " warn" : ""}`,
+          style: `width: ${Math.min(100, Math.max(2, pct))}%`,
+        })));
+    }
+  }
+  const extra = [...(info.limits || []), ...(info.cost || [])];
+  if (extra.length) {
+    rows.push(h("div", { class: "stmeta" }, ...extra.map((t) => h("span", { class: "stchip" }, t))));
+  }
+  const effortRaw = ($('.msgbar button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
+  const rest = [
+    ...(info.folder ? [info.folder] : []),
+    ...(info.host ? [info.host] : []),
+    ...(info.other || []).filter((v) => v && v.toLowerCase() !== effortRaw),
+  ];
+  if (rest.length) {
+    rows.push(h("div", { class: "stsub" }, rest.join(" · ")));
+  }
+  rows.push(h("div", { class: "stacts" },
+    h("button", {
+      type: "button",
+      class: "stbtn",
+      onclick: () => { closeMenu(); if (!say("/compact")) toast("Chat not connected yet"); },
+    }, "Compact")));
+  pop.replaceChildren(...rows);
+  pop.hidden = false;
+  placeMenu();
+}
+$("#statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget));
 async function openAttachPicker(btn) {
   if (menuReq?.btn === btn) { closeMenu(); return; }
   closeMenu();
@@ -198,7 +579,7 @@ function placeMenu() {
 function closeMenu() {
   const pop = $("#msgmenu");
   pop.hidden = true;
-  pop.classList.remove("mmwide");
+  pop.classList.remove("mmwide", "mmpicker", "mmstatus");
   menuReq?.btn.setAttribute("aria-expanded", "false");
   setMenuReq(null);
 }
@@ -312,7 +693,7 @@ $("#copyall").onclick = async () => {
 };
 document.addEventListener("pointerdown", (ev) => {
   if (!$("#harness").hidden && !ev.target.closest("#harness, #harnessbtn")) showHarness(false);
-  if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd], #upbtn")) closeMenu();
+  if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd], #upbtn, #statusring")) closeMenu();
 });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && menuReq) closeMenu(); });
 
@@ -646,4 +1027,4 @@ function attachQuote(item) {
   renderAttached();
 }
 
-export { attachFromShelf, attachQuote, closeMenu, editInBox, fillMenu, fitMsg, hasAnyAttachments, renderAttached, sessionAttaches, useDraft };
+export { attachFromShelf, attachQuote, closeMenu, editInBox, fillMenu, fitMsg, hasAnyAttachments, preloadModels, renderAttached, sessionAttaches, useDraft };

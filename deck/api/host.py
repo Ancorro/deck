@@ -1,6 +1,7 @@
 """Host settings, models, logins, updates, static UI pages, APK links, and VNC/phone Screen endpoints."""
 import asyncio
 import hashlib
+import json
 import os
 import secrets
 import signal
@@ -164,21 +165,99 @@ async def _local_models(kind: str) -> list[dict] | None:
 
 
 _models_cache: dict[str, tuple[float, list[dict], str]] = {}
+_models_empty_at: dict[str, float] = {}
+_models_inflight: dict[str, asyncio.Task] = {}
+_models_disk_loaded: Path | None = None
+MODELS_TTL = 1800.0
+MODELS_EMPTY_TTL = 300.0
 
 
-async def all_models(_):
+def _models_cache_path() -> Path:
+    return config.DATA / "models_cache.json"
+
+
+def _load_models_disk() -> None:
+    global _models_disk_loaded
+    path = _models_cache_path()
+    if _models_disk_loaded == path:
+        return
+    _models_disk_loaded = path
+    if not path.is_file():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for kind, entry in raw.items():
+        if kind in _models_cache or not isinstance(entry, dict):
+            continue
+        ts = entry.get("at")
+        data = entry.get("data")
+        host = entry.get("host") or config.HOST_NAME
+        if isinstance(ts, (int, float)) and isinstance(data, list) and data:
+            _models_cache[kind] = (float(ts), data, str(host))
+
+
+def _save_models_disk() -> None:
+    path = _models_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            kind: {"at": ts, "data": data, "host": host}
+            for kind, (ts, data, host) in _models_cache.items()
+            if data
+        }
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _refresh_local_models(kind: str) -> asyncio.Task:
+    task = _models_inflight.get(kind)
+    if task and not task.done():
+        return task
+
+    async def _run() -> list[dict]:
+        try:
+            data = await _local_models(kind) or []
+            now = time.time()
+            if data:
+                _models_cache[kind] = (now, data, config.HOST_NAME)
+                _models_empty_at.pop(kind, None)
+                await asyncio.to_thread(_save_models_disk)
+            else:
+                _models_empty_at[kind] = now
+            return data
+        finally:
+            if _models_inflight.get(kind) is task:
+                _models_inflight.pop(kind, None)
+
+    task = asyncio.create_task(_run())
+    _models_inflight[kind] = task
+    return task
+
+
+async def all_models(request):
+    _load_models_disk()
     installed = await asyncio.to_thread(agents.agents_installed)
+    fresh = request.query.get("fresh") == "1"
     now = time.time()
 
     async def load_one(kind: str) -> dict:
         spec = agents.SPECS_BY_ID.get(kind) or {}
         hit = _models_cache.get(kind)
-        if hit and now - hit[0] < 600:
+        if not fresh and hit:
             data = hit[1]
+            if now - hit[0] >= MODELS_TTL:
+                _refresh_local_models(kind)
+        elif not fresh and (now - _models_empty_at.get(kind, 0.0) < MODELS_EMPTY_TTL):
+            data = []
         else:
-            data = await _local_models(kind) or []
-            if data:
-                _models_cache[kind] = (now, data, config.HOST_NAME)
+            data = await _refresh_local_models(kind)
         return {
             "id": kind,
             "name": spec.get("name", kind),
@@ -200,8 +279,9 @@ async def agent_models(request):
         if result is None:
             return web.json_response({"error": f"Could not load {kind} models on this host"}, status=503)
         return web.json_response({"data": result})
+    _load_models_disk()
     hit = _models_cache.get(kind)
-    if hit and time.time() - hit[0] < 600:
+    if hit and time.time() - hit[0] < MODELS_TTL:
         return web.json_response({"data": hit[1], "host": hit[2]})
 
     async def ask(name):
@@ -223,6 +303,7 @@ async def agent_models(request):
     if got:
         _, _, name, result = max(got, key=lambda g: g[:2])
         _models_cache[kind] = (time.time(), result, name)
+        await asyncio.to_thread(_save_models_disk)
         return web.json_response({"data": result, "host": name})
     return web.json_response({"error": f"Could not load {kind} models on any host"}, status=503)
 

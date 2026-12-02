@@ -19,8 +19,9 @@ function importMap() {
   return JSON.parse(m[1]);
 }
 
-test('Code is a view tab between Review and Web, with an editor pane and a tree in the shelf column', () => {
-  assert.match(html, /data-view="review"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?data-view="web"/);
+test('Code is a view tab between Chat and Web, with an editor pane and a tree in the shelf column', () => {
+  assert.match(html, /data-view="term"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?data-view="web"/);
+  assert.doesNotMatch(html, /data-view="review"/);
   assert.match(html, /<section id="codepane" hidden>[\s\S]*?<div id="codetabs"><\/div>[\s\S]*?<div id="codebody">/);
   assert.match(html, /<aside id="shelf"[\s\S]*?<\/aside>\s*<!-- Code view: the session's folder as a file tree[\s\S]*?<aside id="codetree" hidden>/);
   // the shelf makes way while Code is on; the tree stands in its column
@@ -28,14 +29,28 @@ test('Code is a view tab between Review and Web, with an editor pane and a tree 
   assert.match(css, /#app\.coding #codetree:not\(\[hidden\]\) \{ display: flex; order: 3; \}/);
 });
 
-test('every view switch knows Code: the tab, show(), the Screen, Board, Review and Web clear it', () => {
-  assert.match(prefs, /\["term", "review", "code", "web", "plugins", "screen", "board"\]\.includes\(v\)/);
+test('every view switch knows Code: the tab, show(), Screen, Board, Plugins, and Web clear it', () => {
+  assert.match(prefs, /\["term", "code", "web", "screen", "board"\]\.includes\(v\)/);
   assert.match(prefs, /setCode\(v === "code"\)/);
-  assert.match(prefs, /codeOn \? "code" : reviewOn \? "review"/);
+  assert.match(prefs, /codeOn \? "code" : "term"/);
   assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // Screen & Board
   const review = read('deck/static/app/11-review.js');
-  assert.equal((review.match(/if \(on && codeOn\) setCode\(false\);/g) || []).length, 2); // setWeb, setReview
+  const plugins = read('deck/static/app/13-plugins.js');
+  assert.match(review, /if \(on && codeOn\) setCode\(false\);/); // setWeb
+  assert.match(plugins, /if \(on && codeOn\) setCode\(false\);/); // setPlugins
   assert.match(code, /if \(on && webOn\) setWeb\(false\);\s*if \(on && reviewOn\) setReview\(false\);/);
+});
+
+test('Shelf and Review are one native plugin, external plugins use a dropdown, and models cache in localStorage', () => {
+  const plugins = read('deck/static/app/13-plugins.js');
+  const composer = read('deck/static/app/09-composer.js');
+  const start = read('deck/static/app/14-start.js');
+  assert.match(plugins, /nativePlugins = uiPlugins\.filter\(\(p\) => p\.builtin\)/);
+  assert.match(plugins, /extPlugins = uiPlugins\.filter\(\(p\) => !p\.builtin\)/);
+  assert.match(plugins, /id: "plugindropbtn"/);
+  assert.match(plugins, /activePluginId === "shelf"[\s\S]*?setReviewPane\(wide\.matches\)[\s\S]*?\$\("#shelf"\)\.hidden = false/);
+  assert.match(composer, /MODELS_CACHE_KEY = "deck-models-cache"/);
+  assert.match(start, /preloadModels\(\)/);
 });
 
 test('an update never reloads the page over unsaved code', () => {

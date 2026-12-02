@@ -14,7 +14,7 @@ import { loadBoard, shelfOpen } from "./10-shelf.js";
 import { setReview, setWeb, webOn } from "./11-review.js";
 import { codeRetheme, setCode } from "./12-code.js";
 import { saveSetting } from "./13-settings.js";
-import { activePlugin, rethemePlugins, setPlugins } from "./13-plugins.js";
+import { activePlugin, rethemePlugins, setPlugins, syncPluginTabs } from "./13-plugins.js";
 
 let chatShape = ""; // the prefs the chat's heights depend on, as last applied
 function applyPrefs() {
@@ -110,8 +110,9 @@ function show(v, connect = true) {
   try { localStorage.setItem("deck-view", savedView); } catch { /* this visit only */ }
   $("#chips").hidden = v !== "term";
   for (const el of document.querySelectorAll(".view")) el.hidden = !isVisible(el.id, v);
-  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
+  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : "term";
   for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
+  syncPluginTabs();
   if (connect) {
     if (v === "term") {
       if (bootRestore) { bootRestore = false; if (attached) restoreTerminal(); else attachNewest(); }
@@ -136,7 +137,6 @@ function setBoard(on) {
   if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (wide.matches) $("#view-board").hidden = !on;
-  if (wide.matches) $("#shelf").classList.toggle("shut", on || !shelfOpen);
   syncSplit();
   if (on) loadBoard(true);
   fit?.fit();
@@ -152,7 +152,6 @@ function setScreen(on) {
   $("#view-screen").hidden = !on;
   $("#screengrip").hidden = !on || wide.matches;
   $("#app").classList.toggle("screening", on);
-  $("#shelf").classList.toggle("shut", on || !shelfOpen);
   syncSplit();
   fit?.fit();
 }
@@ -167,8 +166,9 @@ function computerScreen() {
     setScreen(false); window.deckScreen?.onShow("term");
   }
   if (view === "term") {
-    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
+    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : "term";
     for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
+    syncPluginTabs();
   }
 }
 $(".tabbar").addEventListener("click", (e) => {
@@ -189,8 +189,8 @@ $(".tabbar").addEventListener("click", (e) => {
     show("term");
     return;
   }
-  if (["term", "review", "code", "web", "plugins", "screen", "board"].includes(v)) {
-    setWeb(v === "web"); setReview(v === "review"); setCode(v === "code"); setPlugins(v === "plugins"); setScreen(v === "screen"); setBoard(v === "board");
+  if (["term", "code", "web", "screen", "board"].includes(v)) {
+    setWeb(v === "web"); setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
   }
   show("term");
 });
@@ -341,7 +341,7 @@ $("#layoutbtn").onclick = (e) => {
   makeSplitter($("#docgrip"), {
     init() { try { const f = +localStorage.getItem("deck-review-split"); if (f > 0.15 && f < 0.85) split(f); } catch { /* half and half */ } },
     measure() {
-      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#shelf") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
+      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#docpane") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
       const t = $("#term").getBoundingClientRect(), d = pane.getBoundingClientRect(), g = $("#docgrip").getBoundingClientRect();
       const a = t.left;
       const fixed = (el) => { const s = getComputedStyle(el); return ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(s[k]), 0); };
@@ -378,8 +378,7 @@ function placeHarness() {
     append($("#say .msgside"), $("#upbtn"), $("#mic"));
     append($("#say"), send);
   }
-  if (wide.matches && $("#term").classList.contains("chat") && !$("#say").hidden) after($("#say .mbl"), $("#agentbar"));
-  else if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
+  if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
   else if (wide.matches) before($("#term"), $("#agentbar"));
   else before($("#view-term .termwrap"), $("#agentbar"));
   // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat and Board is full-screen.

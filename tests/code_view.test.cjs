@@ -28,18 +28,18 @@ test('Code is a view tab between Review and Web, with an editor pane and a tree 
   assert.match(css, /#app\.coding #codetree:not\(\[hidden\]\) \{ display: flex; order: 3; \}/);
 });
 
-test('every view switch knows Code: the tab, show(), the Screen, Review and Web clear it', () => {
-  assert.match(prefs, /\["term", "review", "code", "web", "screen"\]\.includes\(v\)/);
+test('every view switch knows Code: the tab, show(), the Screen, Board, Review and Web clear it', () => {
+  assert.match(prefs, /\["term", "review", "code", "web", "screen", "board"\]\.includes\(v\)/);
   assert.match(prefs, /setCode\(v === "code"\)/);
   assert.match(prefs, /codeOn \? "code" : reviewOn \? "review"/);
-  assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // the Screen
+  assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // Screen & Board
   const review = read('deck/static/app/11-review.js');
   assert.equal((review.match(/if \(on && codeOn\) setCode\(false\);/g) || []).length, 2); // setWeb, setReview
   assert.match(code, /if \(on && webOn\) setWeb\(false\);\s*if \(on && reviewOn\) setReview\(false\);/);
 });
 
 test('an update never reloads the page over unsaved code', () => {
-  assert.match(core, /reloadTimer = setInterval\(\(\) => \{[\s\S]*?!\(typeof codeDirty === "function" && codeDirty\(\)\)\) location\.reload\(\);/);
+  assert.match(core, /reloadTimer = setInterval\(\(\) => \{[\s\S]*?!coreHooks\.codeDirty\?\.\(\)\) location\.reload\(\);/);
   assert.match(code, /const codeDirty = \(\) => codeTabs\.some\(\(t\) => t\.dirty\);/);
 });
 

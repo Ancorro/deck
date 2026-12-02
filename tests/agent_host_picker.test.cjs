@@ -5,21 +5,23 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../deck/static/app/05-tabs.js'), 'utf8');
-const start = source.indexOf('let newHost =');
+const start = source.indexOf('let newSessionRequest =');
 const end = source.indexOf('$("#newclose")', start);
 const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
 const helpers = core.slice(core.indexOf('const AGENT_NAME'), core.indexOf('\n', core.indexOf('const AGENT_NAME'))) + '\n' +
-  core.slice(core.indexOf('function agentsOn'), core.indexOf('function icon'));
+  core.slice(core.indexOf('function agentsOn'), core.indexOf('function icon')) + '\n' +
+  core.slice(core.indexOf('const hostBase ='), core.indexOf('\n', core.indexOf('const hostBase ='))) + '\n';
 
-function picker(remote, prefs = { pi: true, agy: false, openclaw: false }) {
+function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] }) {
   const calls = [], list = { children: [], replaceChildren(...children) { this.children = children; } };
   const heading = {};
   const dialog = { open: false, shown: 0, querySelector: () => heading,
     showModal() { this.open = true; this.shown++; }, close() { this.open = false; } };
   const ctx = {
-    HOME_HOST: 'cloud', prefs,
+    HOME_HOST: 'cloud', prefs, ICON: { computer: '▭' },
     $: (selector) => selector === '#newsess' ? dialog : list,
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children }), icon: (type) => type,
+    hostRow: ({ glyph, title, onclick }) => ({ children: [{ children: [glyph] }, { children: [title] }], onclick }),
     api: async (method, url, body) => {
       calls.push({ method, url, body });
       return method === 'GET' ? await remote() : { session: 'deck-agy-test' };
@@ -34,7 +36,7 @@ function picker(remote, prefs = { pi: true, agy: false, openclaw: false }) {
 }
 
 test('cloud page offers agy installed on the selected PC and starts it there', async () => {
-  const { ctx, calls, list } = picker(async () => ({ pi: false, agy: true, openclaw: false }));
+  const { ctx, calls, list } = picker(async () => ({ agents: ['claude', 'codex', 'opencode', 'agy'] }));
   await ctx.openNew('desk');
   assert.equal(calls[0].url, '/peer/desk/api/settings');
   const agy = list.children.find((row) => row.children[1].children[0] === 'Gemini');
@@ -58,7 +60,7 @@ test('late peer response cannot overwrite a newer host picker', async () => {
   const { ctx, list } = picker(() => new Promise((resolve) => { release = resolve; }));
   const pending = ctx.openNew('desk');
   await ctx.openNew('cloud');
-  release({ agy: true });
+  release({ agents: ['agy'] });
   await pending;
   assert.ok(!list.children.some((row) => row.children[1].children[0] === 'Gemini'));
 });
@@ -128,4 +130,28 @@ test('choose-each-time off reports an unreachable host as a toast, not a dialog'
   await ctx.openNew('desk');
   assert.equal(dialog.shown, 0);
   assert.deepEqual(calls.at(-1), { error: 'desk is offline' });
+});
+
+test('Computer mode is offered for all installed agents and lets the user pick which agent drives the desktop', async () => {
+  const { ctx, calls, list, dialog } = picker(null, { agents: ['codex', 'agy'], computer: true });
+  await ctx.openNew();
+  assert.deepEqual(labels(list), ['Terminal', 'Codex', 'Gemini', 'Computer']);
+  const comp = list.children.find((r) => r.children[1].children[0] === 'Computer');
+  await comp.onclick();
+  assert.equal(dialog.open, true);
+  assert.deepEqual(labels(list), ['Codex', 'Gemini', 'Back']);
+  const gem = list.children.find((r) => r.children[1].children[0] === 'Gemini');
+  await gem.onclick();
+  assert.equal(dialog.open, false);
+  assert.equal(calls[0].url, '/api/agent');
+  assert.deepEqual({ ...calls[0].body }, { agent: 'agy', computer: true });
+});
+
+test('Computer mode starts immediately when only one non-Claude agent is installed', async () => {
+  const { ctx, calls, list, dialog } = picker(null, { agents: ['agy'], computer: true });
+  await ctx.openNew();
+  const comp = list.children.find((r) => r.children[1].children[0] === 'Computer');
+  await comp.onclick();
+  assert.equal(dialog.open, false);
+  assert.deepEqual({ ...calls[0].body }, { agent: 'agy', computer: true });
 });

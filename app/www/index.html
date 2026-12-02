@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>deck</title>
 <style>
-  /* The app's own page (its host list): the system's type and one quiet dark surface, like the Plain look; it can't read
-     the Deck's look, and it must open with no network. */
-  :root { --bg: #0c0c0d; --card: #151517; --line: #ffffff14; --ink: #e8e8ea; --ink2: #9b9ba1; --ink3: #65656b; --accent: #ff4f12; color-scheme: dark; }
+  /* The app's own page (its host list): the system's type and one quiet dark surface; it can't read the Deck's
+     settings, and it must open with no network. */
+  :root { --bg: #141414; --card: #1c1c1c; --line: #ffffff14; --ink: #ececec; --ink2: #9a9a9a; --ink3: #6a6a6a; --accent: #ff4f12; color-scheme: dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, "Segoe UI", system-ui, Roboto, sans-serif;
     padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); -webkit-font-smoothing: antialiased; }
@@ -16,7 +16,7 @@
   button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
   .host { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; margin-bottom: 8px; border-radius: 10px; background: var(--card);
     box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); text-align: left; }
-  .host:active { background: #1f1f22; }
+  .host:active { background: #262626; }
   .host b { font-weight: 600; font-size: 15px; }
   .host small { margin-left: auto; color: var(--ink3); font-size: 12px; }
   .host .x { margin-left: 8px; padding: 4px 8px; border-radius: 6px; color: var(--ink3); }
@@ -29,16 +29,8 @@
   button.add { padding: 0 16px; border-radius: 10px; background: var(--ink); color: var(--bg); font-weight: 600; }
   p { color: var(--ink2); font-size: 13px; }
   .err { color: #f0564c; }
-  label.opt { display: flex; align-items: center; gap: 10px; margin-top: 16px; color: var(--ink); font-size: 14px; }
-  label.opt input { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
-  button.notes, button.scan { width: 100%; margin-top: 10px; padding: 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-weight: 500; }
-  button.notes { margin-top: 22px; }
-  #notesview[hidden], #home[hidden] { display: none; }
-  #notesview .bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-  #notesview .bar b { font-size: 18px; flex: 1; }
-  #notesview select, #notesview textarea { width: 100%; padding: 10px; border: none; border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line);
-    color: var(--ink); font: 13px/1.45 ui-monospace, Menlo, monospace; }
-  #notesview textarea { height: calc(100vh - 260px); margin-top: 8px; resize: none; }
+  button.scan { width: 100%; margin-top: 10px; padding: 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-weight: 500; }
+  #home[hidden] { display: none; }
   .ghost { padding: 10px 14px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-weight: 500; font-size: 14px; }
   .primary { padding: 10px 16px; border-radius: 8px; background: var(--ink); color: var(--bg); font-weight: 600; font-size: 14px; }
   /* The list's own questions (no system dialogs): add a host, remove one */
@@ -49,7 +41,7 @@
   #scanview[hidden] { display: none; }
   #scanview { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; background: #000; }
   #scanview video { flex: 1; min-height: 0; width: 100%; object-fit: cover; }
-  #scanview .bar { display: flex; align-items: center; gap: 12px; padding: 16px max(16px, env(safe-area-inset-bottom)); background: var(--bg); }
+  #scanview .bar { display: flex; align-items: center; gap: 12px; padding: 16px 16px max(16px, env(safe-area-inset-bottom)); background: var(--bg); }
   #scanview .bar span { flex: 1; color: var(--ink2); font-size: 13px; }
 </style>
 </head>
@@ -63,22 +55,15 @@
   <button class="add">Add</button>
 </form>
 <p id="msg"></p>
-<button class="notes" id="notesbtn">Notes</button>
 </div>
 <dialog id="ask"><p id="asktext"></p><div class="row"><button class="ghost" id="askno">Cancel</button><button class="primary" id="askyes">OK</button></div></dialog>
 <!-- Scan: a host's pairing QR read in the app itself, so it pairs over iroh with no browser or Tailscale -->
 <div id="scanview" hidden><video id="scanvideo" playsinline muted></video>
   <div class="bar"><span id="scaninfo">Point the camera at the pairing code on your PC (Settings → General → More → Devices).</span><button class="ghost" id="scanstop">Cancel</button></div></div>
-<div id="notesview" hidden>
-  <div class="bar"><b>Notes</b><button class="ghost" id="notesback">Back</button><button class="primary" id="notessave">Save</button></div>
-  <p id="notesinfo"></p>
-  <select id="notesfile" aria-label="File"></select>
-  <textarea id="notestext" spellcheck="false"></textarea>
-</div>
 <script src="vendor/jsQR.js"></script>
 <script>
 "use strict";
-const $ =(id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 // Hosts this phone knows: [{name, url, used}]. Saved in the app's own storage (not tied to any host's site).
 const KEY = "deck-app-hosts";
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
@@ -91,6 +76,7 @@ const nameOf = (url) => new URL(url).hostname.split(".")[0];
 // Hosts reached over iroh ({key}, url "iroh:<key>") go through the app's tunnel: a local port that forwards to them.
 const Tunnel = window.Capacitor?.Plugins?.Tunnel;
 const WAIT = 2000; // ms a host gets to answer before the next one is tried (user: 4 s made restarts slow)
+const TUNNEL_WAIT = 4000; // ms an iroh tunnel URL gets to answer its manifest probe
 // The phone's own setting, set in a host page's Settings → Hosts → Open another host when this one is down (user): on by default; off, a down host just says
 // so. In the app's files (app.json), which host pages share; the old localStorage flag is read once and carried over.
 let appPrefs = {};
@@ -98,33 +84,37 @@ const failover = () => appPrefs.failover !== false;
 async function loadAppPrefs() {
   try { appPrefs = JSON.parse((await Fs.readFile({ path: "app.json", directory: "DATA", encoding: "utf8" })).data) || {}; }
   catch { appPrefs = {}; }
-  if (!("failover" in appPrefs) && localStorage.getItem("deck-app-failover") === "off") {
-    appPrefs.failover = false;
-    await Fs.writeFile({ path: "app.json", data: JSON.stringify(appPrefs), directory: "DATA", encoding: "utf8", recursive: true }).catch(() => {});
-  }
+}
+
+async function probe(url, ms) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms);
+  try {
+    await fetch(`${url}/static/manifest.webmanifest`, { mode: "no-cors", cache: "no-store", signal: stop.signal });
+    return url;
+  } finally { clearTimeout(timer); }
 }
 
 // The address to load for a host, or an error if it doesn't answer. Any reply counts (a refusal is still a live host).
 // A host with both a Tailscale address and an iroh key tries the address first (no tailnet on this phone: its name
-// doesn't resolve, which fails at once), then the tunnel.
+// doesn't resolve, which fails at once), then the tunnel (probed too so a dead iroh peer fails over cleanly).
 async function reach(h) {
   if (/^https:/.test(h.url)) {
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), WAIT);
-    try {
-      await fetch(`${h.url}/static/manifest.webmanifest`, { mode: "no-cors", cache: "no-store", signal: stop.signal });
-      return h.url;
-    } catch { if (!h.key || !Tunnel) throw new Error("not answering"); }
-    finally { clearTimeout(timer); }
+    try { return await probe(h.url, WAIT); }
+    catch { if (!h.key || !Tunnel) throw new Error("not answering"); }
   }
   if (!h.key || !Tunnel) throw new Error("not answering");
-  return `http://127.0.0.1:${(await Tunnel.open({ key: h.key })).port}`;
+  const url = `http://127.0.0.1:${(await Tunnel.open({ key: h.key })).port}`;
+  try { return await probe(url, TUNNEL_WAIT); }
+  catch { throw new Error("not answering"); }
 }
 
 // Every host shows the whole network (user: no main host), so when the chosen one is down the next one opens instead:
 // the Deck's other nodes in the site order (the first one up serves the site), other hosts by last use. A pairing code
 // belongs to the host that made it, so pairing never fails over.
+let openSeq = 0;
 async function open(h, pair) {
+  const mine = ++openSeq;
   sessionStorage.setItem("chosen", "1"); // coming back (Settings → General → More → Hosts) shows the list instead of reopening
   // A Deck's host falls back to the Deck's other hosts only; a host outside it, to any saved host
   const inDeck = new Set((deck?.hosts || []).map((d) => d.url));
@@ -134,16 +124,20 @@ async function open(h, pair) {
   const tries = [h, ...(pair || !failover() ? [] : load().filter((x) => x.url !== h.url && same(x)).sort(by))];
   const down = [];
   for (const x of tries) {
+    if (mine !== openSeq) return;
     $("msg").className = "";
     $("msg").textContent = down.length ? `${down.join(", ")} not answering; trying ${x.name}…` : `Connecting to ${x.name}…`;
     let url;
     try { url = await reach(x); } catch { down.push(x.name); continue; }
+    if (mine !== openSeq) return;
     const hosts = load();
     for (const y of hosts) if (y.url === x.url) y.used = Date.now();
     await save(hosts);
+    if (mine !== openSeq) return;
     location.href = `${url}/${pair ? `#pair=${encodeURIComponent(pair)}` : ""}`;
     return;
   }
+  if (mine !== openSeq) return;
   $("msg").className = "err";
   $("msg").textContent = `No host is answering (${down.join(", ")}).`;
 }
@@ -182,6 +176,7 @@ function rows(hosts, deck) {
     members, used: members[0].used || 0 }] : []), ...rest].sort((a, b) => (b.used || 0) - (a.used || 0));
 }
 // The Deck's row, then each of its nodes in the site order (user: pick one when the first is up but you want another)
+const urlHost = (u) => { try { return new URL(u).hostname; } catch { return String(u || ""); } };
 function deckRows(d) {
   const b = document.createElement("button");
   b.className = "host";
@@ -194,7 +189,7 @@ function deckRows(d) {
     r.className = "host member";
     r.innerHTML = "<b></b><small></small>";
     r.querySelector("b").textContent = `${i + 1}. ${m.name}`;
-    r.querySelector("small").textContent = m.url.startsWith("iroh:") ? "iroh" : new URL(m.url).hostname;
+    r.querySelector("small").textContent = m.url.startsWith("iroh:") ? "iroh" : urlHost(m.url);
     r.onclick = () => open(m);
     return r;
   })];
@@ -208,7 +203,7 @@ function render() {
     b.className = "host";
     b.innerHTML = "<b></b><small></small><span class='x' role='button' aria-label='Remove'>✕</span>";
     b.querySelector("b").textContent = h.name;
-    b.querySelector("small").textContent = h.key ? "iroh" : new URL(h.url).hostname;
+    b.querySelector("small").textContent = h.key ? "iroh" : urlHost(h.url);
     b.onclick = (e) => {
       if (e.target.classList.contains("x")) {
         ask(`Remove ${h.name}?`, "Remove").then((yes) => { if (yes) { save(load().filter((x) => x.url !== h.url)); render(); } });
@@ -218,6 +213,7 @@ function render() {
     };
     return b;
   }));
+  $("msg").className = "";
   $("msg").textContent = hosts.length ? "" : "On your PC open Deck → Settings → General → More → Devices → Pair a device, then scan its code here.";
 }
 
@@ -261,33 +257,60 @@ async function addAndOpen(h, pair) {
   open(known || h, pair);
 }
 
-document.getElementById("addform").onsubmit = (e) => {
-  e.preventDefault();
-  const raw = document.getElementById("url").value.trim();
-  const link = pairingLink(raw);
-  if (link) { $("url").value = ""; addAndOpen(link, link.pair); return; }
+function addHost(raw) {
+  const trimmed = raw.trim();
+  const link = pairingLink(trimmed);
+  if (link) { $("url").value = ""; addAndOpen(link, link.pair); return true; }
+  if (/^http:\/\//i.test(trimmed)) {
+    $("msg").className = "err";
+    $("msg").textContent = "Use https:// (or a pairing link).";
+    return false;
+  }
   try {
-    const url = new URL(/^https?:\/\//.test(raw) ? raw : `https://${raw}`).origin;
+    const u = new URL(/^https:\/\//i.test(trimmed) ? trimmed : /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if (u.protocol !== "https:") throw new Error("https required");
+    const url = u.origin;
     const hosts = load().filter((x) => x.url !== url);
     hosts.push({ name: nameOf(url), url, used: 0 });
     save(hosts);
-    document.getElementById("url").value = "";
+    $("url").value = "";
     render();
-  } catch { document.getElementById("msg").textContent = "That isn't a pairing link or an address."; }
+    return true;
+  } catch {
+    $("msg").className = "err";
+    $("msg").textContent = "That isn't a pairing link or an https:// address.";
+    return false;
+  }
+}
+
+document.getElementById("addform").onsubmit = (e) => {
+  e.preventDefault();
+  addHost(document.getElementById("url").value);
 };
 
 // ---- scan a pairing code (the phone camera's own scanner opens the browser, which needs Tailscale to load it) ----
 let scanning = null;
 async function scan() {
+  if (scanning) return;
+  const me = scanning = { stream: null, stopped: false };
   $("scaninfo").textContent = "Point the camera at the pairing code on your PC (Settings → General → More → Devices).";
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); }
-  catch { $("msg").className = "err"; $("msg").textContent = "No camera: paste the pairing link in the box below instead."; return; }
+  catch {
+    if (scanning === me) scanning = null;
+    $("msg").className = "err";
+    $("msg").textContent = "No camera: paste the pairing link in the box below instead.";
+    return;
+  }
+  me.stream = stream;
+  if (scanning !== me || me.stopped) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
   $("scanview").hidden = false;
   $("scanvideo").srcObject = stream;
   await $("scanvideo").play().catch(() => {});
-  const me = scanning = { stream };
-  while (scanning === me) {
+  while (scanning === me && !me.stopped) {
     const text = readQr($("scanvideo"));
     const link = text && pairingLink(text);
     if (link) { stopScan(); addAndOpen(link, link.pair); return; }
@@ -308,54 +331,19 @@ function readQr(src) {
   return jsQR(g.getImageData(0, 0, frame.width, frame.height).data, frame.width, frame.height)?.data || null;
 }
 function stopScan() {
-  scanning?.stream.getTracks().forEach((t) => t.stop());
-  scanning = null;
+  if (scanning) {
+    scanning.stopped = true;
+    scanning.stream?.getTracks().forEach((t) => t.stop());
+    scanning = null;
+  }
+  $("scanvideo").srcObject = null;
   $("scanview").hidden = true;
 }
 $("scanbtn").onclick = scan;
 $("scanstop").onclick = stopScan;
 if (!navigator.mediaDevices || typeof jsQR !== "function") document.getElementById("scanbtn").hidden = true;
 
-// ---- notes: this phone's copy, carried between hosts (each host's page trades it on open) ----
-// Read and edit here without any host; edits wait in a queue and are saved by the next host opened.
 const Fs = window.Capacitor?.Plugins?.Filesystem;
-const fsRead = async (path) => {
-  try { return (await Fs.readFile({ path, directory: "DATA", encoding: "utf8" })).data; } catch { return null; }
-};
-const fsWrite = (path, data) => Fs.writeFile({ path, data, directory: "DATA", encoding: "utf8", recursive: true });
-let copy = null, edits = [];
-const queued = (f) => edits.find((e) => e.path === f);
-
-function showNote() {
-  const f = $("notesfile").value, e = queued(f);
-  $("notestext").value = e ? e.text : copy?.files[f] ?? "";
-  const when = copy ? new Date(copy.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
-  $("notesinfo").className = e?.conflict ? "err" : "";
-  $("notesinfo").textContent = !copy ? "No notes yet: open a host once to get them."
-    : e?.conflict ? `This edit clashed with a newer change on a host. Check it and Save again to keep it.`
-    : `From ${copy.host}, ${when}${edits.length ? ` · ${edits.length} edit${edits.length > 1 ? "s" : ""} waiting for a host` : ""}`;
-}
-
-$("notesbtn").onclick = async () => {
-  copy = JSON.parse((await fsRead("notes/copy.json")) || "null");
-  edits = JSON.parse((await fsRead("notes/edits.json")) || "[]");
-  const list = Object.keys(copy?.files || {}).sort();
-  $("notesfile").replaceChildren(...list.map((f) => Object.assign(document.createElement("option"), { value: f, textContent: f })));
-  $("notesfile").value = list.includes("AGENTS.md") ? "AGENTS.md" : list[0] || "";
-  $("home").hidden = true; $("notesview").hidden = false;
-  showNote();
-};
-$("notesfile").onchange = showNote;
-$("notesback").onclick = () => { $("notesview").hidden = true; $("home").hidden = false; };
-$("notessave").onclick = async () => {
-  const path = $("notesfile").value, text = $("notestext").value;
-  if (!copy || !path) return;
-  edits = edits.filter((e) => e.path !== path);
-  if (text !== copy.files[path]) edits.push({ path, text, base: copy.head }); // base: what the edit was made on
-  await fsWrite("notes/edits.json", JSON.stringify(edits));
-  showNote();
-};
-if (!Fs) $("notesbtn").hidden = true;
 
 // Links handed over by MainActivity: a host's pairing QR (deck://pair → #add=KEY&name=NAME&pair=CODE, a host reached
 // by its iroh key) or a Deck page link (#open=https://<host>.ts.net[&pair=CODE]). A host not saved yet is added only
@@ -372,7 +360,11 @@ function addFromHash() {
   let h;
   if (q.get("add")) h = { name: q.get("name") || "host", url: `iroh:${q.get("add")}`, key: q.get("add") };
   else {
-    try { const url = new URL(q.get("open")).origin; h = { name: nameOf(url), url }; } catch { return false; }
+    try {
+      const u = new URL(q.get("open"));
+      if (u.protocol !== "https:") return false;
+      h = { name: nameOf(u.origin), url: u.origin };
+    } catch { return false; }
   }
   addAndOpen(h, q.get("pair"));
   return true;

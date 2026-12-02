@@ -12,8 +12,8 @@ uv.lock
 *.keystore
 *.jks
 *.p12
-deploy/openclaw-bridge/node_modules/
 node_modules/
 venv/
 build/
 .ruff_cache/
+private/

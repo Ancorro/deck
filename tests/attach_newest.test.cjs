@@ -14,6 +14,7 @@ function run(sessions) {
   const calls = [];
   const ctx = {
     sessions, attached: null, calls,
+    setAttached: (n) => { ctx.attached = n; },
     poll: async () => {}, useDraft: () => {}, toast: (m) => calls.push(['toast', m]),
     attach: (n) => calls.push(['attach', n]),
     api: async (...a) => { calls.push(['api', ...a]); return { session: 'deck-shell' }; },

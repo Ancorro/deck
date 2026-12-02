@@ -7,12 +7,31 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from . import util
 from .adapter import Adapter
 from .bridge import STAMP
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        for i in range(10):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if i == 9:
+                    raise
+                time.sleep(0.05)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class OpenCode(Adapter):
@@ -29,6 +48,10 @@ class OpenCode(Adapter):
             self.port = s.getsockname()[1]
         self.base = f"http://127.0.0.1:{self.port}"
         self.sid, self.roles, self.parts, self.users = None, {}, {}, set()
+        self.queue, self._qlock = [], threading.RLock()
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._export_dirty = False
+        self._archived_cost = 0.0
         provider, _, model = (self.default_model or "").partition("/")
         default = {"providerID": provider, "modelID": model} if model else None
         self.model = self.b.prefs.get("model") or default  # /model's pick: {providerID, modelID}, sent with each prompt
@@ -38,42 +61,52 @@ class OpenCode(Adapter):
         self.shown = ["", "", ""]  # the bar: model, variant, mode
         self.costs = {}  # each reply's cost in dollars, by message id: the bar's session cost chip
         argv = [*util.resolve("opencode"), "serve", "--hostname", "127.0.0.1", "--port", str(self.port), *self.args]
-        self.p = subprocess.Popen(argv,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, cwd=self.cwd)
+        self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, cwd=self.cwd,
+                                  start_new_session=not util.WINDOWS, **util.SUBPROCESS_KW)
 
     def http(self, method: str, path: str, body=None, timeout: float = 30):
         req = urllib.request.Request(self.base + path, method=method, headers={"content-type": "application/json"},
                                      data=None if body is None else json.dumps(body).encode())
-        with urllib.request.urlopen(req, timeout=timeout) as f:
+        with self._opener.open(req, timeout=timeout) as f:
             data = f.read()
         return json.loads(data) if data.strip() else None
 
     def command(self, c: dict) -> None:
         t = c.get("t")
-        if not self.sid:
-            return
+        with self._qlock:
+            if not self.sid:
+                if t in ("say", "rename", "abort"):
+                    self.queue.append(c)
+                return
+            sid = urllib.parse.quote(str(self.sid), safe="")
         if t == "rename":  # the tab renamed: so is the conversation, as /resume and OpenCode's own lists show it
-            self.http("PATCH", f"/session/{self.sid}", {"title": str(c.get("title", ""))})
+            self.http("PATCH", f"/session/{sid}", {"title": str(c.get("title", ""))})
             return
         if t == "say" and str(c.get("text", "")).strip():
             self.said = str(c["text"])
-            self.http("POST", f"/session/{self.sid}/prompt_async", {"parts": [{"type": "text", "text": str(c["text"])}],
-                                                                    **({"model": self.model} if self.model else {}),
-                                                                    **({"variant": self.variant} if self.variant else {})})
+            self.http("POST", f"/session/{sid}/prompt_async", {"parts": [{"type": "text", "text": str(c["text"])}],
+                                                                **({"model": self.model} if self.model else {}),
+                                                                **({"variant": self.variant} if self.variant else {})})
             self.working(True)
         elif t == "abort":
-            self.http("POST", f"/session/{self.sid}/abort", {})
+            self.http("POST", f"/session/{sid}/abort", {})
         elif t == "answer":
             reply = {"Allow": "once", "Always": "always"}.get(c.get("value"), "reject")
-            self.http("POST", f"/session/{self.sid}/permissions/{c.get('id')}", {"response": reply})
+            pid = urllib.parse.quote(str(c.get("id") or ""), safe="")
+            self.http("POST", f"/session/{sid}/permissions/{pid}", {"response": reply})
             self.b.answered(c.get("id"))
             self.b.state("working")
 
     def part(self, p: dict) -> None:
         mid = p.get("messageID")
+        if mid not in self.parts and len(self.parts) >= 1000:
+            self.parts.pop(next(iter(self.parts)))
         self.parts.setdefault(mid, {})[p.get("id")] = p
+        self._export_dirty = True
         if self.roles.get(mid) == "user":
             if p.get("type") == "text" and not p.get("synthetic") and p["id"] not in self.users:
+                if len(self.users) >= 1000:
+                    self.users.clear()
                 self.users.add(p["id"])
                 self.b.user(p.get("text", ""))
             return
@@ -95,12 +128,19 @@ class OpenCode(Adapter):
             self.b.tool_end(p.get("callID"), st.get("output") or st.get("error") or "", st.get("status") == "error")
 
     def message_info(self, info: dict) -> None:
-        self.roles[info.get("id")] = info.get("role")
+        mid = info.get("id")
+        if mid not in self.roles and len(self.roles) >= 1000:
+            self.roles.pop(next(iter(self.roles)))
+        self.roles[mid] = info.get("role")
+        self._export_dirty = True
         if info.get("role") == "assistant":
             if info.get("providerID") and info.get("modelID"):
                 self.used = {"providerID": info["providerID"], "modelID": info["modelID"]}
             if isinstance(info.get("cost"), (int, float)):
-                self.costs[info.get("id")] = info["cost"]
+                if mid not in self.costs and len(self.costs) >= 1000:
+                    old_k = next(iter(self.costs))
+                    self._archived_cost += self.costs.pop(old_k)
+                self.costs[mid] = info["cost"]
             if not info.get("summary"):  # a /compact summary's agent ("compaction") isn't the session's mode
                 self.shown = [info.get("modelID"), info.get("variant"),
                               "yolo" if self.yolo else info.get("agent") or info.get("mode")]
@@ -115,7 +155,7 @@ class OpenCode(Adapter):
 
     def bar(self) -> None:
         """Model, variant, the session's cost so far (none while it's $0: free models), mode."""
-        cost = sum(self.costs.values())
+        cost = getattr(self, "_archived_cost", 0.0) + sum(self.costs.values())
         self.b.bar(*self.shown[:2], f"${cost:.2f}" if cost >= 0.005 else "", self.shown[2])
 
     def event(self, ev: dict) -> None:
@@ -142,18 +182,21 @@ class OpenCode(Adapter):
             if title and not title.startswith("New session"):
                 self.b.name(title)
         elif t == "permission.asked":
+            sid = urllib.parse.quote(str(self.sid or ""), safe="")
+            pid = urllib.parse.quote(str(pr.get("id") or ""), safe="")
             if self.yolo:
-                self.http("POST", f"/session/{self.sid}/permissions/{pr.get('id')}", {"response": "once"})
+                self.http("POST", f"/session/{sid}/permissions/{pid}", {"response": "once"})
                 return
             what = ", ".join(pr.get("patterns") or [])
             self.b.ask(pr.get("id"), f"Allow {pr.get('permission')}?\n{what}".strip(), ["Allow", "Always", "Deny"])
         elif t == "question.asked" and pr.get("sessionID") in (None, self.sid):  # its question tool
             qid = pr.get("id")
+            qpath = urllib.parse.quote(str(qid or ""), safe="")
             self.questions(qid, [{"question": q.get("question") or q.get("header", ""), "multi": bool(q.get("multiple")),
                                   "options": [o.get("label", "") for o in q.get("options") or []],
                                   "other": q.get("custom", True) and not q.get("multiple")} for q in pr.get("questions") or []],
-                           lambda answers: self.http("POST", f"/question/{qid}/reject") if answers is None else
-                           self.http("POST", f"/question/{qid}/reply", {"answers": answers}))
+                           lambda answers: self.http("POST", f"/question/{qpath}/reject") if answers is None else
+                           self.http("POST", f"/question/{qpath}/reply", {"answers": answers}))
         elif t in ("question.replied", "question.rejected"):  # answered or dismissed in another OpenCode client
             self.quiz_drop(pr.get("requestID"))
         elif t == "session.error":
@@ -185,7 +228,7 @@ class OpenCode(Adapter):
             skip = []
         if not model or model in skip or not self.said:
             return False
-        Path(skip_file).write_text(json.dumps(skip + [model]))
+        _write_atomic(Path(skip_file), json.dumps(skip + [model]))
         self.resent = time.time()
         self.b.note(f"{model} doesn't take the sampling settings (Harness → Sampling): sent again without them")
         self.command({"t": "say", "text": self.said})
@@ -239,48 +282,58 @@ class OpenCode(Adapter):
         own = None
         if self.resume and self.b.prev_resume:  # this session's own conversation; else the folder's newest
             try:
-                own = self.http("GET", f"/session/{urllib.parse.quote(self.b.prev_resume)}")
+                own = self.http("GET", f"/session/{urllib.parse.quote(self.b.prev_resume, safe='')}")
             except urllib.error.HTTPError:
                 pass  # deleted
         own = own or (mine[-1] if self.resume and mine else None)
         if own:
-            self.sid = own["id"]
+            sid = own["id"]
             self.b.name(own.get("title", "") if not own.get("title", "").startswith("New session") else "")
-            for m in self.http("GET", f"/session/{self.sid}/message") or []:
+            for m in self.http("GET", f"/session/{urllib.parse.quote(str(sid), safe='')}/message") or []:
                 self.message_info(m.get("info") or {})
                 for p in m.get("parts") or []:
                     self.part(p)
         else:
-            self.sid = self.http("POST", "/session", {})["id"]
-        self.b.save(resume=self.sid)
+            sid = self.http("POST", "/session", {})["id"]
+        self.b.save(resume=sid)
         self.b.state("your_turn")
-        self.save_export()
-        events = urllib.request.urlopen(self.base + "/event")  # subscribed before the first message goes
-        if first:
-            self.command({"t": "say", "text": first})
-        try:
-            for line in events:
-                if line.startswith(b"data:"):
-                    try:
-                        self.event(json.loads(line[5:]))
-                    except ValueError:
-                        pass
-        except (OSError, http.client.HTTPException):  # the server is gone (exited, or killed by /resume, /new)
-            pass
+        self._export_dirty = True
+        with self._qlock:
+            self.sid = sid
+            self.save_export()
+            events = self._opener.open(self.base + "/event")  # subscribed before the first message goes
+            queued, self.queue = self.queue, []
+            for q in queued:
+                self.command(q)
+            if first:
+                self.command({"t": "say", "text": first})
+        with events:
+            try:
+                for line in events:
+                    if line.startswith(b"data:"):
+                        try:
+                            self.event(json.loads(line[5:]))
+                        except ValueError:
+                            pass
+            except (OSError, http.client.HTTPException):  # the server is gone (exited, or killed by /resume, /new)
+                pass
         return self.p.wait()
 
     def save_export(self) -> None:
         """The conversation as `opencode export` writes it, next to the chat's log: what Move host and the other hosts'
         copies of this chat carry (its sessions live in OpenCode's database, not a file)."""
+        if not self._export_dirty or not self.sid:
+            return
+        self._export_dirty = False
         f = self.b.out_path.with_name(self.b.out_path.stem + ".opencode.json")
+        sid = urllib.parse.quote(str(self.sid), safe="")
         try:
-            data = json.dumps({"info": self.http("GET", f"/session/{self.sid}"),
-                               "messages": self.http("GET", f"/session/{self.sid}/message") or []})
+            data = json.dumps({"info": self.http("GET", f"/session/{sid}"),
+                               "messages": self.http("GET", f"/session/{sid}/message") or []})
             if not f.exists() or f.read_text(encoding="utf-8") != data:
-                f.with_suffix(".tmp").write_text(data, encoding="utf-8")
-                f.with_suffix(".tmp").replace(f)
+                _write_atomic(f, data)
         except (OSError, ValueError, http.client.HTTPException):
-            pass  # the next turn's end tries again
+            self._export_dirty = True  # the next turn's end tries again
 
     def conversations(self) -> list[tuple[str, str]]:
         sessions = self.http("GET", "/session?" + urllib.parse.urlencode({"directory": self.cwd})) or []
@@ -294,7 +347,8 @@ class OpenCode(Adapter):
         if title and not title.startswith("New session"):
             return title
         try:
-            for m in self.http("GET", f"/session/{s['id']}/message") or []:  # oldest first (limit= keeps the newest)
+            qsid = urllib.parse.quote(str(s["id"]), safe="")
+            for m in self.http("GET", f"/session/{qsid}/message") or []:  # oldest first (limit= keeps the newest)
                 if (m.get("info") or {}).get("role") == "user":
                     text = " ".join(p.get("text", "") for p in m.get("parts") or []
                                     if p.get("type") == "text" and not p.get("synthetic"))
@@ -312,7 +366,8 @@ class OpenCode(Adapter):
 
         def go():  # it answers when the summary is written: off the commands' thread, so Stop still works
             try:
-                self.http("POST", f"/session/{sid}/summarize", used, timeout=600)
+                qsid = urllib.parse.quote(str(sid), safe="")
+                self.http("POST", f"/session/{qsid}/summarize", used, timeout=600)
             except (OSError, http.client.HTTPException) as e:
                 self.b.note(f"Couldn't compact: {e}", err=True)
         threading.Thread(target=go, daemon=True).start()

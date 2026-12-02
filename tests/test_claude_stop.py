@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 
@@ -11,6 +12,7 @@ def claude(tmp_path, monkeypatch):
     monkeypatch.setattr(util, "resolve", lambda _: ["claude"])
     b = chat_bridge.Bridge(str(tmp_path), "stop-test")
     c = chat_bridge.Claude(b, [], False, str(tmp_path))
+    c.ready = True
     writes = []
     c.write = writes.append
     return b, c, writes
@@ -129,6 +131,39 @@ def test_initial_prompt_line_count_is_kept_for_cancellation(tmp_path, monkeypatc
         b.out.close()
 
 
+@pytest.mark.parametrize("exe,typed", [("C:/infra/bin/shims/claude.cmd", True), ("C:/x/claude.exe", False)])
+def test_first_message_through_a_cmd_shim_is_typed_not_an_argument(tmp_path, monkeypatch, exe, typed):
+    """cmd.exe ends an argument at its first newline: through a claude.cmd shim the bug button's report arrived as
+    its first line only (2026-12-01). A .cmd program gets the first message typed (pasted, newlines kept) instead."""
+    b, c, writes = claude(tmp_path, monkeypatch)
+    monkeypatch.setattr(claude_adapter, "WINDOWS", True)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    monkeypatch.setattr(c, "redraw", lambda *a: None)
+    monkeypatch.setattr(c, "pump", lambda: None)
+    c.argv = [exe, *c.argv[1:]]
+    started = []
+
+    class Started(threading.Thread):  # run the typing thread inline, so the test sees its writes
+        def start(self):
+            started.append(self)
+            self.run()
+    monkeypatch.setattr(claude_adapter.threading, "Thread", Started)
+    argvs = []
+    monkeypatch.setattr(claude_adapter, "Term", lambda argv, *a: argvs.append(argv) or
+                        type("Term", (), {"wait": lambda self: 0})())
+    first = "report:\n\nline two 100% ^ \"quoted\""
+    try:
+        assert c.run(first) == 0
+    finally:
+        b.out.close()
+    if typed:
+        assert not any(first in a for a in argvs[0])
+        assert len(writes) == 2 and writes[0].startswith("\x1b[200~[") and writes[1] == "\r"
+        assert writes[0].endswith(first + "\x1b[201~")
+    else:
+        assert argvs[0][-1].endswith(first) and writes == []
+
+
 def test_a_lone_slash_is_not_typed_into_the_agent(tmp_path, monkeypatch):
     """A stray "/" typed into Claude's terminal opens its command picker, and the Enter after it ran the first
     command in the list (user 2026-10-26). The bridge drops it with a note; "/compact" and messages still go through."""
@@ -204,7 +239,6 @@ def test_stop_without_turn_duration_ends_the_turn_after_a_wait(tmp_path, monkeyp
     monkeypatch.setattr(claude_adapter.threading, "Thread", lambda **_: type("T", (), {
         "start": lambda self: None, "is_alive": lambda self: next(pumps)})())
     monkeypatch.setattr(claude_adapter, "Term", lambda *a: c.p)
-    monkeypatch.setattr(c, "heads_up", lambda: None)
     c.run("hi")  # its start says "working" again; the wait over, the turn ends
     assert not c.busy
     assert states(b)[-3:] == [("msg", None), ("state", "working"), ("state", "your_turn")]

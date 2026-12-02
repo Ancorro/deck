@@ -5,7 +5,7 @@
 //! 127.0.0.1 and pipes each TCP connection the WebView opens through one iroh connection to that host.
 //! iroh finds the host by its key (n0's DNS) and connects directly when it can, through n0's relays when it can't.
 
-use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use iroh::{
@@ -15,7 +15,7 @@ use iroh::{
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::{Mutex, Semaphore},
 };
 
 /// One bidirectional stream carries one TCP connection (an HTTP request or a WebSocket), byte for byte.
@@ -47,19 +47,40 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 }
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> Result<()> {
-    Ok(std::fs::write(path, text)?)
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    #[cfg(windows)]
+    if let Ok(user) = std::env::var("USERNAME") {
+        if !user.is_empty() {
+            use std::os::windows::process::CommandExt;
+            let grant = format!("{user}:(F)");
+            let _ = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/inheritance:r", "/grant:r", &grant])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+    std::io::Write::write_all(&mut f, text.as_bytes())?;
+    Ok(())
 }
 
 /// Host side: accept connections from anyone who knows the key; Deck's pairing decides who gets in.
 pub async fn serve(key: SecretKey, target: SocketAddr, ready: impl FnOnce(EndpointId)) -> Result<()> {
     let endpoint = Endpoint::builder(presets::N0).secret_key(key).alpns(vec![ALPN.to_vec()]).bind().await?;
     ready(endpoint.id());
+    let conn_sem = Arc::new(Semaphore::new(64));
+    let sem = Arc::new(Semaphore::new(256));
     while let Some(incoming) = endpoint.accept().await {
+        let Ok(conn_permit) = conn_sem.clone().acquire_owned().await else { break };
+        let sem = sem.clone();
         tokio::spawn(async move {
-            let Ok(conn) = async { incoming.accept()?.await }.await else { return };
-            while let Ok((send, recv)) = conn.accept_bi().await {
+            let _conn_permit = conn_permit;
+            let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(30), async { incoming.accept()?.await }).await else { return };
+            while let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(300), conn.accept_bi()).await {
+                let Ok(permit) = sem.clone().acquire_owned().await else { break };
                 tokio::spawn(async move {
-                    if let Ok(tcp) = TcpStream::connect(target).await {
+                    let _permit = permit;
+                    if let Ok(Ok(tcp)) = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(target)).await {
                         pipe(tcp, send, recv).await;
                     }
                 });
@@ -107,9 +128,22 @@ impl Client {
         }
         let b = host.as_bytes();
         let preferred = 20000 + (u16::from_le_bytes([b[0], b[1]]) % 20000);
-        let listener = match TcpListener::bind(("127.0.0.1", preferred)).await {
-            Ok(l) => l,
-            Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
+        let mut bound = None;
+        for offset in 0..=10u16 {
+            if let Ok(l) = TcpListener::bind(("127.0.0.1", preferred.saturating_add(offset))).await {
+                bound = Some(l);
+                break;
+            }
+        }
+        let listener = match bound {
+            Some(l) => l,
+            None => {
+                eprintln!(
+                    "deck-iroh: preferred ports {preferred}..={} busy; using ephemeral port",
+                    preferred.saturating_add(10)
+                );
+                TcpListener::bind(("127.0.0.1", 0)).await?
+            }
         };
         let port = listener.local_addr()?.port();
         ports.insert(host, port);
@@ -119,11 +153,11 @@ impl Client {
     }
 
     async fn forward(self: Arc<Self>, host: EndpointId, listener: TcpListener) {
-        let conn: Arc<Mutex<Option<Connection>>> = Arc::default();
+        let shared = Arc::new(SharedConn::default());
         while let Ok((tcp, _)) = listener.accept().await {
-            let (me, conn) = (self.clone(), conn.clone());
+            let (me, shared) = (self.clone(), shared.clone());
             tokio::spawn(async move {
-                if let Ok((send, recv)) = me.stream(host, &conn).await {
+                if let Ok((send, recv)) = me.stream(host, &shared).await {
                     pipe(tcp, send, recv).await;
                 }
             });
@@ -131,18 +165,43 @@ impl Client {
     }
 
     /// A new stream on the shared connection, reconnecting if it dropped (phone changed networks, host restarted).
-    async fn stream(&self, host: EndpointId, conn: &Mutex<Option<Connection>>) -> Result<(SendStream, RecvStream)> {
-        let mut c = conn.lock().await;
-        if let Some(existing) = c.as_ref() {
+    async fn stream(&self, host: EndpointId, shared: &SharedConn) -> Result<(SendStream, RecvStream)> {
+        let prev = shared.conn.lock().await.clone();
+        if let Some(existing) = prev.as_ref() {
             if let Ok(s) = existing.open_bi().await {
                 return Ok(s);
             }
         }
-        let fresh = self.endpoint.connect(host, ALPN).await?;
+        let _guard = shared.reconnect.lock().await;
+        let cur = shared.conn.lock().await.clone();
+        if let (Some(p), Some(c)) = (prev.as_ref(), cur.as_ref()) {
+            if !Arc::ptr_eq(p, c) {
+                if let Ok(s) = c.open_bi().await {
+                    return Ok(s);
+                }
+            }
+        } else if prev.is_none() {
+            if let Some(c) = cur.as_ref() {
+                if let Ok(s) = c.open_bi().await {
+                    return Ok(s);
+                }
+            }
+        }
+        let fresh = Arc::new(
+            tokio::time::timeout(Duration::from_secs(30), self.endpoint.connect(host, ALPN))
+                .await
+                .context("iroh connect timed out")??,
+        );
         let s = fresh.open_bi().await?;
-        *c = Some(fresh);
+        *shared.conn.lock().await = Some(fresh);
         Ok(s)
     }
+}
+
+#[derive(Default)]
+struct SharedConn {
+    conn: Mutex<Option<Arc<Connection>>>,
+    reconnect: Mutex<()>,
 }
 
 #[cfg(target_os = "android")]
@@ -158,8 +217,8 @@ mod android {
 
     use super::Client;
 
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    static CLIENT: OnceLock<Arc<Client>> = OnceLock::new();
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    static CLIENT: tokio::sync::OnceCell<Arc<Client>> = tokio::sync::OnceCell::const_new();
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_deck_app_Tunnel_open(mut env: JNIEnv, _: JClass, key: JString) -> jint {
@@ -167,16 +226,18 @@ mod android {
             Ok(s) => s.into(),
             Err(_) => return -1,
         };
-        let rt = RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap());
+        let rt = match RT.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("{e:#}"))
+        }) {
+            Ok(rt) => rt,
+            Err(msg) => {
+                let _ = env.throw_new("java/io/IOException", msg);
+                return -1;
+            }
+        };
         let res = rt.block_on(async {
             let host = key.parse()?;
-            let client = match CLIENT.get() {
-                Some(c) => c.clone(),
-                None => {
-                    let c = Client::new().await?;
-                    CLIENT.get_or_init(|| c).clone()
-                }
-            };
+            let client = CLIENT.get_or_try_init(|| Client::new()).await?.clone();
             client.open(host).await
         });
         match res {

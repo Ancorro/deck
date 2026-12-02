@@ -44,7 +44,6 @@ npm config set prefix "$HOME/.local"   # global npm installs go to ~/.local (no 
 command -v codex >/dev/null || npm install -g -s @openai/codex
 [ -x "$HOME/.pi/agent/bin/pi" ] || curl -fsSL https://pi.dev/install.sh | sh </dev/null
 [ -x "$HOME/.pi/agent/bin/pi" ] && ln -sf "$HOME/.pi/agent/bin/pi" "$HOME/.local/bin/pi"   # its launcher follows links
-python3 "$DECK/deploy/agents/pi-durable/setup.py" || true   # durable Pi (experimental); says why when it skips
 
 step "Workspace + key builder"
 mkdir -p "$HOME/work/deck-keys/scripts" "$HOME/work/deck-keys/.claude" "$HOME/.config/deck" "$HOME/.local/bin"
@@ -64,17 +63,19 @@ touch "$ENVF"
 set_env() { { grep -v "^$1=" "$ENVF" || true; echo "$1=$2"; } > "$ENVF.new"; mv "$ENVF.new" "$ENVF"; }
 grep -q '^DECK_HOST_NAME=' "$ENVF" || set_env DECK_HOST_NAME "$HOST_NAME"
 [ -z "$URL" ] || set_env DECK_ORIGINS "$URL"
-# Machine notes (optional): a git repo of notes about your machines, shared by your Deck hosts (deck/notes.py).
+# Machine notes (optional): a git repo of notes about your machines, shared by your Deck hosts.
 if [ -n "${DECK_NOTES_REPO:-}" ] && ! grep -q '^DECK_NOTES=' "$ENVF"; then
   [ -d "$HOME/deck-notes/.git" ] || git clone -q "$DECK_NOTES_REPO" "$HOME/deck-notes"
   set_env DECK_NOTES "$HOME/deck-notes"
 fi
-set -a; . "$ENVF"; set +a
-deck-notes init
+while IFS='=' read -r k v; do
+  case "$k" in ""|\#*) continue ;; esac
+  k="${k#"${k%%[![:space:]]*}"}"; k="${k%"${k##*[![:space:]]}"}"
+  case "$k" in [A-Za-z_][A-Za-z0-9_]*) export "$k=$v" ;; esac
+done < "$ENVF"
 
-step "Agent context + status lines"
-python3 "$DECK/deploy/agents/agent_context.py"
-python3 "$DECK/deploy/agents/agent-statusline.py"   # Claude/Codex status lines; Claude's also feeds Deck's status chips
+step "Agent settings"
+python3 -c 'import json, pathlib; p = pathlib.Path.home() / ".claude" / "settings.json"; p.parent.mkdir(parents=True, exist_ok=True); d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}; d.setdefault("spinnerTipsEnabled", False); p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")'
 
 step "Service"
 mkdir -p "$HOME/.config/systemd/user"
@@ -86,7 +87,7 @@ sleep 1 && curl -fsS -o /dev/null http://127.0.0.1:8787/ && echo "Deck running o
 
 step "iroh tunnel (phone app on any network)"
 # The latest release's binary, checked against its SHA256SUMS; else (no release, other arch, DECK_BUILD_TUNNEL) build it.
-REL="https://github.com/Ancorro/deck-public/releases/latest/download"; BIN="deck-iroh-linux-$(uname -m)"; TMP="$(mktemp -d)"
+REL="https://github.com/Ancorro/deck/releases/latest/download"; BIN="deck-iroh-linux-$(uname -m)"; TMP="$(mktemp -d)"
 if [ -z "${DECK_BUILD_TUNNEL:-}" ] && curl -fsSL -o "$TMP/$BIN" "$REL/$BIN" && curl -fsSL -o "$TMP/SHA256SUMS" "$REL/SHA256SUMS" \
    && (cd "$TMP" && grep " $BIN\$" SHA256SUMS | sha256sum -c --quiet); then
   install -m 755 "$TMP/$BIN" "$HOME/.local/bin/deck-iroh"

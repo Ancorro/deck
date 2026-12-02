@@ -1,6 +1,7 @@
 """Claude Code's "Session paused" dialogs (2.1.317): a permission_prompt notification whose choices are not Allow/Deny.
 The card shows the options read off the terminal and presses the arrow keys to the one picked."""
 import json
+import threading
 
 from deck.bridge.claude import Screen, screen_dialog
 from deck.chat_bridge import Bridge, Claude
@@ -39,6 +40,7 @@ def claude(tmp_path, monkeypatch):
     c = Claude.__new__(Claude)
     c.b = Bridge(str(tmp_path), "dialog")
     c.open_q, c.asks, c.busy, c.ysk, c.dialog = {}, {}, True, {"later": None, "card": None}, None
+    c.grid_lock = threading.Lock()
     c.grid = Screen(45, 160)
     c.sent = []
     c.write = c.sent.append

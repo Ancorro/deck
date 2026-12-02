@@ -18,16 +18,16 @@ peer-to-peer tunnel.
 ## What it does
 
 - **Agents as chats.** Streamed replies, tool calls you can tap open, and the agent's questions and permission prompts
-  as buttons. Claude Code, Codex, OpenCode, Pi, agy (Google's Antigravity CLI, command-line interface) and OpenClaw.
+  as buttons. Claude Code, Codex, OpenCode, Pi, and agy (Google's Antigravity CLI, command-line interface).
 - **Sessions that survive.** Close the phone, lose signal or restart Deck; the agent keeps going and the chat is
   there when you come back. Closed chats wait in a Trash for 30 days.
-- **All your PCs in one list.** Link several PCs and their sessions share one tab column, with no main host. Move a
+- **All your PCs in one list.** Add hosts in your machine notes `inventory.toml` and their sessions share one tab column, with no main host. Move a
   chat to another PC mid-conversation.
 - **A board for every agent.** Agents post notes, links, lists and status cards to one shared board, which opens
   first; each project keeps one status card that every session in it updates.
 - **Terminals too.** A shell with a key row (Esc, Tab, arrows, ^C) and swipe scrollback.
-- **A shelf beside the chat.** Save replies, pin pages and add documents (PDF, Word, Markdown); read and edit them
-  next to the chat on a PC.
+- **A shelf beside the chat.** Save replies, pin pages and add documents (PDF, Word, Markdown); view them
+  next to the chat on a PC (and edit code in the Code view).
 - **Private by default.** Deck listens only on the PC itself. Only devices you pair get in, with a one-time code you
   approve.
 
@@ -41,7 +41,7 @@ browser.
 **Linux or WSL** (Ubuntu 24.04 or later):
 
 ```bash
-git clone https://github.com/Ancorro/deck-public ~/deck
+git clone https://github.com/Ancorro/deck ~/deck
 bash ~/deck/deploy/install.sh
 ```
 
@@ -49,12 +49,12 @@ The installer asks for sudo once, installs tmux, Claude Code, Codex, Pi and the 
 background service. Then sign in to `claude` and `codex` once.
 
 **Windows** (no WSL): download `deck-<version>-windows.zip` from the
-[latest release](https://github.com/Ancorro/deck-public/releases/latest) and follow
+[latest release](https://github.com/Ancorro/deck/releases/latest) and follow
 [the PC app steps](docs/install.md#pc-app). The executable is not code-signed, so Windows may warn on first run.
 
 ### 2. Get the phone app
 
-Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck-public/releases/latest), or
+Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck/releases/latest), or
 use any phone browser and "Add to Home screen". The app is needed for the no-account tunnel; a browser works over
 [Tailscale](docs/optional-features.md#tailscale-access).
 
@@ -73,17 +73,16 @@ Off or hidden until you set them up. Details and steps: [docs/optional-features.
 
 | Feature | What it adds |
 |---|---|
-| Linked PCs | Several PCs in one Deck, chats that move between them |
+| Multi-host tab list | Several PCs in one Deck, chats that move between them |
 | Phone alerts | A notification ([ntfy](https://ntfy.sh)) when an agent finishes or asks you something |
 | Tailscale access | Reach Deck from any browser on your tailnet |
 | Scripts | One-tap keys for commands and saved prompts, which an agent can write for you |
 | Skip permissions (YOLO, "you only live once") | Agents run commands without asking; off by default |
 | Agents can see sessions | Agents read and message your other sessions |
-| Session descriptions | A short running summary of each session |
 | Machine notes | One shared notes repository every host and agent reads |
 | Screen tab | Your PC's desktop on the phone, over VNC (Virtual Network Computing) |
 | Agent browser | Headless Chrome for agents, signed in to your sites |
-| More agents | OpenCode, agy and OpenClaw appear once installed |
+| More agents | OpenCode and agy appear once installed |
 
 ## Guides
 
@@ -120,8 +119,7 @@ Deck builds on other people's work, each under its own license:
   and [uv](https://github.com/astral-sh/uv) to install them.
 - Page (loaded from public CDNs, pinned by hash): [xterm.js](https://github.com/xtermjs/xterm.js),
   [KaTeX](https://github.com/KaTeX/KaTeX), [noVNC](https://github.com/novnc/noVNC),
-  [pdf.js](https://github.com/mozilla/pdf.js), [mammoth.js](https://github.com/mwilliamson/mammoth.js),
-  [Tiptap](https://github.com/ueberdosis/tiptap).
+  [CodeMirror 6](https://codemirror.net/).
 - Tunnel: [iroh](https://github.com/n0-computer/iroh) by n0.
 - Phone app: [Capacitor](https://github.com/ionic-team/capacitor) and [jsQR](https://github.com/cozmo/jsQR)
   (bundled in `app/www/vendor/`).

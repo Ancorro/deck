@@ -1,28 +1,34 @@
 """The Settings sheet: the choices, defaults and validation of every setting, the recent folders, and the hosts of
-this Deck (its inventory and linked PCs)."""
-import json
+this Deck (its inventory)."""
+import copy
+import itertools
+import math
 import os
 import re
+import threading
 import tomllib
+from pathlib import Path
 
-from . import config
+from . import config, store
+from .agents import AGENTS, EFFORTS, MODELS
 from .config import settings_path  # noqa: F401  (re-exported: the settings file's path, as callers know it)
-from .projects import project_of
+
+_lock = threading.RLock()
+_SETTINGS_CACHE: dict = {"key": None, "data": None}
+_INV_CACHE: dict = {"key": None, "data": None}
+
+
+def _stat_sig(p: Path):
+    try:
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(p), -1, -1)
+
+RETIRED = ("look", "textterm", "pcsession2", "pidurable", "crop", "chat", "openrouter", "start",
+           "brain", "describe", "describer")
 
 # ---- the Settings sheet ----
-
-# Settings → General → New sessions → Default effort: each agent's own levels (agents.EFFORT_FLAG sets one; none: the
-# agent's own default). OpenCode has none: its levels (variants) differ per model; /effort in a chat picks one.
-EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"), "codex": ("minimal", "low", "medium", "high", "xhigh"),
-           "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
-           "agy": ("low", "medium", "high", "xhigh", "max")}
-# Settings → General → New sessions → Default model: aliases or model IDs for every agent. Synced between hosts, and
-# never changed by a chat's /model (that pick is the session's own: the bridge undoes Claude's "saved as default").
-# "computer": a Computer session's (Claude with a host's desktop as tools; user 2026-11-14: "add a setting in deck,
-# computer use model"); blank, it starts on Claude's.
-MODELS = {"claude": ("fable", "opus", "sonnet", "haiku"),
-          "codex": (), "opencode": (), "pi": (), "agy": (), "openclaw": (), "computer": ()}
-
 
 def valid_model(kind, model):
     """Model catalogs change independently of Deck; accept aliases and provider/model IDs, never flags or whitespace."""
@@ -33,24 +39,24 @@ SAMPLING = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000)}
 SAMPLING_AGENTS = ("plan", "build")
 
 # Settings sheet choices and their defaults (a missing key means the default).
-CHOICES = {"agent": ("claude", "codex", "opencode", "pi", "agy", "openclaw"),
-           "start": ("term", "deck", "agents"), "theme": ("system", "light", "dark", "paper"), "shelfnew": ("bottom", "top"),
-           # the page's look (deck/static/looks/), shared like the theme
-           "look": ("pad", "rack", "blueprint", "zine", "plain", "message")}
+CHOICES = {"agent": AGENTS,
+           "theme": ("system", "light", "dark"), "shelfnew": ("bottom", "top")}
 # The PC's margins beside the session pane are gone (user 2026-11-21: "make the side columns always at the edge, no
 # more adjsut margin"): their keys (padcw, feedcw, termw, b* for Minimize, full) are dropped, saved ones too.
 LAYOUT_WIDTHS = ("padw", "feedw")
 LAYOUT_FLAGS = ("nopad", "nofeed", "nobottom", "msgshut")
 QUICK_KEYS = ("harness", "esc", "tab", "stab", "ctrlc", "up", "down", "left", "right", "enter")
+STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder", "host")
+STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
 DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
-            "start": "term", "theme": "system", "look": "pad", "font": 13, "pcfont": 13, "ui": 100,
+            "theme": "system", "font": 13, "pcfont": 13, "ui": 100,
             "pcui": 100, "uitext": 100, "pcuitext": 100,
-            "crop": True, "composer": True, "textterm": config.WINDOWS, "pidurable": False, "chat": False,
-            "shelfnew": "bottom", "shelfagents": False, "sessionagents": False, "describe": False, "describer": "claude",
+            "composer": True,
+            "statusbar": True, "statusitems": list(STATUS_DEFAULTS), "statusfmt": "",
+            "shelfnew": "bottom", "shelfagents": False, "sessionagents": False,
             "chattools": True,
-            "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True, "brain": ""}
-# textterm: Windows hosts default to the text terminal; a live client there goes through ConPTY, which redraws the
-# screen itself and garbles it.
+            "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True,
+            "git_checkpoints": False, "acp_command": ""}
 
 
 def settings() -> dict:
@@ -72,10 +78,31 @@ def default_folder() -> str:
 def load_settings() -> dict:
     """This Deck's settings as saved (the Settings sheet; alias = the whole Deck's name, led its colour: these override the
     inventory's). {} before anything was saved."""
-    try:
-        return json.loads(config.settings_path().read_text())
-    except (FileNotFoundError, ValueError):
-        return {}
+    p = config.settings_path()
+    sig = _stat_sig(p)
+    with _lock:
+        if _SETTINGS_CACHE["key"] == sig and _SETTINGS_CACHE["data"] is not None:
+            return copy.deepcopy(_SETTINGS_CACHE["data"])
+    raw = store.read_json(p, {})
+    clean = {k: v for k, v in raw.items() if k not in RETIRED} if isinstance(raw, dict) else {}
+    with _lock:
+        _SETTINGS_CACHE.update(key=_stat_sig(p), data=copy.deepcopy(clean))
+    return clean
+
+
+def _strict_int(v) -> int:
+    if isinstance(v, bool):
+        raise ValueError("boolean not allowed")
+    return int(v)
+
+
+def _strict_float(v) -> float:
+    if isinstance(v, bool):
+        raise ValueError("boolean not allowed")
+    n = float(v)
+    if not math.isfinite(n):
+        raise ValueError("non-finite number")
+    return n
 
 
 def clean_layout(raw):
@@ -83,7 +110,7 @@ def clean_layout(raw):
     if not isinstance(raw, dict):
         raise ValueError("layout must be an object")
     try:
-        return {k: bool(v) if k in LAYOUT_FLAGS else max(0, min(2000, int(v)))
+        return {k: bool(v) if k in LAYOUT_FLAGS else max(0, min(2000, _strict_int(v)))
                 for k, v in raw.items() if k in LAYOUT_FLAGS + LAYOUT_WIDTHS and v}
     except (TypeError, ValueError):
         raise ValueError("layout widths must be numbers") from None
@@ -98,13 +125,18 @@ def clean_sizes(raw):
     if not isinstance(raw, dict):
         return {}
     try:
-        return {k: max(LAYOUT_SIZES[k][0], min(LAYOUT_SIZES[k][1], int(v))) for k, v in raw.items() if k in LAYOUT_SIZES}
+        return {k: max(LAYOUT_SIZES[k][0], min(LAYOUT_SIZES[k][1], _strict_int(v))) for k, v in raw.items() if k in LAYOUT_SIZES}
     except (TypeError, ValueError):
         raise ValueError("layout sizes must be numbers") from None
 
 
 def save_settings(raw: dict) -> dict:
     """Update only the fields given; an empty alias/led/pad clears that field."""
+    with _lock:
+        return _save_settings_locked(raw)
+
+
+def _save_settings_locked(raw: dict) -> dict:
     s = load_settings()
     if "alias" in raw:
         s["alias"] = str(raw["alias"]).strip()[:24]
@@ -140,15 +172,6 @@ def save_settings(raw: dict) -> dict:
         s["folder"] = str(raw["folder"]).strip()[:200]
         if s["folder"] and not os.path.isdir(os.path.expanduser(s["folder"])):
             raise ValueError(f"folder not found: {s['folder']}")
-    if "brain" in raw:  # the Brain's data (09-composer.js Brain): a project, or a folder in one, kept as its project name
-        v = " ".join(str(raw["brain"]).split())[:300]
-        if v and os.path.isdir(os.path.expanduser(v)):
-            v = project_of(os.path.expanduser(v))
-            if not v:
-                raise ValueError(f"{raw['brain']} is in no project (a git repo, or a folder under home)")
-        elif v.startswith(("/", "~", ".")):
-            raise ValueError(f"folder not found: {v}")
-        s["brain"] = v
     if "yolo" in raw:
         s["yolo"] = bool(raw["yolo"])
     if "debug" in raw:  # chats show what Deck adds and hides (its instructions, stamps, reminders, hook output)
@@ -185,24 +208,6 @@ def save_settings(raw: dict) -> dict:
             else:
                 models.pop(kind, None)
         s["model"] = models
-    if "openrouter" in raw:  # shared provider routing for every Deck OpenCode request to OpenRouter
-        routing = raw["openrouter"]
-        if not isinstance(routing, dict):
-            raise ValueError("openrouter must be an object of provider routing preferences")
-        for key, value in routing.items():
-            if key == "sort" and value in ("price", "latency", "throughput"):
-                continue
-            if key == "data_collection" and value in ("allow", "deny"):
-                continue
-            if key == "zdr" and isinstance(value, bool):
-                continue
-            if key in ("preferred_min_throughput", "preferred_max_latency"):
-                values = value if isinstance(value, dict) else {"p50": value}
-                if values and all(k in ("p50", "p75", "p90", "p99") and isinstance(v, (int, float))
-                                  and not isinstance(v, bool) and 0 < v < float("inf") for k, v in values.items()):
-                    continue
-            raise ValueError(f"invalid OpenRouter routing preference: {key}")
-        s["openrouter"] = routing
     if "sampling" in raw:  # {agent: {param: number}} for OpenCode's agents, merged; "" or None clears that param
         if not isinstance(raw["sampling"], dict) or not all(isinstance(v, dict) for v in raw["sampling"].values()):
             raise ValueError("sampling must be an object of agent: {param: number}")
@@ -218,15 +223,13 @@ def save_settings(raw: dict) -> dict:
                     continue
                 lo, hi = SAMPLING[k]
                 try:
-                    v = int(v) if k == "top_k" else float(v)
+                    v = _strict_int(v) if k == "top_k" else _strict_float(v)
                 except (TypeError, ValueError):
                     raise ValueError(f"{k} must be a number") from None
                 if not lo <= v <= hi:
                     raise ValueError(f"{k} must be from {lo} to {hi}")
                 samp.setdefault(agent, {})[k] = v
         s["sampling"] = {a: v for a, v in samp.items() if v}
-    if "pidurable" in raw:  # Pi sessions run pi-durable (deploy/agents/pi-durable) where it's installed
-        s["pidurable"] = bool(raw["pidurable"])
     if "chatjump" in raw:  # back in a chat left at its bottom: on, at the newest reply; off, where it was left
         s["chatjump"] = bool(raw["chatjump"])
     if "readernote" in raw:  # messages name the documents open in the reader beside the chat; off: never
@@ -241,18 +244,20 @@ def save_settings(raw: dict) -> dict:
         s["shelfagents"] = bool(raw["shelfagents"])
     if "sessionagents" in raw:  # agents may list, read and message the other sessions (/api/agent/sessions)
         s["sessionagents"] = bool(raw["sessionagents"])
-    if "describe" in raw:  # a small model keeps a description of each agent session (deck/describe.py)
-        s["describe"] = bool(raw["describe"])
-    if "describer" in raw:  # which: claude (Haiku) or codex (OpenAI's small model)
-        if raw["describer"] not in ("claude", "codex"):
-            raise ValueError("describer must be claude or codex")
-        s["describer"] = raw["describer"]
-    if "chat" in raw:  # agents in CHAT_AGENTS start as chat sessions (deck/chat_bridge.py)
-        s["chat"] = bool(raw["chat"])
-    if "crop" in raw:  # agent tabs: hide the agent's own footer, show its status as chips
-        s["crop"] = bool(raw["crop"])
     if "composer" in raw:  # Terminal message box; off = type straight into the terminal
         s["composer"] = bool(raw["composer"])
+    if "statusbar" in raw:  # Chat footer status line visibility
+        s["statusbar"] = bool(raw["statusbar"])
+    if "statusitems" in raw:  # Enabled status line chips (order preserved)
+        if not isinstance(raw["statusitems"], list) or not set(raw["statusitems"]) <= set(STATUS_ITEMS):
+            raise ValueError(f"statusitems must be a list from {STATUS_ITEMS}")
+        s["statusitems"] = list(dict.fromkeys(raw["statusitems"]))
+    if "statusfmt" in raw:  # Optional custom status line template
+        s["statusfmt"] = str(raw["statusfmt"]).strip()[:160]
+    if "git_checkpoints" in raw:  # turn-end Git hidden-ref snapshots (refs/deck/checkpoints/<session>/<turn>)
+        s["git_checkpoints"] = bool(raw["git_checkpoints"])
+    if "acp_command" in raw:  # command line for generic ACP (Agent Client Protocol) stdio agent
+        s["acp_command"] = str(raw["acp_command"]).strip()[:300]
     # Page state shared by every browser and the Deck app on this host, so each opens where the last one left off.
     if "tabfolders" in raw:  # folders in the tab list: [{id, title, open, tabs: session names}] (05-tabs.js renderChips)
         if not isinstance(raw["tabfolders"], list):
@@ -277,10 +282,6 @@ def save_settings(raw: dict) -> dict:
     for k in ("session", "pcsession"):  # the session the Terminal shows: phones, wide screens (PC app window, browsers)
         if k in raw:
             s[k] = str(raw[k])[:80]
-    if "pcsession2" in raw:  # PC two-column Terminal: the second column's session, "" for one column (06-terminal.js)
-        s["pcsession2"] = str(raw["pcsession2"])[:80]
-    if "textterm" in raw:  # experimental text terminal (server.terminal_text)
-        s["textterm"] = bool(raw["textterm"])
     if "layout" in raw:  # desktop columns: widths in px, and which are collapsed
         s["layout"] = clean_layout(raw["layout"])
     if "layouts" in raw:  # saved layouts, each a header button that restores it (02-prefs.js renderLayouts)
@@ -297,32 +298,30 @@ def save_settings(raw: dict) -> dict:
     for k in ("font", "pcfont"):  # terminal font size: phones, wide screens (PC app window, browsers)
         if k in raw:
             try:
-                s[k] = max(10, min(36, int(raw[k])))
+                s[k] = max(10, min(36, _strict_int(raw[k])))
             except (TypeError, ValueError):
                 raise ValueError("font must be a number") from None
     for k in ("ui", "pcui"):  # UI size, the whole page's zoom in percent (the Layouts menu): phones, wide screens
         if k in raw:
             try:
-                s[k] = max(75, min(150, int(raw[k])))
+                s[k] = max(75, min(150, _strict_int(raw[k])))
             except (TypeError, ValueError):
                 raise ValueError("UI size must be a number") from None
     for k in ("uitext", "pcuitext"):  # UI text, the page's own text (not chats or terminals) in percent: phones, wide screens
         if k in raw:
             try:
-                s[k] = max(75, min(150, int(raw[k])))
+                s[k] = max(75, min(150, _strict_int(raw[k])))
             except (TypeError, ValueError):
                 raise ValueError("UI text must be a number") from None
-    # Drop cleared and default values so the file only holds what was changed.
-    # Keep an explicitly cleared routing object so settings sync also clears it on the other hosts.
-    s = {k: v for k, v in s.items() if k == "openrouter" or
-         (v not in ("", [], {}, None) and DEFAULTS.get(k, object()) != v)}
-    path = config.settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # whole or not at all: the site's scan (deck/site.py) read a write in progress as an empty file once, and every
-    # node took that empty copy, losing the shared settings (the node order with them) at the next restart
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(s, indent=2) + "\n")
-    os.replace(tmp, path)
+    # Drop cleared, retired and default values so the file only holds what was changed.
+    s = {k: v for k, v in s.items() if k not in RETIRED
+         and (v not in ("", [], {}, None) or k == "statusitems") and DEFAULTS.get(k, object()) != v}
+    p = config.settings_path()
+    store.write_json(p, s, indent=2)
+    _SETTINGS_CACHE.update(key=_stat_sig(p), data=copy.deepcopy(s))
+    from . import site
+    if any(k not in site.PER_NODE for k in raw):
+        site.note_write("settings.json")
     return s
 
 
@@ -334,12 +333,20 @@ LED_PALETTE = ["#ff4f12", "#31d158", "#3d8bff", "#b26bff", "#ffc21a", "#22c7b8",
 
 def inventory() -> dict:
     """The machine notes inventory's Deck hosts (inventory.toml entries with deck_url), by name."""
+    p = Path(config.INVENTORY)
+    sig = _stat_sig(p)
+    with _lock:
+        if _INV_CACHE["key"] == sig and _INV_CACHE["data"] is not None:
+            return {n: dict(h) for n, h in _INV_CACHE["data"].items()}
     try:
-        with open(config.INVENTORY, "rb") as f:
+        with open(p, "rb") as f:
             inv = tomllib.load(f).get("hosts", {})
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         inv = {}
-    return {n: h for n, h in inv.items() if isinstance(h, dict) and h.get("deck_url")}
+    cleaned = {n: h for n, h in inv.items() if isinstance(h, dict) and h.get("deck_url")}
+    with _lock:
+        _INV_CACHE.update(key=_stat_sig(p), data={n: dict(h) for n, h in cleaned.items()})
+    return cleaned
 
 
 def hosts() -> dict:
@@ -349,23 +356,15 @@ def hosts() -> dict:
     while that answers (links.route), else its deck_url; `web` is always the deck_url (for browsers and the phone app)
     and `via` says which carries it now."""
     decks = inventory()
-    # Linked PCs (links.py) reach each other through local iroh forwarders; the inventory's address wins for a host in
-    # both. A member whose forwarder isn't up yet is left out (callers use its url).
     from . import links
-    for m in links.members():
-        if m["name"] in decks or not (m["name"] == config.HOST_NAME or m in links.others()):
-            continue
-        url = "" if m["name"] == config.HOST_NAME else links.peer_url(m)
-        if url is not None:
-            decks[m["name"]] = {"deck_url": url, "linked": True, "iroh": m.get("iroh", "")}
     taken = {h["led"].lower() for h in decks.values() if h.get("led")}
-    spare = iter([c for c in LED_PALETTE if c not in taken] + LED_PALETTE)
+    spare = itertools.cycle([c for c in LED_PALETTE if c not in taken] + LED_PALETTE)
     out = [{"name": n, "aka": h.get("aka", ""), "url": h["deck_url"], "current": n == config.HOST_NAME,
-            "led": h.get("led") or next(spare), **({"linked": True} if h.get("linked") else {})} for n, h in decks.items()]
+            "led": h.get("led") or next(spare)} for n, h in decks.items()]
     keys = links.inventory_keys(decks)
     for x in out:
         h = decks[x["name"]]
-        if x["current"] or h.get("linked"):
+        if x["current"]:
             continue
         x["web"], x["via"] = h["deck_url"], "tailscale" if ".ts.net" in h["deck_url"] else "address"
         if key := keys.get(x["name"]):
@@ -392,31 +391,23 @@ def hosts() -> dict:
 # ---- folders: the ask sheet's chips ----
 
 def remember_folder(cwd: str) -> None:
-    try:
-        recent = json.loads(config.recent_path().read_text())
-    except (FileNotFoundError, ValueError):
-        recent = []
-    recent = [cwd] + [r for r in recent if r != cwd]
-    config.recent_path().parent.mkdir(parents=True, exist_ok=True)
-    config.recent_path().write_text(json.dumps(recent[:8]))
+    with _lock:
+        raw = store.read_json(config.recent_path(), [])
+        recent = raw if isinstance(raw, list) else []
+        recent = [cwd] + [r for r in recent if r != cwd]
+        store.write_json(config.recent_path(), recent[:8], indent=None, trailing_newline=False)
 
 
 def folders() -> dict:
     """Folder chips for the ask sheet: default, recently used, and projects under WORK."""
-    try:
-        recent = json.loads(config.recent_path().read_text())
-    except (FileNotFoundError, ValueError):
-        recent = []
+    raw = store.read_json(config.recent_path(), [])
+    recent = raw if isinstance(raw, list) else []
     try:
         projects = sorted(e.path for e in os.scandir(config.WORK) if e.is_dir() and not e.name.startswith("."))
     except FileNotFoundError:
         projects = []
-    home = str(config.HOME)
-
-    def tilde(p: str) -> str:
-        return p.replace(home, "~", 1) if p.startswith(home) else p
-
-    return {"default": tilde(default_folder()), "recent": [tilde(r) for r in recent if os.path.isdir(os.path.expanduser(r))],
-            "projects": [tilde(p) for p in projects]}
+    return {"default": config.shorten_home(default_folder()),
+            "recent": [config.shorten_home(r) for r in recent if os.path.isdir(os.path.expanduser(r))],
+            "projects": [config.shorten_home(p) for p in projects]}
 
 

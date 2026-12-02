@@ -1,26 +1,25 @@
 """Script keys (buttons): the store, validation, and the two built-in keys (the key builder, a new agent session)."""
 import json
 import re
+import threading
 import uuid
 
-from . import config
-from .agents import AGENTS, TYPES
+from . import config, settings, store
+from .agents import AGENT_LABELS, AGENTS, TYPES
+
+_lock = threading.RLock()
 
 
 def load_buttons() -> list[dict]:
-    try:
-        # Keys of a retired type (e.g. "orchid") are ignored.
-        return [b for b in json.loads(config.buttons_path().read_text()) if b.get("type") in TYPES]
-    except FileNotFoundError:
-        return []
+    # Keys of a retired type (e.g. "orchid") are ignored.
+    raw = store.read_json(config.buttons_path(), [])
+    return [b for b in raw if isinstance(b, dict) and b.get("type") in TYPES] if isinstance(raw, list) else []
 
 
 def save_buttons(buttons: list[dict]) -> None:
-    p = config.buttons_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(buttons, indent=2) + "\n")
-    tmp.replace(p)  # atomic: a crash never leaves a half-written file
+    store.write_json(config.buttons_path(), buttons, indent=2)
+    from . import site
+    site.note_write("buttons.json")
 
 
 def clean_button(raw: dict) -> dict:
@@ -34,8 +33,14 @@ def clean_button(raw: dict) -> dict:
     text = str(raw.get("text", "")).strip()
     if kind == "shell" and not text:
         raise ValueError("shell button needs a command")
+    bid = raw.get("id")
+    if bid:
+        if not isinstance(bid, str) or not re.fullmatch(r"[\w-]{1,64}", bid):
+            raise ValueError("invalid button id")
+    else:
+        bid = uuid.uuid4().hex[:8]
     return {
-        "id": raw.get("id") or uuid.uuid4().hex[:8],
+        "id": bid,
         "label": label,
         "type": kind,
         "cwd": str(raw.get("cwd", "")).strip(),
@@ -70,24 +75,24 @@ def run_arg(body: dict) -> dict:
 
 def upsert_button(raw: dict) -> dict:
     b = clean_button(raw)
-    buttons = load_buttons()
-    idx = next((i for i, x in enumerate(buttons) if x["id"] == b["id"]), None)
-    if idx is None:
-        buttons.append(b)
-    else:
-        buttons[idx] = b
-    save_buttons(buttons)
+    with _lock:
+        buttons = load_buttons()
+        idx = next((i for i, x in enumerate(buttons) if x["id"] == b["id"]), None)
+        if idx is None:
+            buttons.append(b)
+        else:
+            buttons[idx] = b
+        save_buttons(buttons)
     return b
 
 
 def delete_button(button_id: str) -> None:
-    save_buttons([b for b in load_buttons() if b["id"] != button_id])
+    with _lock:
+        save_buttons([b for b in load_buttons() if b["id"] != button_id])
 
 
 
 # ---- the built-in keys: the key builder, and a new agent session ----
-
-AGENT_LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "pi": "Pi", "agy": "Gemini", "openclaw": "OpenClaw"}
 
 BUILDER_PROMPT = """You are the Deck key builder. Read ./AGENTS.md first; it explains how to write the script and \
 register the key.
@@ -119,25 +124,27 @@ check it on a test Deck, then commit, push and run `deploy/update-all` so every 
 unclear, ask one short question first. Reply at the end in a few lines: what was wrong and what changed."""
 
 
-def bug_button(report: str) -> dict:
-    """The header's bug button: an Opus session at medium effort in this checkout that fixes the report and deploys."""
+def bug_button(report: str, agent: str | None = None) -> dict:
+    """The header's bug button: a session on the Default agent in this checkout that fixes the report and deploys."""
     report = report.strip()
     if not report:
         raise ValueError("describe the bug")
-    b = clean_button({"id": "bug", "label": "Bug fix", "type": "claude", "cwd": str(config.REPO), "yolo": True,
-                      "text": BUG_PROMPT.format(report=report)})
-    return {**b, "model": "opus", "effort": "medium"}
+    kind = (agent or settings.settings().get("agent") or "claude").strip()
+    if kind not in AGENTS:
+        raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
+    return clean_button({"id": "bug", "label": "Bug fix", "type": kind, "cwd": str(config.REPO), "yolo": True,
+                         "text": BUG_PROMPT.format(report=report)})
 
 
 def new_agent_button(agent: str, text: str = "", cwd: str = "", yolo: bool = False, computer: bool = False) -> dict:
     """A one-off agent session from the pad's New key; blank text = empty interactive session. computer: a Computer
-    session, Claude with this host's desktop as tools (agents.computer_args)."""
+    session, this host's desktop as MCP tools (agents.computer_args)."""
     label = AGENT_LABELS.get(agent)
     if not label:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-    if computer and agent != "claude":
-        raise ValueError("a Computer session runs Claude")
     b = clean_button({"id": "new", "label": label, "type": agent, "cwd": cwd, "text": text, "yolo": yolo})
-    return {**b, "label": "Computer", "computer": True} if computer else b
+    if not computer:
+        return b
+    return {**b, "label": "Computer" if agent == "claude" else f"Computer ({label})", "computer": True}
 
 

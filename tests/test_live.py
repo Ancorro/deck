@@ -6,7 +6,7 @@ import json
 import pytest
 
 from deck import auth, config, server, sessions, settings
-from deck.api import live
+from deck.api import sessions as live
 
 HOST = {"Authorization": "Bearer k-test"}
 

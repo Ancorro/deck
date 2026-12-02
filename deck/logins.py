@@ -5,13 +5,12 @@ a script"; "also in settings"). Deck never sees or stores the login itself: each
 import concurrent.futures
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from . import config
+from . import agents, config
 
 # Each tool: its name in the page, how to find it, its status command (exit 0 = signed in, read-only: it never starts a
 # login or changes one), its login command (run in a Deck terminal tab; each prints a sign-in link the tab makes
@@ -40,24 +39,14 @@ TTL = 20  # seconds a check is reused: the page polls while a login tab is open
 
 def find(tool: str) -> str:
     """The tool's program, or "" where it isn't installed. Also the user-level folders a service's PATH may lack."""
-    if path := shutil.which(tool):
-        return path
-    if tool == "agy":
-        from .agents import agy_path
-        if path := agy_path():
-            return path
-    for d in (".local/bin", ".opencode/bin", "AppData/Roaming/npm"):
-        for name in (tool, f"{tool}.exe", f"{tool}.cmd"):
-            if (p := config.HOME / d / name).is_file():
-                return str(p)
-    return ""
+    return agents.find_binary(tool)
 
 
 def _signed_in(tool: str, path: str) -> bool:
     argv = [path, *TOOLS[tool]["status"][1:]]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
-                           stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"})
+                           stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"}, **config.OWN_CONSOLE)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if tool == "opencode":  # always exits 0: signed in when it lists a credential ("N credentials", N > 0)
@@ -65,7 +54,7 @@ def _signed_in(tool: str, path: str) -> bool:
         return r.returncode == 0 and any(w.isdigit() and int(w) > 0 for line in clean.splitlines()
                                          if "credential" in line for w in line.split())
     if tool == "agy":  # no status command: its model list comes back only when signed in
-        return r.returncode == 0 and "sign in" not in (r.stdout + r.stderr).lower() and "	" in r.stdout
+        return r.returncode == 0 and "sign in" not in (r.stdout + r.stderr).lower() and "\t" in r.stdout
     return r.returncode == 0
 
 
@@ -121,7 +110,16 @@ def login_key(tool: str) -> dict:
     if _signed_in(tool, find(tool)):
         raise ValueError(f"{TOOLS[tool]['name']} is already signed in on {config.HOST_NAME}")
     _cache["at"] = 0.0  # the next check is fresh
-    done = f"echo; {' '.join(TOOLS[tool]['status'])} >/dev/null 2>&1 && echo 'Signed in. You can close this tab.' " \
-           f"|| echo 'Not signed in yet: run it again from Settings → General → Logins.'"
+    status_cmd = " ".join(TOOLS[tool]["status"])
+    if tool == "opencode":
+        check = (f'esc=$(printf "\\033"); {status_cmd} 2>/dev/null | sed "s/${{esc}}\\[[0-9;]*m//g" '
+                 "| grep -Eq '(^|[[:space:]])[1-9][0-9]*[[:space:]]+credential'")
+    elif tool == "agy":
+        check = (f"_out=$({status_cmd} 2>&1) && ! printf '%s' \"$_out\" | grep -qi 'sign in' "
+                 "&& printf '%s' \"$_out\" | grep -q \"$(printf '\\t')\"")
+    else:
+        check = f"{status_cmd} >/dev/null 2>&1"
+    done = f"echo; {check} && echo 'Signed in. You can close this tab.' " \
+           "|| echo 'Not signed in yet: run it again from Settings → General → Logins.'"
     return {"id": f"login-{tool}", "label": f"{TOOLS[tool]['name']} login", "type": "shell",
             "cwd": str(Path.home()), "text": f"{TOOLS[tool]['login']}; {done}"}

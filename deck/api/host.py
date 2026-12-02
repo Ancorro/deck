@@ -1,78 +1,151 @@
-"""This host: its settings and hosts, the Deck update, the mic's speech-to-text, and whether a web page may be
-shown in the Web view's frame."""
+"""Host settings, models, logins, updates, static UI pages, APK links, and VNC/phone Screen endpoints."""
 import asyncio
+import hashlib
 import os
-import re
+import secrets
 import signal
 import subprocess
+import time
+from html import escape as html_escape
 from pathlib import Path
 
 from aiohttp import web
 
-from .. import agents, config, links, logins, sessions, settings
-from .common import bad_request
+from .. import agents, auth, config, logins, screen, sessions, settings, site
+from . import access, bad_request, read_json_obj, ws_pipe
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+APP_PARTS = STATIC / "app"
+_ASSETS_CACHE: dict = {"at": 0.0, "v": ""}
+
+
+def assets_version() -> str:
+    now = time.time()
+    key = str(STATIC)
+    if now - _ASSETS_CACHE["at"] < 2.0 and _ASSETS_CACHE.get("key") == key and _ASSETS_CACHE["v"]:
+        return _ASSETS_CACHE["v"]
+    files = [f for d in (STATIC, APP_PARTS) if d.is_dir() for f in d.iterdir() if f.is_file()]
+    v = str(max((int(f.stat().st_mtime) for f in files), default=0))
+    _ASSETS_CACHE.update(at=now, v=v, key=key)
+    return v
+
+
+_INDEX_CACHE: dict = {"key": None, "text": ""}
+
+
+def _read_index() -> str:
+    p = STATIC / "index.html"
+    try:
+        st = p.stat()
+        sig = (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = (str(p), -1, -1)
+    if _INDEX_CACHE["key"] == sig and _INDEX_CACHE["text"]:
+        return _INDEX_CACHE["text"]
+    text = p.read_text(encoding="utf-8")
+    _INDEX_CACHE.update(key=sig, text=text)
+    return text
+
+
+async def index(_):
+    v = assets_version()
+    hname = html_escape(config.HOST_NAME)
+    metas = f'<meta charset="utf-8">\n<meta name="deck-assets" content="{v}">\n<meta name="deck-host" content="{hname}">'
+    html = (await asyncio.to_thread(_read_index)).replace('<meta charset="utf-8">', metas, 1)
+    for name in ("style.css", "app/14-start.js", "screen.js", "icon.svg", "manifest.webmanifest"):
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={v}"')
+    return web.Response(text=html, content_type="text/html")
+
+
+async def service_worker(_):
+    return web.FileResponse(STATIC / "sw.js", headers={"Cache-Control": "no-cache", "Content-Type": "text/javascript"})
+
+
+APP_LINK_TTL = 600
+_app_links: dict[str, float] = {}
+
+
+def app_link_ok(token: str) -> bool:
+    now = time.time()
+    for h, exp in list(_app_links.items()):
+        if exp < now:
+            _app_links.pop(h, None)
+    return bool(token) and hashlib.sha256(token.encode()).hexdigest() in _app_links
+
+
+async def app_link(request):
+    if not (STATIC / "deck.apk").exists():
+        msg = "no app build on this host (app/build.sh, or a release's APK at deck/static/deck.apk)"
+        return web.json_response({"error": msg}, status=404)
+    now = time.time()
+    for h, exp in list(_app_links.items()):
+        if exp < now:
+            _app_links.pop(h, None)
+    while len(_app_links) >= 256:
+        _app_links.pop(next(iter(_app_links)))
+    token = secrets.token_urlsafe(24)
+    _app_links[hashlib.sha256(token.encode()).hexdigest()] = now + APP_LINK_TTL
+    scheme = request.headers.get("X-Forwarded-Proto") or request.scheme
+    return web.json_response({"url": f"{scheme}://{request.host}/static/deck.apk?t={token}", "expires": APP_LINK_TTL})
+
+
+_RUNNING_COMMIT: str | None = None
 
 
 def git_head() -> str:
-    """The checkout's commit, short; "" with no git (the PC app's bundled copy)."""
     try:
-        r = subprocess.run(["git", "-C", str(config.REPO), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(config.REPO), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=5, **config.OWN_CONSOLE)
         return r.stdout.strip()
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
-RUNNING_COMMIT = git_head()  # the commit this server started on: the update route compares against it
+def running_commit() -> str:
+    global _RUNNING_COMMIT
+    if _RUNNING_COMMIT is None:
+        _RUNNING_COMMIT = git_head()
+    return _RUNNING_COMMIT
+
+
+def _settings_payload() -> dict:
+    s = settings.settings()
+    return {**s, "fresh": not settings.settings_path().exists(),
+            "agents": agents.agents_installed(), "agent_specs": agents.client_specs(),
+            "notesname": config.NOTES.name, "transcribe": bool(config.TRANSCRIBE_URL),
+            "computer": bool(agents.computer_config())}
 
 
 async def get_settings(_):
-    """Every setting, and what this host has: the agents installed, whether the mic can transcribe, and `fresh` (nothing
-    saved yet, a new install: the page asks whether this PC hosts sessions)."""
-    s = settings.settings()
-    return web.json_response({**s, "fresh": not settings.settings_path().exists(), "pi": agents.pi_available(),
-                              "agy": agents.agy_available(), "openclaw": agents.openclaw_available(),
-                              "agents": agents.agents_installed(), "chatagents": agents.CHAT_AGENTS,
-                              "durable": agents.pi_durable_available(), "notesname": config.NOTES.name,
-                              "transcribe": bool(config.TRANSCRIBE_URL), "computer": bool(agents.computer_config())})
+    return web.json_response(await asyncio.to_thread(_settings_payload))
 
 
 async def put_settings(request):
+    body = await read_json_obj(request)
     try:
-        saved = settings.save_settings(await request.json())
+        saved = await asyncio.to_thread(settings.save_settings, body)
     except ValueError as e:
         return bad_request(e)
-    links.update_me()
     return web.json_response(saved)
 
 
-async def codex_models(_):
-    """List the signed-in account's models without blocking the server event loop."""
-    from ..bridge.codex import live_models
-    result = await asyncio.to_thread(live_models, [])
-    if result is None:
-        return web.json_response({"error": "Could not load Codex models on this host"}, status=503)
-    return web.json_response(result)
-
-
-# Settings → General → New sessions → Default model: each agent's own list, from its CLI (Codex: its account's catalog).
-# OpenClaw has no list to read here (its Gateway holds the models), so the page keeps the saved choice only.
 MODEL_LISTS = {"opencode": ["models"], "pi": ["--list-models"], "agy": ["models"]}
 
 
 def cli_models(kind: str) -> list[dict] | None:
-    """One agent's models as [{model, displayName}], or None when its CLI is missing or does not answer."""
     from ..bridge import util
     if kind == "claude":
         return [{"model": m, "displayName": m.capitalize()} for m in settings.MODELS["claude"]]
     try:
-        out = subprocess.run([*util.resolve(kind), *MODEL_LISTS[kind]], capture_output=True, text=True, timeout=30,
-                             stdin=subprocess.DEVNULL).stdout
+        out = subprocess.run([*util.resolve(kind), *MODEL_LISTS[kind]], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30, stdin=subprocess.DEVNULL,
+                             **config.OWN_CONSOLE).stdout
     except (OSError, SystemExit, subprocess.SubprocessError):
         return None
     models = []
     for line in out.splitlines():
-        cols = line.split("	") if kind == "agy" else line.split()
-        if kind == "pi":  # a table: provider, model, ...; the flag takes provider/id
+        cols = line.split("\t") if kind == "agy" else line.split()
+        if kind == "pi":
             if len(cols) < 2 or cols[0] == "provider":
                 continue
             cols = [f"{cols[0]}/{cols[1]}"]
@@ -81,7 +154,7 @@ def cli_models(kind: str) -> list[dict] | None:
     return models or None
 
 
-async def _local_models(request, kind: str) -> list[dict] | None:
+async def _local_models(kind: str) -> list[dict] | None:
     if kind == "codex":
         from ..bridge.codex import live_models
         return ((await asyncio.to_thread(live_models, [])) or {}).get("data") or None
@@ -94,17 +167,12 @@ _models_cache: dict[str, tuple[float, list[dict], str]] = {}
 
 
 async def agent_models(request):
-    """GET /api/models/{kind}: the models one agent offers. One list for the whole Deck (user 2026-11-10: "there is a
-    ground truth"): the longest list any host has, so every host shows the same menu. ?here=1 is this
-    host's own list (what the hosts ask each other). Kept 10 minutes."""
-    import time
-
     import aiohttp
-
-    from .. import auth, site
     kind = request.match_info["kind"]
+    if kind not in agents.AGENTS:
+        return bad_request(f"unknown agent: {kind}")
     if request.query.get("here") == "1" or not auth.host_key():
-        result = await _local_models(request, kind)
+        result = await _local_models(kind)
         if result is None:
             return web.json_response({"error": f"Could not load {kind} models on this host"}, status=503)
         return web.json_response({"data": result})
@@ -117,7 +185,7 @@ async def agent_models(request):
         if not h:
             return None
         if h.get("current"):
-            return await _local_models(request, kind)
+            return await _local_models(kind)
         try:
             async with request.app["peer_http"].get(f"{h['url'].rstrip('/')}/api/models/{kind}?here=1",
                                                     headers={"Authorization": f"Bearer {auth.host_key()}"},
@@ -125,8 +193,8 @@ async def agent_models(request):
                 return (await r.json()).get("data") or None if r.status == 200 else None
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
             return None
+
     names = site.order()
-    # the longest list wins (hosts differ in providers signed in; user 2026-11-10 agreed); ties go to the site order
     got = [(len(r), -i, name, r) for i, (name, r) in enumerate(zip(names, await asyncio.gather(*map(ask, names)))) if r]
     if got:
         _, _, name, result = max(got, key=lambda g: g[:2])
@@ -136,10 +204,7 @@ async def agent_models(request):
 
 
 async def get_logins(request):
-    """Shared agent and tool sign-ins across hosts (deck/logins.py); ?here=1 checks this host only, ?fresh=1 skips cache."""
     import aiohttp
-
-    from .. import auth, site
     fresh = request.query.get("fresh") == "1"
     if request.query.get("here") == "1" or not auth.host_key():
         return web.json_response(await asyncio.to_thread(logins.status, fresh))
@@ -168,7 +233,6 @@ async def get_logins(request):
 
 
 async def start_login(request):
-    """A terminal tab running a tool's own login: {session}. Refused when it is already signed in."""
     try:
         key = await asyncio.to_thread(logins.login_key, request.match_info["tool"])
         return web.json_response({"session": await asyncio.to_thread(sessions.start_run, key)})
@@ -181,7 +245,6 @@ async def get_hosts(_):
 
 
 async def transcribe(request):
-    """The message box's mic, through the host's speech-to-text (DECK_TRANSCRIBE_URL): the audio in, {text} out."""
     if not config.TRANSCRIBE_URL:
         return web.json_response({"error": "no DECK_TRANSCRIBE_URL on this host"}, status=404)
     import aiohttp
@@ -196,76 +259,185 @@ async def transcribe(request):
                                  status=502)
 
 
-def frame_blocked(headers) -> bool:
-    """A page's response headers forbid showing it in another site's frame (X-Frame-Options, CSP frame-ancestors)."""
-    xfo = headers.get("X-Frame-Options", "").strip().lower()
-    if xfo in ("deny", "sameorigin") or xfo.startswith("allow-from"):
-        return True
-    for csp in headers.getall("Content-Security-Policy", []):
-        for d in csp.split(";"):
-            parts = d.split()
-            if parts and parts[0].lower() == "frame-ancestors":
-                return "*" not in parts[1:]
-    return False
-
-
-async def web_check(request):
-    """The Web view: may this page be shown in a frame? {frameable: true|false|null} (null: it couldn't be reached)."""
-    import aiohttp
-    url = request.query.get("url", "")
-    if not re.fullmatch(r"https?://[^\s/]+\S*", url):
-        return bad_request(ValueError("url must be an http(s) address"))
-    try:
-        async with request.app["peer_http"].get(url, allow_redirects=True, timeout=aiohttp.ClientTimeout(total=8),
-                                                headers={"User-Agent": "Mozilla/5.0 (Deck web view check)"}) as r:
-            return web.json_response({"frameable": not frame_blocked(r.headers)})
-    except (TimeoutError, aiohttp.ClientError, ValueError):
-        return web.json_response({"frameable": None})
-
-
 async def update(_):
-    """Pull the latest Deck code and, if it changed, restart this service (runs survive: KillMode=process)."""
     async def git(*args):
         p = await asyncio.create_subprocess_exec("git", "-C", str(config.REPO), *args, stdout=asyncio.subprocess.PIPE,
-                                                 stderr=asyncio.subprocess.STDOUT)
-        out = (await p.communicate())[0].decode().strip()
+                                                 stderr=asyncio.subprocess.STDOUT, **config.OWN_CONSOLE)
+        out = (await p.communicate())[0].decode("utf-8", "replace").strip()
         return p.returncode, out
 
+    old = _RUNNING_COMMIT if _RUNNING_COMMIT is not None else (await git("rev-parse", "--short", "HEAD"))[1]
     code, out = await git("pull", "--ff-only", "-q")
     if code:
         return web.json_response({"error": out or "git pull failed"}, status=500)
-    # Compare with the code this server started on: the checkout may already be ahead (committed here).
-    old, new = RUNNING_COMMIT, (await git("rev-parse", "--short", "HEAD"))[1]
-    if new != old:  # restart after the response is sent; tmux, its sessions and the chats' bridges keep running
+    new = (await git("rev-parse", "--short", "HEAD"))[1]
+    if new != old:
         asyncio.get_running_loop().call_later(0.5, restart_windows if config.WINDOWS else lambda: os.spawnlp(
-            os.P_NOWAIT, "systemctl", "systemctl", "--user", "restart", "deck"))  # systemd kills only python
+            os.P_NOWAIT, "systemctl", "systemctl", "--user", "restart", "deck"))
     return web.json_response({"host": config.HOST_NAME, "old": old, "new": new, "restarting": new != old})
 
 
 def restart_windows() -> None:
-    """Windows (the PC app's server folder is a git checkout): stop this server. Under the PC app (DECK_SUPERVISED) the
-    app starts the new one from the updated checkout; otherwise start it here first. The new one waits for the ports
-    (bind). Same command as the PC app's (desktop/main.go, python())."""
     if not os.environ.get("DECK_SUPERVISED"):
-        uv = config.REPO.parent / "uv.exe"  # bundled next to the PC app
-        log = open(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "deck" / "server.log", "a")
-        subprocess.Popen([str(uv) if uv.exists() else "uv", "run", "--no-project", "--python", "3.12", "--with",
-                          "aiohttp", "--with", "qrcode", "--with", "pywinpty", "python", "-m", "deck.server"], cwd=config.REPO,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-    signal.raise_signal(signal.SIGINT)  # run_app's graceful stop (closes the terminal sockets)
+        uv = config.REPO.parent / "uv.exe"
+        log_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "deck"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with open(log_dir / "server.log", "a", encoding="utf-8") as log:
+            subprocess.Popen([str(uv) if uv.exists() else "uv", "run", "--no-project", "--python", "3.12", "--with",
+                              "aiohttp", "--with", "qrcode", "--with", "pywinpty", "python", "-m", "deck.server"],
+                             cwd=config.REPO, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+    signal.raise_signal(signal.SIGINT)
+
+
+async def get_screen(request):
+    cfg = screen.screen()
+    if cfg["enabled"] and access.via_tunnel(request) and not cfg["bridge"]:
+        return web.json_response({"enabled": False, "why": "Screen over iroh needs \"bridge\" in vnc.json (docs/screen.md)"})
+    return web.json_response(cfg)
+
+
+async def vnc_up(lock: asyncio.Lock | None = None):
+    async def start():
+        if await asyncio.to_thread(screen.vnc_listening):
+            return
+        if not await asyncio.to_thread(screen.vnc_service, "on"):
+            return
+        for _ in range(40):
+            await asyncio.sleep(0.25)
+            if await asyncio.to_thread(screen.vnc_listening):
+                return
+
+    if lock is not None:
+        async with lock:
+            await start()
+    else:
+        await start()
+
+
+async def pipe_vnc(request, bridge, lock: asyncio.Lock | None = None):
+    import aiohttp
+    await vnc_up(lock)
+    try:
+        up = await request.app["peer_http"].ws_connect(f"ws://{bridge}/{request.match_info['tail']}", protocols=("binary",),
+                                                       max_msg_size=0)
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        raise web.HTTPBadGateway(text="the VNC bridge isn't running") from None
+    ws = web.WebSocketResponse(protocols=("binary",), max_msg_size=0)
+    await ws.prepare(request)
+    return await ws_pipe(ws, up)
+
+
+async def vnc_bridge(request):
+    bridge = screen.vnc_bridge()
+    if not bridge or request.headers.get("Upgrade", "").lower() != "websocket":
+        raise web.HTTPNotFound()
+    vnc = request.app["vncstate"]
+    lock = vnc.setdefault("lock", asyncio.Lock())
+    vnc["streams"] += 1
+    vnc["idle"] = float("inf")
+    try:
+        return await pipe_vnc(request, bridge, lock)
+    finally:
+        vnc["streams"] -= 1
+        if vnc["streams"] <= 0:
+            vnc["idle"] = time.time()
+
+
+VNC_IDLE = 60
+
+
+async def vnc_idle_loop(app):
+    state = app["vncstate"]
+    lock = state.setdefault("lock", asyncio.Lock())
+    while True:
+        if not state["streams"] and time.time() - state["idle"] > VNC_IDLE and screen.vnc_bridge():
+            async with lock:
+                if not state["streams"] and time.time() - state["idle"] > VNC_IDLE and screen.vnc_bridge():
+                    state["idle"] = float("inf")
+                    try:
+                        await asyncio.to_thread(screen.vnc_service, "off")
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+        await asyncio.sleep(15)
+
+
+PHONE_IDLE = 180
+
+
+async def phone_screen(request):
+    if request.method == "GET":
+        return web.json_response(await asyncio.to_thread(screen.phone_screen))
+    body = await read_json_obj(request)
+    ps = request.app["phonestate"]
+    if body.get("keep"):
+        ps["seen"] = time.time()
+        return web.json_response({"ok": True})
+    lock = ps.setdefault("lock", asyncio.Lock())
+    try:
+        async with lock:
+            if body.get("on"):
+                res = await asyncio.to_thread(screen.phone_screen, "on", int(body["w"]), int(body["h"]))
+                ps["seen"] = time.time()
+            else:
+                res = await asyncio.to_thread(screen.phone_screen, "off")
+                ps["seen"] = None
+    except (KeyError, ValueError, RuntimeError) as e:
+        return bad_request(e)
+    return web.json_response(res)
+
+
+async def phone_idle_loop(app):
+    ps = app["phonestate"]
+    lock = ps.setdefault("lock", asyncio.Lock())
+    try:
+        on = (await asyncio.to_thread(screen.phone_screen) or {}).get("on")
+    except (OSError, subprocess.SubprocessError):
+        on = False
+    ps["seen"] = time.time() if on else None
+    while True:
+        await asyncio.sleep(30)
+        seen = ps["seen"]
+        if seen is not None and time.time() - seen > PHONE_IDLE:
+            async with lock:
+                seen = ps["seen"]
+                if seen is not None and time.time() - seen > PHONE_IDLE:
+                    ps["seen"] = None
+                    try:
+                        await asyncio.to_thread(screen.phone_screen, "off")
+                    except (OSError, subprocess.SubprocessError, RuntimeError):
+                        pass
+
+
+async def phone_windows(request):
+    if request.method == "GET":
+        return web.json_response(await asyncio.to_thread(screen.phone_screen, "windows"))
+    body = await read_json_obj(request)
+    try:
+        res = await asyncio.to_thread(screen.phone_screen, "move", int(body["hwnd"]), 1 if body.get("phone") else 0)
+    except (KeyError, ValueError, RuntimeError) as e:
+        return bad_request(e)
+    return web.json_response(res)
 
 
 def routes() -> list:
     return [
         web.get("/api/settings", get_settings),
         web.put("/api/settings", put_settings),
-        web.get("/api/codex/models", codex_models),
         web.get("/api/models/{kind}", agent_models),
         web.get("/api/hosts", get_hosts),
         web.get("/api/logins", get_logins),
         web.post("/api/logins/{tool}", start_login),
         web.post("/api/transcribe", transcribe),
-        web.get("/api/web/check", web_check),
         web.post("/api/update", update),
+        web.get("/api/screen", get_screen),
+        web.get("/vnc/{tail:.*}", vnc_bridge),
+        web.get("/api/screen/phone", phone_screen),
+        web.post("/api/screen/phone", phone_screen),
+        web.get("/api/screen/windows", phone_windows),
+        web.post("/api/screen/windows", phone_windows),
+        web.get("/", index),
+        web.get("/sw.js", service_worker),
+        web.post("/api/app/link", app_link),
+        web.static("/static", STATIC),
     ]

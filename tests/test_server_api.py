@@ -1,11 +1,13 @@
 """The API package as a whole: every route module registers, and the page's parts are served joined in order."""
 import asyncio
+import json
 import re
 
 import pytest
 
 from deck import config, server, site
-from deck.api import ROUTE_MODULES, pages
+from deck.api import ROUTE_MODULES
+from deck.api import host as host_api
 
 
 @pytest.fixture
@@ -13,7 +15,7 @@ async def client(aiohttp_client, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     # This node is the writer from the start: the site loop would make it one only a moment after the app starts (a
     # race), and on a host whose inventory lists other hosts, never; shared writes then answer 503 "retry"
-    monkeypatch.setattr(site, "_state", {"role": "writer", "seq": 0, "since": 0.0, "misses": {}, "last_seen": {}})
+    monkeypatch.setattr(site, "_state", {"role": "writer", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {}})
 
     async def idle(app):
         await asyncio.Event().wait()
@@ -30,37 +32,35 @@ def test_every_route_module_registers_distinct_paths():
             key = (getattr(r, "method", "STATIC"), getattr(r, "path", None) or r.prefix)
             assert key not in seen, f"{m.__name__} and {seen[key]} both register {key}"
             seen[key] = m.__name__
-    assert ROUTE_MODULES[-1] is pages  # its static route catches the rest of /static/
+    assert ROUTE_MODULES[-1] is host_api  # its static route catches the rest of /static/
 
 
 async def test_page_settings_and_script_answer(client):
     assert (await client.get("/")).status == 200
     r = await client.get("/api/settings")
     assert r.status == 200 and "agent" in await r.json()
-    r = await client.get("/static/app.js")
-    assert r.status == 200 and r.headers["ETag"]
-    assert (await client.get("/static/app.js", headers={"If-None-Match": r.headers["ETag"]})).status == 304
+    r = await client.get("/static/app/14-start.js")
+    assert r.status == 200
+    assert (await client.get("/static/app.js")).status == 404
 
 
-def test_script_parts_match_the_folder_and_run_in_order():
-    # APP_ORDER names every part once, in the folder's sorted order, and the parts declare before start.js runs them
-    files = sorted(p.stem for p in pages.APP_PARTS.glob("*.js"))
-    assert list(pages.APP_ORDER) == files
+def test_script_parts_match_the_folder_and_load_as_es_modules():
+    files = sorted(p.stem for p in host_api.APP_PARTS.glob("*.js"))
     assert files[0].endswith("core") and files[-1].endswith("start")
     assert all(re.fullmatch(r"\d\d-[a-z]+", f) for f in files)
-    text = pages.app_js()
-    assert text.startswith('"use strict";')
-    assert text.count('"use strict"') == 1  # one script: a second directive mid-file would be a plain string
+    assert json.loads((host_api.APP_PARTS / "package.json").read_text(encoding="utf-8")) == {"type": "module"}
+    index_html = (host_api.STATIC / "index.html").read_text(encoding="utf-8")
+    assert '<script type="module" src="/static/app/14-start.js"></script>' in index_html
 
 
 async def test_page_and_lists_go_gzipped(client):
     # "deck laggy to open": the script, style and lists went uncompressed on every open
-    for path in ("/", "/static/app.js", "/static/style.css", "/api/settings"):
+    for path in ("/", "/static/app/07-chat.js", "/static/style.css", "/api/settings"):
         r = await client.get(path, headers={"Accept-Encoding": "gzip"})
         assert r.status == 200 and r.headers.get("Content-Encoding") == "gzip", path
         assert await r.read()  # decompressed by the client
-    r = await client.get("/static/app.js", headers={"Accept-Encoding": "identity"})  # not asked for: as is
-    assert "Content-Encoding" not in r.headers and len(await r.read()) > 100_000
+    r = await client.get("/static/app/07-chat.js", headers={"Accept-Encoding": "identity"})  # not asked for: as is
+    assert "Content-Encoding" not in r.headers and len(await r.read()) > 20_000
     r = await client.get("/static/icon.svg", headers={"Accept-Encoding": "gzip", "Range": "bytes=0-9"})
     assert "Content-Encoding" not in r.headers
 
@@ -85,7 +85,7 @@ async def test_board_posts_updates_by_key_and_removes(client):
                                                "session": "s1"})
     first = await r.json()
     assert r.status == 200 and first["kind"] == "status"
-    await client.post("/api/board", json={"title": "Done", "kind": "result", "session": "s2"})
+    await client.post("/api/board", json={"title": "Done", "kind": "note", "session": "s2"})
     r = await client.post("/api/board", json={"title": "Run 1", "text": "epoch 2", "kind": "status", "key": "run1",
                                                "session": "s1"})
     assert (await r.json())["id"] == first["id"]
@@ -134,7 +134,7 @@ async def test_board_list_ticks_and_link_type(client):
     assert (await (await client.get("/api/board")).json())[0]["text"] == "a\nb"
     link = await (await client.post("/api/board", json={"url": "https://example.com/x"})).json()
     assert (link["kind"], link["title"]) == ("link", "example.com")
-    assert (await (await client.post("/api/board", json={"kind": "result", "text": "r"})).json())["kind"] == "note"
+    assert (await client.post("/api/board", json={"kind": "result", "text": "r"})).status == 400
 
 
 async def test_skills_list_read_and_save(client, tmp_path, monkeypatch):
@@ -177,3 +177,154 @@ async def test_script_hands_files_to_the_device_that_pressed_it(client, tmp_path
     assert (await client.post("/api/sessions/deck-a/files/clip%201.mp4/saved")).status == 200
     assert (out / ".clip 1.mp4.saved").exists()  # what the script waits for
     assert "files" not in await (await client.get("/api/sessions/deck-a/text")).json()  # saved: offered no more
+
+
+async def test_origin_guard_checks_all_websocket_upgrades(client):
+    evil = {"Origin": "https://evil.example"}
+    ws_hdr = {"Upgrade": "websocket", "Connection": "Upgrade"}
+    assert (await client.get("/vnc/websockify", headers={**evil, **ws_hdr})).status == 403
+    assert (await client.get("/api/sessions/stream", headers={**evil, **ws_hdr})).status == 403
+
+
+async def test_peer_proxy_blocks_traversal_internal_routes_and_preserves_headers(client, monkeypatch):
+    from yarl import URL
+
+    from deck import auth, settings
+    monkeypatch.setattr(auth, "host_key", lambda: "k-test")
+    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [
+        {"name": config.HOST_NAME, "url": "http://me", "current": True},
+        {"name": "p", "url": "http://peer.invalid", "current": False},
+    ]})
+
+    for bad in ("/peer/p/api/%2e%2e/api/site/snapshot", "/peer/p/api/..%5csecret"):
+        assert (await client.get(URL(bad, encoded=True))).status == 404
+    for internal in ("/peer/p/api/site/snapshot", "/peer/p/api/site/replay",
+                     "/peer/p/api/move-in", "/peer/p/api/sessions/peer"):
+        assert (await client.get(internal)).status == 403
+
+    # Requests carrying X-Deck-Proxy cannot access host_only endpoints.
+    assert (await client.get("/api/site/snapshot", headers={"Authorization": "Bearer k-test", "X-Deck-Proxy": "1"})).status == 403
+
+    seen_req = {}
+
+    class R:
+        status = 200
+        headers = {
+            "Content-Type": "text/plain",
+            "Content-Disposition": 'attachment; filename="out.txt"',
+            "X-Content-Type-Options": "nosniff",
+        }
+        async def read(self): return b"hi"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class HTTP:
+        async def close(self): pass
+        def request(self, method, url, **kw):
+            seen_req.update(url=url, headers=kw["headers"])
+            return R()
+
+    await client.app["peer_http"].close()
+    client.app._state["peer_http"] = HTTP()
+    r = await client.get("/peer/p/api/sessions/s1/files/out.txt")
+    assert r.status == 200 and seen_req["headers"].get("X-Deck-Proxy") == "1"
+    assert r.headers["Content-Disposition"] == 'attachment; filename="out.txt"'
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+
+async def test_shelf_file_adds_sandbox_csp_and_forces_html_attachment(client, tmp_path):
+    from deck import shelf
+    f = tmp_path / "note.html"
+    f.write_text("<script>alert(1)</script>", encoding="utf-8")
+    it = shelf.link_file({"path": str(f), "title": "HTML"}, info={
+        "file": {"name": "note.html", "type": "text/html", "size": 24, "path": str(f), "mtime": 1.0,
+                 "host": config.HOST_NAME, "linked": True},
+        "text": "",
+    })
+    r = await client.get(f"/api/shelf/{it['id']}/file")
+    assert r.status == 200
+    assert r.headers["Content-Security-Policy"] == "sandbox; default-src 'none'; frame-ancestors 'none'"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["Content-Type"].startswith("application/octet-stream")
+    assert r.headers["Content-Disposition"].startswith("attachment;")
+
+
+async def test_hosting_false_blocks_logins_restore_and_move_in(client):
+    from deck import settings
+    settings.save_settings({"hosting": False})
+    assert (await client.post("/api/logins/claude", json={})).status == 409
+    assert (await client.post("/api/session-trash/x/restore", json={})).status == 409
+    assert (await client.post("/api/move-in", data=b"{}")).status == 409
+
+
+async def test_read_json_obj_rejects_malformed_or_non_dict_json(client):
+    r1 = await client.put("/api/settings", data=b"{bad", headers={"Content-Type": "application/json"})
+    assert r1.status == 400
+    r2 = await client.put("/api/settings", data=b"[1, 2]", headers={"Content-Type": "application/json"})
+    assert r2.status == 400
+
+
+async def test_peer_proxy_blocks_obfuscated_internal_paths_and_uses_dummy_cookie_jar(client, monkeypatch):
+    import aiohttp
+
+    from deck import settings
+
+    assert isinstance(client.app["peer_http"].cookie_jar, aiohttp.DummyCookieJar)
+    monkeypatch.setattr(
+        settings,
+        "hosts",
+        lambda: {"hosts": [{"name": "p", "url": "http://127.0.0.1:9", "current": False}]},
+    )
+    for bad in ("/peer/p/api/./site/snapshot", "/peer/p//api/host-key", "/peer/p/api/%2e/site/snapshot"):
+        r = await client.get(bad)
+        assert r.status in (403, 404)
+
+
+async def test_session_routes_reject_traversal_and_backslash(client):
+    for bad in ("%5Cevil", "..%5Cevil"):
+        assert (await client.post(f"/api/sessions/{bad}/upload", data=b"x")).status == 404
+        assert (await client.get(f"/ws/{bad}")).status == 404
+
+
+async def test_shelf_file_csp_for_pdf_vs_docx_and_skill_shelf_stat(client, tmp_path):
+    from deck import shelf
+
+    pdf_f = tmp_path / "doc.pdf"
+    pdf_f.write_bytes(b"%PDF-1.4\n")
+    pdf_it = shelf.link_file({"path": str(pdf_f), "title": "PDF"}, info={
+        "file": {"name": "doc.pdf", "type": "application/pdf", "size": 9, "path": str(pdf_f), "mtime": 1.0,
+                 "host": config.HOST_NAME, "linked": True},
+        "text": "",
+    })
+    r_pdf = await client.get(f"/api/shelf/{pdf_it['id']}/file")
+    assert r_pdf.status == 200
+    assert r_pdf.headers["Content-Security-Policy"] == "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
+    assert r_pdf.headers["Content-Disposition"] == "inline"
+
+    docx_f = tmp_path / "doc.docx"
+    docx_f.write_bytes(b"PK\x03\x04")
+    docx_it = shelf.link_file({"path": str(docx_f), "title": "DOCX"}, info={
+        "file": {"name": "doc.docx", "type": shelf.DOCX, "size": 4, "path": str(docx_f), "mtime": 1.0,
+                 "host": config.HOST_NAME, "linked": True},
+        "text": "",
+    })
+    r_docx = await client.get(f"/api/shelf/{docx_it['id']}/file")
+    assert r_docx.status == 200
+    assert r_docx.headers["Content-Type"].startswith("application/octet-stream")
+    assert r_docx.headers["Content-Disposition"].startswith("attachment;")
+
+    nl = shelf.add({"kind": "nl", "text": "hello world"})
+    r_nl_mtime = await client.get(f"/api/shelf/{nl['id']}/mtime")
+    assert r_nl_mtime.status == 200
+    nl_stat = await r_nl_mtime.json()
+    assert "mtime" in nl_stat and nl_stat["size"] == len(b"hello world")
+
+    skills_dir = tmp_path / "skills"
+    (skills_dir / "demo").mkdir(parents=True)
+    (skills_dir / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nbody\n", encoding="utf-8")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config, "SKILLS", skills_dir)
+        r_skill = await client.get("/api/skills/stat", params={"path": "demo/SKILL.md"})
+        assert r_skill.status == 200
+        sk_stat = await r_skill.json()
+        assert sk_stat["mtime"] > 0 and sk_stat["size"] > 0

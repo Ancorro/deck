@@ -14,7 +14,7 @@ import os
 import stat
 from pathlib import Path
 
-from . import config
+from . import config, store
 
 MAX_BYTES = 2_000_000  # a text file bigger than this opens read-only as "too big" (the editor's limit, not disk's)
 MAX_ENTRIES = 2000  # one folder's listing; the rest is counted, not sent
@@ -154,17 +154,12 @@ def write(root: str, rel: str, text: str, base: str | None, eol: str = "", bom: 
     if eol == "crlf":
         body = body.replace("\n", "\r\n")
     data = (("\ufeff" if bom else "") + body).encode("utf-8")
-    tmp = p.with_name(f".{p.name}.deck-save")
-    tmp.write_bytes(data)
-    try:
-        if p.exists():
-            try:
-                os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
-            except OSError:
-                pass
-        os.replace(tmp, p)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    mode = None
+    if p.exists():
+        try:
+            mode = stat.S_IMODE(p.stat().st_mode)
+        except OSError:
+            mode = None
+    store.write_bytes(p, data, mode=mode)
     st = p.stat()
     return {"path": rel.replace("\\", "/").lstrip("/"), "version": version(data), "mtime": st.st_mtime, "size": st.st_size}

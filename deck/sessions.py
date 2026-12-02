@@ -1,21 +1,21 @@
 """Sessions: script keys, shells and terminal agents in tmux; agent chats as detached bridges (deck/bridges.py).
 Starting them, listing them with their state, typing into them, closing them, and what a chat session leaves in its
-files (deck/chat_bridge.py writes them; this side reads them). A chat started before chats ran detached stays in its
-tmux pane until it closes."""
+files (deck/chat_bridge.py writes them; this side reads them)."""
 import asyncio
 import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from . import bridges, config, status
-from .agents import AGENTS, CHAT_AGENTS, YOLO_FLAGS, build_argv, pi_durable_available, resolve_cwd
+from . import bridges, config, settings, store
+from .agents import AGENTS, YOLO_FLAGS, build_argv, resolve_cwd
 from .projects import project_of
-from .settings import remember_folder, settings
+from .settings import remember_folder
 
 # ---- tmux ----
 
@@ -80,22 +80,21 @@ def session_env(argv: list[str], name: str = "") -> list[str]:
 def start_run(b: dict, state: dict | None = None) -> str:
     """Start b in a new tmux session; its name. state: a chat's saved state (session_trash.py) to carry on from: its
     conversation and its own choices."""
+    if not settings.settings().get("hosting", True):
+        raise RuntimeError("this PC doesn't host sessions")
     cwd = resolve_cwd(b)
     if not os.path.isdir(cwd):
         raise ValueError(f"folder not found: {cwd}")
     name = session_name(b)
-    if b["type"] == "pi":
-        b = {**b, "durable": settings()["pidurable"] and pi_durable_available()}
-    # Agents always start as a chat. Their terminal mode is deprecated (the "chat" setting is ignored and hidden): on
-    # Windows a tmux pane gives native programs pipes, not a terminal. A session started in it before keeps it on Restart.
-    if b["type"] in CHAT_AGENTS:
+    # Agents always start as a detached chat bridge.
+    if b["type"] in AGENTS:
         b = {**b, "chat": True, "session": name}
         # A new name's bridge reads its commands from the start (deck/bridge/bridge.py): none may be left from an
         # earlier chat of the same name whose files were never removed
         (config.CHAT_DIR / f"{name}.in.jsonl").unlink(missing_ok=True)
         if state:  # the bridge resumes what this state file names
-            config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
-            (config.CHAT_DIR / f"{name}.state").write_text(json.dumps({"state": "working", **state}), encoding="utf-8")
+            store.write_json(config.CHAT_DIR / f"{name}.state", {"state": "working", "fresh": True, **state},
+                             indent=None, trailing_newline=False)
             b = {**b, "resume": True}
     argv = build_argv(b)
     if b.get("chat"):  # no tmux: its bridge runs detached, and outlives a server restart on its own
@@ -110,7 +109,10 @@ def start_run(b: dict, state: dict | None = None) -> str:
     log, out = [], []
     if b["type"] == "shell":
         config.run_log(name).parent.mkdir(parents=True, exist_ok=True)
-        log = [";", "pipe-pane", "-O", "-t", name, f"exec /usr/bin/tee -a '{config.tmux_path(config.run_log(name))}' > /dev/null"]
+        log = [
+            ";", "pipe-pane", "-O", "-t", name,
+            f"exec tee -a {shlex.quote(config.tmux_path(config.run_log(name)))} > /dev/null",
+        ]
         config.run_files(name).mkdir(parents=True, exist_ok=True)  # DECK_OUT: files for the device that pressed it
         out = ["-e", f"DECK_OUT={config.tmux_path(config.run_files(name))}"]
     r = tmux("new-session", "-d", "-s", name, "-c", config.tmux_path(cwd), "-x", "120", "-y", "40", *session_env(argv, name),
@@ -120,71 +122,28 @@ def start_run(b: dict, state: dict | None = None) -> str:
              ";", "set-option", "-t", name, "@deck_label", b["label"],
              ";", "set-option", "-t", name, "@deck_type", b["type"],
              ";", "set-option", "-t", name, "@deck_button", b.get("id", ""),
-             ";", "set-option", "-t", name, "@deck_chat", "1" if b.get("chat") else "",
-             ";", "set-option", "-t", name, "@deck_computer", "1" if b.get("computer") else "",
+             ";", "set-option", "-t", name, "@deck_computer", "",
              ";", "set-option", "-g", "window-size", "latest",
              *log,
              *EXTENDED_KEYS)
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or "tmux failed")
-    if b["type"] != "shell" and b["id"] not in ("builder", "bug"):
-        remember_folder(cwd)
     return name
 
 
 def restart_agent(name: str) -> None:
-    """Restart the agent process in a run's pane (same folder, same YOLO setting), resuming its conversation."""
-    if bridges.exists(name):  # a detached chat: a new bridge on the same files, once the old one is gone
-        m = bridges.meta(name)
-        b = {"type": m.get("type", ""), "text": "", "resume": True, "yolo": bool(m.get("yolo")), "chat": True,
-             "session": name, "computer": bool(m.get("computer"))}
-        if b["type"] not in AGENTS:
-            raise ValueError("not an agent session")
-        bridges.stop(name)
-        argv = build_argv(b)
-        bridges.update(name, argv=argv, pid=bridges.spawn(name, argv, m.get("cwd") or str(config.HOME)),
-                       spawned=int(time.time()))
-        return
-    target = f"={name}:"
-    fmt = lambda f: tmux("display-message", "-p", "-t", target, f).stdout.strip()
-    kind = fmt("#{@deck_type}")
-    if kind not in AGENTS:
+    """Restart the agent chat bridge in a session (same folder, same YOLO setting), resuming its conversation."""
+    if not bridges.exists(name):
         raise ValueError("not an agent session")
-    start = fmt("#{pane_start_command}")
-    b = {"type": kind, "text": "", "resume": True, "yolo": any(f in start for f in YOLO_FLAGS.get(kind, [])),
-         "durable": "pi-durable" in start, "chat": fmt("#{@deck_chat}") == "1", "session": name,
-         "computer": fmt("#{@deck_computer}") == "1"}
-    if b["chat"]:  # a chat started in tmux before chats ran detached: it moves out, on the same name and files
-        cwd = native_folder(fmt("#{pane_current_path}"))
-        label, button, title, project = (fmt(f) for f in ("#{@deck_label}", "#{@deck_button}", "#{@deck_title}",
-                                                          "#{@deck_project}"))
-        tmux("kill-session", "-t", f"={name}")  # not kill_session: that deletes the chat's files
-        end = time.time() + 10
-        while time.time() < end and tmux("has-session", "-t", f"={name}").returncode == 0:
-            time.sleep(0.1)
-        time.sleep(0.5)  # its bridge sees the pane go and exits (the next one rewrites the same event log)
-        bridges.start(name, build_argv(b), cwd, label=label or kind, type=kind, button=button,
-                      computer=b["computer"], yolo=b["yolo"], **({"title": title} if title else {}),
-                      **({"project": project} if project else {}))
-        return
+    m = bridges.meta(name)
+    b = {"type": m.get("type", ""), "text": "", "resume": True, "yolo": bool(m.get("yolo")), "chat": True,
+         "session": name, "computer": bool(m.get("computer"))}
+    if b["type"] not in AGENTS:
+        raise ValueError("not an agent session")
+    bridges.stop(name)
     argv = build_argv(b)
-    r = tmux("respawn-pane", "-k", "-t", target, "-c", fmt("#{pane_current_path}") or config.WORK, *session_env(argv, name),
-             "--", *argv)
-    if r.returncode:
-        raise RuntimeError(r.stderr.strip() or "tmux failed")
-
-
-def native_folder(path: str) -> str:
-    """A folder tmux reports for a pane as the OS names it, if it still exists; else the default work folder. Windows:
-    MSYS forms (/c/Users/x, /tmp) through the kit's cygpath."""
-    if config.WINDOWS and path.startswith("/"):
-        try:
-            r = subprocess.run([str(Path(config.TMUX).with_name("cygpath.exe")), "-m", path], capture_output=True,
-                               text=True, timeout=5, **config.OWN_CONSOLE)
-            path = r.stdout.strip() or config.win_path(path)
-        except OSError:
-            path = config.win_path(path)
-    return path if path and os.path.isdir(path) else (config.WORK if os.path.isdir(config.WORK) else str(config.HOME))
+    bridges.update(name, argv=argv, pid=bridges.spawn(name, argv, m.get("cwd") or str(config.HOME)),
+                   spawned=int(time.time()))
 
 
 SHELL_SESSION = "deck-shell"
@@ -192,6 +151,8 @@ SHELL_SESSION = "deck-shell"
 
 def ensure_shell(new: bool = False) -> str:
     """The Terminal tab's persistent login shell; new=True opens another one (Shell 2, 3, ...)."""
+    if not settings.settings().get("hosting", True):
+        raise RuntimeError("this PC doesn't host sessions")
     name, label = SHELL_SESSION, "Shell"
     if new:
         n = 2
@@ -224,71 +185,68 @@ def pane_subtitle(title: str, path: str, label: str = "") -> str:
         return title[:60]
     if label:
         return label[:60]
-    path, home = config.win_path(path), str(Path.home()).replace("\\", "/")
-    return ("~" + path[len(home):]) if path.startswith(home) else path
+    return config.shorten_home(config.win_path(path))
 
 
-def agent_status(pane: str, pane_pid: str) -> list[str]:
-    """Claude's status line parts, uncut (deploy/agents/agent-statusline.py writes them per tmux pane); [] when unknown.
-    Trusted only if the writer runs inside this pane (a TMUX_PANE inherited from elsewhere can point anywhere)."""
-    try:
-        d = json.loads((Path.home() / ".cache/deck-status" / (pane.lstrip("%") + ".json")).read_text())
-        pid = int(d.get("pid") or 0)
-        for _ in range(8):
-            if pid == int(pane_pid):
-                return [str(p) for p in d["parts"]]
-            if pid <= 1:
-                break
-            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
-        pass
-    return []
+def _tmux_status(pane: list[str], idle_s: float, dead: bool, exit_code: int | None) -> dict:
+    """State and trailing preview for a tmux shell or terminal pane."""
+    lines = [ln.rstrip() for ln in pane if ln.strip()]
+    preview = lines[-1][:160] if lines else ""
+    snippet = "\n".join(lines[-4:])
+    state = ("done" if exit_code == 0 else "failed") if dead else ("working" if idle_s < 4 else "idle")
+    return {"state": state, "preview": preview, "snippet": snippet, "options": []}
 
 
 # What list_sessions asks tmux for each session, in this order ("|~|" between them: not tabs, which tmux on Windows
 # prints as "_")
 SESSION_FORMAT = "|~|".join(["#{session_name}", "#{session_created}", "#{pane_dead}", "#{pane_dead_status}",
                              "#{session_attached}", "#{window_activity}", "#{@deck_label}", "#{@deck_type}", "#{@deck_button}",
-                             "#{pane_title}", "#{pane_current_path}", "#{pane_id}", "#{pane_pid}", "#{@deck_chat}",
-                             "#{@deck_title}", "#{@deck_project}", "#{@deck_computer}", "#{@deck_folder}"])
+                             "#{pane_title}", "#{pane_current_path}", "#{@deck_title}", "#{@deck_project}",
+                             "#{@deck_computer}", "#{@deck_folder}"])
 STATE_RANK = {"needs_you": 0, "your_turn": 1, "working": 2, "idle": 3, "failed": 4, "done": 5}
 
 
 def list_sessions() -> list[dict]:
-    """Every tmux session on this host with its state (status.analyze; a chat's from its bridge), the ones that need
-    you first."""
+    """Every bridge chat and tmux session on this host with its state, the ones that need you first."""
     r = tmux("list-sessions", "-F", SESSION_FORMAT)
     now = time.time()
     out = [bridge_row(n) for n in bridges.names()]
+    def _int(v: str, default: int = 0) -> int:
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+
     for line in r.stdout.splitlines() if r.returncode == 0 else []:  # no tmux server running: no tmux sessions
-        (name, created, dead, exit_status, attached, activity, label, kind, button, title, path, pane_id, pane_pid, chat,
-         mine, project, computer, folder) = (line.split("|~|", 17) + [""])[:18]  # an older format: no folder
-        exit_code = int(exit_status) if exit_status else None
+        parts = line.split("|~|", 14)
+        if len(parts) < 15:
+            parts.extend([""] * (15 - len(parts)))
+        (name, created, dead, exit_status, attached, activity, label, kind, button, title, path,
+         mine, project, computer, folder) = parts
+        if not name:
+            continue
+        created_i = _int(created)
+        activity_i = _int(activity, created_i)
+        exit_code = _int(exit_status) if exit_status and exit_status.lstrip("-").isdigit() else None
         pane = tmux("capture-pane", "-p", "-t", f"={name}:").stdout.splitlines()
-        info = status.analyze(pane, kind, now - int(activity or created), dead == "1", exit_code)
-        if chat:  # the bridge knows the state and name; its pane is only a transcript
-            cs = chat_state(name)
-            if dead != "1" and cs.get("state") in ("needs_you", "your_turn", "working"):
-                info.update(state=cs["state"], preview=cs.get("preview", ""), options=[])
-            title = cs.get("name") or title
+        info = _tmux_status(pane, now - activity_i, dead == "1", exit_code)
         out.append({
             "name": name,
             "label": label or name,
             "type": kind or "shell",
             "button": button,
-            "created": int(created),
-            "activity": int(activity or created),
+            "created": created_i,
+            "activity": activity_i,
             "running": dead != "1",
             "exit": exit_code,
-            "attached": int(attached),
+            "attached": _int(attached),
             "deck": name.startswith(config.PREFIX),
-            "chat": bool(chat),
-            "computer": bool(computer),  # a Computer session: the page shows this host's screen above it
-            # a name the user gave the tab wins; a script with no title of its own shows its name, not the folder ("~")
-            "title": mine or pane_subtitle(title, path, label if kind == "shell" and not chat else ""),
+            "chat": False,
+            "computer": bool(computer),
+            "title": mine or pane_subtitle(title, path, label if kind == "shell" else ""),
             "project": project or project_of(path),  # its main page shows atop its chat (10-shelf.js renderProjBar)
             "folder": work_folder(folder or path),  # the Code view's file tree (deck/code.py)
-            "status": agent_status(pane_id, pane_pid),
+            "status": [],
             **info,
         })
     return sorted(out, key=lambda s: (STATE_RANK[s["state"]], -s["activity"]))
@@ -371,33 +329,39 @@ async def type_line(name: str, text: str) -> None:
 
 # ---- their lives ----
 
+def valid_session_name(name: str) -> bool:
+    return (isinstance(name, str) and bool(name) and len(name) <= 200 and not name.startswith(".")
+            and "/" not in name and "\\" not in name and ".." not in name and "\x00" not in name)
+
+
 def session_exists(name: str) -> bool:
+    if not valid_session_name(name):
+        return False
     return bridges.exists(name) or tmux("has-session", "-t", f"={name}").returncode == 0
 
 
 def kill_session(name: str) -> None:
+    if not valid_session_name(name):
+        raise ValueError("invalid session name")
     if bridges.exists(name):
         bridges.remove(name)  # returns once its bridge is gone
     else:
         tmux("kill-session", "-t", f"={name}")
-    files = [config.CHAT_DIR / f"{name}{x}" for x in (".jsonl", ".in.jsonl", ".state", ".hooks.jsonl", ".opencode.json")]
-    files.append(config.run_log(name))
+    files = [config.CHAT_DIR / f"{name}{x}"
+             for x in (".jsonl", ".in.jsonl", ".state", ".hooks.jsonl", ".opencode.json", ".statusline")]
+    files += [config.run_log(name), config.DATA / f"{name}-context.md", config.DATA / f"{name}-opencode-context.md"]
     for _ in range(20):  # Windows: the bridge holds its log open until it has seen the pane go
         try:
             for f in files:
                 f.unlink(missing_ok=True)
             shutil.rmtree(config.CHAT_DIR / f"{name}.media", ignore_errors=True)  # its replies' files (fetched again if restored)
+            shutil.rmtree(config.CHAT_DIR / f"{name}.uploads", ignore_errors=True)
             shutil.rmtree(config.run_files(name), ignore_errors=True)  # a script's files for the device (DECK_OUT)
+            safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-") or "session"
+            shutil.rmtree(config.HOME / ".gemini" / "antigravity-cli" / f"deck-{safe}", ignore_errors=True)
             return
         except PermissionError:
             time.sleep(0.1)
-
-
-def clear_finished() -> int:
-    dead = [s["name"] for s in list_sessions() if s["deck"] and not s["running"]]
-    for n in dead:
-        kill_session(n)
-    return len(dead)
 
 
 def rename_session(name: str, title: str) -> None:
@@ -425,9 +389,7 @@ def rename_session(name: str, title: str) -> None:
 # ---- what they are ----
 
 def is_chat(name: str) -> bool:
-    if bridges.exists(name):
-        return True
-    return tmux("display-message", "-p", "-t", f"={name}:", "#{@deck_chat}").stdout.strip() == "1"
+    return bridges.exists(name)
 
 
 def session_meta(name: str) -> dict:
@@ -446,7 +408,8 @@ def session_meta(name: str) -> dict:
     r = tmux("display-message", "-p", "-t", f"={name}:", fmt)
     if r.returncode or "|~|" not in r.stdout:
         return {}
-    kind, label, title, path, created, project, computer = r.stdout.strip().split("|~|", 6)
+    parts = (r.stdout.strip().split("|~|", 6) + [""] * 7)[:7]
+    kind, label, title, path, created, project, computer = parts
     cs = chat_state(name)
     meta = {"host": config.HOST_NAME, "session": name, "agent": kind or "shell", "label": label,
             "title": cs.get("name") or pane_subtitle(title, path, label if kind == "shell" else ""), "folder": path,
@@ -550,10 +513,8 @@ def session_output(name: str) -> str:
 
 def chat_state(name: str) -> dict:
     """A chat session's {state, preview, name} as its bridge last wrote them; {} before it has."""
-    try:
-        return json.loads((config.CHAT_DIR / f"{name}.state").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    cs = store.read_json(config.CHAT_DIR / f"{name}.state", {})
+    return cs if isinstance(cs, dict) else {}
 
 
 def chat_text(name: str) -> str:
@@ -574,17 +535,20 @@ def chat_text(name: str) -> str:
         elif ev.get("t") == "user":  # another session's agent's message marked (its stamp's source: chat_bridge.AGENT_FROM)
             frm = ev.get("from") or ""
             mark = f"[from {frm}, not the user] " if re.fullmatch(r"agent in .+|another agent", frm) else ""
-            out.append("> " + mark + ev["text"])
+            out.append("> " + mark + str(ev.get("text", "")))
         elif ev.get("t") == "msg" and ev.get("blocks") is not None:
             if ev.get("m") not in msgs:
                 out.append(("msg", ev.get("m")))
             msgs[ev.get("m")] = ev["blocks"]
         elif ev.get("t") == "note":
-            out.append(f"({ev['text']})")
+            out.append(f"({ev.get('text', '')})")
     text = []
     for x in out:
         if isinstance(x, tuple):
-            text += [b["text"] if b["kind"] == "text" else f"[{b['name']}]" for b in msgs[x[1]] if b["kind"] != "think"]
+            text += [b.get("text", "") if b.get("kind") == "text"
+                     else "\n".join(f"[{s.get('status', 'pending')}] {s.get('title', '')}" for s in b.get("items") or [])
+                     if b.get("kind") == "steps"
+                     else f"[{b.get('name', 'tool')}]" for b in msgs.get(x[1], []) if b.get("kind") != "think"]
         else:
             text.append(x)
     return "\n\n".join(t for t in text if t.strip())
@@ -592,6 +556,8 @@ def chat_text(name: str) -> str:
 
 def chat_command(name: str, cmd: dict) -> None:
     """Queue a command for a chat session's bridge (it reads its .in.jsonl)."""
+    if not valid_session_name(name):
+        raise ValueError("invalid session name")
     config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     with open(config.CHAT_DIR / f"{name}.in.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps(cmd, ensure_ascii=False) + "\n")

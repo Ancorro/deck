@@ -3,6 +3,8 @@ through its transcript and hooks."""
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -10,9 +12,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from ..config import project_slug
 from . import util
-from .adapter import Adapter
-from .bridge import GOAL_SET, Bridge, unpaste
+from .adapter import Adapter, stamp_text
+from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
 from .util import WINDOWS
 
 
@@ -24,8 +27,18 @@ def claude_blocks(content) -> list[dict]:
         elif c.get("type") == "thinking":
             out.append({"kind": "think", "text": c.get("thinking", "")})
         elif c.get("type") == "tool_use":
+            if c.get("name") == "TodoWrite" and isinstance((c.get("input") or {}).get("todos"), list):
+                clean = normalize_steps(c["input"]["todos"])
+                if clean:
+                    out.append({"kind": "steps", "items": clean})
+                    continue
             out.append({"kind": "tool", "id": c.get("id"), "name": c.get("name"), "args": c.get("input") or {}})
     return out
+
+
+def via_cmd(argv: list[str]) -> bool:
+    """Windows runs a .cmd or .bat program through cmd.exe, which cuts an argument at its first newline."""
+    return WINDOWS and bool(argv) and argv[0].lower().endswith((".cmd", ".bat"))
 
 
 class Term:
@@ -35,6 +48,7 @@ class Term:
     ROWS, COLS = 40, 120
 
     def __init__(self, argv: list[str], cwd: str, env: dict):
+        self._closed = False
         if WINDOWS:
             from winpty import PtyProcess
             self.p = PtyProcess.spawn(argv, cwd=cwd, env=env, dimensions=(self.ROWS, self.COLS))
@@ -44,17 +58,37 @@ class Term:
             import pty
             import struct
             import termios
-            self.pid, self.fd = pty.fork()
-            if self.pid == 0:
-                os.chdir(cwd)
-                os.execvpe(argv[0], argv, env)
+            self.fd, slave_fd = pty.openpty()
+            try:
+                self.proc = subprocess.Popen(
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+            except Exception:
+                os.close(slave_fd)
+                os.close(self.fd)
+                raise
+            os.close(slave_fd)
+            self.pid = self.proc.pid
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", self.ROWS, self.COLS, 0, 0))
 
     def read(self) -> str:
         """Output so far ("" at the end)."""
         try:
             if WINDOWS:
-                return self.p.read(65536) or " "
+                while True:
+                    data = self.p.read(65536)
+                    if data:
+                        return data
+                    if not self.p.isalive():
+                        return ""
+                    time.sleep(0.05)
             return os.read(self.fd, 65536).decode("utf-8", errors="replace")
         except (EOFError, OSError):
             return ""
@@ -63,23 +97,35 @@ class Term:
         if WINDOWS:
             self.p.write(s)
         else:
-            os.write(self.fd, s.encode())
+            view = memoryview(s.encode("utf-8"))
+            while view:
+                n = os.write(self.fd, view)
+                view = view[n:]
 
     def wait(self) -> int:
         if WINDOWS:
             while self.p.isalive():
                 time.sleep(0.2)
             return self.p.exitstatus or 0
-        return os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        return self.proc.wait()
 
     def kill(self) -> None:
         if WINDOWS:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True, **util.SUBPROCESS_KW)
         else:
             try:
-                os.kill(self.pid, 15)
+                os.killpg(self.proc.pid, signal.SIGTERM)
             except OSError:
-                pass
+                try:
+                    self.proc.terminate()
+                except OSError:
+                    pass
+            if not self._closed:
+                self._closed = True
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
 
 
 # Set by a Claude session for its own children: inherited, they make a new Claude a "child" (no transcript, no
@@ -213,10 +259,14 @@ class Claude(Adapter):
     (~/.claude/projects/<folder>/<session id>.jsonl) becomes the chat; hooks given with --settings (`chat_bridge.py
     hook` appends their input to <session>.hooks.jsonl) tell the bridge the session and when each turn starts and ends;
     the page's messages are typed into its terminal. Nothing streams: text shows a block at a time."""
+    MODEL_IN_PROTOCOL = True
     YOLO = "--dangerously-skip-permissions"
     HOOKS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification", "PreToolUse")
     STOP_WAIT = 10.0  # seconds after the Stop hook to wait for the turn's turn_duration record
     EFFORTS = ("low", "medium", "high", "xhigh", "max")
+    _state_lock = threading.RLock()
+    _cache_lock = threading.Lock()
+    _settings_cache: dict = {"key": None, "data": {}}
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str):
         super().__init__(b, args, resume, cwd)
@@ -228,9 +278,10 @@ class Claude(Adapter):
         self.qstep = {}  # open AskUserQuestion id -> the question its dialog is on (one card each, in turn)
         self.model, self.mode, self.screen, self.trust_asked = "", "", "", False
         self.grid = Screen(Term.ROWS, Term.COLS)  # the terminal as drawn: a choice dialog's options (dialog_ask)
+        self.grid_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self.dialog = None  # the open card for a choice dialog read off the screen: (ask id, its labels)
         self.goal = ""  # the /goal in force: set_goal
-        self.ysk = {"mtime": 0, "card": None, "ask": None, "later": None}  # "You should know" card: see heads_up()
         self.usage = []  # the bar's context, cost and limit chips, from its status line (statusline_main)
         self.quiet = time.time()  # when it last went idle: transcript records older than this don't start a turn
         self.retry_tail, self.retry_reported = "", False
@@ -248,18 +299,21 @@ class Claude(Adapter):
         # temporary environment (the PC app's uv run) that a server restart deletes, and with it every running
         # chat's hooks: Stop never arrived and the tab said Working forever
         py = getattr(sys, "_base_executable", "") or sys.executable
-        hook = f'"{Path(py).as_posix()}" "{util.SCRIPT.as_posix()}" hook ' \
-               f'"{b.out_path.parent.as_posix()}" "{session}"'
+        hook_cmd = (f"{shlex.quote(Path(py).as_posix())} {shlex.quote(util.SCRIPT.as_posix())} hook "
+                    f"{shlex.quote(b.out_path.parent.as_posix())} {shlex.quote(session)}")
+        status_cmd = (f"{shlex.quote(Path(py).as_posix())} {shlex.quote(util.SCRIPT.as_posix())} statusline "
+                      f"{shlex.quote(b.out_path.parent.as_posix())} {shlex.quote(session)}")
         hooks = {e: [{**({"matcher": "AskUserQuestion"} if e == "PreToolUse" else {}),
-                      "hooks": [{"type": "command", "command": hook}]}] for e in self.HOOKS}
-        line = {"type": "command", "command": hook.replace(" hook ", " statusline ", 1)}
+                      "hooks": [{"type": "command", "command": hook_cmd}]}] for e in self.HOOKS}
+        line = {"type": "command", "command": status_cmd}
         own = b.prev_resume if resume else ""
         if own and not (self.projects() / f"{own}.jsonl").exists():  # nothing was said in it, or it's gone: a new one
             own, self.resume = "", False
         conv = ["--resume", own] if own else ["--continue"] if self.resume else []
+        model = pr.get("model") or self.default_model
         self.argv = [*util.resolve("claude"), "--settings", json.dumps({"hooks": hooks, "statusLine": line}), *conv,
                      *([self.YOLO] if self.yolo else []), *self.args,
-                     *(["--model", pr["model"]] if pr.get("model") else []),
+                     *(["--model", model] if model else []),
                      *(["--effort", self.effort] if self.effort else []),
                      *(["--permission-mode", pr["mode"]] if pr.get("mode") else [])]
 
@@ -328,9 +382,10 @@ class Claude(Adapter):
                 asked = False
                 self.write("\x1b[?1;2c")
             self.screen = (self.screen + ANSI.sub(" ", data))[-3000:]  # words are placed by cursor moves, not spaces
-            self.grid.feed(data)
-            if not self.ready and input_box(self.grid.lines()):
-                self.ready = True
+            with self.grid_lock:
+                self.grid.feed(data)
+                if not self.ready and input_box(self.grid.lines()):
+                    self.ready = True
             self.retry_notice(data)
             if not self.trust_asked and re.search(r"trust\s+this\s+folder", self.screen):
                 self.trust_asked = True  # the user starts these sessions in their own folders: trust, don't ask
@@ -360,12 +415,14 @@ class Claude(Adapter):
         self.write("\x13")
 
     def asking(self) -> bool:
-        return bool(self.open_q)
+        with self._state_lock:
+            return bool(self.open_q) or any(k.startswith(("perm-", "dlg-")) for k in self.asks)
 
     def take_back(self) -> None:
         """Up pulls every queued message into its input; Ctrl+U, twice a line, empties it (Ctrl+L doesn't). Already taken
         in, Up brings back the last prompt instead, which is emptied the same way."""
-        waiting, self.b.waiting = self.b.waiting, []
+        with self.b.lock:
+            waiting, self.b.waiting = self.b.waiting, []
         if not waiting:
             return
         self.write("\x1b[A")
@@ -381,7 +438,9 @@ class Claude(Adapter):
         t = c.get("t")
         if t == "say" and str(c.get("text", "")).strip() and (aid := self.open_ask()):
             # typed while a question is open: its "Type something" answer
-            if self.asks[aid].get("multi"):
+            with self._state_lock:
+                multi = bool((self.asks.get(aid) or {}).get("multi"))
+            if multi:
                 self.b.note("Pick the options above and Submit, or Skip")
             else:
                 self.answer_q(aid, {"other": str(c["text"])})
@@ -394,26 +453,18 @@ class Claude(Adapter):
             # Escape also cancels a rate-limit retry before any assistant reply. Claude writes no interruption
             # record or Stop hook in that case, so acknowledge the user's cancellation here.
             self.working(False)
-        elif t == "answer" and isinstance(self.asks.get(c.get("id")), dict) and "q" in self.asks[c["id"]]:
-            self.answer_q(c["id"], c.get("value"))
-        elif t == "answer" and c.get("id") in self.asks:
-            ask = self.asks.pop(c["id"])
-            self.b.answered(c["id"])
-            card = c["id"].startswith("ysk-")
-            # Chat about it: the page sends the card with the next message itself, so here it only goes away (the
-            # card's own "2" attaches it to the next prompt, which a message typed mid-turn misses)
-            if card and c.get("value") == "Turn off suggestions":
-                self.ysk_off()
-                return
-            keys = ask.get("Dismiss" if card and c.get("value") == "Chat about it" else c.get("value"))
-            keys = keys if isinstance(keys, list) else [keys] if keys else []
-            if card and self.busy:  # mid-turn the card takes no hotkeys: they would land in the prompt as text
-                self.ysk["later"] = (self.ysk["card"], keys)
-            elif card and not self.ysk_shows():
-                self.b.note("You should know: that card has left the terminal, so nothing was pressed")
-            else:
+        elif t == "answer":
+            with self._state_lock:
+                entry = self.asks.get(c.get("id"))
+                if isinstance(entry, dict) and "q" in entry:
+                    self.answer_q(c["id"], c.get("value"))
+                    return
+                ask = self.asks.pop(c["id"], None) if c.get("id") in self.asks else None
+            if ask is not None:
+                self.b.answered(c["id"])
+                keys = ask.get(c.get("value"))
+                keys = keys if isinstance(keys, list) else [keys] if keys else []
                 self.keys(keys)
-            if not card:  # a card's buttons don't start a turn
                 self.b.state("working")
 
     def switch(self, resume_id: str) -> None:
@@ -453,12 +504,14 @@ class Claude(Adapter):
                 data[k] = prev[k]
             else:
                 data.pop(k, None)
-        tmp = path.with_suffix(".deck-tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.deck-tmp")
         try:
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             tmp.replace(path)
         except OSError:
             return
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def slash_effort(self, arg: str) -> None:
         if not arg:
@@ -484,10 +537,6 @@ class Claude(Adapter):
         if not on:
             self.quiet = time.time()
         super().working(on)
-        if not on and self.ysk["later"]:  # a card button pressed mid-turn: press it now, if that card still shows
-            (card, keys), self.ysk["later"] = self.ysk["later"], None
-            if card == self.ysk["card"] and self.ysk_shows():
-                self.keys(keys)
 
     def fresh(self, ev: dict) -> bool:
         """A record written since it last went idle (not a replayed or already-ended turn's)."""
@@ -499,11 +548,19 @@ class Claude(Adapter):
     def hook(self, h: dict) -> None:
         e = h.get("hook_event_name")
         if e == "SessionStart" and h.get("transcript_path") and Path(h["transcript_path"]) != self.path:
-            if self.path is not None:  # /clear, /resume: another conversation
+            is_switch = self.path is not None
+            if is_switch:  # /clear, /resume: another conversation
                 self.b.emit({"t": "clear"})
-            self.path, self.pos, self.blocks, self.open_q, self.qstep = Path(h["transcript_path"]), 0, {}, {}, {}
+            with self._state_lock:
+                self.path, self.pos, self.blocks, self.open_q, self.qstep = (
+                    Path(h["transcript_path"]),
+                    0,
+                    {},
+                    {},
+                    {},
+                )
             self.quiet = time.time()  # its earlier records are history
-            self.b.save(resume=h.get("session_id") or "", **({"preview": ""} if self.pos == 0 and self.path else {}))
+            self.b.save(resume=h.get("session_id") or "", preview="", **({"name": ""} if is_switch else {}))
         elif e == "DeckStatus":
             self.usage = h.get("parts") or []
             self.redraw()
@@ -525,12 +582,18 @@ class Claude(Adapter):
             # Hooks are read before the transcript. Show its preceding explanation before the question card;
             # the tool call itself may not reach the transcript until the question is answered.
             self.read_transcript()
-            self.open_q[h["tool_use_id"]] = h.get("tool_input") or {}
-            self.ask_open()
-        elif e == "Notification" and h.get("notification_type") == "permission_prompt" and not self.open_q:
+            with self._state_lock:
+                self.open_q[h["tool_use_id"]] = h.get("tool_input") or {}
+                self.ask_open()
+        elif e == "Notification" and h.get("notification_type") == "permission_prompt":
+            with self._state_lock:
+                has_open_q = bool(self.open_q)
+            if has_open_q:
+                return
             if self.TOOL_PROMPT.match(str(h.get("message", ""))):
                 aid = f"perm-{time.monotonic_ns()}"
-                self.asks[aid] = {"Allow": "1", "Deny": "\x1b"}
+                with self._state_lock:
+                    self.asks[aid] = {"Allow": "1", "Deny": "\x1b"}
                 self.b.ask(aid, str(h["message"]), ["Allow", "Deny"])
             else:  # "Session paused" and other dialogs whose choices are not Allow or Deny
                 self.dialog_ask(str(h.get("message") or "Claude needs your input"))
@@ -545,7 +608,11 @@ class Claude(Adapter):
         """The dialog on Claude's screen as a card: its own options, each pressing the arrow keys to it, then Enter. One
         it cannot read (still drawing after `wait` seconds, or laid out another way) is a note to answer in the terminal."""
         end = time.monotonic() + wait
-        while (d := screen_dialog(self.grid.lines())) is None and time.monotonic() < end:
+        while True:
+            with self.grid_lock:
+                d = screen_dialog(self.grid.lines())
+            if d is not None or time.monotonic() >= end:
+                break
             time.sleep(0.2)
         if d is None:
             self.b.note(f"Claude: {why}. Its question shows only in the terminal: answer it there.", err=True)
@@ -553,22 +620,30 @@ class Claude(Adapter):
             return
         text, labels, at = d
         aid = f"dlg-{time.monotonic_ns()}"
-        self.asks[aid] = {x: [self.DOWN if i > at else self.UP] * abs(i - at) + ["\r"] for i, x in enumerate(labels)}
-        self.dialog = (aid, labels)
+        with self._state_lock:
+            self.asks[aid] = {x: [self.DOWN if i > at else self.UP] * abs(i - at) + ["\r"] for i, x in enumerate(labels)}
+            self.dialog = (aid, labels)
         self.b.ask(aid, f"**{why}**\n\n{text}" if text else why, labels)
 
     def dialog_gone(self) -> None:
         """Its card goes grey once the dialog leaves the screen (answered in the terminal, or by its card)."""
-        if not self.dialog:
+        with self._state_lock:
+            dlg = self.dialog
+        if not dlg:
             return
-        if (d := screen_dialog(self.grid.lines())) is not None and d[1] == self.dialog[1]:
-            self.dialog = self.dialog[:2]
-        elif len(self.dialog) == 2:
-            self.dialog = (*self.dialog, time.monotonic())  # gone for a full second, not one frame of a redraw
-        elif time.monotonic() - self.dialog[2] > 1:
-            aid, self.dialog = self.dialog[0], None
-            if self.asks.pop(aid, None) is not None:
-                self.b.answered(aid)
+        with self.grid_lock:
+            d = screen_dialog(self.grid.lines())
+        with self._state_lock:
+            if not self.dialog:
+                return
+            if d is not None and d[1] == self.dialog[1]:
+                self.dialog = self.dialog[:2]
+            elif len(self.dialog) == 2:
+                self.dialog = (*self.dialog, time.monotonic())  # gone for a full second, not one frame of a redraw
+            elif time.monotonic() - self.dialog[2] > 1:
+                aid, self.dialog = self.dialog[0], None
+                if self.asks.pop(aid, None) is not None:
+                    self.b.answered(aid)
 
     def record(self, ev: dict) -> None:
         """One transcript record."""
@@ -595,22 +670,27 @@ class Claude(Adapter):
             if not self.busy and self.fresh(ev):  # a turn no prompt started (a background task's report, say)
                 self.working(True)
             new = claude_blocks(msg.get("content"))
-            self.blocks.setdefault(msg.get("id"), []).extend(new)
-            self.b.msg(msg.get("id"), self.blocks[msg.get("id")])
-            for x in new:
-                if x["kind"] == "tool" and x["name"] == "AskUserQuestion":
-                    self.open_q[x["id"]] = x["args"]
+            mid = msg.get("id")
+            if mid not in self.blocks and len(self.blocks) >= 500:
+                self.blocks.pop(next(iter(self.blocks)))
+            self.blocks.setdefault(mid, []).extend(new)
+            self.b.msg(mid, self.blocks[mid])
+            with self._state_lock:
+                for x in new:
+                    if x["kind"] == "tool" and x["name"] == "AskUserQuestion":
+                        self.open_q[x["id"]] = x["args"]
         elif t == "user":
             content = (ev.get("message") or {}).get("content")
             for c in content if isinstance(content, list) else []:
                 if c.get("type") == "tool_result":
                     tid = c.get("tool_use_id")
                     self.b.tool_end(tid, util.text_of(c.get("content")), c.get("is_error"))
-                    self.open_q.pop(tid, None)
-                    self.qstep.pop(tid, None)
-                    for aid in [a for a, x in self.asks.items() if isinstance(x, dict) and x.get("q") == tid]:
-                        del self.asks[aid]  # answered in the terminal, not with its buttons
-                        self.b.answered(aid)
+                    with self._state_lock:
+                        self.open_q.pop(tid, None)
+                        self.qstep.pop(tid, None)
+                        for aid in [a for a, x in self.asks.items() if isinstance(x, dict) and x.get("q") == tid]:
+                            del self.asks[aid]  # answered in the terminal, not with its buttons
+                            self.b.answered(aid)
             texts = [content] if isinstance(content, str) else [c.get("text", "") for c in content or []
                                                                  if c.get("type") == "text"]
             for x in map(unpaste, texts):  # wrappers (system reminders, slash commands, hook output) the chat leaves out
@@ -667,20 +747,22 @@ class Claude(Adapter):
 
     def ask_open(self) -> None:
         """AskUserQuestion: a card per question, in turn, as its dialog goes from one to the next."""
-        for qid in self.open_q:
-            if qid not in self.qstep:
-                self.qstep[qid] = 0
-                self.ask_step(qid)
+        with self._state_lock:
+            for qid in list(self.open_q):
+                if qid not in self.qstep:
+                    self.qstep[qid] = 0
+                    self.ask_step(qid)
 
     @staticmethod
     def q_labels(q: dict) -> list:
-        return [str(o.get("label", "")) for o in q.get("options") or []][:8]
+        return [str(o.get("label", "")) for o in q.get("options") or []]
 
     def ask_step(self, qid: str) -> None:
-        qs, i = self.open_q[qid].get("questions") or [{}], self.qstep[qid]
-        q, aid = qs[i], f"{qid}#{i}"
-        multi = bool(q.get("multiSelect"))
-        self.asks[aid] = {"q": qid, "multi": multi}
+        with self._state_lock:
+            qs, i = self.open_q[qid].get("questions") or [{}], self.qstep[qid]
+            q, aid = qs[i], f"{qid}#{i}"
+            multi = bool(q.get("multiSelect"))
+            self.asks[aid] = {"q": qid, "multi": multi}
         title = str(q.get("question", "")) + (f" ({i + 1} of {len(qs)})" if len(qs) > 1 else "")
         # typing into a multi-select's own "Type something" row doesn't take (tried), so it gets no box; a question with
         # previews has no such row, so its typed answer goes by "Chat about this" (answer_q)
@@ -694,41 +776,58 @@ class Claude(Adapter):
 
     def open_ask(self):
         """The card of the question its dialog is on, if one is open."""
-        return next((a for a, x in self.asks.items() if isinstance(x, dict) and x.get("q") in self.open_q), None)
+        with self._state_lock:
+            return next((a for a, x in self.asks.items() if isinstance(x, dict) and x.get("q") in self.open_q), None)
 
     def answer_q(self, aid: str, v) -> None:
         """One question's answer, as keys into Claude's dialog: an option's number (a single choice moves on by
         itself); a multi-select's numbers, then → to leave it; "Type something" (the number after the options), the
         text pasted, Enter. None: Esc, which declines the whole call. Several questions, or a multi-select, end on a
         review screen whose 1 submits."""
-        qid = self.asks.pop(aid)["q"]
-        self.b.answered(aid, value=v)
-        if qid not in self.open_q:
-            return
-        qs, i = self.open_q[qid].get("questions") or [{}], self.qstep[qid]
-        q, labels = qs[i], self.q_labels(qs[i])
-        if v is None:
-            self.qstep[qid] = len(qs)
-            self.write("\x1b")
-            return
+        with self._state_lock:
+            qid = self.asks.pop(aid)["q"]
+            self.b.answered(aid, value=v)
+            if qid not in self.open_q:
+                return
+            qs, i = self.open_q[qid].get("questions") or [{}], self.qstep[qid]
+            q, labels = qs[i], self.q_labels(qs[i])
+            if v is None:
+                self.qstep[qid] = len(qs)
+                self.write("\x1b")
+                return
         preview = self.has_previews(q)
         if isinstance(v, dict) and str(v.get("other", "")).strip() and preview:
             # no "Type something" row: "Chat about this" (below the options) ends the dialog with the picks so far,
             # then the text goes as a message
-            self.qstep[qid] = len(qs)
-            self.keys([str(len(labels)), "\x1b[B", "\r"])
+            with self._state_lock:
+                if qid in self.open_q:
+                    self.qstep[qid] = len(qs)
+            nav = [str(len(labels)), "\x1b[B", "\r"] if len(labels) <= 9 else [self.DOWN] * len(labels) + ["\r"]
+            self.keys(nav)
             time.sleep(1)
             self.type(str(v["other"]).strip())
             self.b.state("working")
             return
         if isinstance(v, dict) and str(v.get("other", "")).strip():
-            keys = [str(len(labels) + 1), "\x1b[200~" + str(v["other"]).strip() + "\x1b[201~", "\r"]
+            pos = len(labels) + 1
+            paste = "\x1b[200~" + str(v["other"]).strip() + "\x1b[201~"
+            keys = ([str(pos)] if pos <= 9 else [self.DOWN] * (pos - 1)) + [paste, "\r"]
         elif v in labels and preview:
-            keys = [str(labels.index(v) + 1), "\r"]
+            pos = labels.index(v) + 1
+            keys = ([str(pos)] if pos <= 9 else [self.DOWN] * (pos - 1)) + ["\r"]
         elif isinstance(v, list) and q.get("multiSelect"):
-            keys = [str(labels.index(x) + 1) for x in v if x in labels] + ["\x1b[C"]
+            keys = []
+            for x in v:
+                if x in labels:
+                    pos = labels.index(x) + 1
+                    if pos <= 9:
+                        keys.append(str(pos))
+                    else:
+                        keys.extend([self.DOWN] * (pos - 1) + [" "] + [self.UP] * (pos - 1))
+            keys.append("\x1b[C")
         elif v in labels:
-            keys = [str(labels.index(v) + 1)]
+            pos = labels.index(v) + 1
+            keys = [str(pos)] if pos <= 9 else [self.DOWN] * (pos - 1) + ["\r"]
         else:
             return
         last = i == len(qs) - 1
@@ -740,8 +839,10 @@ class Claude(Adapter):
         if last:
             self.b.state("working")
         else:
-            self.qstep[qid] = i + 1
-            self.ask_step(qid)
+            with self._state_lock:
+                if qid in self.open_q:
+                    self.qstep[qid] = i + 1
+                    self.ask_step(qid)
 
     @staticmethod
     def follow(path: Path, pos: int) -> tuple:
@@ -783,113 +884,27 @@ class Claude(Adapter):
         self.redraw(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude",
                     self.b.prefs.get("mode") or ("bypassPermissions" if self.yolo else "default"))
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
-        self.p = Term([*self.argv, *([first] if first else [])], self.cwd, env)
+        stamped = stamp_text(first) if first and not first.startswith("/") and not STAMP.match(first) else first
+        # Through cmd.exe (a .cmd shim, e.g. one that injects a token) an argument ends at its first newline and loses
+        # % and ^: a multi-line first message (the bug button's report) arrived as its first line. Typed instead.
+        typed = stamped if stamped and via_cmd(self.argv) else ""
+        self.p = Term([*self.argv, *([stamped] if stamped and not typed else [])], self.cwd, env)
         self.b.state("working" if first else "your_turn")
         out = threading.Thread(target=self.pump, daemon=True)
         out.start()
+        if typed:
+            threading.Thread(target=self.type, args=(typed,), daemon=True).start()
         while out.is_alive():
             hooks, self.hooks_pos = self.follow(self.hooks_path, self.hooks_pos)
             for h in hooks:
                 self.hook(h)
             recs = self.read_transcript()
-            self.heads_up()
             self.dialog_gone()
             if self.stopping is not None and time.monotonic() - self.stopping > self.STOP_WAIT:
                 self.working(False)  # Stop came but no turn_duration record: it ends anyway
             if not (hooks or recs):
                 time.sleep(0.2)
         return self.p.wait()
-
-    # "You should know" card buttons, by the card's state: label -> the hotkey(s) its terminal card takes
-    YSK_KEYS = {
-        "offer": {"Learn more": "1", "Knew this already": "2", "Dismiss": "0", "Turn off suggestions": []},  # ysk_off
-        "explained": {"Understood": "1", "Chat about it": "2", "Dismiss": "0"},
-        "asked": {"Helpful": "1", "Not relevant": "2", "Didn't understand": "3", "Dismiss": "0"},
-        "asked_again": {"That was helpful": "1", "Didn't understand": "2", "Dismiss": "0"},
-        "ready": {"Helpful": "1", "Not helpful": "2", "Didn't read": "3"},
-        "failed": {"OK": "0"},
-    }
-
-    def heads_up(self) -> None:
-        """Claude's "You should know" plugin: a side agent whose card shows above the terminal's prompt, out of the
-        chat's sight. Its store keeps each session's card (view: offer, explaining, explained, asked, ...); this
-        conversation's goes to the chat as a question whose buttons press the card's hotkeys in the terminal."""
-        store = next((Path.home() / ".claude" / "plugins" / "store").glob("cc-plugin-you-should-know_*.json"), None)
-        y = self.ysk
-        if y.get("off"):
-            return
-        try:
-            if store is None or self.path is None or store.stat().st_mtime_ns == y["mtime"]:
-                return
-            y["mtime"] = store.stat().st_mtime_ns
-            d = json.loads(store.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        v = next((x.get("view") for x in d.get("sessions") or [] if x.get("id") == self.path.stem), None) or {}
-        kind, line = v.get("kind"), str(v.get("line") or "")
-        if kind == "asked" and v.get("iteration") is not None:
-            kind = "asked_again"
-        card = (kind, line, v.get("text"), v.get("url"), v.get("reason"))
-        if card == y["card"]:
-            return
-        y["card"] = card
-        if y["ask"]:  # the old card's buttons go grey: it changed in the terminal, or a button was pressed
-            self.asks.pop(y["ask"], None)
-            self.b.answered(y["ask"])
-            y["ask"] = None
-        if kind in ("explaining", "making"):
-            self.b.note("You should know: one moment…")
-        if kind not in self.YSK_KEYS:
-            return
-        title = {
-            "offer": f"**You should know:** {line}",
-            "explained": f"**You should know:** {line}\n\n{v.get('text') or ''}".rstrip(),
-            "asked": f"Was this useful? {line}",
-            "asked_again": f"Was the explanation useful? {line}",
-            "ready": f"Learning page ready: {v.get('url') or ''}",
-            "failed": "You should know: that didn't work" + (f" ({v['reason']})" if v.get("reason") else ""),
-        }[kind]
-        if kind == "explained":
-            title += "\n\n*Chat about it: your next message goes to Claude with this card.*"
-        y["n"] = y.get("n", 0) + 1  # the clock alone repeats within ~15 ms on Windows
-        aid = f"ysk-{time.monotonic_ns()}-{y['n']}"
-        y["ask"] = aid
-        self.asks[aid] = dict(self.YSK_KEYS[kind])
-        self.b.emit({"t": "ask", "id": aid, "title": title, "options": list(self.YSK_KEYS[kind])})  # not "needs you"
-
-    YSK_PLUGIN = "cc-plugin-you-should-know@builtin"
-
-    def ysk_shows(self) -> bool:
-        """The card is on Claude's screen: its star and the start of its line. Hotkeys pressed when it is not (or when it
-        takes none) land in the prompt as text: "Turn off suggestions" put "44" before 7 messages (2026-10-31 to 11-21)."""
-        card = self.ysk.get("card")
-        line = re.sub(r"\s+", "", str(card[1] if card else ""))[:12]
-        shown = re.sub(r"\s+", "", "".join(self.grid.lines()))
-        return bool(line) and "\u2726" in shown and line in shown
-
-    def ysk_off(self) -> None:
-        """Turn off suggestions as the plugin's own button ends up doing (`/plugin disable`): the plugin off in
-        ~/.claude/settings.json's enabledPlugins, with no keys typed. Its cards stop here at once; new sessions start
-        without it."""
-        y = self.ysk
-        y["off"], y["later"] = True, None
-        if y.get("ask") and self.asks.pop(y["ask"], None) is not None:
-            self.b.answered(y["ask"])
-        y["ask"] = None
-        path = Path.home() / ".claude" / "settings.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-            if not isinstance(data, dict):
-                raise ValueError("settings.json is not an object")
-            plugins = data.get("enabledPlugins")
-            data["enabledPlugins"] = {**(plugins if isinstance(plugins, dict) else {}), self.YSK_PLUGIN: False}
-            tmp = path.with_suffix(".deck-tmp")
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            tmp.replace(path)
-        except (OSError, ValueError) as e:
-            self.b.note(f"You should know: could not turn it off in Claude's settings ({e})", err=True)
-            return
-        self.b.note("You should know: suggestions are off (Claude's settings, enabledPlugins)")
 
     def kill(self) -> None:
         if self.p is not None:
@@ -898,20 +913,15 @@ class Claude(Adapter):
     # ---- transcripts ----
     def projects(self) -> Path:
         """Where Claude keeps this folder's transcripts, one <session id>.jsonl each."""
-        return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", self.cwd)
+        return Path.home() / ".claude" / "projects" / project_slug(self.cwd, "claude")
 
     def conversations(self) -> list:
-        """This folder's transcripts, labelled like claude --resume: its title (one set with /rename, else the one it
-        generated) or else the first message. Transcripts run to megabytes: only their ends are read (titles are
-        rewritten as the conversation goes on, so the newest is near the end)."""
-        out = []
-        for f in sorted(self.projects().glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:40]:
-            with open(f, "rb") as fh:
-                head = fh.read(256 * 1024)
-                fh.seek(max(0, f.stat().st_size - 64 * 1024))
-                tail = fh.read()
+        """This folder's transcripts, labelled like claude --resume."""
+        cur = self.b.status.get("resume")
+
+        def parse(f: Path, mtime: float, lines: list[bytes]) -> tuple[str, str]:
             titles, first = {}, ""
-            for line in (head + b"\n" + tail).splitlines():
+            for line in lines:
                 if not (b'-title"' in line or (not first and b'"type":"user"' in line)):
                     continue
                 try:
@@ -922,10 +932,12 @@ class Claude(Adapter):
                     titles[e["type"]] = e.get("customTitle") or e.get("aiTitle") or titles.get(e["type"], "")
                 elif e.get("type") == "user" and not first:
                     first = next(iter(self.typed(e)), "")
-            if first and f.stem != self.b.status.get("resume"):  # not a stub with nothing said, nor this one
+            if first and f.stem != cur:
                 label = titles.get("custom-title") or titles.get("ai-title") or first
-                out.append((f"{time.strftime('%b %d %H:%M', time.localtime(f.stat().st_mtime))}  {label}", f.stem))
-        return out
+                return f"{time.strftime('%b %d %H:%M', time.localtime(mtime))}  {label}", f.stem
+            return "", ""
+
+        return self.scan_conversations(list(self.projects().glob("*.jsonl")), parse)
 
     @staticmethod
     def typed(ev: dict) -> list:
@@ -953,9 +965,20 @@ class Claude(Adapter):
             self.goal = goal
             self.redraw()
 
-    @staticmethod
-    def settings() -> dict:
+    @classmethod
+    def settings(cls) -> dict:
+        p = Path.home() / ".claude" / "settings.json"
         try:
-            return json.loads((Path.home() / ".claude" / "settings.json").read_text())
+            st = p.stat()
+            key = (str(p), st.st_mtime_ns, st.st_size)
+            with cls._cache_lock:
+                if cls._settings_cache.get("key") == key:
+                    return dict(cls._settings_cache["data"])
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                with cls._cache_lock:
+                    cls._settings_cache = {"key": key, "data": data}
+                return dict(data)
+            return {}
         except (OSError, ValueError):
             return {}

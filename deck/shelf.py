@@ -1,5 +1,5 @@
 """The shelf: pieces of chat kept from a reply (Save turn: the whole turn; Save messages: just the agent's words), listed
-beside the chat. One JSON file in DATA, in display order (new items last, or first: Settings → General → Advanced →
+beside the chat. One JSON file in DATA, in display order (new items last, or first: Settings → Appearance →
 Shelf: new items go). Dragging reorders it and groups items into folders (an item's "folder" is a folder item's id; no
 folders in folders); Autoname names a folder from its contents. Delete moves an item, or a folder with its contents, to
 the trash, restorable for a month.
@@ -12,7 +12,7 @@ A link (kind "link": a web page an agent pinned, POST /api/shelf/pin) holds its 
 item per address, so pinning a page again updates it (a project keeps one artifact page and adds to it). One link can be
 its project's main page ("project": project_of's name, "main": when it was made main), shown atop the chat of every
 session in that project; the newest main wins, as hosts may each make one before they sync."""
-import json
+import codecs
 import os
 import re
 import shutil
@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config
+from . import config, store
 from .projects import project_of
 
 KINDS = ("turn", "nl", "doc")
@@ -32,28 +32,25 @@ MAX_DOC_TEXT = 2_000_000  # a document's text (a long PDF)
 MAX_FILE = 30 * 1024 * 1024
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 DOC_TYPES = ("application/pdf", "text/", DOCX)
-KEEP_DELETED = 30 * 86400
+KEEP_DELETED = store.KEEP_DELETED
 
 
 def path():
     return config.DATA / "shelf.json"
 
 
+_store = store.TrashStore(path, keep=KEEP_DELETED, indent=1)
+
+
 def load() -> list[dict]:
     """Every item, the trash's too (with "deleted": when); trash older than KEEP_DELETED is dropped."""
-    try:
-        items = json.loads(path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return []
-    return [x for x in items if time.time() - x.get("deleted", time.time()) < KEEP_DELETED]
+    return _store.load()
 
 
 def _save(items: list[dict]) -> None:
-    p = path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1) + "\n", encoding="utf-8")
-    tmp.replace(p)  # atomic: a crash never leaves a half-written file
+    _store.save(items)
+    from . import site
+    site.note_write("shelf.json")
 
 
 def _new_id() -> str:
@@ -62,7 +59,7 @@ def _new_id() -> str:
 
 def add(raw: dict, meta: dict | None = None, top: bool = False) -> dict:
     """Validate and store one item, with the session it came from (meta: host, agent, folder, ...; the page adds
-    the model it shows): below the others, or above them (top: Settings → General → Advanced → Shelf: new items go).
+    the model it shows): below the others, or above them (top: Settings → Appearance → Shelf: new items go).
     Raises ValueError."""
     kind, text = raw.get("kind"), str(raw.get("text", "")).strip()
     if kind not in KINDS:
@@ -76,7 +73,8 @@ def add(raw: dict, meta: dict | None = None, top: bool = False) -> dict:
     meta = {**(meta or {}), **({"model": str(raw["model"])[:100]} if raw.get("model") else {})}
     if meta:
         item["meta"] = meta
-    _save([item, *load()] if top else [*load(), item])
+    with _store.lock:
+        _save([item, *load()] if top else [*load(), item])
     return item
 
 
@@ -92,19 +90,20 @@ def pin(raw: dict, meta: dict | None = None, top: bool = False) -> dict:
         raise ValueError("main needs a project: pass your session ($DECK_SESSION_NAME) from a folder in a git repo")
     title = str(raw.get("title", "")).strip()[:200] or urlsplit(url).hostname or url
     note = str(raw.get("note", "")).strip()[:MAX_TEXT]
-    items = load()
-    it = next((x for x in items if x.get("kind") == "link" and x.get("url") == url), None)
-    if it:
-        it.update(title=title, text=note or it.get("text", ""), at=time.time())
-        it.pop("deleted", None)
-    else:
-        it = {"id": _new_id(), "kind": "link", "url": url, "text": note, "title": title,
-              "session": str(raw.get("session", ""))[:200], "at": time.time(), **({"meta": meta} if meta else {})}
-        items = [it, *items] if top else [*items, it]
-    if project:
-        _make_main(items, it, project)
-    _save(items)
-    return it
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x.get("kind") == "link" and x.get("url") == url), None)
+        if it:
+            it.update(title=title, text=note or it.get("text", ""), at=time.time())
+            it.pop("deleted", None)
+        else:
+            it = {"id": _new_id(), "kind": "link", "url": url, "text": note, "title": title,
+                  "session": str(raw.get("session", ""))[:200], "at": time.time(), **({"meta": meta} if meta else {})}
+            items = [it, *items] if top else [*items, it]
+        if project:
+            _make_main(items, it, project)
+        _save(items)
+        return it
 
 
 def _make_main(items: list[dict], it: dict, project: str) -> None:
@@ -116,54 +115,57 @@ def _make_main(items: list[dict], it: dict, project: str) -> None:
 
 def main(item_id: str, project: str) -> None:
     """A link made its project's main page (Main for … on its card), or no longer (project "": the bar's ×)."""
-    items = load()
-    it = next((x for x in items if x["id"] == item_id and x.get("kind") == "link"), None)
-    if it is None:
-        raise ValueError("no such page on the shelf")
-    if project:
-        _make_main(items, it, str(project)[:300])
-    else:
-        it.pop("main", None)
-    _save(items)
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x["id"] == item_id and x.get("kind") == "link"), None)
+        if it is None:
+            raise ValueError("no such page on the shelf")
+        if project:
+            _make_main(items, it, str(project)[:300])
+        else:
+            it.pop("main", None)
+        _save(items)
 
 
 def arrange(order: list, new_folders: list) -> None:
     """A drag's result: order is [{id, folder}] for the shelf's live items, top to bottom; new_folders are
     [{id, title}] made by dropping one item on another. Items not named keep their place after these (the trash, or one
     saved meanwhile goes last). A folder left empty goes."""
-    items = load()
-    known = {x["id"] for x in items}
-    for f in new_folders or []:
-        fid = str(f.get("id", ""))
-        if fid and fid not in known:
-            items.append({"id": fid, "kind": "folder", "text": "", "title": str(f.get("title") or "Folder")[:200],
-                          "at": time.time()})
-    by_id = {x["id"]: x for x in items}
-    folders = {x["id"] for x in items if x.get("kind") == "folder" and not x.get("deleted")}
-    placed = []
-    for o in order or []:
-        x = by_id.pop(str(o.get("id", "")), None)
-        if x is None:
-            continue
-        folder = str(o.get("folder") or "")
-        if folder in folders and x.get("kind") != "folder":
-            x["folder"] = folder
-        else:
-            x.pop("folder", None)
-        placed.append(x)
-    rest = [x for x in items if x["id"] in by_id]
-    new = [x for x in rest if not x.get("deleted") and x.get("kind") != "folder" and not x.get("folder")]
-    out = [*placed, *new, *[x for x in rest if x not in new]]
-    used = {x.get("folder") for x in out if not x.get("deleted")}
-    _save([x for x in out if x.get("kind") != "folder" or x.get("deleted") or x["id"] in used])
+    with _store.lock:
+        items = load()
+        known = {x["id"] for x in items}
+        for f in new_folders or []:
+            fid = str(f.get("id", ""))
+            if fid and fid not in known:
+                items.append({"id": fid, "kind": "folder", "text": "", "title": str(f.get("title") or "Folder")[:200],
+                              "at": time.time()})
+        by_id = {x["id"]: x for x in items}
+        folders = {x["id"] for x in items if x.get("kind") == "folder" and not x.get("deleted")}
+        placed = []
+        for o in order or []:
+            x = by_id.pop(str(o.get("id", "")), None)
+            if x is None:
+                continue
+            folder = str(o.get("folder") or "")
+            if folder in folders and x.get("kind") != "folder":
+                x["folder"] = folder
+            else:
+                x.pop("folder", None)
+            placed.append(x)
+        rest = [x for x in items if x["id"] in by_id]
+        new = [x for x in rest if not x.get("deleted") and x.get("kind") != "folder" and not x.get("folder")]
+        out = [*placed, *new, *[x for x in rest if x not in new]]
+        used = {x.get("folder") for x in out if not x.get("deleted")}
+        _save([x for x in out if x.get("kind") != "folder" or x.get("deleted") or x["id"] in used])
 
 
 def rename(item_id: str, title: str) -> None:
-    items = load()
-    for x in items:
-        if x["id"] == item_id:
-            x["title"] = str(title).strip()[:200] or x.get("title", "")
-    _save(items)
+    with _store.lock:
+        items = load()
+        for x in items:
+            if x["id"] == item_id:
+                x["title"] = str(title).strip()[:200] or x.get("title", "")
+        _save(items)
 
 
 NAME_PROMPT = ("These are notes saved together in one folder. Name the folder in 2 to 5 plain words that say what they "
@@ -192,7 +194,7 @@ def _ask_claude(prompt: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}  # not a child of a running session
     try:
         r = subprocess.run([exe, "-p", "--model", "haiku"], input=prompt, capture_output=True, text=True,
-                           encoding="utf-8", timeout=90, cwd=str(config.DATA), env=env)
+                           encoding="utf-8", timeout=90, cwd=str(config.DATA), env=env, **config.OWN_CONSOLE)
     except (OSError, subprocess.SubprocessError):
         return ""
     line = next((l for l in r.stdout.splitlines() if l.strip()), "")
@@ -249,49 +251,77 @@ def files_dir():
 
 def put_file(item_id: str, name: str, ctype: str, data: bytes) -> dict:
     """A document's file, kept on this host; its text beside it (<id>.txt) for agents that read files."""
-    items = load()
-    it = next((x for x in items if x["id"] == item_id and x.get("kind") == "doc"), None)
-    if it is None:
-        raise ValueError("no such document")
     if not ctype.startswith(DOC_TYPES):
         raise ValueError("only PDFs, Word files and text files")
     if len(data) > MAX_FILE:
         raise ValueError("file too big (30 MB at most)")
-    files_dir().mkdir(parents=True, exist_ok=True)
-    f = files_dir() / item_id
-    f.write_bytes(data)
-    (files_dir() / f"{item_id}.txt").write_text(it["text"], encoding="utf-8")
-    it["file"] = {"name": re.sub(r"[^\w .,()+-]", "_", name)[:200] or "file", "type": ctype[:100], "size": len(data),
-                  "host": config.HOST_NAME, "path": str(f)}
-    _save(items)
-    _sweep(items)
-    return it
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x["id"] == item_id and x.get("kind") == "doc"), None)
+        if it is None:
+            raise ValueError("no such document")
+        files_dir().mkdir(parents=True, exist_ok=True)
+        f = files_dir() / item_id
+        store.write_bytes(f, data)
+        store.write_bytes(files_dir() / f"{item_id}.txt", it["text"].encode("utf-8"))
+        it["file"] = {"name": re.sub(r"[^\w .,()+-]", "_", name)[:200] or "file", "type": ctype[:100], "size": len(data),
+                      "host": config.HOST_NAME, "path": str(f)}
+        _save(items)
+        _sweep(items)
+        return it
 
 
-def edit_text(item_id: str, text: str) -> dict:
+def edit_local_linked(item_id: str, text: str) -> dict | None:
+    """When item_id is a text file linked on this host, write text to it locally and return updated {size, mtime}."""
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x["id"] == item_id and x.get("kind") == "doc"), None)
+        if it is None or not (it.get("file") or {}).get("linked"):
+            return None
+        if len(text) > MAX_DOC_TEXT:
+            raise ValueError("too long")
+        ftype = (it.get("file") or {}).get("type", "")
+        if not ftype.startswith("text/"):
+            raise ValueError("only text documents can be edited")
+        f = file_path(item_id)
+        if f is None:
+            return None
+        with f.open("rb") as fh:
+            crlf = b"\r\n" in fh.read(65536)
+        store.write_bytes(f, (text.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+        st = f.stat()
+        return {"host": config.HOST_NAME, "size": st.st_size, "mtime": st.st_mtime}
+
+
+def edit_text(item_id: str, text: str, file_patch: dict | None = None) -> dict:
     """A document edited in the reader: its text, and its file too when that is a text file on this host."""
-    items = load()
-    it = next((x for x in items if x["id"] == item_id and x.get("kind") == "doc"), None)
-    if it is None:
-        raise ValueError("no such document")
     if len(text) > MAX_DOC_TEXT:
         raise ValueError("too long")
-    f, ftype = file_path(item_id), (it.get("file") or {}).get("type", "")
-    if it.get("file") and not ftype.startswith("text/"):
-        raise ValueError("only text documents can be edited")
-    if it.get("file") and f is None:
-        raise ValueError(f"its file is on {it['file']['host']}: edit it there")
-    it["text"], it["at"] = text, time.time()
-    if f is not None and it["file"].get("linked"):  # the file itself, keeping its line ends (CRLF in a Windows repo)
-        crlf = b"\r\n" in f.read_bytes()[:65536]
-        f.write_bytes((text.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else text).encode("utf-8"))
-        it["file"].update(size=f.stat().st_size, mtime=f.stat().st_mtime)
-    elif f is not None:
-        f.write_bytes(text.encode("utf-8"))
-        it["file"]["size"] = f.stat().st_size
-        (files_dir() / f"{item_id}.txt").write_text(text, encoding="utf-8")
-    _save(items)
-    return it
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x["id"] == item_id and x.get("kind") == "doc"), None)
+        if it is None:
+            raise ValueError("no such document")
+        f, ftype = file_path(item_id), (it.get("file") or {}).get("type", "")
+        if it.get("file") and not ftype.startswith("text/"):
+            raise ValueError("only text documents can be edited")
+        if file_patch and it.get("file") and it["file"].get("host") == file_patch.get("host"):
+            it["file"].update(size=int(file_patch.get("size", it["file"].get("size", 0))),
+                              mtime=float(file_patch.get("mtime", it["file"].get("mtime", 0))))
+        elif it.get("file") and f is None:
+            raise ValueError(f"its file is on {it['file']['host']}: edit it there")
+        it["text"], it["at"] = text, time.time()
+        if f is not None and it["file"].get("linked"):  # the file itself, keeping its line ends (CRLF in a Windows repo)
+            with f.open("rb") as fh:
+                crlf = b"\r\n" in fh.read(65536)
+            store.write_bytes(f, (text.replace("\r\n", "\n").replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+            it["file"].update(size=f.stat().st_size, mtime=f.stat().st_mtime)
+        elif f is not None:
+            store.write_bytes(f, text.encode("utf-8"))
+            it["file"]["size"] = f.stat().st_size
+            store.write_bytes(files_dir() / f"{item_id}.txt", text.encode("utf-8"))
+        _save(items)
+        return it
 
 
 def link_info(raw: dict) -> dict:
@@ -330,19 +360,20 @@ def link_file(raw: dict, meta: dict | None = None, top: bool = False, info: dict
     its own host read it (link_info), when that host isn't this one. Raises ValueError."""
     info = info or link_info(raw)
     fi = info["file"]
-    items = load()
-    it = next((x for x in items if x.get("kind") == "doc" and (x.get("file") or {}).get("linked")
-               and x["file"].get("host") == fi["host"] and x["file"].get("path") == fi["path"]), None)
-    if it is None:
-        it = {"id": _new_id(), "kind": "doc", "text": "", "session": str(raw.get("session", ""))[:200], "at": time.time(),
-              **({"meta": meta} if meta else {})}
-        items = [it, *items] if top else [*items, it]
-    it.pop("deleted", None)
-    it["title"] = str(raw.get("title", "")).strip()[:200] or fi["name"]
-    it["file"] = dict(fi)
-    it["text"] = info["text"]
-    _save(items)
-    return it
+    with _store.lock:
+        items = load()
+        it = next((x for x in items if x.get("kind") == "doc" and (x.get("file") or {}).get("linked")
+                   and x["file"].get("host") == fi["host"] and x["file"].get("path") == fi["path"]), None)
+        if it is None:
+            it = {"id": _new_id(), "kind": "doc", "text": "", "session": str(raw.get("session", ""))[:200], "at": time.time(),
+                  **({"meta": meta} if meta else {})}
+            items = [it, *items] if top else [*items, it]
+        it.pop("deleted", None)
+        it["title"] = str(raw.get("title", "")).strip()[:200] or fi["name"]
+        it["file"] = dict(fi)
+        it["text"] = info["text"]
+        _save(items)
+        return it
 
 
 def _link_type(f: Path) -> str:
@@ -356,7 +387,9 @@ def _link_type(f: Path) -> str:
     if ext in (".html", ".htm"):
         return "text/html"
     try:
-        f.read_bytes()[:65536].decode("utf-8")
+        with f.open("rb") as fh:
+            chunk = fh.read(65536)
+        codecs.getincrementaldecoder("utf-8")().decode(chunk, final=len(chunk) < 65536)
     except UnicodeDecodeError:
         raise ValueError("only PDFs, Word files and text files") from None
     return "text/plain"
@@ -372,8 +405,9 @@ def _linked_text(f: Path, ctype: str) -> str:
 
 def save_item(it: dict) -> None:
     """One item, changed, back into the shelf."""
-    items = load()
-    _save([it if x["id"] == it["id"] else x for x in items])
+    with _store.lock:
+        items = load()
+        _save([it if x["id"] == it["id"] else x for x in items])
 
 
 def refresh_linked(it: dict) -> bool:
@@ -390,11 +424,12 @@ def refresh_linked(it: dict) -> bool:
     return True
 
 
-def file_path(item_id: str):
+def file_path(item_id: str, items: list[dict] | None = None):
     """This host's copy of a document's file (or the file itself, for a linked one), or None."""
     if not re.fullmatch(r"[\w-]+", item_id):
         return None
-    it = next((x for x in load() if x["id"] == item_id), None)
+    src = load() if items is None else items
+    it = next((x for x in src if x.get("id") == item_id), None)
     if it and (it.get("file") or {}).get("linked"):
         f = Path(it["file"]["path"])
         return f if it["file"].get("host") == config.HOST_NAME and f.is_file() else None
@@ -406,36 +441,42 @@ def _sweep(items: list[dict]) -> None:
     """Files whose document is gone (out of the trash, or deleted for good)."""
     keep = {x["id"] for x in items}
     for f in files_dir().glob("*"):
+        if f.name.startswith(".") or f.name.endswith((".tmp", ".sitetmp")):
+            continue
         if f.name.split(".")[0] not in keep:
             f.unlink(missing_ok=True)
 
 
 def delete(item_id: str, forever: bool = False) -> None:
     """To the trash (restorable for KEEP_DELETED), or gone. A folder takes its contents with it."""
-    items = load()
-    gone = {item_id} | {x["id"] for x in items if x.get("folder") == item_id and not x.get("deleted")}
-    if forever:
-        items = [x for x in items if x["id"] not in gone]
-    now = time.time()
-    for x in items:
-        if x["id"] in gone:
-            x["deleted"] = now
-    _save(items)
+    with _store.lock:
+        items = load()
+        gone = {item_id} | {x["id"] for x in items if x.get("folder") == item_id and not x.get("deleted")}
+        if forever:
+            items = [x for x in items if x["id"] not in gone]
+            _sweep(items)
+        else:
+            now = time.time()
+            for x in items:
+                if x["id"] in gone:
+                    x["deleted"] = now
+        _save(items)
 
 
 def restore(item_id: str) -> None:
     """Back from the trash; a folder brings back what went with it. An item whose folder is gone goes to the top
     level."""
-    items = load()
-    me = next((x for x in items if x["id"] == item_id), None)
-    if me is None:
-        return
-    when = me.get("deleted")
-    for x in items:
-        if x is me or (me.get("kind") == "folder" and x.get("folder") == item_id and x.get("deleted") == when):
-            x.pop("deleted", None)
-    live = {x["id"] for x in items if x.get("kind") == "folder" and not x.get("deleted")}
-    for x in items:
-        if x.get("folder") and x["folder"] not in live and not x.get("deleted"):
-            x.pop("folder")
-    _save(items)
+    with _store.lock:
+        items = load()
+        me = next((x for x in items if x["id"] == item_id), None)
+        if me is None:
+            return
+        when = me.get("deleted")
+        for x in items:
+            if x is me or (me.get("kind") == "folder" and x.get("folder") == item_id and x.get("deleted") == when):
+                x.pop("deleted", None)
+        live = {x["id"] for x in items if x.get("kind") == "folder" and not x.get("deleted")}
+        for x in items:
+            if x.get("folder") and x["folder"] not in live and not x.get("deleted"):
+                x.pop("folder")
+        _save(items)

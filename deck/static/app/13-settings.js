@@ -1,6 +1,16 @@
 // ---- host switcher ----
-// The host's colour fills the accent (your messages, Send): text on it dark when the colour is light (user: "text on
-// light color not legible"), by WCAG relative luminance (0.18: where dark and light text read about equally)
+import {
+  $, AGENTS, AGENT_NAME, HOME_HOST, agentsOn, api, copyText, font, fontKey, fullName,
+  h, hostBase, led, poll, prefs, sessions, setLed, term, toast, uiKey, uiText, uiTextKey, uiZoom, wide,
+} from "./01-core.js";
+import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
+import { renderPad, setPadOrder } from "./04-pad.js";
+import { loadTabTrash, renderChips } from "./05-tabs.js";
+import { openSession, termTheme } from "./06-terminal.js";
+import { thinkBlock } from "./07-chat.js";
+import { loadShelf, shelfLive } from "./10-shelf.js";
+
+// Luminance contrast for text over --power accent (relative luminance threshold 0.18).
 function setPower(c) {
   const root = document.documentElement.style, m = /^#([0-9a-f]{6})$/i.exec(c || "");
   root.setProperty("--power", c);
@@ -15,43 +25,42 @@ async function loadHosts() {
     const { current, hosts } = info;
     const before = hostList.map((x) => x.name).join();
     hostList = hosts; hostCurrent = current; deckName = info.alias || ""; palette = info.palette || [];
-    if (hostList.map((x) => x.name).join() !== before) loadTabTrash(); // the shared trash takes in every host's
+    if (hostList.map((x) => x.name).join() !== before) loadTabTrash();
     loadSite();
-    padOrder = info.pad || []; renderPad();
-    if (info.led) led = info.led;
+    setPadOrder(info.pad || []); renderPad();
+    if (info.led) setLed(info.led);
     setPower(led);
     if (term) term.options.theme = termTheme();
-    // The Deck's name is the whole network's (user): every host shows it, and the tab column names the hosts.
     $("#hostname").textContent = deckName || current;
     document.title = `${deckName || current} deck`;
-    try { localStorage.setItem("deck-name", JSON.stringify({ name: deckName || current, led })); } catch { /* private mode */ }
-  } catch { /* header keeps its placeholder */ }
+    try { localStorage.setItem("deck-name", JSON.stringify({ name: deckName || current, led })); } catch { /* fine */ }
+  } catch { /* placeholder stays */ }
 }
-// The last name and LED colour seen, until /api/hosts answers (an iroh page's first load takes seconds): no "…"
 try {
   const seen = JSON.parse(localStorage.getItem("deck-name") || "null");
   if (seen) { $("#hostname").textContent = seen.name; setPower(seen.led); }
 } catch { /* first visit */ }
-$("#hostbtn").onclick = () => openSettings(); // the name opens Settings
+$("#hostbtn").onclick = () => openSettings();
 
-// ---- settings: three tabs; every control saves itself as it changes ----
-// Settings → Hosts → Names and colours: every host's name and LED colour, set from any host (user: alias the hosts,
-// change their colour). Shared by the whole Deck (settings.save_settings hostnames); the machine's own name stays
-// underneath, with how this host reaches it now (via: iroh, tailscale or address).
+// ---- settings: data-driven model/effort rows, three tabs, auto-save with rollback ----
+const hexColor = (c, fallback = "#ff4f12") => /^#[0-9a-f]{6}$/i.test(c || "") ? c : fallback;
 const hostLabel = (name) => hostList.find((x) => x.name === name)?.aka || name;
 function renderSwatches() {
-  const save = (name, alias, colour) => saveSetting({ hostnames: { [name]: { alias, led: colour } } });
-  $("#sethosts").replaceChildren(...hostList.map((x) => {
+  const box = $("#sethosts");
+  if (!box) return;
+  const active = document.activeElement;
+  if (active && box.contains(active)) return; // preserve focused alias/colour inputs during background polls
+  const save = (name, alias, colour) => saveSetting({ hostnames: { [name]: { alias, led: hexColor(colour) } } });
+  box.replaceChildren(...hostList.map((x) => {
+    const c = hexColor(x.led);
     const alias = h("input", { value: x.aka || "", placeholder: x.name, maxlength: "24", autocomplete: "off", "aria-label": `${x.name}'s name` });
-    const pick = h("input", { type: "color", value: x.led, "aria-label": `${x.name}'s colour` });
-    const wheel = h("label", { class: "wheel", title: "Colour", style: `--c: ${x.led}` }, pick);
+    const pick = h("input", { type: "color", value: c, "aria-label": `${x.name}'s colour` });
+    const wheel = h("label", { class: "wheel", title: "Colour", style: `--c: ${c}` }, pick);
     alias.onchange = () => save(x.name, alias.value, pick.value);
-    pick.onchange = () => save(x.name, alias.value, pick.value); // change, not input: one save per pick
+    pick.onchange = () => save(x.name, alias.value, pick.value);
     return h("div", { class: "sethost" }, wheel, h("div", { class: "sethostname" }, alias, h("small", { class: "sethint" }, x.name + (x.current ? " · this PC" : x.via ? ` · ${x.via}` : ""))));
   }));
 }
-// Settings → Hosts → Site order (user 2026-10-26): the nodes highest first; ▲ moves one up. Saved as `order`; the
-// writer is the first node in it that answers (deck/site.py). The hint names who serves now.
 function renderOrder() {
   const order = [...(prefs.order || [])].filter((n) => hostList.some((x) => x.name === n));
   for (const x of hostList) if (!order.includes(x.name)) order.push(x.name);
@@ -59,7 +68,7 @@ function renderOrder() {
     h("div", { class: "sethost" },
       h("button", { type: "button", class: "ghost small", title: "Move up", disabled: i === 0 ? "" : null, onclick: () => {
         const next = [...order]; [next[i - 1], next[i]] = [next[i], next[i - 1]];
-        saveSetting({ order: next }).then(() => { prefs.order = next; renderOrder(); });
+        saveSetting({ order: next }).then((ok) => { if (ok) { prefs.order = next; renderOrder(); } });
       } }, "▲"),
       h("div", { class: "sethostname" }, h("b", {}, `${i + 1}. ${hostLabel(name)}`),
         h("small", { class: "sethint" }, name + (name === siteWriter ? " · serves the site now" : "") + (name === hostCurrent ? " · this PC" : ""))))));
@@ -69,16 +78,30 @@ async function loadSite() {
   try { const s = await api("GET", "/api/site"); siteWriter = s.writer || ""; } catch { siteWriter = ""; }
   renderOrder();
 }
+const STATUS_CHIPS = [
+  ["model", "Model"], ["context", "Context"], ["limits", "Limits"], ["cost", "Cost"],
+  ["mode", "Mode"], ["folder", "Folder"], ["host", "Host"], ["other", "Other"],
+];
+const STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"];
+function renderStatusChips() {
+  const box = $("#setstatusitems");
+  if (!box) return;
+  const active = new Set(Array.isArray(prefs.statusitems) ? prefs.statusitems : STATUS_DEFAULTS);
+  box.replaceChildren(...STATUS_CHIPS.map(([id, label]) =>
+    h("button", { type: "button", class: `fchip${active.has(id) ? " on" : ""}`, onclick: () => {
+      if (active.has(id)) active.delete(id); else active.add(id);
+      const next = STATUS_CHIPS.map(([k]) => k).filter((k) => active.has(k));
+      saveSetting({ statusitems: next }).then((ok) => { if (ok) renderStatusChips(); });
+    } }, label)));
+}
 function renderKeyChips() {
   const hidden = new Set(prefs.hidekeys || []);
   $("#setkeys").replaceChildren(...[...document.querySelectorAll("#view-term .keys [data-q]")].map((k) =>
     h("button", { type: "button", class: `fchip${hidden.has(k.dataset.q) ? "" : " on"}`, onclick: () => {
       if (hidden.has(k.dataset.q)) hidden.delete(k.dataset.q); else hidden.add(k.dataset.q);
-      saveSetting({ hidekeys: [...hidden] }).then(renderKeyChips);
+      saveSetting({ hidekeys: [...hidden] }).then((ok) => { if (ok) renderKeyChips(); });
     } }, k.textContent)));
 }
-// Settings → General → Projects (user): every project's main page, the newest link marked main for it (as the project
-// bar picks)
 function renderProjects() {
   const mains = new Map();
   for (const it of shelfLive.filter((x) => x.kind === "link" && x.main && x.project).sort((a, b) => b.main - a.main))
@@ -91,15 +114,13 @@ function renderProjects() {
         api("POST", `/api/shelf/${it.id}/main`, { project: "" }).then(loadShelf).then(renderProjects, (err) => toast(err.message)) }, "×")))
     : [h("small", { class: "sethint" }, "none yet: a pinned page's \"Main for …\" on the shelf makes it one")]));
 }
-// Settings → General → Logins and the setup's login step (user 2026-11-08: "an easy way to new CLI users to log in",
-// "part of a set up sequence", "also in settings"): one shared sign-in list across hosts (deck/logins.py) or ?here=1
-// for one host during setup; Log in opens a tab running the tool's own login.
-const hostApi = (host) => host === HOME_HOST ? "" : `/peer/${encodeURIComponent(host)}`;
+
+// Logins list via consolidated hostBase().
 let loginWatch = 0;
 async function renderLogins(box, { fresh = false, only = "" } = {}) {
   if (!box.childElementCount) box.replaceChildren(h("small", { class: "sethint" }, "Checking…"));
   const q = fresh ? "?fresh=1" : "";
-  const url = only ? `${hostApi(only)}/api/logins?here=1${fresh ? "&fresh=1" : ""}` : `/api/logins${q}`;
+  const url = only ? `${hostBase(only)}/api/logins?here=1${fresh ? "&fresh=1" : ""}` : `/api/logins${q}`;
   const list = await api("GET", url).catch(() => null);
   const rows = [];
   for (const t of (list || [])) {
@@ -112,39 +133,62 @@ async function renderLogins(box, { fresh = false, only = "" } = {}) {
       h("span", { class: "loginname" }, t.name),
       h("span", { class: "loginwhat", title: what }, what),
       t.signedin ? h("span", { class: "loginok" }, "✓ Signed in")
-        : h("button", { type: "button", class: "ghost small", onclick: () => startLogin(target, t, box, only) }, "Log in")));
+        : h("button", { type: "button", class: "ghost small", onclick: (e) => startLogin(target, t, box, only, e.currentTarget) }, "Log in")));
   }
   box.replaceChildren(...(rows.length ? rows : [h("small", { class: "sethint" }, "no agents or tools found on the hosts that answered")]));
 }
-async function startLogin(host, t, box, only) {
+async function startLogin(host, t, box, only, btn = null) {
+  if (btn) btn.disabled = true;
   try {
-    const { session } = await api("POST", `${hostApi(host)}/api/logins/${t.tool}`);
+    const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}`);
     const name = host === HOME_HOST ? session : `${host}/${session}`;
-    // Open it once the column lists it: attaching earlier shows an empty terminal
     for (let i = 0; i < 20 && !sessions.some((s) => s.name === fullName(name)); i++) {
       await poll(); await new Promise((r) => setTimeout(r, 250));
     }
     $("#settings").close(); $("#loginask").close();
     openSession(name);
     toast(`${t.name}: click the sign-in link in this tab, then approve in the browser`);
-    // Re-check while the tab signs in, so Settings shows it when the user comes back
     clearInterval(loginWatch);
     let n = 0;
     loginWatch = setInterval(async () => {
-      const l = await api("GET", `${hostApi(host)}/api/logins?here=1&fresh=1`).catch(() => null);
+      const l = await api("GET", `${hostBase(host)}/api/logins?here=1&fresh=1`).catch(() => null);
       if (l?.find((x) => x.tool === t.tool)?.signedin) { clearInterval(loginWatch); toast(`${t.name} is signed in on ${hostLabel(host)}`); renderLogins(box, { fresh: true, only }); }
-      else if (++n > 60) clearInterval(loginWatch); // 10 minutes
+      else if (++n > 60) clearInterval(loginWatch);
     }, 10000);
   } catch (e) { toast(e.message); }
+  finally { if (btn?.isConnected) btn.disabled = false; }
 }
-// Settings → General → New sessions → Default model: a menu per agent (user 2026-11-10: "not a drop down for each
-// agent"), filled from what the agent offers on this host (/api/models/KIND; Codex: its account's catalog). A saved
-// choice the list lacks stays in the menu. A list that does not load leaves the saved choice and Agent default.
-// Computer (a Computer session, which runs Claude): Claude's list; blank, it starts on Claude's model.
-const MODEL_AGENTS = ["claude", "codex", "opencode", "pi", "agy", "openclaw", "computer"];
+
+// Data-driven Default model & Default effort rows generated from AGENTS config.
+const MODEL_ENTRIES = [
+  ...AGENTS.filter((a) => !a.noModelList).map((a) => ({ id: a.id, name: a.name, hint: a.modelHint })),
+  { id: "computer", name: "Computer", hint: "Claude Computer sessions; blank: Claude's (other agents use their own)", blank: "Claude's model", listOf: "claude" },
+];
+const MODEL_AGENTS = MODEL_ENTRIES.map((a) => a.id);
+function renderAgentDefaults() {
+  const entries = [
+    ...AGENTS.filter((a) => !a.noModelList).map((a) => ({ id: a.id, name: a.name, hint: a.modelHint })),
+    { id: "computer", name: "Computer", hint: "Claude Computer sessions; blank: Claude's (other agents use their own)", blank: "Claude's model", listOf: "claude" },
+  ];
+  MODEL_ENTRIES.splice(0, MODEL_ENTRIES.length, ...entries);
+  MODEL_AGENTS.splice(0, MODEL_AGENTS.length, ...entries.map((a) => a.id));
+  $("#setmodels").replaceChildren(...entries.map((a) => h("label", { class: "setrow" },
+    a.name,
+    a.hint ? h("small", { class: "sethint" }, a.hint) : null,
+    h("select", { name: `model-${a.id}`, "aria-label": `${a.name}${a.id === "computer" ? " session" : ""} default model` },
+      h("option", { value: "" }, a.blank || "Agent default")))));
+  $("#setefforts").replaceChildren(...AGENTS.filter((a) => a.effort).map((a) => h("label", { class: "setrow" },
+    a.name,
+    h("select", { name: `effort-${a.id}`, "aria-label": `${a.name} default effort` },
+      h("option", { value: "" }, "Agent default"),
+      ...a.effort.map((lvl) => h("option", {}, lvl))))));
+}
+renderAgentDefaults();
+
 const MODEL_LIST = { computer: "claude" };
-async function loadModelDefaults(kind) {
+async function loadModelDefaults(kind, sharedFetch = null) {
   const select = $("#setform").elements[`model-${kind}`];
+  if (!select) return;
   const blank = kind === "computer" ? "Claude's model" : "Agent default";
   const fill = (models, first = blank) => {
     const current = prefs.model?.[kind] || "";
@@ -153,11 +197,10 @@ async function loadModelDefaults(kind) {
     if (current && !models.some((m) => m.model === current)) select.append(h("option", { value: current }, current));
     select.value = current;
   };
-  // One list for the whole Deck, the same on every host (user 2026-11-10: "there is a ground truth"): the server
-  // answers with the first host's in the site order that has one. It can take seconds, so the menu says Loading… until then: the saved choice alone must not look like the whole list.
   fill([], "Loading…"); select.disabled = true;
   try {
-    const { data } = await api("GET", `/api/models/${MODEL_LIST[kind] || kind}`);
+    const list = MODEL_LIST[kind] || kind;
+    const { data } = await (sharedFetch || api("GET", `/api/models/${list}`));
     fill((data || []).filter((m) => m.model));
   } catch {
     fill([]);
@@ -167,8 +210,9 @@ async function loadModelDefaults(kind) {
   select.disabled = false;
 }
 function openSettings() {
+  renderAgentDefaults();
   $("#setform details.setsec").open = wide.matches;
-  let tab = "look"; // Appearance comes first (user 2026-11-08: "make appearance the first tab")
+  let tab = "look";
   try { tab = ["general", "hosts"].includes(localStorage.getItem("deck-settab")) ? localStorage.getItem("deck-settab") : "look"; } catch { /* first visit */ }
   setTab(tab);
   $("#setalias").value = deckName;
@@ -176,150 +220,185 @@ function openSettings() {
   renderSwatches();
   $("#seterr").textContent = "";
   const f = $("#setform").elements;
-  f.theme.value = prefs.theme === "paper" ? "light" : prefs.theme;
-  f.look.value = prefs.look in (window.DECK_LOOKS || {}) ? prefs.look : "pad";
+  f.theme.value = prefs.theme || "system";
   f.shelfnew.value = prefs.shelfnew || "bottom";
-  f.folder.value = prefs.folder; f.brain.value = prefs.brain || ""; f.yolo.checked = prefs.yolo; f.pidurable.checked = !!prefs.pidurable;
-  f.chatjump.checked = prefs.chatjump !== false; f.chattools.checked = prefs.chattools !== false; f.thinkopen.checked = !!prefs.thinkopen; f.notesopen.checked = !!prefs.notesopen; f.sessionagents.checked = !!prefs.sessionagents; f.describe.checked = !!prefs.describe; f.describer.value = prefs.describer || "claude"; f.crop.checked = prefs.crop !== false; f.composer.checked = prefs.composer !== false; f.font.value = font();
+  f.folder.value = prefs.folder || ""; f.yolo.checked = !!prefs.yolo;
+  f.chatjump.checked = prefs.chatjump !== false; f.chattools.checked = prefs.chattools !== false;
+  f.thinkopen.checked = !!prefs.thinkopen; f.notesopen.checked = !!prefs.notesopen;
+  f.sessionagents.checked = !!prefs.sessionagents;
+  f.composer.checked = prefs.composer !== false; f.font.value = font();
+  if (f.ui) f.ui.value = String(Math.round(uiZoom() * 100));
+  if (f.uitext) f.uitext.value = String(Math.round(uiText() * 100));
+  if (f.statusbar) f.statusbar.checked = prefs.statusbar !== false;
+  if (f.statusfmt) f.statusfmt.value = prefs.statusfmt || "";
   f.agentpick.checked = prefs.agentpick !== false;
-  // Default agent is shared by every host, so it offers every agent (user 2026-11-28: "add gemini to default lists",
-  // "the default in settings"); one not set up on this host is marked, and + there falls back to the picker.
   const here = agentsOn(prefs), agents = Object.keys(AGENT_NAME);
   $("#setagent").replaceChildren(...agents.map((a) => h("option", { value: a },
     here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)));
   f.agent.value = agents.includes(prefs.agent) ? prefs.agent : here[0] || "claude";
   $("#setagentwrap").hidden = prefs.agentpick !== false;
-  f.textterm.checked = textTerm(); f.chat.checked = !!prefs.chat; f.hosting.checked = prefs.hosting !== false; f.debug.checked = !!prefs.debug; f.scripts.checked = !!prefs.scripts;
-  for (const k of ["claude", "codex", "pi", "agy"]) f[`effort-${k}`].value = prefs.effort?.[k] || "";
+  f.hosting.checked = prefs.hosting !== false; f.debug.checked = !!prefs.debug; f.scripts.checked = !!prefs.scripts;
+  if (f.git_checkpoints) f.git_checkpoints.checked = !!prefs.git_checkpoints;
+  if (f.acp_command) f.acp_command.value = prefs.acp_command || "";
+  for (const a of AGENTS) if (a.effort) f[`effort-${a.id}`].value = prefs.effort?.[a.id] || "";
   for (const k of MODEL_AGENTS) f[`model-${k}`].value = prefs.model?.[k] || "";
-  for (const k of MODEL_AGENTS) loadModelDefaults(k);
+  const claudeModels = api("GET", "/api/models/claude");
+  claudeModels.catch(() => {});
+  for (const k of MODEL_AGENTS) loadModelDefaults(k, (k === "claude" || k === "computer") ? claudeModels : null);
   $("#setfontval").textContent = `${font()}px`;
+  renderStatusChips();
   renderKeyChips();
   renderProjects();
   renderLogins($("#setlogins"));
   renderAccent();
   $("#settings").showModal();
 }
-// Save one change: applied on this page at once (a theme or a font must not wait for the host, which may be a
-// tunnel away), then sent to the host; if that fails, the page goes back to what the host has and says so.
+
 let savedTimer;
+function syncSettingControls(fields) {
+  const f = $("#setform")?.elements;
+  if (!f) return;
+  for (const [k, v] of Object.entries(fields)) {
+    if (k === "font" || k === "pcfont") { if (f.font) f.font.value = font(); const out = $("#setfontval"); if (out) out.textContent = `${font()}px`; continue; }
+    if (k === "ui" || k === "pcui") { if (f.ui) f.ui.value = String(Math.round(uiZoom() * 100)); continue; }
+    if (k === "uitext" || k === "pcuitext") { if (f.uitext) f.uitext.value = String(Math.round(uiText() * 100)); continue; }
+    if (k === "statusitems") { renderStatusChips(); continue; }
+    if (k === "model" && v && typeof v === "object") { for (const [m, mv] of Object.entries(v)) if (f[`model-${m}`]) f[`model-${m}`].value = mv || ""; continue; }
+    if (k === "effort" && v && typeof v === "object") { for (const [e, ev] of Object.entries(v)) if (f[`effort-${e}`]) f[`effort-${e}`].value = ev || ""; continue; }
+    const el = f[k];
+    if (!el || typeof v === "object") continue;
+    if (el.type === "checkbox") el.checked = !!v;
+    else el.value = v ?? "";
+  }
+  if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
+    d.replaceWith(thinkBlock(d.lastChild.textContent));
+  if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.open = !!prefs.notesopen;
+  if ("agentpick" in fields && $("#setagentwrap")) $("#setagentwrap").hidden = !!prefs.agentpick;
+}
 async function saveSetting(fields) {
   $("#seterr").textContent = "";
-  const before = Object.fromEntries(Object.keys(fields).map((k) => [k, prefs[k]]));
-  const wasText = textTerm();
-  Object.assign(prefs, fields);
+  const before = Object.fromEntries(Object.keys(fields).map((k) => {
+    const v = prefs[k];
+    return [k, Array.isArray(v) ? [...v] : (v && typeof v === "object" ? { ...v } : v)];
+  }));
+  for (const [k, v] of Object.entries(fields)) {
+    if ((k === "hostnames" || k === "model" || k === "effort") && v && typeof v === "object" && !Array.isArray(v))
+      prefs[k] = { ...(prefs[k] || {}), ...v };
+    else prefs[k] = v;
+  }
   try { localStorage.setItem("deck-prefs", JSON.stringify(prefs)); } catch { /* private mode */ }
   const done = holdPrefs(fields);
   applyPrefs();
-  if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)")) // the chat on screen too
-    d.replaceWith(thinkBlock(d.lastChild.textContent));
-  if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.open = !!prefs.notesopen;
-  if (textTerm() !== wasText && attached) { const n = attached; detach(); attach(n); }
-  if ("agentpick" in fields) $("#setagentwrap").hidden = fields.agentpick;
+  syncSettingControls(fields);
   try {
     await api("PUT", "/api/settings", fields);
   } catch (err) {
     done(false);
-    Object.assign(prefs, before);
+    for (const [k, v] of Object.entries(before)) { if (v === undefined) delete prefs[k]; else prefs[k] = v; }
+    try { localStorage.setItem("deck-prefs", JSON.stringify(prefs)); } catch { /* fine */ }
     applyPrefs();
-    for (const [k, v] of Object.entries(before)) { const el = $("#setform").elements[k]; if (el && typeof v !== "object") el.value = v; }
+    if ("layout" in before) applyLayout();
+    syncSettingControls(before);
+    renderSwatches();
+    renderKeyChips();
     $("#seterr").textContent = err.message; toast(err.message);
-    return;
+    return false;
   }
   done(true);
-  if ("brain" in fields) { prefs.brain = (await api("GET", "/api/settings")).brain; $("#setform").elements.brain.value = prefs.brain; }
   if ("alias" in fields || "led" in fields || "hostnames" in fields) { await loadHosts(); renderSwatches(); renderChips(); }
   clearTimeout(savedTimer);
   $("#setsaved").textContent = "Saved";
   $("#setsaved").classList.add("on");
   savedTimer = setTimeout(() => $("#setsaved").classList.remove("on"), 1200);
+  return true;
 }
 $("#setform").addEventListener("change", (e) => {
   const el = e.target;
-  if (!el.name || el.name === "appfailover") return; // the colour picker and the app's own switch (14-start.js) save themselves
+  if (!el.name || el.name === "appfailover") return;
   if (el.name.startsWith("model-")) {
     const kind = el.name.slice(6), model = { ...prefs.model };
     el.value = el.value.trim();
     if (el.value) model[kind] = el.value; else delete model[kind];
-    // Send the cleared key too: the server merges, while this page keeps all agents' choices.
     return saveSetting({ model: { ...model, [kind]: el.value } });
   }
-  if (el.name.startsWith("effort-")) { // Default effort: one agent's level, merged into the others
+  if (el.name.startsWith("effort-")) {
     const kind = el.name.slice(7), effort = { ...prefs.effort };
     if (el.value) effort[kind] = el.value; else delete effort[kind];
-    return saveSetting({ effort }); // the server merges; this page keeps the whole object
+    return saveSetting({ effort: { ...effort, [kind]: el.value } });
   }
-  const value = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.type === "radio" ? el.value : el.value.trim();
-  saveSetting({ [el.name === "font" ? fontKey() : el.name]: value });
+  const key = el.name === "font" ? fontKey() : el.name === "ui" ? uiKey() : el.name === "uitext" ? uiTextKey() : el.name;
+  const value = el.type === "checkbox" ? el.checked
+    : (el.type === "range" || el.name === "ui" || el.name === "uitext") ? +el.value
+      : el.type === "radio" ? el.value : el.value.trim();
+  saveSetting({ [key]: value });
 });
-$("#setform").onsubmit = (e) => { e.preventDefault(); document.activeElement?.blur(); }; // Enter in a text box: blur saves it
+$("#setform").onsubmit = (e) => { e.preventDefault(); document.activeElement?.blur(); };
 $("#setform").elements.font.oninput = (e) => { $("#setfontval").textContent = `${e.target.value}px`; };
-// Touch: the font slider moves only on a sideways drag along it. A finger landing on it while scrolling Settings (or a
-// plain tap) changes nothing; the slider itself takes no touches (style.css), its row reads the gesture.
 {
   const range = $("#setform").elements.font, row = range.closest("label");
-  let start = null, sliding = false;
+  let start = null, sliding = false, pid = null;
   const to = (x) => {
     const r = range.getBoundingClientRect(), lo = +range.min, hi = +range.max;
     range.value = Math.round(lo + Math.min(1, Math.max(0, (x - r.left) / r.width)) * (hi - lo));
     range.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  row.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") { start = { x: e.clientX, y: e.clientY }; sliding = false; } });
+  const end = (ev) => {
+    if (pid !== null && ev?.pointerId !== undefined && ev.pointerId !== pid) return;
+    removeEventListener("pointerup", end);
+    removeEventListener("pointercancel", end);
+    if (ev?.type === "pointerup" && sliding) range.dispatchEvent(new Event("change", { bubbles: true }));
+    start = null; sliding = false; pid = null;
+  };
+  row.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    start = { x: e.clientX, y: e.clientY }; sliding = false; pid = e.pointerId;
+    addEventListener("pointerup", end);
+    addEventListener("pointercancel", end);
+  });
   row.addEventListener("pointermove", (e) => {
-    if (!start) return;
+    if (!start || e.pointerId !== pid) return;
     const dx = Math.abs(e.clientX - start.x), dy = Math.abs(e.clientY - start.y);
-    if (!sliding && dx > 8 && dx > dy) sliding = true;
-    else if (!sliding && dy > 8) start = null; // a scroll
+    if (!sliding && dx > 8 && dx > dy) {
+      sliding = true;
+      try { row.setPointerCapture(e.pointerId); } catch { /* fine */ }
+    } else if (!sliding && dy > 8) {
+      start = null;
+      removeEventListener("pointerup", end);
+      removeEventListener("pointercancel", end);
+    }
     if (sliding) to(e.clientX);
   });
-  const end = () => {
-    if (sliding) range.dispatchEvent(new Event("change", { bubbles: true })); // saves it
-    start = null; sliding = false;
-  };
-  row.addEventListener("pointerup", end);
-  row.addEventListener("pointercancel", () => { start = null; sliding = false; });
 }
 $("#setclose").onclick = () => $("#settings").close();
-// Settings tabs: Appearance, General, Hosts; the last one picked opens next time (this browser). With one host the Hosts
-// tab is greyed out (user 2026-11-08: "hosts tab should not be interact if only 1 host"): it shows only how to add one,
-// and PCs (linking a second) sits in Settings → General → More instead. Nothing a one-host Deck uses lives only there
-// ("ensure nothing is lost by this for 1 host users"): this PC's colour is Settings → Appearance → Accent colour; Devices,
-// Host sessions on this PC and Agents can see sessions are in General.
+
 const oneHost = () => hostList.length < 2;
 function setTab(tab) {
   const one = oneHost();
   const hostsTab = document.querySelector('#settabs [data-tab="hosts"]');
   hostsTab.classList.toggle("off", one);
-  hostsTab.title = one ? "For a Deck with more than one host: link another PC in Settings → General → More → PCs" : "";
+  hostsTab.title = one ? "Hosts applies once this Deck has more than one host configured." : "";
   $("#sethostsone").hidden = !one; $("#sethostsmany").hidden = one;
-  $("#linkbtnone").hidden = !one;
   if (one && tab === "hosts") tab = "look";
   $("#setform").dataset.tab = tab;
   for (const b of document.querySelectorAll("#settabs [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  try { localStorage.setItem("deck-settab", tab); } catch { /* this visit only */ }
+  try { localStorage.setItem("deck-settab", tab); } catch { /* fine */ }
 }
 for (const b of document.querySelectorAll("#settabs [data-tab]")) b.onclick = () => {
-  if (b.dataset.tab === "hosts" && oneHost()) return toast("Hosts applies once this Deck has more than one host: link another PC in Settings → General → More → PCs");
+  if (b.dataset.tab === "hosts" && oneHost()) return toast("Hosts applies once this Deck has more than one host configured.");
   setTab(b.dataset.tab); $("#settings").scrollTop = 0;
 };
-$("#linkbtnone").onclick = () => $("#linkbtn").onclick();
-// Settings → Appearance → Accent colour: this PC's colour (its LED), the same value as its row in Settings → Hosts →
-// Names and colours
 function renderAccent() {
   const me = hostList.find((x) => x.current) || { name: hostCurrent, aka: "", led };
-  $("#setaccent").value = /^#[0-9a-f]{6}$/i.test(me.led || "") ? me.led : "#f1690e";
-  $("#setaccentwheel").style.setProperty("--c", $("#setaccent").value);
+  const cur = hexColor(me.led, "#f1690e");
+  $("#setaccent").value = cur;
+  $("#setaccentwheel").style.setProperty("--c", cur);
   $("#setaccent").onchange = () => {
-    const c = $("#setaccent").value;
+    const c = hexColor($("#setaccent").value, cur);
     $("#setaccentwheel").style.setProperty("--c", c);
-    // led: the colour a Deck with no host list uses (settings.hosts); hostnames: this host's row once there are several
-    saveSetting({ led: c, hostnames: { [me.name]: { alias: me.aka || "", led: c } } }).then(loadHosts);
+    saveSetting({ led: c, hostnames: { [me.name]: { alias: me.aka || "", led: c } } });
   };
 }
-$("#guidebtn").onclick = () => { $("#guide").showModal(); $("#guide").scrollTop = 0; }; // its only button is at the end: don't open scrolled to it
-// The Android app (a thin shell around this page): web changes reach it without reinstalling. In an Android browser
-// App downloads the APK. In the app itself, which can't save a download, App makes a short-lived link
-// (/api/app/link) for the phone's browser; an app built after 2026-10-26 opens it there itself.
+$("#guidebtn").onclick = () => { $("#guide").showModal(); $("#guide").scrollTop = 0; };
 $("#apkbtn").hidden = !!window.Capacitor || !/Android/i.test(navigator.userAgent);
 $("#appbtn").hidden = !window.Capacitor;
 $("#appbtn").onclick = async () => {
@@ -335,63 +414,11 @@ $("#appbtn").onclick = async () => {
 $("#applinkcopy").onclick = () => copyText($("#applinkurl").value).then(
   () => { $("#applinkcopy").textContent = "Copied ✓"; }, () => { $("#applinkerr").textContent = "Can't copy: select the link and copy it"; });
 $("#applinkurl").onclick = (e) => e.target.select();
-// Phone app: its host list (app/www) lives here, not on a start screen (user 2026-10-26); Back on this page leaves the app
 $("#hostsbtn").hidden = !window.Capacitor;
 $("#hostsbtn").onclick = () => { location.href = "https://localhost/#hosts"; };
 $("#guideclose").onclick = () => $("#guide").close();
 
-// ---- notes: read / edit the synced machine notes ----
-const SYNC_WORD = { same: "in sync", behind: "missing our changes", ahead: "has changes we lack", diverged: "out of sync", offline: "offline" };
-async function showNotesSync(fresh) {
-  try {
-    const s = await api("GET", `/api/notes${fresh ? "?fresh=1" : ""}`);
-    const bad = s.peers.filter((p) => p.state !== "same" && p.name !== "origin");
-    $("#notessync").replaceChildren(`${s.head || "no notes yet"} · `,
-      ...s.peers.map((p, i) => h("span", { class: p.state === "same" ? "" : "warn" },
-        `${i ? ", " : ""}${p.name} ${SYNC_WORD[p.state] || p.state}`)));
-    $("#notessync").classList.toggle("bad", bad.length > 0);
-  } catch {
-    $("#notessync").textContent = `Offline: showing this phone's copy (${notesBundle?.head || "none yet"})`;
-    $("#notessync").classList.add("bad");
-  }
-}
-// All notes in one bundle; the service worker keeps the last one, so the phone can read them offline.
-let notesBundle = null;
-function loadNote() {
-  $("#noteserr").textContent = "";
-  $("#notestext").value = notesBundle?.files[$("#notesfile").value] ?? "";
-}
-$("#notesbtn").onclick = async () => {
-  $("#notes").showModal();
-  $("#notessync").textContent = "Checking other hosts…";
-  try {
-    notesBundle = await api("GET", "/api/notes/bundle");
-    showNotesSync(true);
-    const list = Object.keys(notesBundle.files).sort();
-    const keep = $("#notesfile").value;
-    $("#notesfile").replaceChildren(...list.map((f) => h("option", { value: f }, f)));
-    $("#notesfile").value = list.includes(keep) ? keep : list.includes("AGENTS.md") ? "AGENTS.md" : list[0] || "";
-    loadNote();
-  } catch (e) { $("#noteserr").textContent = `No copy of the notes on this device yet (${e.message})`; }
-};
-$("#notesfile").onchange = loadNote;
-$("#notesreview").hidden = !wide.matches;
-$("#notesreview").onclick = () => {
-  const path = $("#notesfile").value;
-  if (!path) return;
-  $("#notes").close();
-  setReview(true); show("term"); openDoc(`note:${path}`);
-};
-$("#docnotes").onclick = () => $("#notesbtn").click();
-$("#docsendon").onchange = (e) => saveState({ readernote: e.target.checked }); // messages name the reader's open documents
-$("#codesendon").onchange = (e) => saveState({ readernote: e.target.checked }); // and the Code view's open files
-$("#notesclose").onclick = () => $("#notes").close();
-$("#notesform").onsubmit = async (e) => {
-  e.preventDefault();
-  try {
-    await api("PUT", "/api/notes/file", { path: $("#notesfile").value, text: $("#notestext").value });
-    notesBundle = await api("GET", "/api/notes/bundle");
-    toast("Saved; pushing to the other hosts");
-    setTimeout(() => showNotesSync(true), 3000);
-  } catch (err) { $("#noteserr").textContent = err.message; }
-};
+$("#docsendon").onchange = (e) => saveState({ readernote: e.target.checked });
+$("#codesendon").onchange = (e) => saveState({ readernote: e.target.checked });
+
+export { hostLabel, hostList, loadHosts, renderLogins, saveSetting };

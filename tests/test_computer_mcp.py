@@ -66,3 +66,34 @@ def test_run_goal_is_offered_only_where_a_loop_is_set_up(monkeypatch, capsys):
         cm._serve(cfg)
         names = [t["name"] for t in json.loads(capsys.readouterr().out)["result"]["tools"]]
         assert ("run_goal" in names) == has and "screenshot" in names
+
+
+def test_hold_acquires_shared_lock_and_serve_closes_before_on_exit(tmp_path, monkeypatch):
+    import pathlib
+    import sys
+    import types
+
+    events = []
+
+    fake_fcntl = types.SimpleNamespace(LOCK_SH=1, flock=lambda f, op: events.append(("flock", op)))
+    monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
+    monkeypatch.setattr(cm, "Path", pathlib.WindowsPath if sys.platform == "win32" else pathlib.Path)
+    monkeypatch.setattr(cm.os, "name", "posix")
+    monkeypatch.setattr(cm, "_serve", lambda cfg: events.append("serve"))
+
+    class TrackedFile:
+        def __init__(self, f):
+            self._f = f
+        def fileno(self):
+            return self._f.fileno()
+        def close(self):
+            events.append("close")
+            self._f.close()
+
+    real_hold = cm.hold
+    monkeypatch.setattr(cm, "hold", lambda p: TrackedFile(real_hold(p)))
+    monkeypatch.setattr(cm.subprocess, "run", lambda cmd, **kw: events.append(("on_exit", cmd)))
+
+    lock_file = tmp_path / "hold.lock"
+    cm.serve({"hold": str(lock_file), "on_exit": ["cleanup.sh"]})
+    assert events == [("flock", 1), "serve", "close", ("on_exit", ["cleanup.sh"])]

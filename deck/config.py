@@ -92,7 +92,7 @@ TUNNEL_PORT = int(os.environ.get("DECK_TUNNEL_PORT", str(PORT + 1)))
 # Local speech-to-text for the browser mic (POST audio file -> {"text"}, e.g. WhisperWriter's /transcribe); unset =
 # browsers use their own speech recognition.
 TRANSCRIBE_URL = os.environ.get("DECK_TRANSCRIBE_URL", "").strip()
-IROH_ID = HOME / ".config/deck/iroh.id"  # this host's iroh key, while deck-iroh runs (pairing over iroh)
+IROH_ID = DATA / "iroh.id"  # this host's iroh key, while deck-iroh runs (pairing over iroh)
 REPO = Path(__file__).resolve().parent.parent  # this checkout (the update route pulls it)
 
 
@@ -106,6 +106,35 @@ def win_path(path: str) -> str:
     """An MSYS path (/c/Users/...) as Windows writes it (C:/Users/...); other paths unchanged."""
     m = re.match(r"^/([a-zA-Z])(/|$)", path) if WINDOWS else None
     return f"{m.group(1).upper()}:/{path[3:]}" if m else path
+
+
+def shorten_home(path: str | Path) -> str:
+    """Collapse HOME prefix to ~ when path is under HOME, else return unchanged."""
+    raw = str(path)
+    if not raw or raw == "~" or raw.startswith(("~/", "~\\")):
+        return raw
+    home_res = HOME.resolve()
+    try:
+        rp = Path(os.path.expanduser(raw)).resolve()
+        if rp == home_res:
+            return "~"
+        if rp.is_relative_to(home_res):
+            return "~/" + rp.relative_to(home_res).as_posix()
+    except OSError:
+        pass
+    home_s = str(HOME)
+    if raw == home_s:
+        return "~"
+    if raw.startswith(home_s + os.sep) or raw.startswith(home_s + "/"):
+        return "~/" + raw[len(home_s) + 1:].replace("\\", "/")
+    return raw
+
+
+def project_slug(cwd: str, style: str = "claude") -> str:
+    """Folder name an agent uses for a project's session directory ('claude' or 'pi')."""
+    if style == "pi":
+        return "--" + re.sub(r"[/\\:]", "-", re.sub(r"^[/\\]", "", cwd)) + "--"
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
 
 
 def settings_path() -> Path:

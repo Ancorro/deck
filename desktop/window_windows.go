@@ -32,6 +32,7 @@ var (
 	user32         = syscall.NewLazyDLL("user32.dll")
 	dwmapi         = syscall.NewLazyDLL("dwmapi.dll")
 	createWindowEx = user32.NewProc("CreateWindowExW")
+	destroyWindow  = user32.NewProc("DestroyWindow")
 	setWindowPos   = user32.NewProc("SetWindowPos")
 	showWindow     = user32.NewProc("ShowWindow")
 	setDpiContext  = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -173,6 +174,9 @@ func openWindow(url string) error {
 			ok := child != 0 && pane.Embed(child)
 			embedding = false
 			if !ok {
+				if child != 0 {
+					destroyWindow.Call(child)
+				}
 				child, pane = 0, nil
 				return
 			}

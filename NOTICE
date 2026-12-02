@@ -16,7 +16,7 @@ Phone app (deck-<version>.apk, built from app/)
   Source: https://github.com/ionic-team/capacitor
 
 Loaded by the page at run time (from public CDNs, not shipped here)
-- xterm.js (MIT), KaTeX (MIT), noVNC (MPL-2.0), pdf.js (Apache-2.0), mammoth.js (BSD-2-Clause), Tiptap (MIT),
+- xterm.js (MIT), KaTeX (MIT), noVNC (MPL-2.0),
   CodeMirror 6 and its Lezer parsers (MIT), style-mod, w3c-keyname, crelt and find-cluster-break (MIT).
 
 Python packages the server runs on (installed by uv, not shipped here): aiohttp (Apache-2.0), qrcode (BSD),

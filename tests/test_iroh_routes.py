@@ -69,7 +69,7 @@ def test_the_page_and_phone_get_the_hosts_own_address():
     root = Path(__file__).resolve().parent.parent
     start = (root / "deck/static/app/14-start.js").read_text(encoding="utf-8")
     assert "const web = x.web || x.url;" in start and "new URL(web).origin" in start
-    site_api = (root / "deck/api/site.py").read_text(encoding="utf-8")
+    site_api = (root / "deck/api/site_peers.py").read_text(encoding="utf-8")
     assert '"writer_url": w.get("web") or w.get("url", "")' in site_api
 
 
@@ -77,14 +77,14 @@ async def test_a_failed_check_counts_as_a_miss(inv, aiohttp_client):
     import aiohttp
     from aiohttp import web
 
-    from deck import auth
+    from deck import auth, store
+    store.write_bytes(auth.host_key_path(), b"test-host-key\n", mode=0o600)
 
     async def role(_):
         return web.json_response({"role": "writer"})
     app = web.Application()
     app.router.add_get("/api/site/role", role)
     c = await aiohttp_client(app)
-    auth.ensure_host_key()
     links._fwd[KX] = {"url": str(c.make_url("")).rstrip("/"), "proc": None}
     async with aiohttp.ClientSession() as http:
         for _ in range(links.ROUTE_OK):

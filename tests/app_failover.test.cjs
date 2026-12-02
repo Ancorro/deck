@@ -32,12 +32,69 @@ test('a host with an address and an iroh key falls back to the tunnel when the a
   const ctx = {
     location: { href: '' }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null }, setTimeout, clearTimeout, AbortController,
     $: () => msg, Fs: null, Tunnel: { open: async ({ key }) => ({ port: key === 'K' ? 4321 : 0 }) },
-    load: () => JSON.parse(JSON.stringify(ctxHosts)), save: async () => {}, fetch: async () => { throw new Error('no tailnet'); },
+    load: () => JSON.parse(JSON.stringify(ctxHosts)), save: async () => {},
+    fetch: async (url) => { if (String(url).startsWith('http://127.0.0.1:4321')) return {}; throw new Error('no tailnet'); },
   };
   vm.createContext(ctx);
   vm.runInContext(`${page.slice(start, end)}\nthis.go = open; deck = null; appPrefs = {};`, ctx);
   await ctx.go(h);
   assert.equal(ctx.location.href, 'http://127.0.0.1:4321/');
+});
+
+test('a dead iroh tunnel triggers failover instead of navigating to a broken localhost port', async () => {
+  const first = { name: 'cloud', url: 'https://cloud', key: 'K1', used: 3 };
+  const second = { name: 'desk', url: 'https://desk', used: 2 };
+  const ctxHosts = [first, second];
+  const msg = { className: '', textContent: '' };
+  const ctx = {
+    location: { href: '' }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null }, setTimeout, clearTimeout, AbortController,
+    $: () => msg, Fs: null, Tunnel: { open: async ({ key }) => ({ port: key === 'K1' ? 4321 : 0 }) },
+    load: () => JSON.parse(JSON.stringify(ctxHosts)), save: async () => {},
+    fetch: async (url) => { if (String(url).startsWith('https://desk')) return {}; throw new Error('dead'); },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${page.slice(start, end)}\nthis.go = open; deck = null; appPrefs = {};`, ctx);
+  await ctx.go(first);
+  assert.equal(ctx.location.href, 'https://desk/');
+});
+
+test('a newer host tap cancels an earlier in-flight open() via openSeq', async () => {
+  let resolveFirst;
+  const h1 = { name: 'cloud', url: 'https://cloud', used: 3 };
+  const h2 = { name: 'desk', url: 'https://desk', used: 2 };
+  const msg = { className: '', textContent: '' };
+  const ctx = {
+    location: { href: '' }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null }, setTimeout, clearTimeout, AbortController,
+    $: () => msg, Tunnel: null, Fs: null,
+    load: () => [h1, h2], save: async () => {},
+    fetch: async (url) => url.startsWith('https://cloud') ? new Promise((r) => { resolveFirst = r; }) : {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${page.slice(start, end)}\nthis.go = open; deck = null; appPrefs = {};`, ctx);
+  const p1 = ctx.go(h1);
+  const p2 = ctx.go(h2);
+  await p2;
+  assert.equal(ctx.location.href, 'https://desk/');
+  resolveFirst({});
+  await p1;
+  assert.equal(ctx.location.href, 'https://desk/');
+});
+
+test('addHost rejects plaintext http:// addresses', () => {
+  const from = page.indexOf('function addHost');
+  const endAdd = page.indexOf('document.getElementById("addform")', from);
+  const msg = { className: '', textContent: '' };
+  let saved = false;
+  const ctx = {
+    URL, URLSearchParams,
+    $: () => msg, load: () => [], save: () => { saved = true; }, render: () => {},
+    pairingLink: () => null, nameOf: (u) => new URL(u).hostname.split('.')[0],
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${page.slice(from, endAdd)}\nthis.addHost = addHost;`, ctx);
+  assert.equal(ctx.addHost('http://desk.x.ts.net'), false);
+  assert.equal(msg.className, 'err');
+  assert.equal(saved, false);
 });
 
 test('a host first saved by its iroh key merges into the Deck entry, keeping when it was used', async () => {

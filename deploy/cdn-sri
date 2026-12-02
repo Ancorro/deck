@@ -24,16 +24,15 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent.parent / "deck" / "static"
 CLASSIC = re.compile(r"""https://(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^"'`\s]+\.(?:js|css)(?=["'`])""")
-MODULES = ["https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/rfb.js",  # screen.js
-           "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs"]  # app.js loadPdfjs
-WORKERS = ["https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs"]  # fetched with its hash, run from a blob
+MODULES = ["https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/rfb.js"]  # screen.js
 # The Code view's editor: package -> (version, its ES module entry). One version each, checked against every dependent's
 # range when they were picked (2026-11-14, npm latest).
 BARE = {
     "@codemirror/state": ("6.7.6", "dist/index.js"), "@codemirror/view": ("6.43.15", "dist/index.js"),
     "@codemirror/commands": ("6.11.1", "dist/index.js"), "@codemirror/language": ("6.13.1", "dist/index.js"),
     "@codemirror/search": ("6.7.2", "dist/index.js"), "@codemirror/autocomplete": ("6.20.4", "dist/index.js"),
-    "@codemirror/lint": ("6.9.8", "dist/index.js"), "@codemirror/streamparser": ("6.0.0", "dist/index.js"),
+    "@codemirror/lint": ("6.9.8", "dist/index.js"), "@codemirror/merge": ("6.13.0", "dist/index.js"),
+    "@codemirror/streamparser": ("6.0.0", "dist/index.js"),
     "@codemirror/lang-javascript": ("6.2.5", "dist/index.js"), "@codemirror/lang-python": ("6.2.1", "dist/index.js"),
     "@codemirror/lang-json": ("6.0.2", "dist/index.js"), "@codemirror/lang-markdown": ("6.5.2", "dist/index.js"),
     "@codemirror/lang-html": ("6.4.12", "dist/index.js"), "@codemirror/lang-css": ("6.3.1", "dist/index.js"),
@@ -108,12 +107,9 @@ def graph(url: str, out: dict) -> None:
 def main() -> int:
     pages = [STATIC / "index.html", *sorted((STATIC / "app").glob("*.js"))]  # app.js is served joined from app/
     names = sorted({u for f in pages for u in CLASSIC.findall(f.read_text(encoding="utf-8"))}
-                   - set(MODULES) - set(WORKERS))
+                   - set(MODULES))
     print("Classic files (integrity=... crossorigin=\"anonymous\"):")
     for u in names:
-        print(f"  {sri(u)[0]}  {u}")
-    print("Workers (app.js):")
-    for u in WORKERS:
         print(f"  {sri(u)[0]}  {u}")
     mods = {}
     for u in MODULES:

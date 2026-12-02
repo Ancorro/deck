@@ -231,24 +231,88 @@ func waitForPort() {
 	}
 }
 
-func run() error {
-	if pid := supervisor(); pid != 0 {
-		fmt.Printf("Deck is already running (deck run, pid %d)\n", pid)
+type rotatingWriter struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	size int64
+	max  int64
+}
+
+func newRotatingWriter(path string, max int64) (*rotatingWriter, error) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > max {
+		os.Rename(path, path+".old")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	var sz int64
+	if fi, err := f.Stat(); err == nil {
+		sz = fi.Size()
+	}
+	return &rotatingWriter{path: path, f: f, size: sz, max: max}, nil
+}
+
+func (w *rotatingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return 0, os.ErrClosed
+	}
+	if w.size+int64(len(p)) > w.max && w.size > 0 {
+		w.f.Close()
+		os.Rename(w.path, w.path+".old")
+		f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			w.f = nil
+			return 0, err
+		}
+		w.f = f
+		w.size = 0
+	}
+	n, err := w.f.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
 		return nil
 	}
+	err := w.f.Close()
+	w.f = nil
+	return err
+}
+
+func run() error {
 	root, err := serverRoot()
 	if err != nil {
 		return err
 	}
 	os.MkdirAll(stateDir(), 0o755)
-	logPath := filepath.Join(stateDir(), "server.log")
-	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 10<<20 {
-		os.Rename(logPath, logPath+".old")
+	lock, err := acquireLock(pidFile() + ".lock")
+	if err != nil {
+		if pid := supervisor(); pid != 0 {
+			fmt.Printf("Deck is already running (deck run, pid %d)\n", pid)
+		} else {
+			fmt.Println("Deck is already running (deck run)")
+		}
+		return nil
 	}
-	out, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	defer lock.Close()
+	if pid := supervisor(); pid != 0 {
+		fmt.Printf("Deck is already running (deck run, pid %d)\n", pid)
+		return nil
+	}
+	logPath := filepath.Join(stateDir(), "server.log")
+	out, err := newRotatingWriter(logPath, 10<<20)
 	if err != nil {
 		return err
 	}
+	defer out.Close()
 	log.SetOutput(io.MultiWriter(os.Stderr, out))
 	if err := os.WriteFile(pidFile(), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		return err
@@ -259,6 +323,8 @@ func run() error {
 		log.Printf("%v: stopping", <-stop)
 		children.Range(func(pid, _ any) bool { killTree(pid.(int)); return true })
 		os.Remove(pidFile())
+		out.Close()
+		lock.Close()
 		os.Exit(0)
 	}()
 
@@ -398,7 +464,7 @@ func dataDir() string {
 func stopBridges(data string) {
 	files, _ := filepath.Glob(filepath.Join(data, "bridges", "*.json"))
 	for _, f := range files {
-		if pid := bridgePid(f); pid != 0 && isPython(pid) {
+		if pid := bridgePid(f); pid != 0 && isFileLocked(strings.TrimSuffix(f, ".json")+".lock") && isPython(pid) {
 			killTree(pid)
 		}
 	}
@@ -438,7 +504,9 @@ func main() {
 	case "open", "window":
 		err = openDeck(args[1], args[0] == "window")
 	case "window-run": // what `window` starts; the browser if the window can't open (no WebView2 runtime)
-		if err = openWindow(args[1]); err != nil {
+		if !webURL(args[1]) {
+			err = errors.New("invalid URL")
+		} else if err = openWindow(args[1]); err != nil {
 			err = browse(args[1])
 		}
 	case "run":

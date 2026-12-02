@@ -16,10 +16,9 @@ public class TunnelPlugin extends Plugin {
         new Thread(() -> {
             try {
                 int port = Tunnel.open(key);
-                ((MainActivity) getActivity()).exposePluginsTo("http://127.0.0.1:" + port);
                 JSObject res = new JSObject();
                 res.put("port", port);
-                call.resolve(res);
+                ((MainActivity) getActivity()).exposePluginsTo("http://127.0.0.1:" + port, () -> call.resolve(res));
             } catch (Exception e) {
                 call.reject(e.getMessage());
             }

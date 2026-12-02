@@ -14,10 +14,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from . import config
+from . import config, store
+
+_lock = threading.RLock()
 
 if config.WINDOWS:
     import msvcrt
@@ -27,23 +30,21 @@ else:
 # A bridge started here: its lock, which it holds while it runs (deck/bridge/main.py hold_lock)
 LOCK_ENV = "DECK_BRIDGE_LOCK"
 
-# What spawn runs: start the bridge (argv in argv[1] as JSON, its output to the log) and print its pid. Windows: a
-# hidden console of its own (its agents' console programs share it, and a Ctrl+C in it can't reach the server), its
-# own process group, and out of the server's job object if it has one (the PC app's uv run); breakaway is refused in
-# a job that forbids it, then without. Elsewhere: a session of its own (systemd's KillMode=process leaves it be).
+# What spawn runs: read payload from stdin as JSON (avoids Windows's 32 KiB CreateProcess limit and hides prompts
+# from process listings), start the bridge detached, and print its pid.
 LAUNCHER = r'''
 import json, subprocess, sys
-a = json.loads(sys.argv[1])
-log = open(a["log"], "ab")
-kw = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
-if sys.platform == "win32":
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-    try:
-        p = subprocess.Popen(a["argv"], creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kw)
-    except OSError:
-        p = subprocess.Popen(a["argv"], creationflags=flags, **kw)
-else:
-    p = subprocess.Popen(a["argv"], start_new_session=True, **kw)
+a = json.load(sys.stdin)
+with open(a["log"], "ab") as log:
+    kw = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        try:
+            p = subprocess.Popen(a["argv"], creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **kw)
+        except OSError:
+            p = subprocess.Popen(a["argv"], creationflags=flags, **kw)
+    else:
+        p = subprocess.Popen(a["argv"], start_new_session=True, **kw)
 print(p.pid)
 '''
 
@@ -57,7 +58,9 @@ def _path(name: str, ext: str) -> Path:
 
 
 def exists(name: str) -> bool:
-    return bool(name) and "/" not in name and "\\" not in name and _path(name, ".json").exists()
+    return (isinstance(name, str) and bool(name) and len(name) <= 200 and not name.startswith(".")
+            and "/" not in name and "\\" not in name and ".." not in name and "\x00" not in name
+            and _path(name, ".json").exists())
 
 
 def names() -> list[str]:
@@ -66,25 +69,22 @@ def names() -> list[str]:
 
 
 def meta(name: str) -> dict:
-    try:
-        return json.loads(_path(name, ".json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    m = store.read_json(_path(name, ".json"), {})
+    return m if isinstance(m, dict) else {}
 
 
 def update(name: str, **fields) -> None:
     """Set fields in its registry entry (None removes one)."""
-    m = meta(name)
-    if not m:
-        return
-    for k, v in fields.items():
-        if v is None:
-            m.pop(k, None)
-        else:
-            m[k] = v
-    tmp = _path(name, ".json.tmp")
-    tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(_path(name, ".json"))
+    with _lock:
+        m = meta(name)
+        if not m:
+            return
+        for k, v in fields.items():
+            if v is None:
+                m.pop(k, None)
+            else:
+                m[k] = v
+        store.write_json(_path(name, ".json"), m, indent=None, trailing_newline=False)
 
 
 def alive(name: str) -> bool:
@@ -115,7 +115,7 @@ def alive(name: str) -> bool:
 
 def exit_code(name: str) -> int | None:
     try:
-        return int(_path(name, ".exit").read_text().strip())
+        return int(_path(name, ".exit").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
 
@@ -149,9 +149,9 @@ def spawn(name: str, argv: list[str], cwd: str) -> int:
         env.pop(k, None)
     # Through a launcher that starts the bridge and exits at once, so the bridge has no living parent: a tree kill of
     # the server (taskkill /T, which follows parent ids) leaves it running, as it left tmux's server
-    r = subprocess.run([python(), "-c", LAUNCHER, json.dumps({"argv": argv, "log": str(_path(name, ".log"))})],
-                       cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
-                       **config.OWN_CONSOLE)
+    payload = json.dumps({"argv": argv, "log": str(_path(name, ".log"))})
+    r = subprocess.run([python(), "-c", LAUNCHER], cwd=cwd, env=env, input=payload,
+                       capture_output=True, text=True, encoding="utf-8", timeout=30, **config.OWN_CONSOLE)
     try:
         return int(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -161,12 +161,14 @@ def spawn(name: str, argv: list[str], cwd: str) -> int:
 def start(name: str, argv: list[str], cwd: str, **fields) -> None:
     """Register a chat and start its bridge. fields: what the session list shows (label, type, button, computer...)."""
     folder().mkdir(parents=True, exist_ok=True)
-    m = {"name": name, "cwd": cwd, "argv": argv, "created": int(time.time()), **fields}
-    _path(name, ".json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+    m = {"name": name, "cwd": cwd, "argv": argv, "created": int(time.time()), "starting": True, **fields}
+    with _lock:
+        store.write_json(_path(name, ".json"), m, indent=None, trailing_newline=False)
     try:
-        update(name, pid=spawn(name, argv, cwd))
+        update(name, pid=spawn(name, argv, cwd), starting=None)
     except OSError:
-        _path(name, ".json").unlink(missing_ok=True)
+        with _lock:
+            _path(name, ".json").unlink(missing_ok=True)
         raise
 
 
@@ -189,21 +191,27 @@ def stop(name: str, wait: float = 5.0) -> None:
     if alive(name) and pid:  # the lock is held, so this pid is still the bridge's
         if config.WINDOWS:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, **config.OWN_CONSOLE)
+            end = time.time() + 3
+            while time.time() < end and alive(name):
+                time.sleep(0.1)
         else:
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        end = time.time() + 3
-        while time.time() < end and alive(name):
-            time.sleep(0.1)
+            for sig, span in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+                try:
+                    os.killpg(pid, sig)
+                except OSError:
+                    break
+                end = time.time() + span
+                while time.time() < end and alive(name):
+                    time.sleep(0.1)
+                if not alive(name):
+                    break
 
 
 def starting(name: str) -> bool:
     """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
     m = meta(name)
     started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
-    return bool(m.get("pid")) and exit_code(name) is None and time.time() - started < 15
+    return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
 
 
 def remove(name: str) -> None:
@@ -214,7 +222,8 @@ def remove(name: str) -> None:
     for ext in (".json", ".lock", ".exit", ".log", ".json.tmp"):
         for _ in range(50):  # Windows: a file the dying bridge still holds (5 s)
             try:
-                _path(name, ext).unlink(missing_ok=True)
+                with _lock:
+                    _path(name, ext).unlink(missing_ok=True)
                 break
             except PermissionError:
                 time.sleep(0.1)

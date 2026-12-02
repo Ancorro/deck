@@ -15,37 +15,33 @@ const form = html.slice(html.indexOf('<form id="setform">'), html.indexOf('</for
 const text = (s) => s.replace(/<small[\s\S]*?<\/small>|<datalist[\s\S]*?<\/datalist>|<option[^>]*>[^<]*/g, '')
   .replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 
-test('every control in Settings and Screen settings sits in a .setrow, and no row uses the old classes', () => {
-  for (const [id, body] of [['settings', form], ['screensettings', dialog('screensettings')]]) {
+test('every control in Settings sits in a .setrow, and no row uses the old classes', () => {
+  for (const [id, body] of [['settings', form]]) {
     assert.doesNotMatch(body, /class="[^"]*\b(yolo|effort|setname|setnamehint)\b/, `${id}: an old row class`);
-    // a switch, a text field or a select is the direct control of a row (the Look, Theme and Shelf choices are inside one)
+    // a switch, a text field or a select is the direct control of a row (the Theme and Shelf choices are inside one)
     for (const m of body.matchAll(/<(input|select)\b[^>]*>/g)) {
       if (/type="(radio|color)"/.test(m[0])) continue;
       const before = body.slice(0, m.index), open = before.lastIndexOf('<label'), close = before.lastIndexOf('</label>');
       assert.ok(open > close && /^<label class="setrow\b/.test(before.slice(open)), `${id}: ${m[0]} is not inside a .setrow label`);
     }
-    // a hint is a small.sethint (the one note under Screen settings' rows, and the one-host note, are paragraphs)
+    // a hint is a small.sethint (the one-host note is a paragraph)
     for (const m of body.matchAll(/class="([^"]*\bsethint\b[^"]*)"/g)) assert.equal(m[1], 'sethint', `${id}: hint class ${m[1]}`);
-    // a bare label is only a choice card inside a row's set of choices (Look, Theme, Shelf)
+    // a bare label is only a choice card inside a row's set of choices (Theme, Shelf)
     assert.ok(!/<label>(?!<input type="radio")/.test(body), `${id}: a bare label (a heading or a field outside the row kind)`);
   }
   assert.match(html, /<label class="setrow" id="setfailover" hidden><input type="checkbox" name="appfailover">/); // 14-start.js
   assert.match(form, /<label class="setrow stack">Text size [\s\S]*?<input type="range" name="font"[^>]*><\/label>/); // the slider's row reads touches
 });
 
-test('the row rules apply to both dialogs, switches included, and every look restyles rows the same way', () => {
-  assert.match(css, /:is\(#settings, #screensettings\) \.setrow \{ display: grid;/);
-  assert.match(css, /:is\(#settings, #screensettings\) \.setrow input\[type=checkbox\] \{ appearance: none;/);
-  assert.match(css, /#settings \.setrow\.deskonly \{ display: none; \}/); // Resizable session pane: PC only
-  for (const look of ['pad', 'rack', 'blueprint', 'zine', 'plain', 'message']) {
-    const sheet = read(`deck/static/looks/${look}.css`);
-    assert.doesNotMatch(sheet, /label\.yolo|#setlinks|#sethostlinks/, `${look}: an old Settings selector`);
-    for (const m of sheet.matchAll(/^[^{\n]*\.setrow[^{]*\{/gm)) assert.match(m[0], /:is\(#settings, #screensettings\) \.setrow|\.setrow\.link/, `${look}: ${m[0]}`);
-  }
+test('the row rules apply consistently, switches included, with no legacy selectors', () => {
+  assert.match(css, /#settings \.setrow \{ display: grid;/);
+  assert.match(css, /#settings \.setrow input\[type=checkbox\] \{ appearance: none;/);
+  assert.match(css, /#settings \.setrow\.deskonly \{ display: none; \}/); // Phone hides PC-only rows
+  assert.doesNotMatch(css, /#settings[^{]*label\.yolo|#sethostlinks|#screensettings/);
 });
 
 // The places Settings has, from the page itself: tabs, their sections, and each section's rows and sub-headings.
-// A tab with one section (Appearance, Hosts) does not repeat it: Settings → Appearance → Look.
+// A tab with one section (Appearance, Hosts) does not repeat it: Settings → Appearance → Theme.
 function places() {
   const out = new Set(['Settings']);
   const add = (...parts) => { for (let i = 1; i <= parts.length; i++) out.add(['Settings', ...parts.slice(0, i)].join(' → ')); };
@@ -58,16 +54,15 @@ function places() {
     for (const r of sec.matchAll(/<(?:label|div|button|a|h4)\b[^>]*class="(?:setrow|setsub)[^"]*"[^>]*>([\s\S]*?)(?=<(?:small|select|div|span|output|nav)\b|<\/(?:label|div|button|a|h4)>)/g))
       add(...at, text(r[1]));
   }
-  // what the rows open: Devices → Pair a device; PCs → Link a PC, Link to a PC, and each linked PC's Remove and Leave
+  // what the rows open: Devices → Pair a device
   const under = (row, names) => { for (const base of [...out].filter((p) => p.endsWith(` → ${row}`))) for (const n of names) out.add(`${base} → ${n}`); };
   under('Devices', [...dialog('devices').matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((b) => b[1]));
-  under('PCs', [...dialog('links').matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((b) => b[1]).concat(['Remove', 'Leave']));
   return out;
 }
 // tracked and new files alike (an untracked file can't hide a stale path); not the changelog, which records the past,
 // nor deck/win (Windows has a Settings app of its own), nor this file, whose patterns spell the paths it looks for
 const tracked = () => execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n')
-  .filter((f) => /\.(md|html|js|cjs|css|py|java|sh|ps1|go)$/.test(f) && f !== 'CHANGELOG.md' && !f.startsWith('deck/win/')
+  .filter((f) => fs.existsSync(path.join(root, f)) && /\.(md|html|js|cjs|css|py|java|sh|ps1|go)$/.test(f) && f !== 'CHANGELOG.md' && !f.startsWith('deck/win/')
     && f !== 'tests/settings_consistency.test.cjs');
 
 test('every "Settings → ..." in the code and docs names a place that exists, spelled with →', () => {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#1b1b1c"><!-- set to the look's background once it's applied (02-prefs.js applyLook) -->
+<meta name="theme-color" content="#13161b"><!-- set to the page background once applied (02-prefs.js themeColor) -->
 <title>deck</title>
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon.svg">
@@ -12,10 +12,9 @@
 <!-- Fallback for the media-control symbols agents draw (⏵⏵ bypass permissions, ⏸ plan mode): most fonts lack them -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Symbols+2&text=%E2%8F%B4%E2%8F%B5%E2%8F%B6%E2%8F%B7%E2%8F%B8%E2%8F%B9%E2%8F%BA&display=swap">
 <!-- What the CDNs serve must match these hashes (a changed or tampered file doesn't load): classic files carry
-     theirs, modules get theirs from this map, every module noVNC, pdf.js and the Code view's editor (CodeMirror) import
+     theirs, modules get theirs from this map, every module noVNC and the Code editor (CodeMirror) import
      included. "imports" points each package name CodeMirror's modules use at one pinned file, so each loads once.
-     deploy/cdn-sri prints all of it after a version change. TipTap (esm.sh, the Markdown editor) has none: esm.sh builds
-     per browser. -->
+     deploy/cdn-sri prints all of it after a version change. -->
 <script type="importmap">
 {
   "imports": {
@@ -52,6 +51,7 @@
     "@codemirror/legacy-modes/mode/swift": "https://cdn.jsdelivr.net/npm/@codemirror/legacy-modes@6.5.5/mode/swift.js",
     "@codemirror/legacy-modes/mode/toml": "https://cdn.jsdelivr.net/npm/@codemirror/legacy-modes@6.5.5/mode/toml.js",
     "@codemirror/lint": "https://cdn.jsdelivr.net/npm/@codemirror/lint@6.9.8/dist/index.js",
+    "@codemirror/merge": "https://cdn.jsdelivr.net/npm/@codemirror/merge@6.13.0/dist/index.js",
     "@codemirror/search": "https://cdn.jsdelivr.net/npm/@codemirror/search@6.7.2/dist/index.js",
     "@codemirror/state": "https://cdn.jsdelivr.net/npm/@codemirror/state@6.7.6/dist/index.js",
     "@codemirror/streamparser": "https://cdn.jsdelivr.net/npm/@codemirror/streamparser@6.0.0/dist/index.js",
@@ -129,7 +129,6 @@
     "https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/decoders/zrle.js": "sha384-rRVoF43wF222SvIGedenHOmoW8xz91SplwDRdheDGWkEnVWCMc9h4NBnCZdWwRJo",
     "https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/decoders/jpeg.js": "sha384-vJvknqFhrmuEZTLvz2JN89ry+9VWKYroL00lTAYY7RUBxtc+H9q1pzQ42C94eIde",
     "https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/decoders/h264.js": "sha384-C8z6GzdlWko44vJHT/XzZK1+C2oMjnqlMEZsYuLrKXKMH6fpB/my3FR9BhAG67R5",
-    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs": "sha384-+0ti2moQlmLN7WZHE2RHIf5lV8hHxhxEalN0il3YZceG26fUPyOkR0hp9daxk1i7",
     "https://cdn.jsdelivr.net/npm/@codemirror/state@6.7.6/dist/index.js": "sha384-KBT5ZqzMbN/F7Ft7ov9c9IQ1UfA6zFbSiZwmDRx7fQj/mhvH7w4rP2DRBbC/ZKdG",
     "https://cdn.jsdelivr.net/npm/@marijn/find-cluster-break@1.0.4/src/index.js": "sha384-3qpESVchJPJodISe+BPT1snhn0/XtmMvCPAGUZqPqo61tFgUQufDxHwZQxFrPE6i",
     "https://cdn.jsdelivr.net/npm/@codemirror/view@6.43.15/dist/index.js": "sha384-5bg8V7uFG0Dni4CzVMjSpSlZo4vX6C7KWRkFAGlmDMBxWDCN5usv+toTVirFVbe7",
@@ -144,6 +143,7 @@
     "https://cdn.jsdelivr.net/npm/@codemirror/search@6.7.2/dist/index.js": "sha384-3B6E6d/MFfpWQc8xpwWJ66iy2FDkhKyTmR2wbDUv5KrgS1b/CvsJOla7I/G7LoYs",
     "https://cdn.jsdelivr.net/npm/@codemirror/autocomplete@6.20.4/dist/index.js": "sha384-i+/veo85P0YSNHPuJhGxPKBOEjOGlOybyRdymJhssob4K9fR/0E5NhGBC4Fg01+g",
     "https://cdn.jsdelivr.net/npm/@codemirror/lint@6.9.8/dist/index.js": "sha384-iCHLDlSxu4Jdg19feH86F2QKmE1hTtTJ+FJfabEDPwWYT3OK2zn0gKc/QVREtlJw",
+    "https://cdn.jsdelivr.net/npm/@codemirror/merge@6.13.0/dist/index.js": "sha384-fqtSRkJ+ecyPl7XZ4VQBLK6e5YisAQG6YkwKeubmEwy8WYJmm1al0JhUMZ81B1X8",
     "https://cdn.jsdelivr.net/npm/@codemirror/lang-javascript@6.2.5/dist/index.js": "sha384-GV4BWLMMy0E4YFNGXQIgbmxhY0jVhJMfUB3GDU/wp3RlXFXtA28Oa/dN7dGgXjiL",
     "https://cdn.jsdelivr.net/npm/@lezer/javascript@1.5.6/dist/index.js": "sha384-pJcb3EAHBBttz5IxMwJzZap0QQ/s/WCXWKsxK+77zFafeu+i5gQTk2OY4yYqYufM",
     "https://cdn.jsdelivr.net/npm/@lezer/lr@1.4.12/dist/index.js": "sha384-2LhqhGr0kjfEt9BrDnHf/BcxFj5CNknFJyhup0Xf0KnnGWCXmqwRag2witBk4Tyf",
@@ -205,26 +205,16 @@
     if (saved === "1") pc = true; else if (saved === "0") pc = false;
   } catch { if (q.has("pc")) pc = q.get("pc") !== "0"; }
   if (pc) document.documentElement.classList.add("pc");
-  // The saved theme and look before the first paint (the scripts that apply them load last). A page the phone app
+  // The saved theme before the first paint (the scripts that apply it load last). A page the phone app
   // opens over iroh (http://127.0.0.1:<tunnel port>, a new origin with nothing saved) starts dark like the app's own
   // list, so it doesn't flash light while it loads; window.Capacitor isn't there yet this early.
-  // Looks (Settings → Appearance → Look): each is a stylesheet in /static/looks/ over style.css, with its own fonts.
-  const LOOKS = {
-    pad: "https://fonts.googleapis.com/css2?family=Archivo:wght@400..700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap",
-    rack: "https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap",
-    blueprint: "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Roboto+Mono:wght@400;500;700&display=swap",
-    zine: "https://fonts.googleapis.com/css2?family=Anton&family=Space+Grotesk:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap",
-    plain: "",
-    message: "",
-  };
-  window.DECK_LOOKS = LOOKS;
   let prefs = {};
   try { prefs = JSON.parse(localStorage.getItem("deck-prefs") || "{}"); } catch { /* defaults */ }
   try {
     const tunnel = location.protocol === "http:" && location.hostname === "127.0.0.1" && !q.has("pc") && !matchMedia("(pointer: fine)").matches;
     const t = prefs.theme || (tunnel ? "dark" : "system");
     // System: the OS's choice, set here too (the sheet's default is dark: a light OS would flash dark before the script)
-    document.documentElement.dataset.theme = t === "light" || t === "paper" ? "light" : t === "dark" ? "dark"
+    document.documentElement.dataset.theme = t === "light" ? "light" : t === "dark" ? "dark"
       : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   } catch { /* defaults */ }
   // UI size (the Layouts menu) before the first paint too, phones and PCs apart (01-core.js uiKey)
@@ -232,24 +222,14 @@
   if (ui >= 75 && ui <= 150) document.documentElement.style.setProperty("--uizoom", ui / 100);
   const uit = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcuitext" : "uitext"];
   if (uit >= 75 && uit <= 150) document.documentElement.style.setProperty("--uitext", uit / 100);
-  const look = prefs.look in LOOKS ? prefs.look : "pad";
-  const v = document.querySelector('meta[name="deck-assets"]')?.content || "";
-  document.documentElement.dataset.look = look;
-  const sheet = document.createElement("link");
-  sheet.rel = "stylesheet"; sheet.id = "lookcss"; sheet.href = `/static/looks/${look}.css${v ? `?v=${v}` : ""}`;
-  document.head.append(sheet);
-  if (LOOKS[look]) {
-    const fonts = document.createElement("link");
-    fonts.rel = "stylesheet"; fonts.id = "lookfonts"; fonts.href = LOOKS[look];
-    document.head.append(fonts);
-  }
+  const cf = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcfont" : "font"];
+  if (cf >= 10 && cf <= 36) document.documentElement.style.setProperty("--chatfont", `${cf}px`);
 })();</script>
 </head>
 <body>
-<!-- Brand marks from Simple Icons (CC0 data; trademarks of Anthropic and OpenAI); OpenClaw's crab drawn for Deck -->
+<!-- Brand marks from Simple Icons (CC0 data; trademarks of Anthropic and OpenAI) -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="logo-claude" viewBox="0 0 24 24"><path fill="currentColor" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></symbol>
-  <symbol id="logo-openclaw" viewBox="0 0 24 24"><g fill="currentColor"><ellipse cx="12" cy="14.2" rx="6.2" ry="4.3"/><path d="M3.6 3.2c-1.6 1-2.1 3.1-1.1 4.8.8 1.4 2.4 2 3.9 1.6l.9 2.6 1.4-.6-.9-2.6c1.2-.9 1.6-2.5 1-3.9L7 6.4l-.6-1.5 1.5-1.2C6.6 2.6 4.9 2.4 3.6 3.2z"/><path d="M20.4 3.2c1.6 1 2.1 3.1 1.1 4.8-.8 1.4-2.4 2-3.9 1.6l-.9 2.6-1.4-.6.9-2.6c-1.2-.9-1.6-2.5-1-3.9L17 6.4l.6-1.5-1.5-1.2c1.3-1.1 3-1.3 4.3-.5z"/><circle cx="9.6" cy="8.6" r="1.1"/><circle cx="14.4" cy="8.6" r="1.1"/></g><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M9.6 9.6v1.2M14.4 9.6v1.2M6.3 13.2 3 12.2M6 15.2l-3.3.6M6.8 17l-2.6 2.2M17.7 13.2l3.3-1M18 15.2l3.3.6M17.2 17l2.6 2.2"/></g></symbol>
   <symbol id="logo-codex" viewBox="0 0 24 24"><path fill="currentColor" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></symbol>
 </svg>
 <div id="app">
@@ -257,21 +237,21 @@
     <div class="brand">
       <button id="hostbtn" class="hostbtn" aria-label="Settings" title="Settings"><span id="hostname" class="deckname">…</span><span class="power"></span><span class="word">deck</span></button>
       <nav class="tabbar" aria-label="Views">
-        <button data-view="term"><span class="tl">Terminal</span></button>
+        <button data-view="term"><span class="tl">Chat</span></button>
         <button data-view="review" id="reviewtab"><span class="tl">Review</span></button>
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
-        <button data-view="web" id="webtab"><span class="tl">Web</span></button>
+        <button data-view="web"><span class="tl">Web</span></button>
         <button data-view="screen" id="screentab" hidden><span class="tl">Screen</span></button>
         <!-- Board last (user 2026-11-02: "make the board last view tab") -->
-        <button data-view="board" id="boardtab" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
+        <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
       </nav>
       <div id="pulse" class="lcd" hidden><span id="pulsetext">LINK…</span></div>
       <!-- PC: saved layouts, one button each, and the button that saves or deletes them -->
       <span id="layouts" class="layouts"></span>
       <button id="layoutbtn" class="paneltoggle" aria-label="Layouts" title="Layouts: save this one, or delete one"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
       <button id="togglebottom" class="paneltoggle" aria-pressed="true" aria-label="Show keys and message box" title="Keys and message box"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18"/></svg></button>
-      <!-- Report a bug: an Opus session fixes Deck and deploys it -->
+      <!-- Report a bug: starts Default agent to fix Deck and deploy it -->
       <button id="bugbtn" class="bugbtn" aria-label="Report a bug" title="Report a bug: an agent fixes Deck and deploys it"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="6" width="8" height="14" rx="4"/><path d="M12 10v10M9 6.5 7.5 4M15 6.5 16.5 4M8 11H4M20 11h-4M8 16H4.5M19.5 16H16"/></svg></button>
     </div>
   </header>
@@ -292,15 +272,12 @@
         <!-- Closed agent chats (05-tabs.js loadTabTrash): Restore starts one again on its conversation -->
         <details id="tabtrash" hidden><summary></summary><div id="tabtrashlist"></div></details>
       </aside>
-      <!-- Review view (PC): a document from the shelf beside the chat (app.js "Review") -->
+      <!-- Review view (PC): a document from the shelf beside the chat (11-review.js) -->
       <section id="docpane" hidden>
         <div class="dochead">
           <div id="doctabs"></div>
-          <button type="button" id="docnew" class="ghost small" title="A new document, on the shelf">+ New</button>
-          <button type="button" id="docnotes" class="ghost small" title="The machine notes (infra): open a file here">Notes</button>
           <button type="button" id="docreload" class="ghost small" hidden aria-label="Refresh" title="Refresh: show the document as saved now (an agent's edits)">↻</button>
           <button type="button" id="docsrc" class="ghost small" hidden>Source</button>
-          <button type="button" id="docedit" class="ghost small" hidden>Edit</button>
           <button type="button" id="docdl" class="ghost small" hidden title="Save this document's file (a PDF as the PDF)">Download</button>
           <label id="docsend" class="ghost small" title="Tell the agent which documents are open here, with your next message"><input type="checkbox" id="docsendon"> Tell agent</label>
           <span class="doczoom"><button type="button" id="doczoomout" class="ghost small" aria-label="Smaller">−</button><output id="doczoomval">100%</output><button type="button" id="doczoomin" class="ghost small" aria-label="Bigger">+</button></span>
@@ -312,6 +289,9 @@
         <div class="dochead">
           <div id="codetabs"></div>
           <label id="codesend" class="ghost small" title="Tell the agent which files are open here, with your next message"><input type="checkbox" id="codesendon"> Tell agent</label>
+          <button type="button" id="codediff" class="ghost small" aria-pressed="false" hidden title="Show editable Git diff for this file">Diff</button>
+          <button type="button" id="codediffprev" class="ghost small" hidden aria-label="Previous change" title="Previous change">↑</button>
+          <button type="button" id="codediffnext" class="ghost small" hidden aria-label="Next change" title="Next change">↓</button>
           <button type="button" id="codewrap" class="ghost small" aria-pressed="false" title="Wrap long lines">Wrap</button>
           <button type="button" id="codesave" class="primary small" hidden title="Save (Ctrl+S)">Save</button>
         </div>
@@ -327,93 +307,68 @@
         </form>
         <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
       </section>
-      <!-- The screen column: the agent's status line, the screen (terminal or chat), then the key row and the message
+      <!-- The screen column: the chat status bar, the screen (terminal or chat), then the key row and the message
            box under it (a chat takes them inside itself: 07-chat.js attachChat) -->
       <div id="screencol">
-      <!-- Screen: the host desktop over VNC (screen.js), above the chat with a divider under it (user 2026-11-02:
-               "chat to agent while looking") -->
-      <!-- The bar floats over the stream's top edge and fades while the mouse is away, so the desktop gets the room -->
+      <!-- Screen: the host desktop over VNC (screen.js), beside the chat on PC (02-prefs.js placeHarness) or above it on a phone -->
       <section id="view-screen" class="console" hidden>
         <div class="screenbar">
-          <button id="screentoggle" class="primary">Stream</button>
-          <button id="screenzoom" class="ghost">Zoom</button>
-          <label class="screenctl"><input type="checkbox" id="screencontrol"> Control</label>
-          <label class="screenctl" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
-          <button id="screenwins" class="ghost" hidden>Windows</button>
-          <button id="screenchat" class="ghost" aria-pressed="true" title="Show or hide the chat under the screen (the message box stays)">Chat</button>
-          <select id="screenhost" class="lcd" aria-label="Host whose desktop is shown" hidden></select>
-          <span id="screenstatus" class="lcd">OFF</span>
-          <button type="button" id="screenset" class="ghost" aria-label="Screen settings" title="Screen settings: the agent's models and steps">⚙</button>
+          <span class="screenhead">
+            <span class="screendot" aria-hidden="true"></span>
+            <span class="screentitle">Screen</span>
+            <select id="screenhost" class="lcd" aria-label="Host whose desktop is shown" hidden></select>
+            <span id="screenstatus" class="lcd">OFF</span>
+          </span>
+          <span class="screenacts">
+            <button type="button" id="screentoggle" class="primary">Stream</button>
+            <button type="button" id="screenzoom" class="ghost">Zoom</button>
+            <label class="screenctl"><input type="checkbox" id="screencontrol"> Control</label>
+            <label class="screenctl" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
+            <button type="button" id="screenwins" class="ghost" hidden>Windows</button>
+            <button type="button" id="screenchat" class="ghost" aria-pressed="true" title="Show or hide the chat beside the screen">Chat</button>
+          </span>
         </div>
         <div id="screen"><div id="screenvnc"></div></div>
-        <!-- The goal row: give the host's computer-use loop a goal, pause it (the desktop is yours meanwhile), resume
-             or stop it (screen.js goal*; user 2026-11-02: "make a button so i can stop/resume, give goals"), under the
-             screen where the chat bar was ("move the goal bar there") -->
-        <form id="screengoal" class="screengoal" hidden>
-          <input id="goaltext" placeholder="Goal for the agent…" autocomplete="off">
-          <button type="submit" id="goalrun" class="primary">Run</button>
-          <button type="button" id="goalpause" class="ghost" hidden>Pause</button>
-          <button type="button" id="goalstop" class="ghost" hidden>Stop</button>
-          <button type="button" id="goallogbtn" class="ghost" aria-pressed="false" title="The run's steps, in the shelf's place">View log</button>
-          <span id="goalstate" class="lcd" title=""></span>
-        </form>
         <div id="screenkeys" class="keys">
-          <button data-sk="esc">Esc</button><button data-sk="tab">Tab</button><button data-sk="backspace">⌫</button><button data-sk="enter">⏎</button>
+          <button type="button" data-sk="esc">Esc</button><button type="button" data-sk="tab">Tab</button><button type="button" data-sk="backspace">⌫</button><button type="button" data-sk="enter">⏎</button>
         </div>
-        <!-- Under the screen: the box, which types on the desktop or messages a session (screen.js sayTo). Hidden (user
-             2026-11-02: "remove the chat bar below window"); the goal row and the chat below take its place -->
-        <form id="screensay" class="composer" hidden>
-          <select id="screento" class="lcd" aria-label="Send to"></select>
-          <input id="screentext" placeholder="Type on the desktop…" autocomplete="off">
-          <button type="submit" aria-label="Type"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
-        </form>
       </section>
       <div id="screengrip" role="separator" aria-orientation="horizontal" aria-label="Resize screen and chat" hidden></div>
-      <!-- Claude / Codex tabs: the agent's status line, cropped out of the terminal (06-terminal.js applyCrop) -->
+      <!-- Chat status bar (07-chat.js) -->
       <div id="agentbar" class="agentbar" hidden></div>
       <div id="term"></div>
       <div class="keybar">
         <!-- Harness: Claude/Codex slash commands, in a small pop-up above the key row -->
         <div id="harness" class="hpop" hidden>
-          <button data-cmd="/compact">Compact</button><button data-cmd="/resume">Resume</button>
-          <button data-cmd="/new" class="chatonly" hidden>New</button><button data-cmd="/model" class="chatonly" hidden>Model</button><button data-cmd="/effort" class="chatonly" hidden>Effort</button>
-          <button id="sampling" hidden>Sampling</button><button id="projectbtn">Project</button><button id="restartagent">Restart</button><button id="copytext">Copy text</button>
-          <button id="savesess">Save</button><button id="loadsess">Saves</button>
-          <button id="movesess" class="chatonly" hidden>Move host</button>
+          <button type="button" data-cmd="/compact">Compact</button><button type="button" data-cmd="/resume">Resume</button>
+          <button type="button" data-cmd="/new" class="chatonly" hidden>New</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/effort" class="chatonly noorch" hidden>Effort</button>
+          <button type="button" id="sampling" hidden>Sampling</button><button type="button" id="projectbtn">Project</button><button type="button" id="restartagent">Restart</button><button type="button" id="copytext">Copy text</button>
+          <button type="button" id="movesess" class="chatonly" hidden>Move host</button>
         </div>
         <div class="keys">
-          <button id="harnessbtn" data-q="harness" aria-expanded="false" aria-controls="harness">Harness</button>
-          <button data-k="esc" data-q="esc">Esc</button><button data-k="tab" data-q="tab">Tab</button><button data-k="stab" data-q="stab">⇧Tab</button>
-          <button data-k="ctrlc" data-q="ctrlc">^C</button><button data-k="up" data-q="up">↑</button><button data-k="down" data-q="down">↓</button>
-          <button data-k="left" data-q="left">←</button><button data-k="right" data-q="right">→</button><button data-k="enter" data-q="enter">⏎</button>
+          <button type="button" id="harnessbtn" data-q="harness" aria-expanded="false" aria-controls="harness">Harness</button>
+          <button type="button" data-k="esc" data-q="esc">Esc</button><button type="button" data-k="tab" data-q="tab">Tab</button><button type="button" data-k="stab" data-q="stab">⇧Tab</button>
+          <button type="button" data-k="ctrlc" data-q="ctrlc">^C</button><button type="button" data-k="up" data-q="up">↑</button><button type="button" data-k="down" data-q="down">↓</button>
+          <button type="button" data-k="left" data-q="left">←</button><button type="button" data-k="right" data-q="right">→</button><button type="button" data-k="enter" data-q="enter">⏎</button>
           <span class="kright"></span><!-- pinned at the right: a chat's Working… and Stop, then + (02-prefs.js placeHarness) -->
         </div>
       </div>
-      <div id="selbar" class="selbar" hidden><span id="selcount">0 selected</span><button type="button" id="selsend">Send to Brain</button><button type="button" id="selcancel">Cancel</button></div>
       <form id="say" class="composer">
         <div class="msgside"><button type="button" id="upbtn" class="chatonly" hidden aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><input type="file" id="upfile" hidden multiple><button type="button" id="mic" aria-label="Dictate" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg></button></div>
         <!-- The message box; shelf items attached to the next message sit in it, above the text (09-composer.js renderAttached) -->
         <div class="msgfield">
-          <button type="button" id="msgshut" aria-pressed="false" aria-label="Collapse the message box" title="Collapse the message box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
           <div id="attach" hidden></div>
           <textarea id="msg" rows="1" placeholder="Message or command…" autocomplete="off" autocorrect="on" autocapitalize="sentences" spellcheck="true"></textarea>
           <!-- PC: a tool row inside the message box, as in Claude's web app; 02-prefs.js placeHarness moves Harness in on the
                left and the mic and Send on the right. Model and Effort are for chats (the bridge's /model, /effort). -->
           <div id="msgmenu" class="msgmenu" hidden></div>
           <div class="msgbar">
-            <span class="mbl"><button type="button" data-cmd="/resume">Resume</button><button type="button" id="brainbtn" aria-expanded="false">Brain</button></span>
-            <span class="mbr"><button type="button" data-cmd="/mode" class="chatonly agyonly" hidden>Mode</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/effort" class="chatonly" hidden>Effort</button></span>
+            <span class="mbl"><button type="button" data-cmd="/resume">Resume</button></span>
+            <span class="mbr"><button type="button" data-cmd="/mode" class="chatonly agyonly" hidden>Mode</button><button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/effort" class="chatonly noorch" hidden>Effort</button></span>
           </div>
         </div>
         <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
       </form>
-      </div>
-      <!-- PC two-column Terminal (06-terminal.js split2Apply): a second live terminal beside the screen column, opened from
-           the Terminal tab's hover menu, with its own session picker -->
-      <div id="term2col" hidden>
-        <div class="term2bar"><select id="term2pick" class="lcd" aria-label="Second column's session"></select>
-          <button type="button" id="term2shut" class="ghost" aria-label="Back to one column" title="Back to one column">×</button></div>
-        <div id="term2"></div>
       </div>
       <!-- Review: the divider between the chat and the reader (drag; double-click: half and half) -->
       <div id="docgrip" role="separator" aria-orientation="vertical" aria-label="Resize chat and reader"></div>
@@ -439,36 +394,52 @@
           <button type="button" id="codetreereload" class="ghost small" aria-label="Read again" title="Read the folder again">↻</button>
           <button type="button" id="codetreesession" class="ghost small" aria-label="The session's folder" title="Back to the open session's folder">⌂</button>
         </form>
+        <div class="codetreetabs" role="tablist" aria-label="Code sidebar">
+          <button type="button" role="tab" id="codetabfiles" class="on" aria-selected="true">Files</button>
+          <button type="button" role="tab" id="codetabgit" aria-selected="false">Git <span id="gitbadge" class="gitbadge" hidden></span></button>
+        </div>
         <div id="codetreelist"></div>
-      </aside>
-      <!-- The goal run's log, in the shelf's place while open (screen.js; user 2026-11-02: "let there be a button,
-           view log. opens the agent session where shelf is") -->
-      <aside id="goallog" hidden>
-        <div id="goalloghead"><span class="shelfrowname">Agent log</span><span id="goallogstate"></span>
-          <button type="button" id="goallogclose" class="ghost small" aria-label="Close the log">×</button></div>
-        <div id="goalloglist"></div>
+        <div id="codegit" hidden>
+          <div id="githead" class="githead"></div>
+          <div id="gitcommitbox" class="gitcommitbox" hidden>
+            <textarea id="gitmsg" rows="2" placeholder="Commit message…"></textarea>
+            <div class="gitcommitacts">
+              <button type="button" id="gitcommitbtn" class="primary small">Commit</button>
+              <button type="button" id="gitpullbtn" class="ghost small" title="Pull fast-forward">Pull</button>
+              <button type="button" id="gitpushbtn" class="ghost small" title="Push branch">Push</button>
+              <button type="button" id="gitprbtn" class="ghost small" hidden title="Create pull request with gh">PR</button>
+            </div>
+          </div>
+          <div id="gitfiles" class="gitfiles"></div>
+          <details id="gitchecks" class="gitchecks" hidden>
+            <summary><span>Checkpoints</span><span id="gitcheckcount" class="gitbadge">0</span><button type="button" id="gitsnapbtn" class="ghost small" title="Save snapshot now">+</button></summary>
+            <div id="gitchecklist" class="gitchecklist"></div>
+          </details>
+        </div>
       </aside>
     </div>
   </section>
 
-  <!-- Board: cards that sessions post (POST /api/board; 10-shelf.js renderBoard) -->
+  <!-- Board: structured card dashboard (POST /api/board; 10-shelf.js renderBoard), beside Chat on PC -->
   <section id="view-board" class="view" hidden>
-    <div id="boardcork" class="boardcork">
-      <div id="boardsizer" class="boardsizer"><div id="boardcards" class="boardcards"></div></div>
-      <p id="boardempty" class="boardempty" hidden>Nothing here yet. Agents post cards with <code>POST /api/board</code>, or add one with +.</p>
+    <div class="dochead boardhead">
+      <span class="boardtitle">Board</span>
+      <div id="boardfilters" class="boardfilters" role="tablist" aria-label="Filter cards">
+        <button type="button" role="tab" data-f="all" class="on" aria-selected="true">All</button>
+        <button type="button" role="tab" data-f="alert" aria-selected="false">Alerts</button>
+        <button type="button" role="tab" data-f="status" aria-selected="false">Status</button>
+        <button type="button" role="tab" data-f="note" aria-selected="false">Notes</button>
+      </div>
+      <div class="boardacts">
+        <button type="button" id="boardadd" class="primary small" aria-label="New card" title="New card">+ Card</button>
+        <button type="button" id="boardtrash" class="ghost small boardtrash" aria-label="Trash" title="Trash: restore removed cards">Trash<span id="boardtrashn" class="boardtrashn" hidden></span></button>
+      </div>
     </div>
-    <div class="boardbar" role="toolbar" aria-label="Board">
-      <button id="boardadd" class="boardtool boardaddbtn" aria-label="New card" title="New card"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button id="boardin" class="boardtool" aria-label="Zoom in" title="Zoom in">+</button>
-      <button id="boardzoom" class="boardtool boardpct" title="Back to 100%">100%</button>
-      <button id="boardout" class="boardtool" aria-label="Zoom out" title="Zoom out">−</button>
-      <button id="boardfit" class="boardtool" aria-label="Fit every card" title="Fit every card"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-      <button id="boardtrash" class="boardtool boardtrash" aria-label="Trash" title="Trash: drop a card here; tap to restore one"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/></svg><span id="boardtrashn" class="boardtrashn" hidden></span></button>
+    <div id="boardbody" class="boardbody">
+      <div id="boardcards" class="boardcards"></div>
+      <p id="boardempty" class="boardempty" hidden>Nothing here yet. Agents post cards with <code>POST /api/board</code>, or add one with + Card.</p>
     </div>
   </section>
-
-
-
 </div>
 
 <dialog id="wins">
@@ -478,32 +449,18 @@
   <div class="row"><span></span><button type="button" id="winsclose" class="ghost">Close</button></div>
 </dialog>
 
-<!-- Screen settings (screen.js; user 2026-11-02: "need a new setttings menu for the sreen view"): the computer-use
-     loop's models and steps on the host shown -->
-<dialog id="screensettings">
-  <!-- the same rows as Settings (style.css .setrow), but saved together: Save applies to the next Run -->
-  <h2>Screen settings <span id="sshost" class="hint"></span></h2>
-  <datalist id="ssmodels"></datalist>
-  <label class="setrow">Paid model <small class="sethint">asked when the fast model is unsure, or words are needed</small><select id="ssapi"></select></label>
-  <label class="setrow stack">Model name <input id="ssmodel" list="ssmodels" autocomplete="off" spellcheck="false" placeholder="sonnet"></label>
-  <label class="setrow">Effort<select id="sseffort"></select></label>
-  <label class="setrow"><input type="checkbox" id="ssfast"> Fast model first <small class="sethint">SubQ decides first</small></label>
-  <label class="setrow" id="ssiconsrow"><input type="checkbox" id="ssicons"> Find icons <small class="sethint">OmniParser on another host's GPU</small></label>
-  <label class="setrow">Steps per goal<input id="sssteps" type="number" min="1" max="200"></label>
-  <p class="sethint">Applies to the next Run.</p>
-  <div class="row"><span></span><button type="button" id="ssclose" class="ghost">Cancel</button><button type="button" id="sssave" class="primary">Save</button></div>
-</dialog>
-
 <dialog id="settings">
   <!-- One page; every control saves itself the moment it changes (no Save / Cancel). -->
-  <div class="sethead"><h2 id="settitle">Settings</h2><span id="setsaved" aria-live="polite"></span>
-    <button type="button" id="setclose" class="primary">Done</button></div>
-  <!-- Tabs (user 2026-11-08: "make an appearance tab in settings"; "make a tab for settings that dont matter if the user
-       only has 1 host"): General, Appearance, and Hosts (what only matters with more than one host) -->
-  <div id="settabs" class="settabs" role="tablist">
-    <button type="button" role="tab" data-tab="look" aria-selected="true">Appearance</button>
-    <button type="button" role="tab" data-tab="general" aria-selected="false">General</button>
-    <button type="button" role="tab" data-tab="hosts" aria-selected="false">Hosts</button>
+  <div class="settop">
+    <div class="sethead"><h2>Settings</h2><span id="setsaved" aria-live="polite"></span>
+      <button type="button" id="setclose" class="primary">Done</button></div>
+    <!-- Tabs (user 2026-11-08: "make an appearance tab in settings"; "make a tab for settings that dont matter if the user
+         only has 1 host"): Appearance, General, and Hosts (what only matters with more than one host) -->
+    <div id="settabs" class="settabs" role="tablist">
+      <button type="button" role="tab" data-tab="look" aria-selected="true">Appearance</button>
+      <button type="button" role="tab" data-tab="general" aria-selected="false">General</button>
+      <button type="button" role="tab" data-tab="hosts" aria-selected="false">Hosts</button>
+    </div>
   </div>
   <form id="setform">
     <!-- Every row is one kind (style.css .setrow): its name, a hint under it, the control on the right; .stack puts a
@@ -514,19 +471,18 @@
     <label class="setrow stack">Name <small class="sethint">the whole Deck's, on every host</small><input id="setalias" name="alias" maxlength="24" autocomplete="off"></label>
     </section>
     <!-- Hosts tab: what matters only with more than one host or device -->
-    <section class="setsec" data-sec="hosts" data-hint="names, colours, site order, linking">
+    <section class="setsec" data-sec="hosts" data-hint="names, colours, site order">
     <h3 class="setgroup">Hosts</h3>
-    <!-- One host: nothing here applies, so the tab is greyed out and says how to add one (13-settings.js setTab) -->
-    <p id="sethostsone" class="sethint" hidden>These settings apply once this Deck has more than one host. Link another PC in Settings → General → More → PCs.</p>
+    <!-- One host: nothing here applies, so the tab is greyed out (13-settings.js setTab) -->
+    <p id="sethostsone" class="sethint" hidden>These settings apply once this Deck has more than one host.</p>
     <div id="sethostsmany">
     <!-- Hosts: each one's name and LED colour, set from any host (13-settings.js renderSwatches) -->
     <div class="setrow stack">Names and colours <small class="sethint">a name and colour for each host, shown in the tab column, everywhere</small>
       <div id="sethosts" class="sethosts"></div></div>
     <!-- Site order: the first node that is up serves the site and writes its state (deck/site.py, 13-settings.js renderOrder) -->
-    <div class="setrow stack">Site order <small class="sethint" id="setorderhint">the first one that is up serves the site; the others hold a copy</small>
+    <div class="setrow stack">Site order <small class="sethint">the first one that is up serves the site; the others hold a copy</small>
       <div id="setorder" class="setorder"></div></div>
     <label class="setrow" id="setfailover" hidden><input type="checkbox" name="appfailover"> Open another host when this one is down <small class="sethint">the phone app, when the host you chose doesn't answer</small></label>
-    <button type="button" id="linkbtn" class="setrow link">PCs <small class="sethint">link PCs into one Deck</small></button>
     </div>
     </section>
     <section class="setsec" data-sec="logins" data-hint="shared agent and tool sign-ins">
@@ -541,40 +497,18 @@
     <label class="setrow"><input type="checkbox" name="yolo"> Skip permissions (YOLO) by default</label>
     <label class="setrow stack">Default folder<input name="folder" placeholder="~/work" autocomplete="off" autocapitalize="off"></label>
     <h4 class="setsub">Default model <small class="sethint">new sessions and restarts, every host; Model in a chat is that session only</small></h4>
-    <label class="setrow">Claude<select name="model-claude" aria-label="Claude default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">Codex<select name="model-codex" aria-label="Codex default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">OpenCode <small class="sethint">provider/model</small><select name="model-opencode" aria-label="OpenCode default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">Pi<select name="model-pi" aria-label="Pi default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">Gemini <small class="sethint">agy</small><select name="model-agy" aria-label="Gemini default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">OpenClaw <small class="sethint">changes its shared conversation</small><select name="model-openclaw" aria-label="OpenClaw default model"><option value="">Agent default</option></select></label>
-    <label class="setrow">Computer <small class="sethint">Computer sessions (Claude driving a desktop); blank: Claude's</small><select name="model-computer" aria-label="Computer session default model"><option value="">Claude's model</option></select></label>
+    <div id="setmodels"></div>
     <h4 class="setsub">Default effort <small class="sethint">new sessions and restarts; /effort in a chat overrides it</small></h4>
-    <label class="setrow">Claude<select name="effort-claude"><option value="">Agent default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-    <label class="setrow">Codex<select name="effort-codex"><option value="">Agent default</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option></select></label>
-    <label class="setrow">Pi<select name="effort-pi"><option value="">Agent default</option><option>off</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-    <label class="setrow">Gemini<select name="effort-agy"><option value="">Agent default</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+    <div id="setefforts"></div>
     </section>
-    <section class="setsec" data-sec="chat" data-hint="tool calls, thinking, descriptions">
+    <section class="setsec" data-sec="chat" data-hint="scroll behaviour">
     <h3 class="setgroup">Chat</h3>
-    <label class="setrow"><input type="checkbox" name="chattools"> Tool calls in chats <small class="sethint">off: only messages, no commands or edits</small></label>
-    <label class="setrow"><input type="checkbox" name="thinkopen"> Thinking expanded <small class="sethint">chats show the agent's thinking in full, no fold arrow; off: folded</small></label>
     <label class="setrow"><input type="checkbox" name="chatjump"> Jump to newest replies <small class="sethint">back in a chat you left at the bottom; off: where you left it</small></label>
-    <label class="setrow"><input type="checkbox" name="describe"> Session descriptions <small class="sethint">a small model sums up each agent tab after every turn (right-click a tab)</small></label>
-    <label class="setrow">Described by<select name="describer"><option value="claude">Claude Haiku</option><option value="codex">OpenAI (Codex)</option></select></label>
     </section>
-    <section class="setsec" data-sec="look" data-hint="theme, text size, quick keys">
+    <section class="setsec" data-sec="look" data-hint="theme, sizing, chat display, status line">
     <h3 class="setgroup">Appearance</h3>
-    <div class="setrow stack">Look <small class="sethint">the whole page's style, with the theme below</small>
-    <div class="lookpick" role="radiogroup" aria-label="Look">
-      <label><input type="radio" name="look" value="pad"><span class="lookcard l-pad"><i aria-hidden="true"></i><b>Pad</b><small>the console: sessions as keys on a pad, displays set in a body</small></span></label>
-      <label><input type="radio" name="look" value="rack"><span class="lookcard l-rack"><i aria-hidden="true"></i><b>Rack</b><small>a channel strip: sessions across the top with LEDs and meters</small></span></label>
-      <label><input type="radio" name="look" value="blueprint"><span class="lookcard l-blueprint"><i aria-hidden="true"></i><b>Blueprint</b><small>a drafting sheet: grid paper, a parts list, a title block</small></span></label>
-      <label><input type="radio" name="look" value="zine"><span class="lookcard l-zine"><i aria-hidden="true"></i><b>Zine</b><small>cut and pasted: hard edges, hard shadows, marker and block type</small></span></label>
-      <label><input type="radio" name="look" value="plain"><span class="lookcard l-plain"><i aria-hidden="true"></i><b>Plain</b><small>one surface, ruled columns, the system's type</small></span></label>
-      <label><input type="radio" name="look" value="message"><span class="lookcard l-message"><i aria-hidden="true"></i><b>Message</b><small>a text thread: a conversation list, bubbles with tails, a pill to type in</small></span></label>
-    </div></div>
-    <!-- this host's colour: the accent in every look (Settings → Hosts → Names and colours sets the others') -->
-    <label class="setrow" id="setaccentwrap">Accent colour <small class="sethint">this PC's colour: buttons, your messages, the open tab</small><span class="wheel" id="setaccentwheel"><input type="color" id="setaccent" aria-label="Accent colour"></span></label>
+    <!-- this host's colour: the accent (Settings → Hosts → Names and colours sets the others') -->
+    <label class="setrow">Accent colour <small class="sethint">this PC's colour: buttons, your messages, the open tab</small><span class="wheel" id="setaccentwheel"><input type="color" id="setaccent" aria-label="Accent colour"></span></label>
     <div class="setrow stack">Theme
     <div class="agentpick" role="radiogroup" aria-label="Theme">
       <label><input type="radio" name="theme" value="system"><span>System</span></label>
@@ -583,6 +517,27 @@
     </div></div>
     <label class="setrow stack">Text size <output id="setfontval"></output> <small class="sethint">terminals and chats</small>
       <input type="range" name="font" min="10" max="36" step="1"></label>
+    <label class="setrow">UI size <small class="sethint">page zoom on this screen size</small>
+      <select name="ui" aria-label="UI size"><option value="75">75%</option><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select></label>
+    <label class="setrow">UI text <small class="sethint">tabs, buttons, menus and side panes</small>
+      <select name="uitext" aria-label="UI text"><option value="75">75%</option><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select></label>
+    <h4 class="setsub">Chat display</h4>
+    <label class="setrow"><input type="checkbox" name="chattools"> Tool calls in chats <small class="sethint">off: only messages, no commands or edits</small></label>
+    <label class="setrow"><input type="checkbox" name="thinkopen"> Thinking expanded <small class="sethint">chats show the agent's thinking in full, no fold arrow; off: folded</small></label>
+    <label class="setrow"><input type="checkbox" name="notesopen"> Infra changes expanded <small class="sethint">edits to the machine notes repo always show opened; off: folded like other tool calls</small></label>
+    <label class="setrow"><input type="checkbox" name="composer"> Message box <small class="sethint">off: type into the terminal</small></label>
+    <h4 class="setsub">Status line</h4>
+    <label class="setrow"><input type="checkbox" name="statusbar"> Show status line <small class="sethint">off: hide the bar under the message box for more chat space</small></label>
+    <div class="setrow stack">Status line items <small class="sethint">tap to show or hide items when Custom format is blank</small>
+    <div id="setstatusitems" class="folderchips"></div></div>
+    <label class="setrow stack">Status line format <small class="sethint">optional template: {model} {context} {limits} {cost} {mode} {folder} {host} {other}</small>
+      <input name="statusfmt" placeholder="{model} · {context} · {limits} · {mode}" maxlength="160" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <h4 class="setsub">Layout &amp; keys</h4>
+    <div class="setrow stack">Shelf: new items go
+    <div class="agentpick" role="radiogroup" aria-label="Shelf: new items go">
+      <label><input type="radio" name="shelfnew" value="bottom"><span>Bottom</span></label>
+      <label><input type="radio" name="shelfnew" value="top"><span>Top</span></label>
+    </div></div>
     <div class="setrow stack">Quick keys <small class="sethint">under terminals and chats; tap to show / hide</small>
     <div id="setkeys" class="folderchips"></div></div>
     </section>
@@ -591,39 +546,25 @@
     <!-- each project's main page (a pinned shelf link shown atop its chats): open it, or unset it (13-settings.js renderProjects) -->
     <div id="setprojects" class="setprojects"></div>
     </section>
-    <section class="setsec" data-sec="more" data-hint="devices, notes, guide, app">
+    <section class="setsec" data-sec="more" data-hint="devices, guide, app">
     <h3 class="setgroup">More</h3>
     <nav id="setlinks" class="setlinks">
       <button type="button" id="devbtn" class="setrow link">Devices <small class="sethint">paired phones and PCs</small></button>
-      <!-- PCs: in the Hosts tab once there are several hosts; here while there is one, the way to link a second -->
-      <button type="button" id="linkbtnone" hidden class="setrow link">PCs <small class="sethint">link another PC into this Deck</small></button>
-      <button type="button" id="notesbtn" class="setrow link">Notes <small class="sethint">machine notes</small></button>
       <button type="button" id="guidebtn" class="setrow link">Guide <small class="sethint">how Deck works</small></button>
       <button type="button" id="hostsbtn" hidden class="setrow link">Hosts <small class="sethint">the phone app's host list: add, remove or open one</small></button>
       <a id="apkbtn" href="/static/deck.apk" download="deck.apk" class="setrow link">App <small class="sethint">download the Android app</small></a>
       <button type="button" id="appbtn" hidden class="setrow link">App <small class="sethint">update the Android app: a download link for the phone's browser</small></button>
     </nav>
     </section>
-    <!-- Advanced: rare and PC-side settings, folded on phones (user: Settings had every switch in one list). Switches
-         first (this PC and agents, the page, chats, terminals, the experimental), then the shelf's choice and the text field -->
+    <!-- Advanced: rare and PC-side settings, folded on phones. -->
     <details class="setsec" data-sec="advanced">
     <summary class="setgroup">Advanced</summary>
-    <label class="setrow"><input type="checkbox" name="hosting"> Host sessions on this PC <small class="sethint">off: client only, new sessions start on a linked PC</small></label>
+    <label class="setrow"><input type="checkbox" name="hosting"> Host sessions on this PC <small class="sethint">off: client only, new sessions start on another PC</small></label>
     <label class="setrow"><input type="checkbox" name="sessionagents"> Agents can see sessions <small class="sethint">list, read and message your other sessions, on every host</small></label>
     <label class="setrow"><input type="checkbox" name="scripts"> Scripts <small class="sethint">the Scripts bar in the tab column; it also shows while any script exists</small></label>
-    <label class="setrow"><input type="checkbox" name="composer"> Message box <small class="sethint">off: type into the terminal</small></label>
-    <label class="setrow"><input type="checkbox" name="notesopen"> Infra changes expanded <small class="sethint">edits to the machine notes repo always show opened; off: folded like other tool calls</small></label>
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
-    <label class="setrow"><input type="checkbox" name="textterm"> Text terminal <small class="sethint">shows the session's text; steadier on Windows</small></label>
-    <label class="setrow"><input type="checkbox" name="crop"> Agent status bar <small class="sethint">crops the agent's footer</small></label>
-    <label class="setrow" id="setchat" style="display: none"><input type="checkbox" name="chat"> Chat view <small class="sethint">new agent sessions show as a chat, not a terminal; experimental</small></label>
-    <label class="setrow" id="setdurable" style="display: none"><input type="checkbox" name="pidurable"> Durable Pi <small class="sethint">crash-proof, on the Claude bridge; experimental</small></label>
-    <div class="setrow stack">Shelf: new items go
-    <div class="agentpick" role="radiogroup" aria-label="Shelf: new items go">
-      <label><input type="radio" name="shelfnew" value="bottom"><span>Bottom</span></label>
-      <label><input type="radio" name="shelfnew" value="top"><span>Top</span></label>
-    </div></div>
-    <label class="setrow stack">Brain data <small class="sethint">the notes repo the Brain button's chat works in</small><input name="brain" placeholder="github.com/you/second-brain" autocomplete="off" autocapitalize="off"></label>
+    <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
+    <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     </details>
     <p id="seterr" class="err"></p>
   </form>
@@ -660,7 +601,6 @@
   <div class="row"><button type="button" id="pairnew" class="ghost">Pair a device</button><span></span><button type="button" id="devclose" class="primary">Close</button></div>
 </dialog>
 
-<!-- First open on a new install (this PC's own browser): host sessions here, or client only -->
 <!-- Phone app: the app can't save a download itself, so App makes a short-lived link for the phone's browser -->
 <dialog id="applink">
   <h2>Update the app</h2>
@@ -670,10 +610,11 @@
   <div class="row"><span></span><button type="button" id="applinkcopy" class="ghost">Copy</button><a id="applinkopen" class="primary" target="_blank" rel="noopener">Open in browser</a></div>
 </dialog>
 
+<!-- First open on a new install (this PC's own browser): host sessions here, or client only -->
 <dialog id="hostask">
   <h2>Set up this PC</h2>
   <p><b>Host sessions:</b> agents and terminals run on this PC, and your phone and other PCs can use them.</p>
-  <p><b>Client only:</b> this PC runs nothing itself; it shows and drives the sessions of PCs you link with it.</p>
+  <p><b>Client only:</b> this PC runs nothing itself; it shows and drives the sessions of other PCs in your Deck.</p>
   <p class="hint">Change it any time: Settings → General → Advanced → Host sessions on this PC.</p>
   <div class="row"><span></span><button type="button" id="hostaskno" class="ghost">Client only</button><button type="button" id="hostaskyes" class="primary">Host sessions</button></div>
 </dialog>
@@ -695,29 +636,6 @@
   <div class="row"><button type="button" id="runstop" class="ghost">Stop</button><button type="button" id="runopen" class="ghost">Open in terminal</button><span></span><button type="button" id="runclose" class="primary">Close</button></div>
 </dialog>
 
-<!-- Linked PCs (deck/links.py): this PC makes a link code and approves, or pastes another PC's code -->
-<dialog id="links">
-  <h2>Linked PCs</h2>
-  <p class="hint">Linked PCs are one Deck: every PC's sessions show on each, and scripts, shelf and settings stay the same. A linked PC can run anything on the others: link only your own.</p>
-  <div id="linklist"></div>
-  <div id="linkbox" hidden>
-    <p class="hint">On the other PC: Settings → General → More → PCs → Link to a PC, and paste this. One use, 5 minutes.</p>
-    <input id="linkcode" readonly aria-label="Link code">
-    <p id="linkask" class="hint"></p>
-  </div>
-  <div id="joinbox" hidden>
-    <label>Link code from the other PC <input id="joincode" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <p id="joinstate" class="hint"></p>
-    <div class="row"><span></span><button type="button" id="joingo" class="primary">Link</button></div>
-  </div>
-  <div class="row"><button type="button" id="linknew" class="ghost">Link a PC</button><button type="button" id="linkjoin" class="ghost">Link to a PC</button><span></span><button type="button" id="linkclose" class="primary">Close</button></div>
-</dialog>
-<dialog id="linkapprove">
-  <h2>Link a PC</h2>
-  <p id="linkapprovetext"></p>
-  <div class="row"><span></span><button type="button" id="linkdeny" class="ghost">Refuse</button><button type="button" id="linkallow" class="primary">Allow</button></div>
-</dialog>
-
 <!-- Pops up on the approving device when a scanned code is claimed -->
 <dialog id="pairapprove">
   <h2>New device</h2>
@@ -725,7 +643,6 @@
   <div class="row"><span></span><button type="button" id="pairdeny" class="ghost">Deny</button><button type="button" id="pairallow" class="primary">Allow</button></div>
 </dialog>
 
-<!-- Notes: the machine notes every Deck host keeps a synced copy of; read and edit them here -->
 <!-- Harness → Sampling (OpenCode sessions): its plan and build agents' sampling, saved on the session's host and
      applied by deploy/agents/opencode-sampling.js from the next message -->
 <dialog id="sampdlg">
@@ -753,28 +670,6 @@
   </form>
 </dialog>
 
-<dialog id="notes">
-  <form id="notesform">
-    <h2>Notes</h2>
-    <p id="notessync" class="notessync"></p>
-    <select id="notesfile" aria-label="File"></select>
-    <textarea id="notestext" rows="16" spellcheck="false"></textarea>
-    <p class="sethint">Keep each note under 30 words. Saving commits here and pushes to the other hosts.</p>
-    <p id="noteserr" class="err"></p>
-    <div class="row"><button type="button" id="notesreview" class="ghost" title="Edit it in the Review reader">Open in Review</button><button type="button" id="notesclose" class="ghost">Close</button><button class="primary">Save</button></div>
-  </form>
-</dialog>
-
-<!-- Copy text: the terminal's output as plain text; touch scrolls the terminal itself, so selecting happens here -->
-<!-- Saved sessions: agents' handoff notes, kept on every Deck host (deck/saves.py). Load hands one to this session. -->
-<dialog id="saves">
-  <h2>Saves</h2>
-  <div id="savelist"></div>
-  <details id="savedeleted" hidden><summary></summary><div id="savedellist"></div>
-    <p class="hint">Deleted saves can be restored for two months, then they are removed.</p></details>
-  <div class="row"><span></span><button type="button" id="savesclose" class="primary">Close</button></div>
-</dialog>
-
 <!-- Move host (09-composer.js): this chat carries on on the host picked; its tab here closes into the trash -->
 <dialog id="movehost">
   <h2>Move to host</h2>
@@ -784,12 +679,7 @@
   <div class="row"><span></span><button type="button" id="moveclose" class="ghost">Cancel</button></div>
 </dialog>
 
-<dialog id="descbox">
-  <h2 id="desctitle">Description</h2>
-  <p id="desctext" class="sethint"></p>
-  <div class="row"><span></span><button type="button" id="descx" class="ghost">Close</button></div>
-</dialog>
-
+<!-- Copy text: the terminal's output as plain text; touch scrolls the terminal itself, so selecting happens here -->
 <dialog id="copy">
   <form method="dialog">
     <h2>Copy text</h2>
@@ -808,17 +698,6 @@
       <div class="gframe"><div class="ghead"><span class="deckname">my-deck</span><span class="power"></span><span class="word">deck</span></div></div>
     </div>
     <p>Every host's sessions show in one tab list, under each host's name, so you stay on one page whichever host you opened. The name at the top is the whole Deck's (Settings → General → Deck → Name). Each host's LED has its own colour.</p>
-  </section>
-  <section class="gstep">
-    <h3>Close a tab</h3>
-    <div class="gframes">
-      <div class="gframe"><span class="chip on"><span class="cicon">✳</span>Claude</span><i class="gtap"></i></div>
-      <span class="garrow">→</span>
-      <div class="gframe"><span class="chip armed"><span class="cicon">✳</span>Claude</span><i class="gtap"></i></div>
-      <span class="garrow">→</span>
-      <div class="gframe"><span class="chip newchip">+</span></div>
-    </div>
-    <p>Tap the open tab once: it turns red. Tap it again within 3 seconds to close that session. Tap anything else to cancel.</p>
   </section>
   <section class="gstep">
     <h3>Add a script key</h3>
@@ -864,14 +743,27 @@
 <dialog id="newsess">
   <h2>New session</h2>
   <div id="newlist"></div>
+  <label class="yolo" id="newwtwrap"><input type="checkbox" id="newwt"> Start in a new Git worktree</label>
   <div class="row"><span></span><button type="button" id="newclose" class="ghost">Cancel</button></div>
+</dialog>
+
+<dialog id="gitpr">
+  <form id="gitprform">
+    <h2>Create pull request</h2>
+    <label>Title <input id="gitprtitle" required maxlength="200" autocomplete="off"></label>
+    <label>Base branch (optional) <input id="gitprbase" maxlength="100" placeholder="main" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <label>Description <textarea id="gitprbody" rows="4" placeholder="Summary of changes…"></textarea></label>
+    <label class="yolo"><input type="checkbox" id="gitprdraft"> Draft pull request</label>
+    <p id="gitprerr" class="err"></p>
+    <div class="row"><span></span><button type="button" id="gitprcancel" class="ghost">Cancel</button><button class="primary">Create PR</button></div>
+  </form>
 </dialog>
 
 <dialog id="bug">
   <form id="bugform">
     <h2>Report a bug</h2>
     <textarea id="bugtext" rows="5" placeholder="What went wrong, and where?"></textarea>
-    <p class="hint">An Opus session (medium effort) fixes Deck, then pushes and deploys it to every host.</p>
+    <p id="bughint" class="hint">Starts your Default agent in Deck's checkout to fix the bug, then pushes and deploys it to every host.</p>
     <p id="bugerr" class="err"></p>
     <div class="row"><span></span><button type="button" id="bugcancel" class="ghost">Cancel</button><button class="primary">Send</button></div>
   </form>
@@ -910,16 +802,11 @@
       <label>Build on</label>
       <div id="askhosts" class="folderchips"></div>
     </div>
-    <div id="askagent" class="agentpick">
-      <label><input type="radio" name="agent" value="claude" checked><span><svg class="logo"><use href="#logo-claude"/></svg> Claude</span></label>
-      <label><input type="radio" name="agent" value="codex"><span><svg class="logo"><use href="#logo-codex"/></svg> Codex</span></label>
-      <label id="askopencode"><input type="radio" name="agent" value="opencode"><span>▣ OpenCode</span></label>
-      <label id="askpi"><input type="radio" name="agent" value="pi"><span>π Pi</span></label>
-      <label id="askagy"><input type="radio" name="agent" value="agy"><span>◭ Gemini</span></label>
-    </div>
+    <div id="askagent" class="agentpick"></div>
     <textarea id="askprompt" rows="4" placeholder="What should it do?"></textarea>
     <div id="askfields"></div>
     <label class="yolo" id="askyolowrap"><input type="checkbox" id="askyolo"> Skip permissions (YOLO)</label>
+    <label class="yolo" id="askwtwrap" hidden><input type="checkbox" id="askwt"> Start in a new Git worktree</label>
     <div id="askfolders">
       <label>Folder</label>
       <div id="folderchips" class="folderchips"></div>
@@ -929,27 +816,19 @@
     <div class="row">
       <span></span>
       <button type="button" id="askcancel" class="ghost">Cancel</button>
-      <button id="asksend" class="primary">Start</button>
+      <button class="primary">Start</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="edit">
-  <form method="dialog" id="editform">
+  <form id="editform">
     <h2 id="edittitle">New script</h2>
     <button type="button" id="buildwith" class="buildwith"><span class="kicon"><svg class="logo"><use href="#logo-claude"/></svg></span><span><b>Or have an agent build it</b><small>describe what it should do; an agent on this host writes and tests the script</small></span></button>
     <input type="hidden" name="id">
     <label>Label <input name="label" required maxlength="40"></label>
     <label>Runs as</label>
-    <div class="types">
-      <label><input type="radio" name="type" value="shell"><span>›_ Shell</span></label>
-      <label><input type="radio" name="type" value="claude"><span><svg class="logo"><use href="#logo-claude"/></svg> Claude</span></label>
-      <label><input type="radio" name="type" value="codex"><span><svg class="logo"><use href="#logo-codex"/></svg> Codex</span></label>
-      <label><input type="radio" name="type" value="opencode"><span>▣ OpenCode</span></label>
-      <label><input type="radio" name="type" value="pi"><span>π Pi</span></label>
-      <label><input type="radio" name="type" value="agy"><span>◭ Gemini</span></label>
-      <label><input type="radio" name="type" value="openclaw"><span>✺ OpenClaw</span></label>
-    </div>
+    <div class="types"></div>
     <label><span id="textlabel">Command</span> <textarea name="text" rows="4"></textarea></label>
     <label id="editfields">Fields <input name="fields" maxlength="300" placeholder="e.g. Link, Size in MB: one box each when it runs, as $1, $2"></label>
     <label>Folder <input name="cwd" placeholder="~ (home)"></label>
@@ -960,8 +839,8 @@
       <button type="button" id="del" class="ghost danger">Delete</button>
       <button type="button" id="again" class="ghost">Run new</button>
       <span></span>
-      <button value="cancel" formnovalidate class="ghost">Cancel</button>
-      <button id="save" value="save" class="primary">Save</button>
+      <button type="button" id="editcancel" class="ghost">Cancel</button>
+      <button type="submit" id="save" class="primary">Save</button>
     </div>
   </form>
 </dialog>
@@ -970,7 +849,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js" integrity="sha384-Zb/L38m4THfRbsxxv8gWAi8cQ6xcWQnv0BgR0qwbTDwtBDaPi6pkyfgfBIH6C8ZG" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js" integrity="sha384-cMkvdD8LoxVzGF/RPUKAcvmm49FQ0oxwDF3BGKtDXcEc+T1b2N+teh/OJfpU0jr6" crossorigin="anonymous"></script>
-<script src="/static/app.js"></script>
+<script type="module" src="/static/app/14-start.js"></script>
 <script type="module" src="/static/screen.js"></script>
 </body>
 </html>

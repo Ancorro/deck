@@ -9,19 +9,22 @@ first device); "auto" = open until the first device is approved, then on; "off".
 """
 import argparse
 import hashlib
-import json
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 from contextlib import contextmanager
-from pathlib import Path
 
 from . import config
+from . import store as jstore
 
 CODE_TTL = 300
 COOKIE = "deck_device"
+_CACHE_LOCK = threading.Lock()
+_DEV_CACHE: dict = {"key": None, "data": None}
+_HOST_KEY_CACHE: dict = {"key": None, "val": ""}
 
 
 def store_path():
@@ -32,31 +35,62 @@ def host_key_path():
     return config.DATA / "host-key"
 
 
+def _stat_sig(p):
+    try:
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(p), -1, -1)
+
+
+def _normalize_store(data) -> dict:
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("devices", [])
+    now = time.time()
+    codes = [c for c in data.get("codes", []) if c["expires"] > now]
+    data["codes"] = codes
+    active_claims = {c.get("claim") for c in codes if c.get("claim")}
+    data["devices"] = [d for d in data["devices"] if not d.get("pending") or d.get("id") in active_claims]
+    return data
+
+
+def _read_cached() -> dict:
+    p = store_path()
+    sig = _stat_sig(p)
+    with _CACHE_LOCK:
+        if _DEV_CACHE["key"] == sig and _DEV_CACHE["data"] is not None:
+            d = _DEV_CACHE["data"]
+            now = time.time()
+            if all(c["expires"] > now for c in d.get("codes", [])):
+                return d
+    with store(write=False) as d:
+        return d
+
+
 @contextmanager
 def store(write: bool = True):
     """devices.json under a lock (the server and `deck-pair` both write it); write=False for plain reads."""
     p = store_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.with_suffix(".lock"), "w") as lock:
+    with open(p.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
         if config.WINDOWS:
             import msvcrt
+            lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # released when the file closes
         else:
             import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            data = json.loads(p.read_text())
-        except (FileNotFoundError, ValueError):
-            data = {}
-        data.setdefault("devices", [])
-        data["codes"] = [c for c in data.get("codes", []) if c["expires"] > time.time()]
-        yield data
+            fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        raw = _normalize_store(jstore.read_json(p, {}))
+        yield raw
         if not write:
+            with _CACHE_LOCK:
+                _DEV_CACHE.update(key=_stat_sig(p), data={"devices": [dict(x) for x in raw["devices"]],
+                                                          "codes": [dict(c) for c in raw["codes"]]})
             return
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(tmp, 0o600)
-        tmp.replace(p)
+        jstore.write_json(p, raw, indent=2, mode=0o600)
+        with _CACHE_LOCK:
+            _DEV_CACHE.update(key=None, data=None)
 
 
 def _hash(secret: str) -> str:
@@ -67,8 +101,8 @@ def enforced() -> bool:
     mode = os.environ.get("DECK_AUTH", "on").strip().lower()
     if mode != "auto":  # anything but off or auto (a typo, "true", "1") keeps pairing on
         return mode != "off"
-    with store(write=False) as d:
-        return any(not x.get("pending") for x in d["devices"])
+    d = _read_cached()
+    return any(not x.get("pending") for x in d["devices"])
 
 
 # ---- pairing ----
@@ -125,8 +159,7 @@ def device_for(token: str | None, touch: bool = True) -> dict | None:
         return None
     h = _hash(token)
     find = lambda d: next((x for x in d["devices"] if secrets.compare_digest(x["hash"], h)), None)
-    with store(write=False) as d:
-        dev = find(d)
+    dev = find(_read_cached())
     if dev and touch and time.time() - dev.get("last_seen", 0) > 60:  # record last use about once a minute
         with store() as d:
             if (x := find(d)):
@@ -136,18 +169,18 @@ def device_for(token: str | None, touch: bool = True) -> dict | None:
 
 def host_key() -> str:
     """Shared by the user's hosts (notes sync, updates). Copy ~/.config/deck/host-key to each host."""
+    p = host_key_path()
+    sig = _stat_sig(p)
+    with _CACHE_LOCK:
+        if _HOST_KEY_CACHE["key"] == sig:
+            return _HOST_KEY_CACHE["val"]
     try:
-        return host_key_path().read_text().strip()
+        val = p.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
-        return ""
-
-
-def ensure_host_key() -> str:
-    if not host_key():
-        host_key_path().parent.mkdir(parents=True, exist_ok=True)
-        host_key_path().write_text(secrets.token_urlsafe(32) + "\n")
-        os.chmod(host_key_path(), 0o600)
-    return host_key()
+        val = ""
+    with _CACHE_LOCK:
+        _HOST_KEY_CACHE.update(key=_stat_sig(p), val=val)
+    return val
 
 
 def is_host(authorization: str | None) -> bool:
@@ -178,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     # With deck-iroh running the link also carries the host's iroh key: the page's "Pair the Deck app instead" then
     # pairs the app over iroh.
     try:
-        link += f"&iroh={(Path.home() / '.config/deck/iroh.id').read_text().strip()}&name={config.HOST_NAME}"
+        link += f"&iroh={config.IROH_ID.read_text(encoding='utf-8').strip()}&name={config.HOST_NAME}"
     except OSError:
         pass
     try:

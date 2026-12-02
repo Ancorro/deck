@@ -72,6 +72,9 @@ class X11:
     def size(self):
         return tuple(self.ready().size())
 
+    def origin(self):
+        return 0, 0
+
     def mouse(self):
         return tuple(self.ready().position())
 
@@ -118,6 +121,10 @@ class Windows:
     def size(self):
         left, top, right, bottom = self.w.monitor_rect()
         return right - left, bottom - top
+
+    def origin(self):
+        left, top, _, _ = self.w.monitor_rect()
+        return left, top
 
     def mouse(self):
         return self.w.mouse_location()
@@ -170,9 +177,10 @@ class Computer:
     def guard(self):
         try:
             x, y = self.be.mouse()
+            ox, oy = self.be.origin() if hasattr(self.be, "origin") else (0, 0)
         except Exception:
             return
-        if x <= CORNER and y <= CORNER:
+        if ox <= x <= ox + CORNER and oy <= y <= oy + CORNER:
             raise Stopped("stopped: the mouse is in the top-left corner (the user's stop). Ask the user before acting again.")
 
     def at(self, a: dict, kx="x", ky="y"):
@@ -200,7 +208,7 @@ class Computer:
         """What an action returns: a fresh screenshot after a short settle, unless asked not to."""
         if a.get("screenshot") is False:
             return [{"type": "text", "text": did}]
-        time.sleep(float(a.get("settle", 0.6)))
+        time.sleep(max(0.0, min(10.0, float(a.get("settle", 0.6)))))
         return self.shot(did + ". ")
 
     def call(self, name: str, a: dict):
@@ -209,7 +217,7 @@ class Computer:
         if name == "screenshot":
             return self.shot()
         if name == "wait":
-            time.sleep(min(30.0, float(a.get("seconds", 1))))
+            time.sleep(max(0.0, min(30.0, float(a.get("seconds", 1)))))
             return self.shot()
         self.guard()
         if name in ("click", "double_click", "right_click"):
@@ -252,8 +260,9 @@ class Computer:
             argv = [os.path.expanduser(x) for x in (shlex.split(goal) if isinstance(goal, str) else goal)]
             argv += [str(a["goal"]), *self.cfg.get("goal_after", []), *([f"--steps={int(a['steps'])}"] if a.get("steps") else [])]
             t0 = time.time()
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
             r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=GOAL_TIMEOUT, stdin=subprocess.DEVNULL, cwd=self.cfg.get("goal_cwd") or None)
+                               timeout=GOAL_TIMEOUT, stdin=subprocess.DEVNULL, cwd=self.cfg.get("goal_cwd") or None, **kw)
             out = (r.stdout + ("\n" + r.stderr if r.stderr.strip() else "")).strip()
             tail = "\n".join(out.splitlines()[-40:])
             head = f"The loop ended (exit {r.returncode}) after {time.time() - t0:.0f} s. Its last lines:\n{tail}\n\n"
@@ -308,21 +317,26 @@ def instructions(cfg: dict) -> str:
 
 
 def hold(path: str):
-    """Hold an exclusive lock on path while this server runs (computer.json "hold"): the agent desktop's stop script
-    leaves the desktop up while a Computer session has it."""
+    """Hold a shared lock on path while this server runs (computer.json "hold"): the agent desktop's stop script
+    leaves the desktop up while any Computer session has it."""
     import fcntl
     p = Path(os.path.expanduser(path))
     p.parent.mkdir(parents=True, exist_ok=True)
-    f = open(p, "w")
-    fcntl.flock(f, fcntl.LOCK_EX)
+    f = open(p, "a+", encoding="utf-8")
+    fcntl.flock(f, fcntl.LOCK_SH)
     return f
 
 
 def serve(cfg: dict) -> None:
-    held = hold(cfg["hold"]) if cfg.get("hold") and os.name != "nt" else None  # noqa: F841  (kept open)
+    held = hold(cfg["hold"]) if cfg.get("hold") and os.name != "nt" else None
     try:
         _serve(cfg)
     finally:
+        if held is not None:
+            try:
+                held.close()
+            except OSError:
+                pass
         if cfg.get("on_exit"):  # e.g. stop the agent desktop later, now no session holds it
             subprocess.run([os.path.expanduser(a) for a in cfg["on_exit"]], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)

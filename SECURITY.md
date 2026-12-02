@@ -24,7 +24,7 @@ Getting into Deck, or into a host's sessions, without a paired device or the hos
 - Pairing (codes, claims, approval, device cookies, device sync between hosts).
 - The tunnel port (8788) and `deck-iroh`.
 - Origin and Host header checks.
-- Host linking (Settings → General → More → PCs) and host key rotation.
+- Host-key authentication across peers.
 - The phone app's host list and plugin guard.
 
 ## Known and by design
@@ -35,4 +35,4 @@ Getting into Deck, or into a host's sessions, without a paired device or the hos
 - `DECK_AUTH=off` or `auto` lets anyone who reaches port 8787 (for example your tailnet) in without pairing.
 - A reverse proxy pointed at 8787 instead of the tunnel port 8788.
 - Whoever holds the host key, or a paired device, has full access.
-- Libraries the page loads from esm.sh (the Markdown editor) and Google Fonts aren't hash-pinned.
+- Stylesheets and fonts loaded from Google Fonts aren't hash-pinned.

@@ -3,6 +3,7 @@ The PC app runs it with the server's Python on first start and after each app up
 Prints "STEP <text>" lines, which the app shows as progress.
     python deploy/windows-setup.py <host name>
 """
+import json
 import os
 import shutil
 import subprocess
@@ -56,22 +57,28 @@ if npm and not find("codex", Path(os.environ.get("APPDATA", "")) / "npm" / "code
 if not (HOME / ".pi" / "agent" / "bin" / "pi.cmd").exists():
     run("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
         "irm https://pi.dev/install.ps1 | iex")
-step("Setting up durable Pi (experimental)")  # builds pi from source when pi's version changes
-run(sys.executable, str(DECK / "deploy" / "agents" / "pi-durable" / "setup.py"))
 
 step("Settings")
 data = HOME / ".config" / "deck"
 data.mkdir(parents=True, exist_ok=True)
 env = data / "env"
-lines = env.read_text().splitlines() if env.exists() else []
+lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
 if not any(l.startswith("DECK_HOST_NAME=") for l in lines):
-    env.write_text("\n".join(lines + [f"DECK_HOST_NAME={HOST_NAME}"]) + "\n")
+    env.write_text("\n".join(lines + [f"DECK_HOST_NAME={HOST_NAME}"]) + "\n", encoding="utf-8")
 (HOME / "work").mkdir(exist_ok=True)
 py = sys.executable
 run(py, str(DECK / "deploy" / "agents" / "trust.py"), str(HOME / "work"))
-if git:
-    run(py, "-m", "deck.notes", "init", cwd=DECK)
-run(py, str(DECK / "deploy" / "agents" / "agent_context.py"))
-# Not agent-statusline.py: Deck can't match its per-pane files to panes on Windows yet (no /proc), and it would point
-# Claude at this Python, which lives in uv's cache.
+claude_cfg = HOME / ".claude" / "settings.json"
+claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+try:
+    cfg = json.loads(claude_cfg.read_text(encoding="utf-8")) if claude_cfg.exists() else {}
+except (OSError, ValueError):
+    cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+if cfg.get("spinnerTipsEnabled") is not False:
+    cfg["spinnerTipsEnabled"] = False
+    tmp = claude_cfg.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, claude_cfg)
 step("Done")

@@ -1,3 +1,27 @@
 #!/bin/sh
-# Sync machine notes with the other Deck hosts (see deck/notes.py). Installed as a link into the checkout's deploy/.
-PYTHONPATH="$(dirname "$(dirname "$(readlink -f "$0")")")" exec python3 -m deck.notes "$@"
+# Sync, push, or inspect the machine notes repo via fleet-sync.py.
+[ -z "${DECK_NOTES:-}" ] && [ -f "$HOME/.config/deck/env" ] && { set -a; . "$HOME/.config/deck/env"; set +a; }
+NOTES="${DECK_NOTES:-$HOME/deck-notes}"
+PY=""; for c in python3 python; do command -v "$c" >/dev/null 2>&1 && "$c" -c "import sys" 2>/dev/null && { PY="$c"; break; }; done
+[ -n "$PY" ] || { echo "deck-notes: no working python found" >&2; exit 1; }
+REAL_NOTES=$(readlink -f "$NOTES" 2>/dev/null || printf '%s' "$NOTES")
+ON_MNT=0; case "$REAL_NOTES" in /mnt/*) ON_MNT=1 ;; esac
+GIT=git
+GIT_NOTES="$NOTES"
+if [ "$ON_MNT" = 1 ] && grep -qi microsoft /proc/version 2>/dev/null; then
+  SYNC_FLAGS="--no-auth --no-git"
+  if command -v git.exe >/dev/null 2>&1; then
+    GIT=git.exe
+    GIT_NOTES=$(wslpath -w "$REAL_NOTES" 2>/dev/null || printf '%s' "$REAL_NOTES")
+  fi
+else
+  SYNC_FLAGS="--no-auth"
+fi
+QUIET=0; [ "${1:-}" = "-q" ] && QUIET=1 && shift
+case "${1:-sync}" in
+  sync|pull) out=$("$PY" "$NOTES/bin/fleet-sync.py" $SYNC_FLAGS 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+             [ "$QUIET" = 1 ] || printf '%s\n' "$out" ;;
+  push) "$GIT" -C "$GIT_NOTES" push --quiet origin main ;;
+  status) "$GIT" -C "$GIT_NOTES" status -sb ;;
+  *) echo "usage: deck-notes [-q] [sync|pull|push|status]" >&2; exit 2 ;;
+esac

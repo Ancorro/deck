@@ -134,15 +134,9 @@ The shelf is the column right of a chat. Its contents sync to every host.
 
 In Review, text you select goes with your next message as a quote, and Markdown documents open in an editor. Deleted items stay in the shelf's trash for 30 days. Details: [Shelf](guide.md#shelf), [Documents and Review](guide.md#documents-and-review).
 
-## Link a second PC
+## Multiple PCs
 
-Linked PCs form one Deck: one tab list, with shared scripts, shelf, settings and paired devices. No PC is the main one, and no Tailscale is needed.
-
-1. On the first PC: Settings → General → More → PCs → **Link a PC**. A link code appears, valid for 5 minutes.
-2. On the second PC, which must not be linked yet: Settings → General → More → PCs → **Link to a PC**, and enter the code.
-3. Approve on the first PC.
-
-**Remove** takes another PC out; **Leave** takes this one out. A PC can also be client only, starting its sessions on a linked PC (Settings → General → Advanced → Host sessions on this PC, off). Details: [Linked PCs](guide.md#linked-pcs), [Client only](guide.md#client-only).
+Configure `[hosts.*]` entries in your machine notes `inventory.toml` (with their `deck_url`, optional `iroh` key, and shared `~/.config/deck/host-key`). Their sessions then appear in one tab column with shared scripts, shelf, settings and paired devices. A PC can also be client only, starting its sessions on another host (Settings → General → Advanced → Host sessions on this PC, off). Details: [Hosts](guide.md#hosts), [Client only](guide.md#client-only).
 
 ## Move a chat to another host
 

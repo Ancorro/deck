@@ -1,0 +1,240 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '..');
+const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+test('12-code.js tracks cmShownKey separately so closing a Code tab clears it before switching tabs', () => {
+  const code = read('deck/static/app/12-code.js');
+  const head = code.slice(code.indexOf('let codeShown'), code.indexOf('let cmLib'));
+  const stash = code.slice(code.indexOf('function stashShown()'), code.indexOf('function codeStatus('));
+  const closeFn = code.slice(code.indexOf('function closeCodeTab('), code.indexOf('const armed = new Set()'));
+  const tabA = { key: 'a', name: 'a.js', state: 'STATE_A', dirty: false };
+  const tabB = { key: 'b', name: 'b.js', state: 'STATE_B', dirty: false };
+  const ctx = {
+    codeTabs: [tabA, tabB],
+    cmView: { state: 'LIVE_EDITED_A', scrollDOM: { scrollTop: 99 } },
+    $: () => ({ remove() {} }),
+    confirmClose: () => true,
+    renderCodeTabs: () => {},
+    saveCode: () => {},
+    showCodeTab: (k) => { stashShownInVm(k); },
+  };
+  function stashShownInVm() { ctx.stashShown(); }
+  vm.createContext(ctx);
+  vm.runInContext(`${head}\ncodeShown = "a"; cmShownKey = "a";\n${stash}\n${closeFn}\nthis.stashShown = stashShown; this.closeCodeTab = closeCodeTab; this.getKeys = () => ({ codeShown, cmShownKey });`, ctx);
+  ctx.closeCodeTab('a');
+  assert.equal(tabB.state, 'STATE_B', 'closing tab A must not stash A editor state onto tab B');
+  assert.equal(ctx.getKeys().codeShown, 'b');
+  assert.equal(ctx.getKeys().cmShownKey, '');
+});
+
+test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fixes and retired removals', () => {
+  const html = read('deck/static/index.html');
+  const css = read('deck/static/style.css');
+  const core = read('deck/static/app/01-core.js');
+  assert.match(html, /<button type="button" id="harnessbtn"/);
+  assert.match(html, /<button type="button" id="editcancel"/);
+  assert.match(html, /<button type="submit" id="save"/);
+  assert.match(html, /<button data-view="term"><span class="tl">Chat<\/span><\/button>/);
+  assert.ok(!html.includes('id="msgshut"'), 'message box collapse toggle should be removed');
+  assert.match(html, /id="boardfilters"/);
+  for (const gone of ['tiptap', '12-editor.js', '/looks/', 'screensettings', 'id="links"', 'id="saves"', 'id="boardcork"']) {
+    assert.ok(!html.includes(gone), `index.html should not reference removed ${gone}`);
+  }
+  assert.match(css, /#toasts \{[^}]*z-index: 70;[^}]*margin: 0; padding: 0; border: none; background: transparent;/);
+  assert.match(css, /#toasts\[popover\]:not\(:popover-open\) \{ display: none; \}/);
+  assert.match(css, /\.chatlog:not\(:has\(> :not\(\.cdebug\)\)\)::before/);
+  // Plain look layout/component rules stay folded into style.css
+  assert.match(css, /\.top \{[^}]*border-bottom: 1px solid var\(--frame-line\);/);
+  assert.match(css, /#padcol \{[^}]*box-shadow: inset -1px 0 0 var\(--frame-line\);/);
+  assert.match(css, /#shelf \{[^}]*box-shadow: inset 1px 0 0 var\(--frame-line\);/);
+  assert.match(css, /\.cmsg\.user \{[^}]*background: var\(--pane-2\);[^}]*box-shadow: inset 0 0 0 1px var\(--pane-line\);/);
+  assert.match(css, /\.cmsg\.agent > \.cprose \{[^}]*background: none;/);
+  assert.match(css, /\.composer button\[type=submit\][^{]*\{[^}]*border-radius: 99px;[^}]*background: var\(--ink\);/);
+  assert.match(css, /\.shelfitem \{[^}]*border-bottom: 1px solid var\(--pane-line\);/);
+  // Strict 3-step UI typography scale (--fs-sm / --fs / --fs-lg) + proportional chat scale: no stray calcs, removed tokens, or ad-hoc weights
+  const afterRoot = css.slice(css.indexOf('/* ---- base ---- */'));
+  assert.doesNotMatch(afterRoot, /calc\(\d+px \* var\(--uitext/);
+  assert.doesNotMatch(css, /--fs-(?:xs|md)\b/);
+  assert.doesNotMatch(afterRoot, /font(?:-weight)?:\s*(?:450|550|650|700)\b/);
+  assert.match(core, /popover: "manual"/);
+  assert.match(core, /hidePopover\(\); stack\.showPopover\(\)/);
+});
+
+test('09-composer.js saveProject encodes session names in /project PUT URL', async () => {
+  const js = read('deck/static/app/09-composer.js');
+  const fn = js.slice(js.indexOf('async function saveProject('), js.indexOf('$("#projform").onsubmit'));
+  const calls = [];
+  const dlg = { dataset: { name: 'desk/repo name#1' }, close() { dlg.closed = true; } };
+  const ctx = {
+    $: (s) => s === '#projdlg' ? dlg : {},
+    api: async (m, u, b) => { calls.push({ m, u, b }); },
+    poll: () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${fn}\nthis.saveProject = saveProject;`, ctx);
+  await ctx.saveProject('~/code/proj');
+  assert.deepEqual(plain(calls), [{
+    m: 'PUT',
+    u: '/api/sessions/desk%2Frepo%20name%231/project',
+    b: { folder: '~/code/proj' },
+  }]);
+});
+
+test('07-chat.js splitAttached handles empty user text and sentTo safely decodes malformed URIs', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const splitSrc = js.slice(js.indexOf('const ATTACHED ='), js.indexOf('function attachedFold('));
+  const sendSrc = js.slice(js.indexOf('const SEND_RE ='), js.indexOf('function userBubble('));
+  const ctx = { decodeURIComponent };
+  vm.createContext(ctx);
+  vm.runInContext(`${splitSrc}\n${sendSrc}\nthis.splitAttached = splitAttached; this.sentTo = sentTo;`, ctx);
+  assert.deepEqual(plain(ctx.splitAttached('---\nAttached:\n\n## 1. Doc: A\nbody')), ['', '## 1. Doc: A\nbody']);
+  assert.deepEqual(plain(ctx.splitAttached('hi\n\n---\nAttached:\n\n## 1. Doc: A\nbody')), ['hi', '## 1. Doc: A\nbody']);
+  assert.deepEqual({ ...ctx.sentTo({ command: 'curl /peer/bad%ZZ/api/agent/sessions/tab%201/send -d \'{"text":"ok"}\'' }, 'home') },
+    { to: 'bad%ZZ/tab 1', text: 'ok' });
+});
+
+test('08-markdown.js handles CRLF, long backtick fences, shell variables vs KaTeX math, and pipes inside table code', () => {
+  const md = read('deck/static/app/08-markdown.js')
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
+    .replace(/^export\s+\{[^}]*\};\s*$/gm, '');
+  const mathCalls = [];
+  const ctx = {
+    window: {},
+    katex: { renderToString: (s, o) => { mathCalls.push(s); return `<KATEX d="${!!o.displayMode}">${s}</KATEX>`; } },
+  };
+  ctx.window.katex = ctx.katex;
+  vm.createContext(ctx);
+  vm.runInContext(`${md}\nthis.chatMarkdown = chatMarkdown;`, ctx);
+
+  const crlf = ctx.chatMarkdown('# Title\r\n- item\r\n');
+  assert.match(crlf, /class="chd chd-1">Title<\/span>/);
+  assert.match(crlf, /class="clitxt">item<\/span>/);
+  assert.ok(!crlf.includes('\r'));
+
+  mathCalls.length = 0;
+  ctx.chatMarkdown('Use $HOME/$USER and compute $x+1$ today');
+  assert.deepEqual(mathCalls, ['x+1']);
+
+  const nestedFence = ctx.chatMarkdown('````markdown\n```\ncode\n```\n````');
+  assert.equal((nestedFence.match(/class="ccode"/g) || []).length, 1);
+  assert.match(nestedFence, /```\ncode\n```/);
+
+  const tbl = ctx.chatMarkdown('| cmd | out |\n| --- | --- |\n| `a | b` | ok |');
+  assert.equal((tbl.match(/<td/g) || []).length, 2);
+  assert.match(tbl, /<td><code>a \| b<\/code><\/td><td>ok<\/td>/);
+});
+
+test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts popups/fullread', () => {
+  const shelf = read('deck/static/app/10-shelf.js');
+  const fn = shelf.slice(shelf.indexOf('function turnText('), shelf.indexOf('async function saveTurn('));
+  const userEl = {
+    matches: (s) => s === '.cmsg.user',
+    querySelector: (s) => s === 'span' ? { textContent: 'Actual prompt' } : null,
+  };
+  const debugEl = { matches: () => false, previousElementSibling: userEl };
+  const turnBar = { previousElementSibling: debugEl };
+  const replyEl = {
+    blocks: [{ kind: 'text', text: 'Answer text' }],
+    matches: () => true,
+  };
+  const ctx = {
+    chatView: {
+      box: {
+        querySelector: (s) => s === '.cturn[data-for="1"]' ? turnBar : null,
+        querySelectorAll: (s) => s === ':scope > [data-turn="1"]' ? [replyEl] : [],
+      },
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${fn}\nthis.turnText = turnText;`, ctx);
+  assert.deepEqual({ ...ctx.turnText(1, 'turn') }, {
+    text: '**You:** Actual prompt\n\nAnswer text',
+    title: 'Actual prompt',
+  });
+  assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
+  assert.match(shelf, /const boardVisible = \(\) => view === "board" \|\| \(view === "term" && boardOn && wide\.matches\)/);
+  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #webpane, #codepane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+});
+
+test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back to cache on 5xx', async () => {
+  const sw = read('deck/static/sw.js');
+  const listeners = {};
+  const cacheHits = new Map();
+  const fakeCache = {
+    keys: async () => [],
+    delete: async () => true,
+    put: async () => {},
+    match: async (req, opts) => {
+      cacheHits.set(req.url, opts);
+      return { ok: true, status: 200, cached: true, opts };
+    },
+  };
+  const ctx = {
+    URL,
+    location: { origin: 'https://desk.ts.net' },
+    self: {
+      skipWaiting: () => {},
+      clients: { claim: () => {} },
+      addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    },
+    caches: { open: async () => fakeCache, keys: async () => [] },
+    fetch: async () => ({ ok: false, status: 500 }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${sw}\nthis.KEEP = KEEP; this.FIXED = FIXED;`, ctx);
+
+  assert.equal(ctx.FIXED(new URL('https://cdn.jsdelivr.net/npm/foo.js')), true);
+  assert.equal(ctx.FIXED(new URL('https://evil.example/foo.js')), false);
+  assert.equal(ctx.KEEP(new URL('https://evil.example/foo.js')), false);
+  assert.equal(ctx.KEEP(new URL('https://desk.ts.net/static/deck.apk')), false);
+  assert.equal(ctx.KEEP(new URL('https://desk.ts.net/static/app/14-start.js?v=2')), true);
+
+  let responded = null;
+  listeners.fetch({
+    request: { method: 'GET', url: 'https://desk.ts.net/static/app/14-start.js?v=2' },
+    respondWith: (p) => { responded = p; },
+  });
+  const res = await responded;
+  assert.equal(res.cached, true);
+  assert.deepEqual(plain(cacheHits.get('https://desk.ts.net/static/app/14-start.js?v=2')), { ignoreSearch: true });
+});
+
+test('07-chat.js status line supports hiding, chip selection, and custom format templates', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const shortFn = js.slice(js.indexOf('function shortPart('), js.indexOf('const STATUS_DEFAULTS'));
+  const statusFns = js.slice(js.indexOf('const STATUS_DEFAULTS'), js.indexOf('const chatCache'));
+  const bar = { hidden: false, dataset: {}, kids: [], replaceChildren(...c) { this.kids = c; } };
+  const ctx = {
+    $: (s) => s === '#agentbar' ? bar : null,
+    h: (tag, attrs, ...kids) => ({ tag, attrs, text: kids.join('') }),
+    wide: { matches: true },
+    attached: 'workstation/deck',
+    sessions: [{ name: 'workstation/deck', host: 'workstation', project: '/home/u/projects/deck' }],
+    prefs: { statusbar: true, statusitems: ['model', 'context', 'folder'], statusfmt: '' },
+    placeHarness: () => {},
+    chatShown: () => null,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${shortFn}\n${statusFns}\nthis.renderStatusBar = renderStatusBar;`, ctx);
+  const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', '$0.42'], mode: 'bypassPermissions' };
+
+  ctx.renderStatusBar(ev);
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.dataset.model, 'opus 4.6 medium');
+  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'ctx 42% 84k/200k', 'deck']);
+
+  ctx.prefs.statusfmt = '[{host}] {folder} · {model} · {cost}';
+  ctx.renderStatusBar(ev);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['[workstation] deck · opus 4.6 medium · $0.42']);
+
+  ctx.prefs.statusbar = false;
+  ctx.renderStatusBar(ev);
+  assert.equal(bar.hidden, true);
+  assert.equal(bar.dataset.model, 'opus 4.6 medium');
+});

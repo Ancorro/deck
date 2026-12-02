@@ -7,15 +7,16 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
 const review = fs.readFileSync(path.join(__dirname, '../deck/static/app/11-review.js'), 'utf8');
 
-test('the reader has a refresh button that reloads the open document fresh, never over an open edit', () => {
+test('the reader has a refresh button that reloads the open document fresh', () => {
   assert.match(html, /<button type="button" id="docreload"[^>]*>↻<\/button>/);
-  assert.match(review, /\$\("#docreload"\)\.onclick = \(\) => \{[\s\S]*?docEditing[\s\S]*?openDoc\(reviewDoc, true\);/);
+  assert.match(review, /\$\("#docreload"\)\.onclick = \(\) => \{ if \(reviewDoc\) openDoc\(reviewDoc, true\); \};/);
   assert.match(review, /async function openDoc\(id, fresh = false\)/);
 });
 
-test('a shelf text document and a notes file are watched, not only linked files', () => {
-  assert.match(review, /const docVersion = \(it\) => it\.file\?\.linked/);
-  assert.match(review, /it\.note \? api\("GET", `\/api\/\$\{it\.noteSrc\}\/file/);
-  assert.match(review, /\/api\/shelf\/\$\{it\.id\}`\)\.then\(\(r\) => `\$\{r\.at\}:\$\{r\.text\}`\)/);
-  assert.match(review, /if \(docEditing \|\| \$\("#docbody \.docedit"\) \|\| document\.hidden\) return;/);
+test('a shelf text document and a skill file are watched, not only linked files', () => {
+  assert.match(review, /const docVersion = \(it\) => it\.skill/);
+  assert.match(review, /api\("GET", `\/api\/skills\/stat/);
+  assert.match(review, /\/api\/shelf\/\$\{it\.id\}\/mtime`\)\.then\(\(m\) => `\$\{m\.mtime\}:\$\{m\.size\}`\)/);
+  assert.match(review, /if \(!it\.file\?\.linked && \(it\.kind !== "doc" \|\| \(it\.file && !it\.file\.type\.startsWith\("text\/"\)\)\)\) return;/);
+  assert.match(review, /if \(document\.hidden \|\| linkBusy\) return;/);
 });

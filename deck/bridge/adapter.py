@@ -1,14 +1,20 @@
-"""The adapter every agent's adapter builds on: the page's commands (messages, slash commands, answers to
-questions), question cards, picks, and switching conversations."""
+"""Base adapters: common commands, question cards, streaming conversation scan, and JSON-RPC stdio transport."""
 import json
 import re
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 
 from . import util
 from .bridge import AGENT_FROM, STAMP, Bridge
+
+
+def stamp_text(text: str, src: str = "") -> str:
+    """Prepend Deck's local timestamp and sender origin stamp to a user prompt."""
+    return f"[{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}{' · ' + src if src else ''}] {text}"
 
 
 class Adapter:
@@ -23,20 +29,22 @@ class Adapter:
         self.default_model = None
         if self.MODEL_IN_PROTOCOL and "--model" in self.args:
             i = self.args.index("--model")
-            self.default_model = self.args[i + 1]
-            del self.args[i:i + 2]
-        self.p = None  # the agent's process
+            if i + 1 < len(self.args):
+                self.default_model = self.args[i + 1]
+                del self.args[i:i + 2]
+        self.p = None
         self.wlock = threading.Lock()
         self.picks = {}  # pick() asks still open: id -> (then, {label: value})
         self.quiz = None  # questions() asked and not all answered: their cards go one at a time
         self.menu = None  # the page's tool row asked for a small menu (its request id): the next pick() goes there
 
     def start(self, argv: list[str]) -> None:
-        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.cwd)
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.cwd,
+                                  start_new_session=not util.WINDOWS, **util.SUBPROCESS_KW)
 
     def send(self, obj: dict) -> None:
         with self.wlock:
-            self.p.stdin.write(json.dumps(obj).encode() + b"\n")
+            self.p.stdin.write(json.dumps(obj).encode("utf-8") + b"\n")
             self.p.stdin.flush()
 
     def working(self, on: bool) -> None:
@@ -44,10 +52,8 @@ class Adapter:
             self.busy = on
             self.b.state("working" if on else "your_turn")
 
-    # Slash commands typed in the chat (the Harness buttons send /compact and /resume): "/name arg" runs slash_<name>
-    # when the adapter has one; anything else goes to the agent as a message.
     def handle(self, c: dict) -> None:
-        if c.get("t") == "menu":  # the page's tool row (Resume, Model, Effort): no message, choices in a menu there
+        if c.get("t") == "menu":
             m = re.match(r"^/([a-z][\w-]*)\s*(.*)$", str(c.get("text", "")).strip(), re.S)
             fn = m and getattr(self, "slash_" + m.group(1).replace("-", "_"), None)
             self.menu = str(c.get("rid", "")) if fn else None
@@ -57,41 +63,36 @@ class Adapter:
                 self.b.emit({"t": "menu", "rid": c.get("rid"), "options": []})
             return
         if c.get("t") == "say":
-            self.menu = None  # a typed command's choices go to the chat
+            self.menu = None
         text = str(c.get("text", "")).strip() if c.get("t") == "say" else ""
         if text and re.fullmatch(r"/+", text):
-            # a stray "/" (user 2026-10-26): typed into Claude's terminal it opens the command picker, and the Enter
-            # after it ran whichever command stood first in the list. Nothing to run: say so and drop it.
             self.b.note("A lone / isn't a command: type the command's name after it, or send a message")
             return
         src = " ".join(str(c.get("from") or "").replace("]", ")").split())
-        # the agent sees when, and from which device, each message was sent; not into an open question's dialog,
-        # where the stamp's digits would pick options
         if text and not text.startswith("/") and not self.asking():
-            c = {**c, "text": f"[{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}{' · ' + src if src else ''}] {text}"}
+            c = {**c, "text": stamp_text(text, src)}
         m = re.match(r"^/([a-z][\w-]*)\s*(.*)$", text, re.S)
         fn = m and getattr(self, "slash_" + m.group(1).replace("-", "_"), None)
         if fn:
             self.b.user(text)
             fn(m.group(2).strip())
         elif text and self.quiz and self.quiz["qs"][self.quiz["i"]].get("other", True):
-            self.quiz_answer({"other": text})  # its questions are open: typed text answers the current one
+            self.quiz_answer({"other": text})
         elif text and self.quiz:
             self.b.note("Pick an option above, or Skip")
         elif c.get("t") == "answer" and self.quiz and c.get("id") == self.quiz["aid"]:
             self.quiz_answer(c.get("value"))
-        elif text and self.asking():  # the agent's question is open: the text answers it (the adapter's command)
+        elif text and self.asking():
             self.command(c)
-        elif text and self.busy:  # typed while it works: straight to the agent, as its own box does (it reads it at its
-            # next step); the page shows it as waiting till the agent takes it in (its "user" event)
+        elif text and self.busy:
             qid = f"q-{time.monotonic_ns()}"
             self.b.waiting.append((qid, text))
             self.b.emit({"t": "queued", "id": qid, "text": text, "keys": self.QUEUE_KEYS,
                          **({"from": src} if AGENT_FROM.fullmatch(src) else {})})
             self.command(c)
-        elif c.get("t") == "sendnow":  # the waiting messages, now (the agent's own send-now)
+        elif c.get("t") == "sendnow":
             self.send_now()
-        elif c.get("t") == "unhold":  # Edit: all the waiting messages back out of the agent's queue (the page has their text)
+        elif c.get("t") == "unhold":
             self.take_back()
         elif c.get("t") == "answer" and c.get("id") in self.picks:
             then, values = self.picks.pop(c["id"])
@@ -102,17 +103,14 @@ class Adapter:
             else:
                 self.b.state("your_turn")
         else:
-            if text and c.get("t") == "say":  # shown at once, as sending, till its "user" event (Claude's comes seconds later)
+            if text and c.get("t") == "say":
                 self.b.emit({"t": "queued", "id": f"q-{time.monotonic_ns()}", "text": text, "keys": [],
                              **({"from": src} if AGENT_FROM.fullmatch(src) else {})})
             self.command(c)
 
-    # what the page can do with messages waiting in the agent's queue: "sendnow" (send_now) and "edit" (take_back);
-    # an agent that takes them in at once, or can't give them back, has neither and they show as Sending…
     QUEUE_KEYS: list[str] = []
 
     def asking(self) -> bool:
-        """The agent's own question is open: typed text answers it (no time stamp: it's an answer, not a message)."""
         return bool(self.quiz)
 
     def send_now(self) -> None:
@@ -122,7 +120,6 @@ class Adapter:
         pass
 
     def pick(self, title: str, options: list[tuple[str, object]], then) -> None:
-        """Ask the user to choose (buttons in the chat); then(value) runs with the chosen option's value."""
         if not options:
             if self.menu is not None:
                 self.b.emit({"t": "menu", "rid": self.menu, "options": []})
@@ -132,29 +129,26 @@ class Adapter:
             return
         labels = {}
         for label, value in options:
-            label = " ".join(STAMP.sub("", str(label)).split())[:80] or "(untitled)"  # a conversation's first message: no stamp
+            label = " ".join(STAMP.sub("", str(label)).split())[:80] or "(untitled)"
             while label in labels:
                 label += " "
             labels[label] = value
         pid = f"pick-{time.monotonic_ns()}"
         self.picks[pid] = (then, labels)
-        if self.menu is not None:  # asked from the page's tool row: a small menu on its button
+        if self.menu is not None:
             self.b.emit({"t": "menu", "rid": self.menu, "id": pid, "title": title, "options": list(labels)})
             self.menu = None
         else:
             self.b.ask(pid, title, list(labels))
 
     def questions(self, key: str, qs: list[dict], then) -> None:
-        """The agent's own questions, a card each in turn. qs: {question, options: [labels], multi, other}. then(answers)
-        runs once all are answered (a list of label lists, one per question, typed answers as labels) or with None when
-        one is skipped."""
         self.quiz = {"key": key, "qs": qs, "i": 0, "answers": [], "then": then}
         self.quiz_card()
 
     def quiz_card(self) -> None:
         z = self.quiz
         q, n = z["qs"][z["i"]], len(z["qs"])
-        first, nl, rest = str(q.get("question", "")).partition("\n")  # the count ends its first line (notes may follow)
+        first, nl, rest = str(q.get("question", "")).partition("\n")
         title = first + (f" ({z['i'] + 1} of {n})" if n > 1 else "") + nl + rest
         z["aid"] = f"{z['key']}#{z['i']}"
         self.b.ask(z["aid"], title, [str(o) for o in q.get("options") or []], multi=bool(q.get("multi")),
@@ -175,26 +169,54 @@ class Adapter:
             self.quiz = z
             self.quiz_card()
         else:
-            self.b.state("working" if self.busy else "your_turn")  # a command's dialog has no turn to go back to
+            self.b.state("working" if self.busy else "your_turn")
             z["then"](z["answers"])
 
     def quiz_drop(self, key: str, how: str = "") -> None:
-        """Its questions were answered or withdrawn elsewhere (the agent's own UI, a timeout): the card goes, saying how."""
         if self.quiz and self.quiz["key"] == key:
             self.b.answered(self.quiz["aid"], how)
             self.quiz = None
 
     def switch(self, resume_id: str) -> None:
-        """Continue another conversation (resume_id) or start a new one (""): main() ends this agent and starts it again."""
         self.b.switch_to = resume_id
-        self.b.status["name"] = ""  # named again by that conversation (its first message, or the agent)
+        self.b.status["name"] = ""
         self.kill()
 
     def kill(self) -> None:
         util.kill_tree(self.p)
 
+    @staticmethod
+    def scan_conversations(files: list[Path], parse_fn, *, head_bytes: int = 256 * 1024,
+                           tail_bytes: int = 64 * 1024, limit: int = 40) -> list[tuple[str, str]]:
+        """Stream head and tail chunks of recent JSONL session files without loading multi-MB logs whole."""
+        out: list[tuple[str, str]] = []
+        ranked: list[tuple[float, Path]] = []
+        for f in files:
+            try:
+                ranked.append((f.stat().st_mtime, f))
+            except OSError:
+                continue
+        ranked.sort(key=lambda x: x[0], reverse=True)
+        for mtime, f in ranked[:limit]:
+            try:
+                size = f.stat().st_size
+                with open(f, "rb") as fh:
+                    head = fh.read(head_bytes)
+                    if size > head_bytes + tail_bytes:
+                        fh.seek(max(head_bytes, size - tail_bytes))
+                        chunk = head + b"\n" + fh.read(tail_bytes)
+                    elif size > head_bytes:
+                        chunk = head + fh.read(size - head_bytes)
+                    else:
+                        chunk = head
+            except OSError:
+                continue
+            label, value = parse_fn(f, mtime, chunk.splitlines())
+            if label:
+                out.append((label, value))
+        return out
+
     def conversations(self) -> list[tuple[str, str]]:
-        """This folder's past conversations, newest first: (label, resume id). For /resume."""
         return []
 
     def slash_resume(self, arg: str) -> None:
@@ -207,3 +229,68 @@ class Adapter:
         self.switch("")
 
     slash_clear = slash_new
+
+
+class JsonRpcAdapter(Adapter):
+    """Thread-safe JSON-RPC / JSONL stdio adapter with request tracking and stdout/stderr pumps."""
+
+    def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str):
+        super().__init__(b, args, resume, cwd)
+        self.n = 0
+        self.pending: dict = {}
+        self.nlock = threading.Lock()
+        self._stderr_thread = None
+
+    def start(self, argv: list[str]) -> None:
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  cwd=self.cwd, start_new_session=not util.WINDOWS)
+        self._start_stderr_pump()
+
+    def _start_stderr_pump(self) -> None:
+        err = getattr(self.p, "stderr", None)
+        if err is None:
+            return
+
+        def drain():
+            try:
+                for raw in err:
+                    line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+                    if line:
+                        sys.stderr.write(line)
+                sys.stderr.flush()
+            except OSError:
+                pass
+
+        self._stderr_thread = threading.Thread(target=drain, daemon=True)
+        self._stderr_thread.start()
+
+    def send_line(self, obj: dict) -> None:
+        with self.wlock:
+            if self.p is None or self.p.stdin is None:
+                return
+            try:
+                self.p.stdin.write(json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n")
+                self.p.stdin.flush()
+            except (BrokenPipeError, ValueError, OSError):
+                pass
+
+    send = send_line
+
+    def rpc(self, obj: dict, then=None, *, prefix: str = ""):
+        with self.nlock:
+            self.n += 1
+            rid = f"{prefix}{self.n}" if prefix else self.n
+            self.pending[rid] = then
+        self.send({**obj, "id": rid})
+        return rid
+
+    def pop_pending(self, rid, default=None):
+        with self.nlock:
+            return self.pending.pop(rid, default)
+
+    def pump(self, handler=None) -> int:
+        if handler is None:
+            handler = self.event
+        for ev in util.jsonl(self.p.stdout):
+            handler(ev)
+        return self.p.wait()

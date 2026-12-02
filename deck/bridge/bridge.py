@@ -82,6 +82,23 @@ def shown_answer(v) -> str:
     return ", ".join(map(str, v)) if isinstance(v, list) else str(v)
 
 
+def normalize_steps(raw) -> list[dict]:
+    """Normalize step/todo payloads into [{title, status}] entries."""
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("content") or item.get("step") or "").strip()
+        if not title:
+            continue
+        status = str(item.get("status") or "pending").strip().lower()
+        status = {"completed": "done", "inprogress": "in_progress", "in-progress": "in_progress"}.get(status, status)
+        if status not in ("pending", "in_progress", "done", "skipped", "failed"):
+            status = "pending"
+        out.append({"title": title, "status": status})
+    return out
+
+
 class Bridge:
     def __init__(self, folder: str, session: str):
         self.session = session
@@ -89,23 +106,20 @@ class Bridge:
         d = Path(folder)
         d.mkdir(parents=True, exist_ok=True)
         self.out_path, self.in_path, self.state_path = (d / f"{session}{x}" for x in (".jsonl", ".in.jsonl", ".state"))
-        # Capture before the adapter starts: startup can sync notes for seconds, while the page already accepts input.
-        # A chat's first start (no state file yet: a new session name) reads every command: lines sent while this
-        # process was still starting (a login shell takes seconds on a small host) were skipped as an earlier
-        # process's, so "/model", "/effort" and a message sent at once to a new chat never reached it (2026-11-11)
-        first = not self.state_path.exists()
+        try:  # the previous start's state: its "resume" id is the conversation a Restart continues
+            prev = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev = {}
+        # A chat's first start (or restored fresh from trash) reads every queued command from byte 0.
+        first = not self.state_path.exists() or bool(isinstance(prev, dict) and prev.get("fresh"))
         self.command_pos = self.in_path.stat().st_size if self.in_path.exists() and not first else 0
         self.command_seen = self.command_pos  # how far commands() has read (stop_asked)
         self.media = d / f"{session}.media"  # made when a reply first carries a file; kept across starts (a cache)
         self.out = open(self.out_path, "w", encoding="utf-8")  # a new log each start; the page sees "clear" first
         self.lock = threading.Lock()
-        try:  # the previous start's state: its "resume" id is the conversation a Restart continues
-            prev = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            prev = {}
         self.prev_resume = str(prev.get("resume") or "") if isinstance(prev, dict) else ""
         # A chat of ours: no resume id means a new one, not the newest.
-        self.started_before = isinstance(prev, dict) and bool(prev)
+        self.started_before = isinstance(prev, dict) and bool(prev) and not prev.get("fresh")
         # the session's own choices (/model, /effort, /mode): every start applies them, so Restart, /resume and /new keep them
         self.prefs = prev.get("prefs") if isinstance(prev, dict) and isinstance(prev.get("prefs"), dict) else {}
         self.status = {"state": "working", "preview": "", "name": "", "resume": self.prev_resume, "prefs": self.prefs}
@@ -116,6 +130,8 @@ class Bridge:
         self.closed = False  # the pane is gone: a restart's new bridge may already own the files
         self.switch_to = None  # set by Adapter.switch: main() restarts the agent on that conversation ("" = a new one)
         self.waiting = []  # messages typed while it works, not yet taken in: [(id, text)] (user() drops them)
+        self._was_working = False
+        self._turn_no = 0
 
     def emit(self, ev: dict) -> None:
         with self.lock:
@@ -126,7 +142,7 @@ class Bridge:
             self.out.flush()
 
     def save(self, **fields) -> None:
-        """The .state file: the Agents feed's state and preview, the session's name (its tab title), and resume: the
+        """The .state file: the session's state, preview, name (its tab title), and resume: the
         agent's own id for this conversation (session id, thread id, session file), so a Restart continues this one
         and not merely the folder's newest."""
         # Agent output and the command pump can save together. Serialize the shared temporary file too: otherwise
@@ -159,6 +175,30 @@ class Bridge:
     def state(self, s: str, preview: str | None = None) -> None:
         self.emit({"t": "state", "s": s})
         self.save(state=s, **({} if preview is None else {"preview": preview}))
+        if s == "working":
+            self._was_working = True
+        elif self._was_working and s in ("your_turn", "idle"):
+            self._was_working = False
+            self._turn_no += 1
+            self._maybe_checkpoint(self._turn_no)
+
+    def _maybe_checkpoint(self, turn: int) -> None:
+        """Optional turn-end Git checkpoint (when Settings → General → Advanced → Git turn checkpoints is on)."""
+        root = self.repo or os.getcwd()
+        if not repo_root(root, os.getcwd()):
+            return
+        sess = self.session
+
+        def snap():
+            try:
+                from .. import git as deck_git
+                res = deck_git.maybe_checkpoint_cwd(root, sess, turn)
+                if res and not self.closed:
+                    self.emit({"t": "checkpoint", "ref": res["ref"], "turn": res["turn"]})
+            except Exception:
+                pass
+
+        threading.Thread(target=snap, daemon=True).start()
 
     def user(self, text: str) -> None:
         raw = text  # as the agent got it, stamp and all: the page's debug mode shows it
@@ -166,7 +206,8 @@ class Bridge:
         if m:
             text = text[m.end():]
         said = " ".join(text.split())
-        self.waiting = [w for w in self.waiting if " ".join(w[1].split()) not in said]
+        with self.lock:
+            self.waiting = [w for w in self.waiting if " ".join(w[1].split()) not in said]
         agent = bool(m and AGENT_FROM.fullmatch(m[2] or ""))
         if not self.status["name"] and said and not said.startswith(("/", "[Deck]")):
             self.name(name_from(said))  # till the agent names it (Codex never does; OpenCode's titler can fail)
@@ -188,7 +229,7 @@ class Bridge:
 
     def msg(self, m, blocks: list[dict], final: bool = True) -> None:
         """An assistant message (all its blocks so far). final: show it in the pane and take its text as the preview."""
-        blocks = [x for x in blocks if x["kind"] in ("tool", "file") or x.get("text")]
+        blocks = [x for x in blocks if x["kind"] in ("tool", "file", "steps") or x.get("text")]
         self.emit({"t": "msg", "m": m, "blocks": blocks})
         if not final:
             return
@@ -224,7 +265,7 @@ class Bridge:
                     f"http://127.0.0.1:{os.environ.get('DECK_PORT', '8787')}"
                     f"/api/sessions/{urllib.parse.quote(self.session)}/project",
                     data=json.dumps({"folder": root}).encode(), method="PUT", headers={"Content-Type": "application/json"})
-                urllib.request.urlopen(req, timeout=10).close()
+                urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10).close()
             except OSError:
                 pass  # the server is restarting, or the folder is in no project: the next edit elsewhere tries again
         threading.Thread(target=put, daemon=True).start()
@@ -243,9 +284,23 @@ class Bridge:
             self.emit({"t": "name", "text": name})
             self.save(name=name)
 
-    def bar(self, *parts, mode: str = "") -> None:
+    def bar(self, *parts, mode: str = "", **extra) -> None:
         """The status bar's chips; mode (a permission mode) goes last, coloured like the terminal's."""
-        self.emit({"t": "status", "parts": [str(p) for p in parts if p], **({"mode": mode} if mode else {})})
+        ev = {"t": "status", "parts": [str(p) for p in parts if p], **({"mode": mode} if mode else {})}
+        for k, v in extra.items():
+            if v:
+                ev[k] = v
+        self.emit(ev)
+
+    def steps(self, items: list[dict], *, msg_key: str = "") -> None:
+        """Progress checklist update (agy update_steps, Claude TodoWrite): updates the live checklist bar
+        and, when msg_key is given, a single in-place checklist card in the turn."""
+        clean = normalize_steps(items)
+        if msg_key and not clean:
+            return
+        self.emit({"t": "steps", "items": clean})
+        if msg_key and clean:
+            self.msg(msg_key, [{"kind": "steps", "items": clean}], final=False)
 
     def ask(self, id_, title: str, options: list[str], **more) -> None:
         """A question card. more: multi (options toggle, then Submit), other (a box to type an answer), skip."""

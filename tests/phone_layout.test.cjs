@@ -26,10 +26,8 @@ test("a phone's open shelf is as wide as the open tab column, so the chat shows 
   assert.match(css, /#shelfrow \{[^}]*flex-wrap: wrap;/);
 });
 
-// The shut tab strip and shut shelf are one width on a phone (style.css: 14px). A look that sets either's width
-// outside its PC block (min-width: 1100px) wins over that and makes them differ (user 2026-11-14: "once again looking
-// not the same width"). Rack is left out: its tab column is a bar across the top.
-test("no look sets a shut strip's width on a phone", () => {
+// The shut tab strip and shut shelf share one width on a phone (style.css: 14px), overridden only inside @media (min-width: 1100px).
+test("the shut tab strip and shut shelf share 14px width on a phone", () => {
   const outsidePc = (text) => { // the stylesheet without its @media (min-width: 1100px) blocks
     let out = "", i = 0;
     for (const m of text.matchAll(/@media \(min-width: 1100px\)\s*\{/g)) {
@@ -41,12 +39,9 @@ test("no look sets a shut strip's width on a phone", () => {
     }
     return out + text.slice(i);
   };
-  const looks = path.join(__dirname, "..", "deck", "static", "looks");
-  for (const file of fs.readdirSync(looks).filter((f) => f.endsWith(".css"))) {
-    const text = outsidePc(fs.readFileSync(path.join(looks, file), "utf8"));
-    assert.doesNotMatch(text, /#shelf\.shut \{[^}]*[^-]width:/, `${file}: shut shelf width on a phone`);
-    if (file !== "rack.css") assert.doesNotMatch(text, /#padcol(\.shut)? \{[^}]*[^-]width:/, `${file}: shut tab strip width on a phone`);
-  }
+  const phoneCss = outsidePc(css);
+  assert.match(phoneCss, /#padcol \{[^}]*width: 14px;/);
+  assert.match(phoneCss, /#shelf\.shut \{[^}]*width: 14px;/);
 });
 
 test("the agent picker wraps rather than running off a phone", () => {
@@ -56,9 +51,9 @@ test("the agent picker wraps rather than running off a phone", () => {
 
 test("one session trash for the whole Deck: every host's, each row marked with its host, actions sent to it", () => {
   const js = fs.readFileSync(path.join(__dirname, "..", "deck", "static", "app", "05-tabs.js"), "utf8");
-  assert.match(js, /api\("GET", `\$\{at\(host\)\}\/api\/session-trash`\)/);
-  assert.match(js, /api\("POST", `\$\{at\(it\.host\)\}\/api\/session-trash\/\$\{it\.id\}\/restore`\)/);
-  assert.match(js, /api\("DELETE", `\$\{at\(it\.host\)\}\/api\/session-trash\/\$\{it\.id\}`\)/);
+  assert.match(js, /api\("GET", `\$\{hostBase\(host\)\}\/api\/session-trash`\)/);
+  assert.match(js, /api\("POST", `\$\{hostBase\(it\.host\)\}\/api\/session-trash\/\$\{it\.id\}\/restore`\)/);
+  assert.match(js, /api\("DELETE", `\$\{hostBase\(it\.host\)\}\/api\/session-trash\/\$\{it\.id\}`\)/);
   assert.match(js, /class: "trashhost"/);
 });
 
@@ -97,8 +92,7 @@ test("a settings reload keeps the open Model menu; opening another session close
   ctx.rule(); assert.equal(closed, 0, "same session: the menu stays open");
   ctx.attached = "deck-claude-2"; ctx.rule(); assert.equal(closed, 1, "another session: its menu goes");
   ctx.menuReq = null; ctx.rule(); assert.equal(closed, 1, "no menu open: nothing to close");
-  assert.match(app("09-composer.js"), /menuReq = \{ rid, btn \}; menuSession = attached;/);
-  assert.match(app("09-composer.js"), /menuReq = \{ rid: "brain", btn \}; menuSession = attached;/);
+  assert.match(app("09-composer.js"), /setMenuReq\(\{ rid, btn \}\); setMenuSession\(attached\);/);
 });
 
 test("a menu on a button far along a phone's key row is pulled back onto the screen", () => {

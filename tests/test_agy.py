@@ -164,10 +164,124 @@ def test_model_and_effort_switch_in_place_without_restart(agy):
 
 def test_fixed_effort_model_explains_why_there_are_no_choices(agy):
     a = agy
-    ready_session(a, model="orchestrator", effort="", efforts=())
+    ready_session(a, model="gpt-oss-120b-medium", effort="", efforts=())
     a.handle({"t": "menu", "text": "/effort", "rid": "fixed"})
     menu = next(e for e in events(a) if e.get("rid") == "fixed")
     assert menu["options"] == [] and "fixed reasoning effort" in menu["message"]
+
+    upd(a, {"sessionUpdate": "config_option_update", "configOptions": [
+        {"id": "model", "currentValue": "gemini-pro-orchestrator-neon", "options": []},
+        {"id": "mode", "currentValue": "default", "options": []},
+    ]})
+    a.handle({"t": "menu", "text": "/effort", "rid": "orch-effort"})
+    menu2 = next(e for e in events(a) if e.get("rid") == "orch-effort")
+    assert menu2["options"] == [] and "Planner" in menu2["message"] and "Executor" in menu2["message"]
+
+
+def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path, monkeypatch):
+    app_data = tmp_path / "agy-app"
+    app_data.mkdir()
+    (app_data / "settings.json").write_text(json.dumps({"allowNonWorkspaceAccess": True}), encoding="utf-8")
+    monkeypatch.setattr(Agy, "APP_DATA", property(lambda _self: app_data))
+
+    a = agy
+    a.session_ready({
+        "sessionId": "session-orch",
+        "models": {"availableModels": [
+            {"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+            {"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+            {"modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"},
+            {"modelId": "gemini-4-hydrogen-low", "name": "Gemini 4 Hydrogen (Low)"},
+            {"modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"},
+            {"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+        ]},
+        "modes": {"currentModeId": "default"},
+        "configOptions": [
+            {"id": "model", "currentValue": "gemini-pro-orchestrator-neon", "options": [
+                {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            ]},
+        ],
+    }, None)
+    assert any(e["t"] == "status" and e.get("orchestrator") is True for e in events(a))
+
+    killed = []
+    a.kill = lambda: killed.append(True)
+    # /planner menu lists concrete non-orchestrator variants with planner models ranked first
+    a.handle({"t": "menu", "text": "/planner", "rid": "plan-menu"})
+    menu = next(e for e in events(a) if e.get("rid") == "plan-menu")
+    assert "Gemini 4 Neon (XHigh)" in menu["options"]
+    assert all("Orchestrator" not in o for o in menu["options"])
+    a.handle({"t": "answer", "id": menu["id"], "value": "Gemini 4 Neon (XHigh)"})
+    assert a.orch_planner == "gemini-4-neon-xhigh"
+    assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-neon-xhigh"}
+    assert a.restarting and len(killed) == 1
+
+    # /executor bare effort resolves against default hydrogen executor family
+    a.restarting = False
+    a.slash_executor("low")
+    assert a.orch_executor == "gemini-4-hydrogen-low"
+    assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-neon-xhigh", "executor": "gemini-4-hydrogen-low"}
+    assert any(e["t"] == "status" and any("plan:" in p for p in e["parts"]) and any("exec:" in p for p in e["parts"])
+               for e in events(a))
+
+    # _cli_dir_args writes merged settings.json into per-session cli dir
+    cli_args = a._cli_dir_args()
+    assert cli_args[0] == "--cli_dir_name"
+    overlay = json.loads((app_data / cli_args[1] / "settings.json").read_text(encoding="utf-8"))
+    assert overlay["allowNonWorkspaceAccess"] is True
+    assert overlay["orchestrator"] == {"planner": "gemini-4-neon-xhigh", "executor": "gemini-4-hydrogen-low"}
+
+    # Reset clears overrides and drops --cli_dir_name
+    a.restarting = False
+    a.slash_orchestrator("reset")
+    assert not a.orch_planner and not a.orch_executor and a._cli_dir_args() == []
+
+
+def test_update_steps_emits_checklist_events_not_raw_tool_calls(agy):
+    a = agy
+    ready_session(a)
+    a.command({"t": "say", "text": "Do the work"})
+    upd(a, {
+        "sessionUpdate": "tool_call", "toolCallId": "st-1", "name": "update_steps", "status": "in_progress",
+        "rawInput": {"steps": [{"title": "Inspect", "status": "in_progress"}, {"title": "Patch", "status": "pending"}]},
+    })
+    upd(a, {
+        "sessionUpdate": "tool_call_update", "toolCallId": "st-1", "name": "update_steps", "status": "completed",
+        "rawInput": {"steps": [{"title": "Inspect", "status": "done"}, {"title": "Patch", "status": "in_progress"}]},
+    })
+    evs = events(a)
+    step_evs = [e for e in evs if e["t"] == "steps"]
+    assert step_evs[-1]["items"] == [{"title": "Inspect", "status": "done"}, {"title": "Patch", "status": "in_progress"}]
+    step_msgs = [e for e in evs if e["t"] == "msg" and e["m"].startswith("steps-")]
+    assert len(step_msgs) == 2 and step_msgs[0]["m"] == step_msgs[1]["m"]
+    assert step_msgs[-1]["blocks"] == [{"kind": "steps", "items": step_evs[-1]["items"]}]
+    assert not any(e["t"] == "msg" and any(b.get("name") == "update_steps" for b in e.get("blocks") or []) for e in evs)
+    assert not any(e["t"] == "tool_end" and e["id"] == "st-1" for e in evs)
+
+
+def test_computer_mcp_flag_passed_in_session_new_and_load(tmp_path, monkeypatch):
+    monkeypatch.setattr(Agy, "spawn", lambda self: None)
+    monkeypatch.setattr(Agy, "usage", lambda self: None)
+    mcp_file = tmp_path / "computer-mcp.json"
+    mcp_file.write_text(json.dumps({"mcpServers": {"computer": {"command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"]}}}), encoding="utf-8")
+    b = Bridge(str(tmp_path), "agy-comp")
+    try:
+        a = Agy(b, ["--computer-mcp", str(mcp_file)], False, str(tmp_path))
+        a.p = type("Process", (), {"stdin": io.BytesIO()})()
+        assert "--computer-mcp" not in a.args
+        assert a.computer_mcp == [{"name": "computer", "command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"], "env": []}]
+        a.started({}, None)
+        req = sent(a)[-1]
+        assert req["method"] == "session/new"
+        assert req["params"]["mcpServers"] == a.computer_mcp
+        a.resume, a.conv = True, "conv-1"
+        a.started({}, None)
+        req2 = sent(a)[-1]
+        assert req2["method"] == "session/load"
+        assert req2["params"]["mcpServers"] == a.computer_mcp
+    finally:
+        b.out.close()
 
 
 def test_native_permission_request_allow_and_allow_all(agy):
@@ -298,10 +412,10 @@ def test_default_install_found_without_updated_path(tmp_path, monkeypatch, windo
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setattr(agents.shutil, "which", lambda _: None)
     binary = tmp_path / "local/agy/bin/agy.exe" if windows else tmp_path / ".local/bin/agy"
-    assert not agents.agy_available()
+    assert not agents.find_binary("agy")
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"")
-    assert agents.agy_available()
+    assert agents.find_binary("agy") == str(binary)
     assert resolve("agy") == [str(binary)]
 
 
@@ -316,20 +430,54 @@ def test_agy_key_launches_chat_with_deck_context_and_supports_xhigh(tmp_path, mo
     argv = agents.build_argv(key)
     assert "agy" in argv and "--deck-context" in argv
     assert "gemini-4-neon-xhigh" in argv
-    assert (tmp_path / "agy-context.md").read_text(encoding="utf-8").strip() == "Deck context"
+    assert (tmp_path / "agy-test-context.md").read_text(encoding="utf-8").strip() == "Deck context"
 
 
-def test_legacy_agy_context_writes_valid_rule_frontmatter(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "DATA", tmp_path)
-    notes = tmp_path / "notes"
-    (notes / "hosts").mkdir(parents=True)
-    (notes / "AGENTS.md").write_text("Fleet rules", encoding="utf-8")
-    monkeypatch.setattr(config, "NOTES", notes)
-    d = agents.agy_context()
-    rule = (d / ".agents/rules/infra-AGENTS.md").read_text(encoding="utf-8")
-    assert rule.startswith("---\ntrigger: always_on\n")
-    assert "Fleet rules" in rule
-    assert "<deck-question>" not in (d / "AGENTS.md").read_text(encoding="utf-8")
+def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch):
+    agy.busy, agy.conv = True, "c1"
+    agy.asks["acp-perm-1"] = (99, {"Allow": "opt-allow"})
+    agy.quiz = {"key": "qz1", "aid": "qz1#0", "qs": [{"question": "Q", "options": ["A"]}], "i": 0, "answers": [],
+                "then": lambda _a: None}
+    agy.command({"t": "abort"})
+    reqs = sent(agy)
+    assert any(r.get("id") == 99 and r["result"]["outcome"]["outcome"] == "cancelled" for r in reqs)
+    assert any(r.get("method") == "session/cancel" for r in reqs)
+    assert not agy.asks and agy.quiz is None
+
+    monkeypatch.setattr(agy, "kill", lambda: None)
+    turns = iter([0, 0])
+    def fake_pump(_handler=None):
+        code = next(turns)
+        if agy.restarting is False and code == 0 and not any(e.get("t") == "clear" for e in events(agy)):
+            agy.restart()
+        return code
+    monkeypatch.setattr(agy, "pump", fake_pump)
+    monkeypatch.setattr(agy, "_init_acp", lambda: None)
+    assert agy.run("") == 0
+    assert any(e["t"] == "clear" for e in events(agy))
+
+
+def test_agy_awaits_prefs_before_draining_queued_prompt(agy, monkeypatch):
+    agy.ready = False
+    order = []
+    monkeypatch.setattr(agy, "rpc", lambda obj, then=None, **_kw: order.append(obj) or (then and then({}, None)))
+    agy.handle({"t": "say", "text": "queued first"})
+    assert not order  # still queued while prefs are not ready
+
+    pending_done = []
+    monkeypatch.setattr(agy, "_sync_session_prefs", lambda done: order.append({"method": "pref"}) or pending_done.append(done))
+    agy.session_ready({"sessionId": "s1"}, None)
+    assert [x["method"] for x in order] == ["pref"] and agy.ready is False
+    pending_done[0]()
+    assert agy.ready is True and [x["method"] for x in order] == ["pref", "session/prompt"]
+
+
+def test_agy_tool_call_fallback_ids_are_unique(agy):
+    upd(agy, {"sessionUpdate": "tool_call", "title": "Bash", "rawInput": {"command": "ls"}})
+    upd(agy, {"sessionUpdate": "tool_call", "title": "Bash", "rawInput": {"command": "pwd"}})
+    tool_ids = [b["id"] for e in events(agy) if e["t"] == "msg"
+                for b in e.get("blocks", []) if b.get("kind") == "tool"]
+    assert len(tool_ids) == 2 and tool_ids[0] != tool_ids[1]
 
 
 def test_edited_path_recognizes_agy_edit_and_write_tools():
@@ -343,3 +491,26 @@ def test_default_model_consumed_once_and_session_pick_wins(agy):
     agy.b.prefs["model"] = "session-model"
     a = Agy(agy.b, ["--model", "gemini-test-high"], True, agy.cwd)
     assert a.model == "session-model"
+
+
+def test_normalize_steps_and_claude_todowrite_blocks():
+    from deck.bridge.bridge import normalize_steps
+    from deck.bridge.claude import claude_blocks
+
+    assert normalize_steps([
+        {"title": "Read", "status": "completed"},
+        {"content": "Edit", "status": "inProgress"},
+        {"step": "Skip me", "status": "skipped"},
+        {"title": "Oops", "status": "failed"},
+        {"title": "   ", "status": "pending"},
+    ]) == [
+        {"title": "Read", "status": "done"},
+        {"title": "Edit", "status": "in_progress"},
+        {"title": "Skip me", "status": "skipped"},
+        {"title": "Oops", "status": "failed"},
+    ]
+    blocks = claude_blocks([
+        {"type": "tool_use", "id": "t1", "name": "TodoWrite",
+         "input": {"todos": [{"content": "Beta", "status": "completed"}]}},
+    ])
+    assert blocks == [{"kind": "steps", "items": [{"title": "Beta", "status": "done"}]}]

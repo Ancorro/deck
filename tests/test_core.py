@@ -10,19 +10,18 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
 
 
-def test_openrouter_settings():
-    routing = {"sort": "price", "data_collection": "deny", "zdr": True,
-               "preferred_min_throughput": {"p50": 50}, "preferred_max_latency": {"p50": 3}}
-    settings.save_settings({"openrouter": routing})
-    settings.save_settings({"debug": True})
-    assert settings.settings()["openrouter"] == routing
-    for invalid in ([], {"zdr": "true"}, {"sort": "cheapest"}, {"data_collection": "private"},
-                    {"preferred_max_latency": {"p50": -3}}, {"preferred_min_throughput": True},
-                    {"preferred_max_latency": {"p100": 3}}, {"preferred_max_latency": float("nan")}):
-        with pytest.raises(ValueError):
-            settings.save_settings({"openrouter": invalid})
-        assert settings.settings()["openrouter"] == routing
-    assert settings.save_settings({"openrouter": {}})["openrouter"] == {}
+def test_retired_settings_are_silently_ignored_and_stripped():
+    retired = {"look": "zine", "textterm": True, "pcsession2": "pc/s2", "pidurable": True,
+               "crop": {"x": 1}, "chat": False, "openrouter": {"sort": "price"}}
+    saved = settings.save_settings({**retired, "debug": True})
+    assert saved["debug"] is True
+    for k in retired:
+        assert k not in saved
+    config.settings_path().write_text(json.dumps({**retired, "alias": "MyDeck"}), encoding="utf-8")
+    loaded = settings.settings()
+    assert loaded["alias"] == "MyDeck"
+    for k in retired:
+        assert k not in loaded
 
 
 def test_ui_size_is_a_clamped_percent_kept_apart_for_phones_and_pcs():
@@ -43,6 +42,21 @@ def test_ui_text_is_a_clamped_percent_kept_apart_for_phones_and_pcs():
         settings.save_settings({"uitext": "big"})
 
 
+def test_status_line_settings_validate_and_persist_empty_list():
+    cur = settings.settings()
+    assert cur["statusbar"] is True
+    assert cur["statusitems"] == list(settings.STATUS_DEFAULTS)
+    assert cur["statusfmt"] == ""
+    settings.save_settings({"statusbar": False, "statusitems": ["model", "folder", "model"], "statusfmt": " {model} | {folder} "})
+    cur = settings.settings()
+    assert (cur["statusbar"], cur["statusitems"], cur["statusfmt"]) == (False, ["model", "folder"], "{model} | {folder}")
+    # Explicitly clearing all items persists [] rather than reverting to defaults
+    settings.save_settings({"statusitems": []})
+    assert settings.settings()["statusitems"] == []
+    with pytest.raises(ValueError):
+        settings.save_settings({"statusitems": ["bogus"]})
+
+
 def test_host_names_and_colours_set_from_settings(monkeypatch, tmp_path):
     inv = tmp_path / "hosts.toml"
     inv.write_text('[hosts.pc]\ndeck_url = "http://pc"\naka = "desk"\n[hosts.vm]\ndeck_url = "http://vm"\n')
@@ -61,16 +75,17 @@ def test_host_names_and_colours_set_from_settings(monkeypatch, tmp_path):
 
 def test_prompt_is_an_argument_not_script(monkeypatch):
     b = buttons.clean_button({"label": "x", "type": "claude", "text": 'say "hi"; rm -rf ~'})
-    argv = agents.build_argv(b)
-    assert argv[:3] == [config.BASH, "-lc", 'exec claude "$@"']
-    assert argv[-1] == 'say "hi"; rm -rf ~'
-    # Full preferences can exceed tmux's command limit: Codex chat carries a path instead.
+    argv = agents.build_argv({**b, "session": "s1"})
+    assert str(agents.CHAT_BRIDGE) in argv and 'say "hi"; rm -rf ~' in argv
+    assert not any("exec claude" in a and 'say "hi"' in a for a in argv)
+    # Full preferences can exceed command/argv limits: Codex carries a per-session context path instead.
     context = "Deck preferences 'quoted' \\ paths\n" * 2000
-    monkeypatch.setattr(agents, "deck_context", lambda: context)
+    monkeypatch.setattr(agents, "deck_context", lambda _kind="": context)
     b.update(type="codex", chat=True, session="test")
     argv = agents.build_argv(b)
     assert len(" ".join(argv)) < 4000
     from pathlib import Path
+    assert Path(argv[argv.index("--deck-context") + 1]).name == "test-context.md"
     assert Path(argv[argv.index("--deck-context") + 1]).read_text(encoding="utf-8") == context + "\n"
 
 
@@ -101,7 +116,9 @@ def test_pairing_flow(monkeypatch):
     auth.remove(dev["id"])
     assert auth.devices() == [] and not auth.enforced()
     assert not auth.is_host("Bearer x")
-    key = auth.ensure_host_key()
+    from deck import store
+    key = "test-host-key"
+    store.write_bytes(auth.host_key_path(), (key + "\n").encode("utf-8"), mode=0o600)
     assert auth.is_host(f"Bearer {key}") and not auth.is_host("Bearer nope")
 
 
@@ -153,12 +170,17 @@ def test_computer_sessions_have_their_own_default_model(monkeypatch):
     settings.save_settings({"model": {"claude": ""}})
 
 
-def test_bug_button_is_opus_medium_in_the_checkout_over_settings():
-    settings.save_settings({"model": {"claude": "haiku"}, "effort": {"claude": "max"}})
+def test_bug_button_uses_default_agent_and_its_settings():
+    settings.save_settings({"agent": "agy", "model": {"agy": "gemini-4-neon-high", "claude": "haiku"}, "effort": {"agy": "xhigh", "claude": "max"}})
     b = buttons.bug_button("  the Send button does nothing  ")
-    assert b["cwd"] == str(config.REPO) and b["yolo"] and "the Send button does nothing" in b["text"]
+    assert b["type"] == "agy" and b["cwd"] == str(config.REPO) and b["yolo"] and "the Send button does nothing" in b["text"]
+    assert "model" not in b and "effort" not in b
     argv = agents.build_argv({**b, "chat": True, "session": "s"})
-    assert argv[argv.index("--model") + 1] == "opus" and argv[argv.index("--effort") + 1] == "medium"
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon-xhigh"
+    settings.save_settings({"agent": "claude"})
+    b_claude = buttons.bug_button("fix layout")
+    argv_c = agents.build_argv({**b_claude, "chat": True, "session": "s2"})
+    assert b_claude["type"] == "claude" and argv_c[argv_c.index("--model") + 1] == "haiku" and argv_c[argv_c.index("--effort") + 1] == "max"
     with pytest.raises(ValueError):
         buttons.bug_button(" ")
 
@@ -222,7 +244,7 @@ def test_saved_layouts_keep_the_menu_sizes():
 
 def test_agentpick_setting_saves_and_agents_installed_lists_known_types(monkeypatch):
     monkeypatch.setattr(agents.shutil, "which", lambda cmd: "/bin/" + cmd if cmd in ("codex", "pi") else None)
-    monkeypatch.setattr(agents, "agy_available", lambda: False)
+    monkeypatch.setattr(agents, "agy_path", lambda: "")
     monkeypatch.setattr(config, "HOME", agents.Path("/nonexistent-home"))
     assert agents.agents_installed() == ["codex", "pi"]
     assert settings.settings()["agentpick"] is True
@@ -230,28 +252,57 @@ def test_agentpick_setting_saves_and_agents_installed_lists_known_types(monkeypa
     assert settings.settings()["agentpick"] is False and settings.settings()["agent"] == "codex"
 
 
-def test_computer_session_is_claude_with_this_hosts_desktop_tools(tmp_path, monkeypatch):
-    # User 2026-11-02: computer use "should be a session on the machine": Claude with the desktop as MCP tools
+def test_computer_session_passes_desktop_mcp_to_all_agents(tmp_path, monkeypatch):
+    # Computer sessions pass deck/computer_mcp.py to every agent in Deck.
     monkeypatch.setattr(config, "COMPUTER_FILE", str(tmp_path / "computer.json"))
     with pytest.raises(ValueError):  # not set up here: no Computer sessions
         agents.build_argv({**buttons.new_agent_button("claude", computer=True), "chat": True, "session": "s"})
     assert agents.computer_config() is None
     (tmp_path / "computer.json").write_text('{"python": "/usr/bin/python3", "backend": "x11", "display": ":5"}')
+    settings.save_settings({"model": {"computer": "sonnet", "codex": "gpt-test"}})
+
+    # Claude
     b = buttons.new_agent_button("claude", computer=True)
     assert b["label"] == "Computer" and b["computer"]
-    argv = agents.build_argv({**b, "chat": True, "session": "s"})
-    mcp = __import__("json").loads((tmp_path / "computer-mcp.json").read_text())["mcpServers"]["computer"]
+    argv = agents.build_argv({**b, "chat": True, "session": "s-claude"})
+    mcp = json.loads((tmp_path / "computer-mcp.json").read_text())["mcpServers"]["computer"]
     assert argv[argv.index("--mcp-config") + 1] == (tmp_path / "computer-mcp.json").as_posix()
     assert "--allowedTools=mcp__computer" in argv  # one argument: as two it would swallow the first message
     assert mcp["command"] == "/usr/bin/python3" and mcp["args"][0].endswith("computer_mcp.py")
-    with pytest.raises(ValueError):  # Claude only
-        buttons.new_agent_button("codex", computer=True)
-    assert "--mcp-config" not in agents.build_argv({**buttons.new_agent_button("claude"), "chat": True, "session": "s"})
+    assert "--mcp-config" not in agents.build_argv({**buttons.new_agent_button("claude"), "chat": True, "session": "s0"})
+
+    # Codex: -c mcp_servers.computer.* and uses its own Default model (not Claude's computer model)
+    bc = buttons.new_agent_button("codex", computer=True)
+    assert bc["label"] == "Computer (Codex)" and bc["computer"]
+    argv_cx = agents.build_argv({**bc, "chat": True, "session": "s-codex"})
+    assert 'mcp_servers.computer.command="/usr/bin/python3"' in argv_cx
+    assert any(a.startswith("mcp_servers.computer.args=[") and "computer_mcp.py" in a for a in argv_cx)
+    assert argv_cx[argv_cx.index("--model") + 1] == "gpt-test"
+    assert "Deck Computer session" in (tmp_path / "s-codex-context.md").read_text(encoding="utf-8")
+
+    # OpenCode: OPENCODE_CONFIG_CONTENT carries mcp.computer local server
+    bo = buttons.new_agent_button("opencode", computer=True)
+    argv_oc = agents.build_argv({**bo, "chat": True, "session": "s-oc"})
+    oc_env = next(a for a in argv_oc if a.startswith("OPENCODE_CONFIG_CONTENT=")).split("=", 1)[1]
+    oc_cfg = json.loads(oc_env)
+    assert oc_cfg["mcp"]["computer"]["type"] == "local"
+    assert oc_cfg["mcp"]["computer"]["command"][0] == "/usr/bin/python3"
+    assert oc_cfg["mcp"]["computer"]["command"][1].endswith("computer_mcp.py")
+
+    # Pi: DECK_COMPUTER_MCP env prefix + pi-computer.ts extension
+    bp = buttons.new_agent_button("pi", computer=True)
+    argv_pi = agents.build_argv({**bp, "chat": True, "session": "s-pi"})
+    assert f"DECK_COMPUTER_MCP={(tmp_path / 'computer-mcp.json').as_posix()}" in argv_pi
+    assert str(agents.PI_COMPUTER) in argv_pi
+
+    # Gemini (agy): --computer-mcp <computer-mcp.json>
+    bk = buttons.new_agent_button("agy", computer=True)
+    argv_k = agents.build_argv({**bk, "chat": True, "session": "s-agy"})
+    assert argv_k[argv_k.index("--computer-mcp") + 1] == (tmp_path / "computer-mcp.json").as_posix()
 
 
 @pytest.mark.parametrize("kind,model", [("claude", "claude-custom-1"), ("codex", "gpt-test"),
-    ("opencode", "openrouter/vendor/model"), ("pi", "provider/model"), ("agy", "gemini-test-high"),
-    ("openclaw", "anthropic/claude-test")])
+    ("opencode", "openrouter/vendor/model"), ("pi", "provider/model"), ("agy", "gemini-test-high")])
 def test_every_agent_default_merges_clears_and_launches(kind, model):
     settings.save_settings({"model": {"claude": "opus"}})
     saved = settings.save_settings({"model": {kind: model}})
@@ -273,23 +324,39 @@ def test_default_model_rejects_invalid_values(model):
 
 
 
-def test_openclaw_terminal_applies_model_through_gateway_before_opening_tui():
-    settings.save_settings({"model": {"openclaw": "anthropic/claude-test"}})
-    b = buttons.clean_button({"label": "test", "type": "openclaw", "text": "hello"})
-    argv = agents.build_argv(b)
-    assert "sessions.patch" in argv[2] and "&&" in argv[2]
-    import json
-    assert json.loads(argv[4])["model"] == "anthropic/claude-test"
-    assert argv[-2:] == ["--message", "hello"]
-
-
-
 def test_agy_model_and_effort_are_one_model_variant():
     settings.save_settings({"model": {"agy": "gemini-test-low"}, "effort": {"agy": "high"}})
     b = buttons.clean_button({"label": "test", "type": "agy", "text": ""})
     argv = agents.build_argv({**b, "chat": True, "session": "s"})
     assert argv[argv.index("--model") + 1] == "gemini-test-high"
     assert "--effort" not in argv
+    # When model ID has no effort suffix, keep --effort instead of dropping it.
+    b_nosuffix = {**buttons.clean_button({"label": "test", "type": "agy", "text": ""}),
+                  "model": "gemini-plain", "effort": "high"}
+    argv2 = agents.build_argv({**b_nosuffix, "chat": True, "session": "s2"})
+    assert argv2[argv2.index("--model") + 1] == "gemini-plain"
+    assert argv2[argv2.index("--effort") + 1] == "high"
+
+
+def test_deck_context_skips_full_notes_when_native_infra_configured(tmp_path, monkeypatch):
+    home, notes = tmp_path / "home", tmp_path / "infra"
+    (notes / "hosts").mkdir(parents=True)
+    (notes / "AGENTS.md").write_text("INFRA RULES BODY", encoding="utf-8")
+    (notes / "hosts" / "pc.md").write_text("HOST BODY", encoding="utf-8")
+    home.mkdir()
+    monkeypatch.setattr(config, "HOME", home)
+    monkeypatch.setattr(config, "NOTES", notes)
+    monkeypatch.setattr(config, "HOST_NAME", "pc")
+    # Without native rules, full text embeds.
+    ctx_plain = agents.deck_context("claude")
+    assert "INFRA RULES BODY" in ctx_plain and "HOST BODY" in ctx_plain
+    # With native Claude rules referencing AGENTS.md, only NOTES_LINE is included.
+    (home / ".claude").mkdir()
+    (home / ".claude" / "CLAUDE.md").write_text("@../deck-notes/AGENTS.md\n", encoding="utf-8")
+    ctx_native = agents.deck_context("claude")
+    assert "follow its AGENTS.md" in ctx_native and "INFRA RULES BODY" not in ctx_native
+    # Pi lacks native infra loader and still receives the full notes.
+    assert "INFRA RULES BODY" in agents.deck_context("pi")
 
 
 def test_a_script_tab_shows_its_name_when_its_program_sets_no_title(monkeypatch):
@@ -307,8 +374,51 @@ def test_a_script_tab_shows_its_name_when_its_program_sets_no_title(monkeypatch)
     assert sessions.pane_subtitle(host, home + "/src/deck") == "~/src/deck"
 
 
-def test_second_terminal_column_session_saves_and_clears():
-    settings.save_settings({"pcsession2": "pc/deck-shell-2"})
-    assert settings.settings()["pcsession2"] == "pc/deck-shell-2"
-    settings.save_settings({"pcsession2": ""})  # one column again
-    assert "pcsession2" not in settings.settings() or settings.settings()["pcsession2"] == ""
+def test_shelf_sweep_preserves_sitetmp_and_buttons_rejects_bad_id(tmp_path):
+    from deck import shelf
+    files = config.DATA / "shelf-files"
+    files.mkdir(parents=True, exist_ok=True)
+    stale = files / ".buttons.json.123.sitetmp"
+    stale.write_bytes(b"tmp")
+    shelf._sweep([])
+    assert stale.exists()
+
+    with pytest.raises(ValueError):
+        buttons.clean_button({"id": "../evil", "label": "x", "type": "shell", "text": "echo hi"})
+
+
+def test_settings_hosts_supports_more_than_fifteen_hosts(monkeypatch, tmp_path):
+    inv = tmp_path / "inventory.toml"
+    rows = "\n".join(f'[hosts.h{i}]\ndeck_url = "http://h{i}:8787"' for i in range(20))
+    inv.write_text(rows + "\n", encoding="utf-8")
+    monkeypatch.setattr(config, "INVENTORY", inv)
+    monkeypatch.setattr(config, "HOST_NAME", "h0")
+    got = settings.hosts()["hosts"]
+    assert len(got) == 20 and all(h["led"].startswith("#") for h in got)
+
+
+def test_save_settings_rejects_booleans_and_non_finite_numbers():
+    for bad in (
+        {"font": True},
+        {"ui": False},
+        {"layout": {"padw": True}},
+        {"sampling": {"plan": {"top_k": True}}},
+        {"sampling": {"plan": {"temperature": float("nan")}}},
+        {"sampling": {"plan": {"temperature": float("inf")}}},
+    ):
+        with pytest.raises(ValueError):
+            settings.save_settings(bad)
+
+
+def test_computer_mcp_clamps_wait_and_settle(monkeypatch):
+    from deck import computer_mcp
+
+    slept = []
+    monkeypatch.setattr(computer_mcp, "X11", lambda cfg: object())
+    monkeypatch.setattr(computer_mcp.time, "sleep", slept.append)
+    comp = computer_mcp.Computer({"backend": "x11"})
+    monkeypatch.setattr(comp, "shot", lambda note="": [{"type": "text", "text": note or "ok"}])
+
+    comp.call("wait", {"seconds": -5})
+    comp.after("did", {"settle": -2})
+    assert slept == [0.0, 0.0]

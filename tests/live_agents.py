@@ -5,7 +5,6 @@ Spends one small model call per agent, so it runs only by name: `bash tests/run.
 tmux server are temporary (run.sh sets DECK_DATA and DECK_LIVE_TMUX), so real sessions are never touched."""
 import json
 import os
-import socket
 import time
 
 import pytest
@@ -23,20 +22,10 @@ WORD = "pong"
 LIVE_MODEL = {"claude": os.environ.get("DECK_LIVE_CLAUDE_MODEL", "haiku")}
 
 
-def gateway_up() -> bool:
-    """OpenClaw talks to its Gateway; with none running there is nothing to check."""
-    try:
-        socket.create_connection(("127.0.0.1", int(os.environ.get("OPENCLAW_GATEWAY_PORT", "18789"))), 2).close()
-        return True
-    except OSError:
-        return False
-
-
 def chosen() -> list[str]:
     want = [a for a in os.environ.get("DECK_LIVE_AGENTS", "").split(",") if a]
     found = agents.agents_installed()
-    picked = [a for a in (want or found) if a in found]
-    return [a for a in picked if a != "openclaw" or gateway_up()]
+    return [a for a in (want or found) if a in found]
 
 
 class Chat:

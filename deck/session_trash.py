@@ -4,53 +4,31 @@ conversation, as a new tab. One JSON file in DATA per host, newest first: a chat
 the page lists each host's trash and sends Restore there (05-tabs.js loadTabTrash). Not a site file (deck/site.py):
 shared, a follower's closed chats were overwritten by the writer's list. Plain terminals, and agents outside chat mode,
 aren't kept: there is no conversation to go back to."""
-import json
-import os
+import threading
 import time
 import uuid
 
-from . import agents, buttons, config, sessions
+from . import agents, buttons, config, sessions, store
 
-KEEP = 30 * 86400
+KEEP = store.KEEP_DELETED
+_lock = threading.RLock()
 
 
 def path():
     return config.DATA / "session-trash-local.json"
 
 
-def _migrate() -> list[dict]:
-    """Once: this host's entries from the old shared file (every host's, as the site's writer last had them): those
-    marked as this host's, else, unmarked, those whose folder exists here."""
-    try:
-        items = json.loads((config.DATA / "session-trash.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        items = []
-    def here(x: dict) -> bool:
-        if x.get("host"):
-            return x["host"] == config.HOST_NAME
-        return os.path.isdir(os.path.expanduser(config.win_path(x.get("folder") or "")))
-    mine = [x for x in items if isinstance(x, dict) and here(x)]
-    _save(mine)
-    return mine
-
-
 def load() -> list[dict]:
     """The trash, minus entries older than KEEP."""
-    try:
-        items = json.loads(path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        items = _migrate()
-    except ValueError:
-        return []
-    return [x for x in items if time.time() - x.get("deleted", 0) < KEEP]
+    with _lock:
+        items = store.read_json(path(), [])
+        if not isinstance(items, list):
+            return []
+        return [x for x in items if isinstance(x, dict) and time.time() - x.get("deleted", 0) < KEEP]
 
 
 def _save(items: list[dict]) -> None:
-    p = path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1) + "\n", encoding="utf-8")
-    tmp.replace(p)  # atomic: a crash never leaves a half-written file
+    store.write_json(path(), items, indent=1)
 
 
 def keep(name: str) -> dict | None:
@@ -66,19 +44,22 @@ def keep(name: str) -> dict | None:
             "yolo": sessions.yolo(name), "computer": bool(meta.get("computer")),
             "state": {"resume": st["resume"], "prefs": st.get("prefs") or {}, "name": st.get("name", "")},
             "deleted": time.time()}
-    _save([item, *load()])
+    with _lock:
+        _save([item, *load()])
     return item
 
 
 def restore(id_: str) -> str:
-    """Start a trashed session again on its conversation; the new tab's name. KeyError: no such entry."""
-    items = load()
-    item = next(x for x in items if x["id"] == id_)
-    b = buttons.new_agent_button(item["type"], "", item["folder"], item["yolo"], bool(item.get("computer")))
-    name = sessions.start_run(b, state=item["state"])
-    _save([x for x in items if x["id"] != id_])
-    return name
+    """Start a trashed session again on its conversation; the new tab's name. StopIteration: no such entry."""
+    with _lock:
+        items = load()
+        item = next(x for x in items if x["id"] == id_)
+        b = buttons.new_agent_button(item["type"], "", item["folder"], item["yolo"], bool(item.get("computer")))
+        name = sessions.start_run(b, state=item["state"])
+        _save([x for x in items if x["id"] != id_])
+        return name
 
 
 def delete(id_: str) -> None:
-    _save([x for x in load() if x["id"] != id_])
+    with _lock:
+        _save([x for x in load() if x["id"] != id_])

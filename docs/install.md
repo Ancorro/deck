@@ -18,7 +18,7 @@ Requires Ubuntu 24.04 or later (Python 3.11+; the installer exits otherwise) and
 
 1. Clone the repo. Any folder works; the installer uses the checkout it runs from.
    ```bash
-   git clone https://github.com/Ancorro/deck-public ~/deck
+   git clone https://github.com/Ancorro/deck ~/deck
    ```
 2. Run the installer. Optional argument: this host's Tailscale URL.
    ```bash
@@ -44,10 +44,10 @@ The installer is re-runnable. Installer environment variables:
 2. `apt-get install`: `git tmux python3-aiohttp python3-pytest python3-pytest-aiohttp python3-pytest-asyncio python3-qrcode nodejs npm build-essential`; `loginctl enable-linger $USER` (user services run without a login session).
 3. Updates the checkout (`git pull --ff-only`, if it is a git checkout) and sets `core.autocrlf false`. On WSL, reuses Windows' Git Credential Manager if no credential helper is set.
 4. Sets global git `user.name` / `user.email` to `$USER` / `$USER@<hostname>`, only if unset (Deck commits to the notes and key-builder repos).
-5. Installs agents if missing: Claude Code (`claude.ai/install.sh`), Codex (`npm install -g @openai/codex`, npm prefix set to `~/.local`), Pi (`pi.dev/install.sh`), then Durable Pi (`deploy/agents/pi-durable/setup.py`, experimental; skips with a reason).
+5. Installs agents if missing: Claude Code (`claude.ai/install.sh`), Codex (`npm install -g @openai/codex`, npm prefix set to `~/.local`), Pi (`pi.dev/install.sh`).
 6. Creates `~/work` and the key-builder workspace `~/work/deck-keys` (a git repo), marks both trusted for the agents (`deploy/agents/trust.py`), and links `deck-key`, `deck-notes`, `deck-pair` into `~/.local/bin`.
-7. Writes `~/.config/deck/env`: `DECK_HOST_NAME` (if unset; from the URL's first label, else `hostname`), `DECK_ORIGINS` (the URL, if given), `DECK_NOTES` (see above). Other lines are kept. Runs `deck-notes init`.
-8. Runs `deploy/agents/agent_context.py` (Claude: spinner tips off; a pointer to the machine notes when they have agent instructions) and `deploy/agents/agent-statusline.py` (Claude and Codex status lines; Claude's feeds Deck's status chips).
+7. Writes `~/.config/deck/env`: `DECK_HOST_NAME` (if unset; from the URL's first label, else `hostname`), `DECK_ORIGINS` (the URL, if given), `DECK_NOTES` (see above). Other lines are kept.
+8. Turns Claude `spinnerTipsEnabled` off in `~/.claude/settings.json`. Agent skills, rules, status lines, and Playwright agent-browser live in `infra`.
 9. Installs, enables and restarts `deck.service`, then checks `http://127.0.0.1:8787/`.
 10. Installs `deck-iroh` to `~/.local/bin`: downloads `deck-iroh-linux-$(uname -m)` and `SHA256SUMS` from the latest published release and checks the hash; if that fails (no release, other architecture) or `DECK_BUILD_TUNNEL` is set, installs Rust (rustup, minimal profile) if missing and builds it. Then installs, enables and restarts `deck-iroh.service`.
 
@@ -91,7 +91,7 @@ Prerequisite: [Git for Windows](https://git-scm.com) (for the clone; first-run s
 
 1. Clone the server code. Clone before unzipping: the zip's `server\msys` would make the folder non-empty.
    ```bat
-   git clone https://github.com/Ancorro/deck-public %LOCALAPPDATA%\Deck\server
+   git clone https://github.com/Ancorro/deck %LOCALAPPDATA%\Deck\server
    ```
 2. Download `deck-<tag>-windows.zip` and `SHA256SUMS` from a [release](#releases). Check the hash: `Get-FileHash deck-<tag>-windows.zip` (PowerShell), compare with `SHA256SUMS`.
 3. Unzip into `%LOCALAPPDATA%\Deck` (it adds `deck.exe`, `deck-app.exe`, `deck-iroh.exe`, `uv.exe`, `server\msys`, `NOTICE`, `LICENSE`).
@@ -149,8 +149,8 @@ The server stops itself when Windows' asyncio closes a listening socket after a 
 ### First-run setup (`deploy/windows-setup.py`)
 
 1. Git for Windows: `winget install --id Git.Git` if missing (Claude Code needs its bash); sets git `user.name` / `user.email` to `%USERNAME%` / `%USERNAME%@<host>` if unset.
-2. Agents if missing: Claude Code (`claude.ai/install.ps1`), Codex (`npm install -g @openai/codex`, only if npm exists), Pi (`pi.dev/install.ps1`); then Durable Pi.
-3. `DECK_HOST_NAME` in `~/.config/deck/env` (if unset; lowercased `%COMPUTERNAME%`), `~/work` (trusted), `deck.notes init` (if git exists), `deploy/agents/agent_context.py`.
+2. Agents if missing: Claude Code (`claude.ai/install.ps1`), Codex (`npm install -g @openai/codex`, only if npm exists), Pi (`pi.dev/install.ps1`).
+3. `DECK_HOST_NAME` in `~/.config/deck/env` (if unset; lowercased `%COMPUTERNAME%`), `~/work` (trusted), and `spinnerTipsEnabled: false` in `~/.claude/settings.json`.
 
 ### How Windows runs sessions
 
@@ -264,7 +264,7 @@ A verified Android App Link on a public domain would skip the browser step; not 
 | 20000–39999 | Phone `127.0.0.1` | Phone app's per-host tunnel forwarder | Derived from the host key |
 | 5900 | `127.0.0.1` | VNC (Virtual Network Computing) server for the Screen tab (optional) | [screen.md](screen.md) |
 | 6080 | `127.0.0.1` | websockify bridge for the Screen tab (optional) | [screen.md](screen.md) |
-| 8931 | `127.0.0.1` | Playwright MCP for the agent browser (optional) | `deploy/agents/agent-browser.sh` |
+| 8931 | `127.0.0.1` | Playwright MCP for the agent browser (optional; managed in `infra`) | `infra` (`agent-browser-auth.py`) |
 
 ### Environment variables
 
@@ -283,10 +283,9 @@ Set per host in `~/.config/deck/env` (`KEY=VALUE` lines). The `deck` service loa
 | `DECK_NOTES` | `~/deck-notes` | Machine notes repo |
 | `DECK_INVENTORY` | `$DECK_NOTES/inventory.toml` | Host inventory |
 | `DECK_WORK` | `~/work` | Default folder for agent keys |
-| `DECK_SKILLS` | `$DECK_DATA/skills` | Shared skills folder, linked into every agent CLI ([Skills](guide.md#skills)) |
+| `DECK_SKILLS` | `$DECK_DATA/skills` | Shared skills folder (managed by `infra/bin/fleet-sync.py`) |
 | `DECK_VNC_FILE` | `$DECK_DATA/vnc.json` | Screen tab config |
-| `DECK_IROH` | none | Path to `deck-iroh` for linked-PC forwarders; otherwise `PATH`, `~/.local/bin`, and on Windows `%LOCALAPPDATA%\Deck\deck-iroh.exe` |
-| `DECK_DESCRIBE_CODEX_MODEL` | `gpt-5.6-luna` | Codex model for session descriptions |
+| `DECK_IROH` | none | Path to `deck-iroh` for inventory host forwarders; otherwise `PATH`, `~/.local/bin`, and on Windows `%LOCALAPPDATA%\Deck\deck-iroh.exe` |
 | `DECK_NTFY` | none | ntfy topic URL for phone alerts |
 | `DECK_TRANSCRIBE_URL` | none | Local speech-to-text endpoint for the browser mic |
 | `DECK_MSYS` | `server\msys` | Windows: MSYS2 kit root |
@@ -361,17 +360,15 @@ Every run also runs `go vet` and `go test` on `desktop/` and checks it builds fo
 |---|---|---|---|
 | xterm.js, addon-fit | 5.5.0, 0.10.0 | jsDelivr | Terminal |
 | KaTeX | 0.16.22 | jsDelivr | Math in chats |
-| pdf.js (`pdfjs-dist`) | 4.10.38 | jsDelivr | PDFs |
 | noVNC | 1.7.0 | jsDelivr | Screen tab |
-| mammoth.js | 1.8.0 | cdnjs | Word files |
-| TipTap, marked, turndown | 2.11.5, 15.0.7, 7.2.0 | esm.sh | Markdown editor |
+| CodeMirror 6 | pinned | jsDelivr | Code view editor |
 | Archivo, IBM Plex Mono | | Google Fonts | Fonts |
 
 Libraries from jsDelivr and cdnjs must match a pinned hash (subresource integrity, SRI) or they don't load. After changing a version, `deploy/cdn-sri` prints the new hashes.
 
 **Screen tab** (optional, per host): a loopback-only VNC server and websockify, see [screen.md](screen.md). **Phone screen** (WSL hosts): Windows PowerShell 5.1 (built in) and the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MttVDD, 25.7+; admin once to install).
 
-**Agent browser** (optional): Google Chrome and Playwright MCP (Model Context Protocol), `deploy/agents/agent-browser.sh`.
+**Agent browser** (optional): Google Chrome and Playwright MCP (Model Context Protocol), configured via `infra`.
 
 **Building the PC app**: Go 1.22+ (`deck.exe`); Rust for `deck-iroh.exe`; CI fetches `uv` and builds the MSYS2 kit.
 

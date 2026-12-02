@@ -12,36 +12,31 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import tarfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from . import auth, buttons, config, sessions, settings
+from . import agents, auth, buttons, config, sessions, settings, store
 
 AGENTS = ("claude", "codex", "pi", "opencode")
 MAX = 30 * 1024 * 1024  # the other host takes at most 32 MB (server client_max_size)
+MAX_EXTRACT = 64 * 1024 * 1024
 MOVE_PROMPT = (
     "[Deck] This conversation was just moved from host {src} to host {dst} ({when}). You are now running on {dst}, "
     "in {folder}.{fallback} Files, processes, servers and tools from {src} are not here unless synced; check paths "
     "before relying on them, and use {dst}'s machine notes. Reply in one short line that you're on {dst}, then wait "
     "for the user.")
-# Moved here from a copy, its host offline (mirror.move_here)
-OFFLINE_NOTE = (" {src} is offline, so this continues from the copy made {synced}; anything said after that is still "
-                "on {src}.")
 
 
 def slug(cwd: str) -> str:
     """Claude's folder name for a project (as chat_bridge's Claude adapter: projects())."""
-    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    return config.project_slug(cwd, "claude")
 
 
 def portable(folder: str) -> str:
     """A folder as the other host can find it: under the home folder as ~/..., else unchanged."""
-    home, f = config.HOME.as_posix(), Path(folder).as_posix()
-    under = f.lower().startswith(home.lower()) if config.WINDOWS else f.startswith(home)
-    return "~" + f[len(home):] if under and f[len(home):len(home) + 1] in ("", "/") else folder
+    return config.shorten_home(folder)
 
 
 def claude_files(conv: str) -> dict[str, Path]:
@@ -70,7 +65,7 @@ def pi_dir() -> Path:
 
 def pi_slug(folder: str) -> str:
     """Pi's folder name for a project's sessions (as chat_bridge's Pi adapter: conversations())."""
-    return "--" + re.sub(r"[/\\:]", "-", re.sub(r"^[/\\]", "", folder)) + "--"
+    return config.project_slug(folder, "pi")
 
 
 def files_of(name: str, kind: str, conv: str) -> dict[str, Path]:
@@ -134,32 +129,48 @@ def receive(body: bytes) -> dict:
     """On the host a chat moves to: its files placed, the chat started on its conversation. {session, folder,
     warning}; ValueError for a bad package."""
     try:
-        tar = tarfile.open(fileobj=io.BytesIO(body), mode="r:gz")
-        item = json.loads(tar.extractfile("item.json").read())
+        with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
+            item_f = tar.extractfile("item.json")
+            if item_f is None:
+                raise ValueError("missing item.json")
+            item_raw = item_f.read(MAX_EXTRACT + 1)
+            if len(item_raw) > MAX_EXTRACT:
+                raise ValueError("package too big")
+            item = json.loads(item_raw)
+            kind, conv = item.get("type"), str((item.get("state") or {}).get("resume") or "")
+            if kind == "pi":  # its session file's path on the other host: here it goes under this folder's
+                conv = PurePosixPath(conv.replace("\\", "/")).name
+            if kind not in AGENTS or conv in (".", "..") or not re.fullmatch(r"[\w.-]+" if kind == "pi" else r"[\w-]+", conv):
+                raise ValueError("not an agent chat")
+            given = str(item.get("folder") or "~")
+            expanded = (str(config.HOME) + given[1:]) if (given == "~" or given.startswith(("~/", "~\\"))) else given
+            folder, warning = os.path.normpath(expanded), ""
+            if not os.path.isdir(folder):
+                warning = f"{item.get('folder')} isn't on {config.HOST_NAME}, so it runs in {settings.default_folder()}"
+                folder = os.path.normpath(settings.default_folder())
+            # Where its agent looks: Claude and Pi by the folder it runs in, Codex by the path given at resume;
+            # OpenCode's export waits next to the chats till `opencode import` takes it in
+            root = {"claude": config.HOME / ".claude" / "projects" / slug(folder),
+                    "codex": config.HOME / ".codex" / "sessions",
+                    "pi": pi_dir() / "sessions" / pi_slug(folder), "opencode": config.CHAT_DIR / "moved"}[kind]
+            placed = []
+            remaining = MAX_EXTRACT - len(item_raw)
+            for m in tar.getmembers():
+                rel = m.name.removeprefix("files/")
+                if m.isfile() and m.name.startswith("files/") and safe(rel):
+                    f = tar.extractfile(m)
+                    if f is None:
+                        continue
+                    data = f.read(remaining + 1)
+                    if len(data) > remaining:
+                        raise ValueError("package too big")
+                    remaining -= len(data)
+                    dest = root / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    store.write_bytes(dest, data)
+                    placed.append(dest)
     except (tarfile.TarError, KeyError, AttributeError, ValueError) as e:
         raise ValueError(f"not a moved session ({e})") from e
-    kind, conv = item.get("type"), str((item.get("state") or {}).get("resume") or "")
-    if kind == "pi":  # its session file's path on the other host: here it goes under this folder's
-        conv = PurePosixPath(conv.replace("\\", "/")).name
-    if kind not in AGENTS or not re.fullmatch(r"[\w.-]+" if kind == "pi" else r"[\w-]+", conv):
-        raise ValueError("not an agent chat")
-    given = str(item.get("folder") or "~")
-    folder, warning = os.path.normpath(str(config.HOME) + given[1:] if given.startswith("~") else given), ""
-    if not os.path.isdir(folder):
-        warning = f"{item.get('folder')} isn't on {config.HOST_NAME}, so it runs in {settings.default_folder()}"
-        folder = os.path.normpath(settings.default_folder())
-    # Where its agent looks: Claude and Pi by the folder it runs in, Codex by the path given at resume; OpenCode's export
-    # waits next to the chats till `opencode import` takes it in
-    root = {"claude": config.HOME / ".claude" / "projects" / slug(folder), "codex": config.HOME / ".codex" / "sessions",
-            "pi": pi_dir() / "sessions" / pi_slug(folder), "opencode": config.CHAT_DIR / "moved"}[kind]
-    placed = []
-    for m in tar.getmembers():
-        rel = m.name.removeprefix("files/")
-        if m.isfile() and m.name.startswith("files/") and safe(rel):
-            dest = root / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(tar.extractfile(m).read())
-            placed.append(dest)
     want = {"pi": conv, "opencode": f"{conv}.json"}.get(kind)
     conv_file = next((p for p in placed if (p.name == want if want else p.name.endswith(f"{conv}.jsonl"))
                       and (kind == "codex" or p.parent == root)), None)
@@ -175,9 +186,6 @@ def receive(body: bytes) -> dict:
         import_opencode(conv_file, folder)
     src = str(item.get("from") or "another host")
     fallback = f" Its folder on {src}, {item.get('folder')}, isn't on this host." if warning else ""
-    if item.get("offline"):
-        synced = datetime.fromtimestamp(float(item["offline"])).astimezone()
-        fallback += OFFLINE_NOTE.format(src=src, synced=f"{synced:%a %H:%M %z}")
     note = MOVE_PROMPT.format(src=src, dst=config.HOST_NAME, folder=folder,
                               when=f"{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}", fallback=fallback)
     b = buttons.new_agent_button(kind, note, folder, bool(item.get("yolo")))
@@ -194,19 +202,18 @@ def refolder_pi(f: Path, folder: str) -> None:
         return
     if head.get("type") == "session":
         lines[0] = json.dumps({**head, "cwd": folder}, separators=(",", ":"))
-        f.write_text("\n".join(lines), encoding="utf-8")
+        store.write_bytes(f, "\n".join(lines).encode("utf-8"))
 
 
 def import_opencode(f: Path, folder: str) -> None:
     """A moved OpenCode export into this host's OpenCode, its session now in `folder` (OpenCode lists sessions by it)."""
     d = json.loads(f.read_text(encoding="utf-8"))
     d["info"] = {**d.get("info", {}), "directory": folder, "path": folder.lstrip("/\\")}
-    f.write_text(json.dumps(d), encoding="utf-8")
-    own = (config.HOME / ".local/bin/opencode", config.HOME / ".opencode/bin/opencode")
-    exe = shutil.which("opencode") or next((str(p) for p in own if p.exists()), None)
+    store.write_bytes(f, json.dumps(d).encode("utf-8"))
+    exe = agents.find_binary("opencode")
     if not exe:
         raise ValueError(f"OpenCode isn't installed on {config.HOST_NAME}")
-    r = subprocess.run([exe, "import", str(f)], cwd=folder, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([exe, "import", str(f)], cwd=folder, capture_output=True, text=True, timeout=120, **config.OWN_CONSOLE)
     if r.returncode != 0:
         raise ValueError(f"opencode import failed: {(r.stderr or r.stdout).strip()[-300:]}")
     f.unlink(missing_ok=True)
@@ -223,12 +230,18 @@ async def send(name: str, host: str) -> dict:
         raise ValueError("This host has no host key")
     _, body = await asyncio.to_thread(pack, name)
     try:
-        async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s,
+        async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120),
+                                          cookie_jar=aiohttp.DummyCookieJar()) as s,
                     s.post(peer["url"].rstrip("/") + "/api/move-in", data=body,
                            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/octet-stream"}) as r):
             if r.status == 404:
                 raise ValueError(f"{host}'s Deck is too old for Move host: update it first")
-            res = await r.json(content_type=None)
+            try:
+                res = await r.json(content_type=None)
+            except ValueError:
+                res = {}
+            if not isinstance(res, dict):
+                res = {}
             if r.status != 200:
                 raise ValueError(f"{host}: {res.get('error') or r.status}")
     except (TimeoutError, aiohttp.ClientError, OSError) as e:

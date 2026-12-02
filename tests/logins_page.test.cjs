@@ -15,7 +15,7 @@ test('Settings has a Logins section and opening Settings fills it', () => {
 
 test('Settings Logins renders one shared list without per-host loginhost headers', () => {
   const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
-  assert.match(settings, /url = only \? `\$\{hostApi\(only\)\}\/api\/logins\?here=1/);
+  assert.match(settings, /url = only \? `\$\{hostBase\(only\)\}\/api\/logins\?here=1/);
   assert.match(settings, /: `\/api\/logins\$\{q\}`/);
   assert.ok(!settings.includes('loginhost'), '13-settings.js should not split logins with loginhost headers');
   assert.ok(!css.includes('.loginhost'), 'style.css should not define removed .loginhost style');
@@ -27,8 +27,9 @@ test('the setup asks for logins after choosing to host sessions, not for a clien
 });
 
 test('Log in goes to the host that runs the tool and opens its tab once the column lists it', () => {
-  assert.match(settings, /api\("POST", `\$\{hostApi\(host\)\}\/api\/logins\/\$\{t\.tool\}`\)/);
-  assert.match(settings, /const hostApi = \(host\) => host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`;/);
+  const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
+  assert.match(settings, /api\("POST", `\$\{hostBase\(host\)\}\/api\/logins\/\$\{t\.tool\}`\)/);
+  assert.match(core, /const hostBase = \(host\) => !host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`;/);
   assert.match(settings, /!sessions\.some\(\(s\) => s\.name === fullName\(name\)\)[\s\S]*?openSession\(name\);/);
 });
 
@@ -43,14 +44,14 @@ test('Settings tabs: Appearance first and opened by default; each tab shows only
 test('Hosts holds only multi-host settings; with one host it is greyed out and nothing is lost (user 2026-11-08)', () => {
   assert.match(html, /data-tab="hosts"[^>]*>Hosts<\/button>/);
   const from = html.indexOf('data-sec="hosts"'), hosts = html.slice(from, html.indexOf('</section>', from));
-  for (const id of ['id="sethosts"', 'id="setorder"', 'name="appfailover"', 'id="linkbtn"', 'id="sethostsone"'])
+  for (const id of ['id="sethosts"', 'id="setorder"', 'name="appfailover"', 'id="sethostsone"'])
     assert.ok(hosts.includes(id), id);
   // what a one-host Deck uses lives outside the Hosts tab
   for (const id of ['name="hosting"', 'name="sessionagents"', 'id="devbtn"']) assert.ok(!hosts.includes(id), id);
   const look = html.slice(html.indexOf('data-sec="look"'), html.indexOf('</section>', html.indexOf('data-sec="look"')));
   assert.ok(look.includes('id="setaccent"'));
   const more = html.slice(html.indexOf('data-sec="more"'), html.indexOf('</section>', html.indexOf('data-sec="more"')));
-  assert.ok(more.includes('id="devbtn"') && more.includes('id="linkbtnone"'));
+  assert.ok(more.includes('id="devbtn"'));
   assert.match(settings, /const oneHost = \(\) => hostList\.length < 2;/);
   assert.match(settings, /if \(one && tab === "hosts"\) tab = "look";/);
   assert.match(settings, /if \(b\.dataset\.tab === "hosts" && oneHost\(\)\) return toast\(/);

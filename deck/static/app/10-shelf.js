@@ -1,9 +1,21 @@
-// ---- the shelf: a column beside the chat holding saved turns (Save turn: everything; Save messages: the agent's words) ----
-// A turn as Markdown. "nl" keeps only the agent's text (tables and math included); "turn" adds your message, tool
-// calls with their output, notes and questions.
+// ---- the shelf: saved turns/docs beside the chat, and the global Board ----
+import {
+  $, AGENT_NAME, api, attached, boardOn, chatView, copyText, h, hostOf, prefs, realName,
+  renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
+} from "./01-core.js";
+import { screenOn, show } from "./02-prefs.js";
+import { padOpen } from "./04-pad.js";
+import { openSession } from "./06-terminal.js";
+import { chatShell, toolArg } from "./07-chat.js";
+import { chatMarkdown } from "./08-markdown.js";
+import { attachFromShelf } from "./09-composer.js";
+import { docFileUrl, docTitle, openDoc, openLink, setReview } from "./11-review.js";
+import { saveSetting } from "./13-settings.js";
+
 function turnText(n, kind) {
   const box = chatView.box, out = [], nl = kind === "nl";
-  const head = box.querySelector(`.cturn[data-for="${n}"]`)?.previousElementSibling;
+  let head = box.querySelector(`.cturn[data-for="${n}"]`)?.previousElementSibling;
+  while (head && !head.matches(".cmsg.user")) head = head.previousElementSibling;
   const asked = head?.querySelector("span")?.textContent || "";
   if (!nl && asked) out.push(`**${head.matches(".cpeer") ? head.querySelector(".cfrom").textContent : "You"}:** ${asked}`);
   for (const el of box.querySelectorAll(`:scope > [data-turn="${n}"]`)) {
@@ -16,7 +28,7 @@ function turnText(n, kind) {
             (res ? `\n\`\`\`\n${res.length > 4000 ? `${res.slice(0, 4000)}\n…` : res}\n\`\`\`` : ""));
         }
       }
-    } else if (el.matches(".cmsg.agent") && el.textContent.trim()) out.push(el.textContent.trim()); // still streaming
+    } else if (el.matches(".cmsg.agent") && el.textContent.trim()) out.push(el.textContent.trim());
     else if (!nl && el.matches(".cnote, .cask")) out.push(`*${el.querySelector(".cprose")?.textContent || el.textContent}*`);
   }
   return { text: out.join("\n\n"), title: asked.split("\n")[0].slice(0, 120) };
@@ -24,7 +36,7 @@ function turnText(n, kind) {
 async function saveTurn(n, kind, btn) {
   const { text, title } = turnText(n, kind);
   try {
-    const model = $("#agentbar .model")?.textContent || ""; // the model as its status bar shows it
+    const model = $("#agentbar")?.dataset.model || $("#agentbar .model")?.textContent || "";
     await api("POST", "/api/shelf", { kind, text, title, session: chatView.name, model });
     btn.textContent = "Saved ✓";
     loadShelf();
@@ -32,31 +44,32 @@ async function saveTurn(n, kind, btn) {
 }
 let shelfOpen = !matchMedia("(max-width: 700px)").matches;
 try { const s = localStorage.getItem("deck-shelf"); if (s) shelfOpen = s === "open"; } catch { /* default */ }
-let shelfLive = [], shelfTrashOpen = false;
-const shelfOpenIds = new Set(); // items and folders left open, kept across redraws
-// The shelf's list cuts a long text ("cut": its full length); this fetches it whole
+let shelfLive = [], shelfTrashOpen = false, shelfSeq = 0, shelfDeferred = false, shelfDragging = false;
+const shelfOpenIds = new Set();
 async function fullItem(it) {
   if (!it?.cut) return it;
   try { return await api("GET", `/api/shelf/${it.id}`); } catch { return it; }
 }
 async function loadShelf() {
   const shelf = $("#shelf");
-  if (!screenOn) shelf.classList.toggle("shut", !shelfOpen); // the Screen view keeps it folded (02-prefs.js setScreen)
+  if (!screenOn && !boardOn) shelf.classList.toggle("shut", !shelfOpen);
   $("#shelfagents").checked = !!prefs.shelfagents;
+  if (shelfDragging || $("#shelflist input:focus")) { shelfDeferred = true; return; }
+  const seq = ++shelfSeq;
   let items = [];
   try { items = await api("GET", "/api/shelf"); } catch { return; }
+  if (seq !== shelfSeq) return;
+  if (shelfDragging || $("#shelflist input:focus")) { shelfDeferred = true; return; }
   const live = shelfLive = items.filter((it) => !it.deleted), trash = items.filter((it) => it.deleted);
   const folders = new Set(live.filter((it) => it.kind === "folder").map((it) => it.id));
   const act = (label, method, path) => h("button", { type: "button", onclick: async () => {
     await api(method, path).catch(() => {});
     loadShelf();
   } }, label);
-  // The bar's trash icon: the first tap arms it (red), a second within 3 s moves the item (a folder: with its
-  // contents) to the trash
   const bin = (it) => {
     let armed = 0;
     const b = h("button", { type: "button", class: "shelfdel", "aria-label": "Delete", onclick: (e) => {
-      e.preventDefault(); e.stopPropagation(); // not the bar's open/close
+      e.preventDefault(); e.stopPropagation();
       if (armed) { clearTimeout(armed); api("DELETE", `/api/shelf/${it.id}`).catch(() => {}).then(loadShelf); return; }
       b.classList.add("armed");
       armed = setTimeout(() => { armed = 0; b.classList.remove("armed"); }, 3000);
@@ -70,27 +83,26 @@ async function loadShelf() {
   const card = (it, ...acts) => {
     const body = h("div", { class: "cprose" });
     const el = h("details", { class: `shelfitem kind-${it.kind || "turn"}`, "data-id": it.id },
-      h("summary", {}, it.deleted ? null : bin(it), // first, so it floats right of a long title
-        h("span", { class: "shelfglyph", "aria-hidden": "true" }), // what it is, small (user): chat, document or page
+      h("summary", {}, it.deleted ? null : bin(it),
+        h("span", { class: "shelfglyph", "aria-hidden": "true" }),
         h("span", { class: "shelftitle" }, it.title || it.text.split("\n")[0].slice(0, 120)),
         it.kind === "link" ? h("a", { class: "shelfopen", href: it.url, target: "_blank", rel: "noopener noreferrer", title: it.url,
-          "aria-label": "Open page", onclick: (e) => e.stopPropagation() }, "↗") : null, // a pinned page: open it without opening the card
+          "aria-label": "Open page", onclick: (e) => e.stopPropagation() }, "↗") : null,
       ),
-      h("div", { class: "shelfacts" }, ...acts), body, metaBox(it)); // Copy and the rest above the text (user)
+      h("div", { class: "shelfacts" }, ...acts), body, metaBox(it));
     const fill = async () => {
       if (!el.open || body.innerHTML) return;
       if (it.kind === "doc") return body.append(h("pre", { class: "doctext" }, it.text.slice(0, 3000) + (it.cut ? "\n…" : "")));
-      const f = await fullItem(it); // a long saved turn comes cut in the list
+      const f = await fullItem(it);
       if (body.innerHTML) return;
       body.innerHTML = chatMarkdown(f.text);
       if (it.kind === "link") body.prepend(h("a", { class: "shelfurl", href: it.url, target: "_blank", rel: "noopener noreferrer" }, it.url));
     };
     el.addEventListener("toggle", fill);
     if (!it.deleted) { keepOpen(el, it); fill(); }
-    // In Review, a double click on its bar opens the item in the reader (its two clicks toggle the card back as it was)
     if (!it.deleted && it.kind !== "link") el.firstChild.addEventListener("dblclick", (e) => {
-      if (!reviewOn || e.target.closest(".shelfdel")) return;
-      getSelection()?.removeAllRanges(); // not the word under the pointer
+      if (!reviewOn || e.target.closest(".shelfdel, .shelfopen")) return;
+      getSelection()?.removeAllRanges();
       openDoc(it.id);
     });
     return el;
@@ -98,7 +110,6 @@ async function loadShelf() {
   const copy = (it) => h("button", { type: "button", onclick: (e) => {
     fullItem(it).then((f) => copyText(it.kind === "link" ? it.url : f.text)).then(() => { e.target.textContent = "Copied ✓"; }, () => { e.target.textContent = "Can't copy"; });
   } }, "Copy");
-  // A folder: made by dropping one item on another; Rename names it
   const folder = (f) => {
     const kids = live.filter((it) => it.folder === f.id);
     const name = h("input", { class: "shelfname", value: f.title || "Folder", hidden: "", "aria-label": "Folder name" });
@@ -114,7 +125,7 @@ async function loadShelf() {
       h("summary", {}, bin(f), h("span", { class: "shelftitle" }, f.title || "Folder"), h("span", { class: "shelfcount" }, ` ${kids.length}`)),
       name, ...kids.map((it) => card(it, copy(it), ...docActs(it), ...mainAct(it))),
       h("div", { class: "shelfacts" }, h("button", { type: "button", onclick: () => { name.hidden = false; name.focus(); name.select(); } }, "Rename"),
-        h("button", { type: "button", onclick: async (e) => { // a name from what's inside (the host asks Claude)
+        h("button", { type: "button", onclick: async (e) => {
           const b = e.target;
           b.disabled = true; b.textContent = "Naming…";
           try { await api("POST", `/api/shelf/${f.id}/autoname`); loadShelf(); }
@@ -123,22 +134,21 @@ async function loadShelf() {
     keepOpen(el, f);
     return el;
   };
-  // Deleted items wait in the trash (a month, then the host drops them): Restore puts one back
   const can = trash.length ? h("details", { class: "shelftrash", ontoggle: (e) => { shelfTrashOpen = e.target.open; } },
     h("summary", {}, trashIcon(), ` Trash (${trash.length})`),
     ...trash.map((it) => card(it, act("Restore", "POST", `/api/shelf/${it.id}/restore`),
       act("Delete forever", "DELETE", `/api/shelf/${it.id}?forever=1`)))) : null;
   if (can) can.open = shelfTrashOpen;
   renderDeckFiles();
-  $("#shelflist").replaceChildren(
+  const listEl = $("#shelflist"), keepScroll = listEl.scrollTop;
+  listEl.replaceChildren(
     ...live.filter((it) => !it.folder || !folders.has(it.folder)).map((it) => it.kind === "folder" ? folder(it) : card(it, copy(it), ...docActs(it), ...mainAct(it))),
     ...(can ? [can] : []));
+  listEl.scrollTop = keepScroll;
   renderProjBar();
 }
 
-// ---- Deck files: Deck's own files at the shelf's top, apart from saved items (user 2026-11-11: "a deck files area in
-// shelf, with a skills sub folder, look diff from the other items"). Read from disk on each open (GET /api/skills,
-// deck/skills.py), never stored on the shelf; a file opens in the reader as a "skill:" tab (11-review.js noteDoc)
+// ---- Deck files (Skills) ----
 const deckFilesOpen = new Set();
 try { for (const k of JSON.parse(localStorage.getItem("deck-files-open") || "[]")) deckFilesOpen.add(k); } catch { /* none */ }
 let deckSkills = null;
@@ -148,7 +158,7 @@ function deckFold(key, cls, head, kids) {
   el.addEventListener("toggle", () => {
     if (el.open === deckFilesOpen.has(key)) return;
     if (el.open) deckFilesOpen.add(key); else deckFilesOpen.delete(key);
-    try { localStorage.setItem("deck-files-open", JSON.stringify([...deckFilesOpen])); } catch { /* this visit only */ }
+    try { localStorage.setItem("deck-files-open", JSON.stringify([...deckFilesOpen])); } catch { /* fine */ }
     if (key === "deck" && el.open && !deckSkills) loadDeckFiles();
   });
   return el;
@@ -160,7 +170,7 @@ async function loadDeckFiles() {
 async function openSkillFile(path) {
   const id = `skill:${path}`;
   if (wide.matches) { setReview(true); show("term"); return openDoc(id); }
-  try { // a phone: no reader beside the chat, so the file over the screen
+  try {
     const { text } = await api("GET", `/api/skills/file?path=${encodeURIComponent(path)}`);
     readFull({ id, kind: "doc", title: path, text });
   } catch (e) { toast(e.message); }
@@ -184,8 +194,6 @@ function renderDeckFiles() {
   box.replaceChildren(deckFold("deck", "deckarea", [h("span", { class: "dglyph", "aria-hidden": "true" }), h("span", { class: "dtitle" }, "Deck files"), reload], [skills]));
 }
 
-// A shelf item's session, as saved with it (deck/sessions.py session_meta): at the bottom of the opened item, one small
-// line (model or agent, folder, host, when saved) that opens to every detail
 const shortPath = (p) => (p || "").replace(/\\/g, "/").replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+|\/[a-z]\/Users\/[^/]+)(?=\/|$)/, "~")
   .split("/").slice(-2).join("/");
 const when = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -203,68 +211,66 @@ function metaBox(it) {
     h("dl", { class: "shelfmetafull" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 
-// ---- dragging on the shelf: by an item's bar (touch: held first, so a swipe still scrolls). Dropped on the top or
-// bottom of another item it goes before or after it; on its middle, the two go in a folder (onto a folder: into it).
-let shelfDrag = null;
-document.addEventListener("touchmove", (e) => { if (shelfDrag?.on) e.preventDefault(); }, { passive: false });
-$("#shelflist").addEventListener("pointerdown", (ev) => {
-  const bar = ev.target.closest("summary"), el = bar?.parentElement;
-  if (!el?.dataset.id || el.closest(".shelftrash") || ev.button > 0 || ev.target.closest(".shelfdel")) return;
-  const d = shelfDrag = { el, bar, id: el.dataset.id, x: ev.clientX, y: ev.clientY, on: false, drop: null, pid: ev.pointerId };
-  const begin = () => {
-    d.on = true;
-    el.classList.add("dragging");
-    // a label follows the finger, so an item can be carried out of the shelf (onto the chat: attached)
-    d.ghost = h("div", { class: "shelfghost" }, bar.querySelector(".shelftitle")?.textContent || "Item");
-    document.body.append(d.ghost);
-    navigator.vibrate?.(15);
-  };
-  d.timer = ev.pointerType === "mouse" ? 0 : setTimeout(begin, 350);
-  const move = (e) => {
-    if (e.pointerId !== d.pid) return;
-    if (!d.on) {
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 8) { if (d.timer) stop(); else begin(); }
-      return;
-    }
-    d.ghost.style.transform = `translate(${e.clientX / uiZoom() + 12}px, ${e.clientY / uiZoom() - 14}px)`;
-    shelfTarget(d, e.clientX, e.clientY);
-    const list = $("#shelflist"), r = list.getBoundingClientRect(); // near an edge: scroll
-    if (e.clientY < r.top + 30) list.scrollTop -= 10; else if (e.clientY > r.bottom - 30) list.scrollTop += 10;
-  };
-  const stop = (e) => {
-    clearTimeout(d.timer);
-    removeEventListener("pointermove", move);
-    removeEventListener("pointerup", stop);
-    removeEventListener("pointercancel", stop);
-    shelfDrag = null;
-    if (d.on) shelfDragEnd = Date.now(); // its release isn't a tap on the shelf's empty space
-    el.classList.remove("dragging");
-    d.ghost?.remove();
-    clearDropMarks();
-    if (!d.on) return;
-    bar.addEventListener("click", (c) => c.preventDefault(), { once: true, capture: true }); // the drop isn't a tap
-    if (e?.type !== "pointerup" || !d.drop) return;
-    if (d.drop.reader) { // a pinned page opens in a browser tab (most sites won't show inside another page)
-      const it = shelfLive.find((x) => x.id === d.id);
-      if (it?.kind === "link") openLink(it.url); else openDoc(d.id);
-    }
-    else if (d.drop.chat) attachFromShelf(d.id);
-    else shelfMove(d.id, d.drop.id, d.drop.zone);
-  };
-  addEventListener("pointermove", move);
-  addEventListener("pointerup", stop);
-  addEventListener("pointercancel", stop);
-});
-$("#shelflist").addEventListener("contextmenu", (e) => { if (e.target.closest("summary")) e.preventDefault(); });
+// Dragging on the shelf via shared pointer-drag helper.
 const clearDropMarks = () => document.querySelectorAll(".drop-before, .drop-after, .drop-into, .drop-end, .dropchat")
   .forEach((x) => x.classList.remove("drop-before", "drop-after", "drop-into", "drop-end", "dropchat"));
+let shelfDragEnd = 0;
+{
+  const beginShelf = (st) => {
+    shelfDragging = true;
+    st.el.classList.add("dragging");
+    st.ghost = h("div", { class: "shelfghost" }, st.bar.querySelector(".shelftitle")?.textContent || "Item");
+    document.body.append(st.ghost);
+    navigator.vibrate?.(15);
+  };
+  startPointerDrag($("#shelflist"), {
+    holdMs: 350, dist: 8, waitMove: true,
+    allowClick: (t) => !!t.closest?.(".shelfopen"),
+    onDown(e) {
+      const bar = e.target.closest("summary"), el = bar?.parentElement;
+      if (!el?.dataset.id || el.closest(".shelftrash") || e.target.closest(".shelfdel, .shelfopen")) return null;
+      return { target: bar, el, bar, id: el.dataset.id, drop: null, ghost: null };
+    },
+    immediate: (_, e) => e.pointerType === "mouse",
+    onHold: beginShelf,
+    onStart: beginShelf,
+    onMove(st, e) {
+      st.ghost.style.transform = `translate(${e.clientX / uiZoom() + 12}px, ${e.clientY / uiZoom() - 14}px)`;
+      shelfTarget(st, e.clientX, e.clientY);
+      const list = $("#shelflist"), r = list.getBoundingClientRect();
+      if (e.clientY < r.top + 30) list.scrollTop -= 10; else if (e.clientY > r.bottom - 30) list.scrollTop += 10;
+    },
+    onCancel(st) {
+      shelfDragging = false;
+      st.el.classList.remove("dragging");
+      st.ghost?.remove();
+      clearDropMarks();
+      if (shelfDeferred) { shelfDeferred = false; loadShelf(); }
+    },
+    onEnd(st) {
+      shelfDragging = false;
+      if (st.moved || st.held) shelfDragEnd = Date.now();
+      st.el.classList.remove("dragging");
+      st.ghost?.remove();
+      clearDropMarks();
+      if (!st.moved) { if (shelfDeferred) { shelfDeferred = false; loadShelf(); } return; }
+      if (!st.drop) { if (shelfDeferred) { shelfDeferred = false; loadShelf(); } return; }
+      if (st.drop.reader) {
+        const it = shelfLive.find((x) => x.id === st.id);
+        if (it?.kind === "link") openLink(it.url); else { if (!reviewOn) setReview(true); openDoc(st.id); }
+      }
+      else if (st.drop.chat) attachFromShelf(st.id);
+      else shelfMove(st.id, st.drop.id, st.drop.zone);
+      if (shelfDeferred) { shelfDeferred = false; loadShelf(); }
+    },
+  });
+}
+$("#shelflist").addEventListener("contextmenu", (e) => { if (e.target.closest("summary")) e.preventDefault(); });
 
-// Where a drag would drop: {id, zone: before | after | into}, marked on the target; {chat: true} over the chat;
-// {reader: true} over the Review reader
 function shelfTarget(d, x, y) {
   clearDropMarks();
   const under = document.elementFromPoint(x, y);
-  if (under?.closest("#docpane")) { // the reader (Review): opens there, in a tab
+  if (under?.closest("#docpane")) {
     d.drop = { reader: true };
     $("#docpane").classList.add("dropchat");
     return;
@@ -277,10 +283,10 @@ function shelfTarget(d, x, y) {
   let t = under?.closest("#shelflist details[data-id]");
   if (t?.closest(".shelftrash") || t === d.el || d.el.contains(t)) t = null;
   const dragFolder = d.el.classList.contains("shelffolder");
-  if (t && dragFolder && t.parentElement.closest(".shelffolder")) t = t.parentElement.closest(".shelffolder"); // no folders in folders
+  if (t && dragFolder && t.parentElement.closest(".shelffolder")) t = t.parentElement.closest(".shelffolder");
   d.drop = null;
   if (!t) {
-    if (under?.closest("#shelflist") && !under.closest(".shelftrash") && !dragFolder) { // empty space: the end of the top level
+    if (under?.closest("#shelflist") && !under.closest(".shelftrash") && !dragFolder) {
       d.drop = { id: null, zone: "end" };
       $("#shelflist").classList.add("drop-end");
     }
@@ -294,12 +300,11 @@ function shelfTarget(d, x, y) {
   t.classList.add(`drop-${zone}`);
 }
 
-// A drop: the new order (and any new folder) goes to the host, then the shelf redraws
 function shelfMove(id, targetId, zone) {
   const live = shelfLive, folders = new Set(live.filter((x) => x.kind === "folder").map((x) => x.id));
   const top = live.filter((x) => !x.folder || !folders.has(x.folder))
     .map((x) => ({ x, kids: x.kind === "folder" ? live.filter((k) => k.folder === x.id) : null }));
-  let node = null; // take the dragged one out
+  let node = null;
   for (const [i, n] of top.entries()) {
     if (n.x.id === id) { node = top.splice(i, 1)[0]; break; }
     const k = n.kids?.findIndex((c) => c.id === id) ?? -1;
@@ -329,95 +334,42 @@ function shelfMove(id, targetId, zone) {
 }
 $("#shelfhead").onclick = () => {
   shelfOpen = !shelfOpen;
-  try { localStorage.setItem("deck-shelf", shelfOpen ? "open" : "shut"); } catch { /* this visit only */ }
+  try { localStorage.setItem("deck-shelf", shelfOpen ? "open" : "shut"); } catch { /* fine */ }
   $("#shelf").classList.toggle("shut", !shelfOpen);
-  if (shelfOpen) loadShelf(); // saved meanwhile, from here or another device
+  if (shelfOpen) loadShelf();
 };
-// Phones: a tap on the open shelf's empty space (not an item or a control) shuts it, like the Pad column
-let shelfDragEnd = 0;
 $("#shelf").addEventListener("click", (e) => {
   if (wide.matches || !shelfOpen || Date.now() - shelfDragEnd < 500) return;
   if (e.target === $("#shelf") || e.target === $("#shelflist")) $("#shelfhead").click();
 });
-// Phones: an open column (tabs or shelf) lies over the chat; a tap anywhere outside it shuts it, and does only that
 document.addEventListener("click", (e) => {
-  if (wide.matches || e.target.closest("dialog")) return;
+  if (wide.matches || e.target.closest("dialog, #tabmenu, .fullread")) return;
   let shut = false;
   if (padOpen && !e.target.closest("#padcol")) { $("#padhead").click(); shut = true; }
   if (shelfOpen && !e.target.closest("#shelf") && Date.now() - shelfDragEnd >= 500) { $("#shelfhead").click(); shut = true; }
   if (shut) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && chatView) loadShelf(); });
-// Agents on this host may read the shelf (GET /api/shelf/agent; every agent's Deck context says how)
 $("#shelfagents").onchange = (e) => saveSetting({ shelfagents: e.target.checked });
 
-// ---- documents: PDFs and text files on the shelf (kind "doc"; + File, or Open file in Review) ----
-// The browser reads the text (pdf.js for PDFs, loaded the first time one is needed); the host keeps the file.
-// pdf.min.mjs is checked by index.html's import map; the worker, which an import map doesn't reach, is fetched with
-// its hash and run from a blob (deploy/cdn-sri prints both)
-const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build";
-const PDFJS_WORKER_SRI = "sha384-ToeVvShCxKc6CEvhHeMt0Q8A06pSPDbAlngO9nokrDmh914gk/pYd0N7D0a4Lz2o";
-let pdfjsLib = null;
-async function loadPdfjs() {
-  if (!pdfjsLib) {
-    const lib = await import(`${PDFJS}/pdf.min.mjs`);
-    const worker = await (await fetch(`${PDFJS}/pdf.worker.min.mjs`, { integrity: PDFJS_WORKER_SRI })).text();
-    lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([worker], { type: "text/javascript" }));
-    pdfjsLib = lib;
-  }
-  return pdfjsLib;
-}
+// ---- documents ----
 const isPdf = (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
-// HTML from a file (mammoth doesn't sanitise its output): no scripts, frames or event handlers, and links and images
-// only to http(s), mailto and in-page anchors (images also data:), since this page can run commands on the host
-function safeHtml(html) {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  for (const el of doc.body.querySelectorAll("script, style, iframe, frame, object, embed, link, meta, base, form")) el.remove();
-  for (const el of doc.body.querySelectorAll("*")) {
-    for (const a of [...el.attributes]) {
-      const v = a.value.trim().toLowerCase();
-      if (a.name.startsWith("on") || (["href", "src", "xlink:href", "action", "formaction"].includes(a.name)
-          && !(/^(https?:|mailto:|#)/.test(v) || (a.name === "src" && v.startsWith("data:image/"))))) el.removeAttribute(a.name);
-    }
-    if (el.tagName === "A") el.setAttribute("rel", "noopener noreferrer");
-  }
-  return [...doc.body.childNodes];
-}
-
-// Word files: mammoth.js turns a .docx into HTML to read and pulls its text for agents (loaded the first time it's needed)
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const isDocx = (f) => f.type === DOCX || /\.docx$/i.test(f.name);
-let mammothLib = null;
-function loadMammoth() {
-  mammothLib ||= new Promise((ok, fail) => document.head.append(h("script", {
-    src: "https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js", integrity: "sha384-/cXAMbzovUIKbBERjPmR3SnPTh8siWr5lsvFYj1Uq4XP0yaJUZJmsh0YXyGv5P0y", crossorigin: "anonymous",
-    onload: () => ok(window.mammoth), onerror: (e) => { mammothLib = null; fail(e); } })));
-  return mammothLib;
-}
-async function pdfText(data) {
-  const doc = await (await loadPdfjs()).getDocument({ data }).promise;
-  const pages = [];
-  for (let i = 1; i <= doc.numPages; i++) {
-    const c = await (await doc.getPage(i)).getTextContent();
-    pages.push(`--- page ${i} ---\n${c.items.map((x) => x.str + (x.hasEOL ? "\n" : "")).join("")}`);
-  }
-  return pages.join("\n\n");
-}
 async function addDoc(file) {
   const data = new Uint8Array(await file.arrayBuffer());
   if (data.length > 30 * 1024 * 1024) throw new Error(`${file.name}: too big (30 MB at most)`);
   const type = isPdf(file) ? "application/pdf" : isDocx(file) ? DOCX : file.type.startsWith("text/") ? file.type : "text/plain";
-  let text = isPdf(file) ? await pdfText(data.slice()) // pdf.js takes its copy
-    : isDocx(file) ? (await (await loadMammoth()).extractRawText({ arrayBuffer: data.buffer.slice(0) })).value
-      : new TextDecoder().decode(data);
-  if (!text.trim()) text = `(${file.name}: no text found${isPdf(file) ? "; a scanned PDF?" : ""})`;
+  let text = isPdf(file) || isDocx(file) ? `(${file.name})` : new TextDecoder().decode(data);
+  if (!text.trim()) text = `(${file.name})`;
   if (text.length > 2000000) text = `${text.slice(0, 2000000)}\n\n(cut: too long)`;
   const it = await api("POST", "/api/shelf", { kind: "doc", text, title: file.name });
-  const r = await fetch(`/api/shelf/${it.id}/file?name=${encodeURIComponent(file.name)}&type=${encodeURIComponent(type)}`,
-    { method: "PUT", body: data });
-  const out = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(out.error || "upload failed");
-  return out;
+  try {
+    return await api("PUT", `/api/shelf/${it.id}/file?name=${encodeURIComponent(file.name)}&type=${encodeURIComponent(type)}`, data);
+  } catch (e) {
+    await api("DELETE", `/api/shelf/${it.id}?forever=1`).catch(() => {});
+    throw e;
+  }
 }
 $("#docfile").onchange = async (e) => {
   const files = [...e.target.files];
@@ -432,9 +384,6 @@ $("#docfile").onchange = async (e) => {
 };
 $("#shelffile").onclick = () => $("#docfile").click();
 
-// ---- the project bar and a card's actions ----
-// The project's main page (deck/shelf.py main): the newest shelf link marked main for the open chat's project
-// (deck/projects.py project_of: its git repo), in a slim bar atop the chat; every session in the project shows the same one
 const projBar = h("div", { class: "projbar", hidden: "" });
 const chatProject = () => chatShell ? sessions.find((x) => x.name === attached)?.project || "" : "";
 function renderProjBar() {
@@ -449,17 +398,12 @@ function renderProjBar() {
     h("button", { type: "button", "aria-label": "Not the main page any more", title: "Not the main page any more", onclick: () =>
       api("POST", `/api/shelf/${it.id}/main`, { project: "" }).then(loadShelf, (err) => toast(err.message)) }, "×")] : []));
 }
-// A pinned page's card: make it the open chat's project's main page
 const mainAct = (it) => {
   const p = chatProject();
   if (it.kind !== "link" || !p || (it.main && it.project === p)) return [];
   return [h("button", { type: "button", title: p, onclick: () =>
     api("POST", `/api/shelf/${it.id}/main`, { project: p }).then(loadShelf, (err) => toast(err.message)) }, `Main for ${p.split("/").pop()}`)];
 };
-// A document's card on the shelf: Review opens it beside the chat (PC). A phone has no reader beside the chat, and the
-// card shows only the first 3000 characters (user: "I can't open or download text from my shelf"): Open shows the
-// whole text over the screen. Download saves it, on a PC too (user: "I need to be able to download the PDFs from the
-// shelf")
 const downloadBtn = (it) => h("button", { type: "button", onclick: (e) => downloadItem(it, e.target) }, "Download");
 const docActs = (it) => it.kind === "link" ? []
   : it.kind === "doc" && wide.matches ? [h("button", { type: "button", onclick: () => { setReview(true); show("term"); openDoc(it.id); } }, "Review"),
@@ -468,7 +412,7 @@ const docActs = (it) => it.kind === "link" ? []
 const fileName = (it) => (it.file?.name || `${docTitle(it).replace(/[\\/:*?"<>|\n]+/g, " ").trim().slice(0, 80) || "shelf"}.md`);
 async function readFull(it) {
   const f = await fullItem(it);
-  let pre = h("pre", { class: "doctext" }, f.text); // a document as text; saved chat as the chat shows it
+  let pre = h("pre", { class: "doctext" }, f.text);
   if (it.kind !== "doc") { pre = h("div", { class: "cprose fullprose" }); pre.innerHTML = chatMarkdown(f.text); }
   const close = h("button", { type: "button", class: "ghost small", onclick: () => box.remove() }, "Close");
   const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), close), pre);
@@ -476,16 +420,13 @@ async function readFull(it) {
 }
 async function downloadItem(it, b) {
   const f = await fullItem(it), name = fileName(it);
-  // A document's file itself (a PDF, linked or uploaded, from whichever host has it: docFileUrl), else its text
   const textName = it.file?.name && !/\.(md|txt)$/i.test(name) ? `${name}.txt` : name;
   const file = it.file ? await fetch(docFileUrl(it)).then((r) => (r.ok ? r.blob() : null)).catch(() => null) : null;
   try {
     const where = await saveFile(file || new Blob([f.text], { type: "text/plain;charset=utf-8" }), file ? name : textName);
     if (where) { b.textContent = "Saved ✓"; toast(`Saved to ${where}`); }
-  } catch (err) { toast(`Can't save (${err.message || err}): opened it instead`); readFull(it); } // still readable, copyable
+  } catch (err) { toast(`Can't save (${err.message || err}): opened it instead`); readFull(it); }
 }
-// Save a file on this device; where it went in the app, "" in a browser (its downloads). The app's WebView drops
-// <a download>, so the app writes it to Documents/Deck instead (base64: the bytes).
 async function saveFile(blob, name) {
   const fs = window.Capacitor?.Plugins?.Filesystem;
   if (fs) {
@@ -503,136 +444,80 @@ async function saveFile(blob, name) {
   return "";
 }
 
-// ---- the board: one board for every session and host (POST /api/board, deck/board.py), Deck's first view ----
-// A cork board in function (user): cards sit where they were dragged (x, y, z in board pixels: PUT /api/board/{id}); a
-// card never moved takes the shortest column below the placed ones. Pinch (two fingers; Ctrl+wheel or a trackpad pinch
-// on a PC) or − / + zoom it, kept per device. Polled with the sessions: every poll while the Board is open, else every
-// fifth (the tab's count of new cards).
-let boardCards = [], boardTick = 0, boardStamp = "", boardDrag = null, boardJustDragged = false, boardPinching = () => false;
-const CARD_W = 240, CARD_GAP = 14, ZOOM_MIN = 0.25, ZOOM_MAX = 2.5;
-let boardScale = +(localStorage.getItem("deck-board-zoom") || 0) || 1;
+// ---- the board: structured responsive card dashboard (side split pane on PC, full view on phone) ----
+let boardCards = [], boardTick = 0, boardStamp = "", boardFilter = "all";
 const boardSeen = () => +(localStorage.getItem("deck-board-seen") || 0);
+const boardVisible = () => view === "board" || (view === "term" && boardOn && wide.matches);
+const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
+const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
+const matchesFilter = (c, f) => f === "all" || (f === "note" ? !["alert", "status"].includes(c.kind || "note") : c.kind === f);
 async function loadBoard(now = false) {
-  if (!now && view !== "board" && boardTick++ % 5) return;
+  const open = boardVisible();
+  if (!now && !open && boardTick++ % 5) return;
   try { boardCards = await api("GET", "/api/board"); } catch { return; }
-  if (view === "board") {
-    try { localStorage.setItem("deck-board-seen", String(Date.now() / 1000)); } catch { /* this visit only */ }
+  if (open) {
+    try { localStorage.setItem("deck-board-seen", String(Date.now() / 1000)); } catch { /* fine */ }
   }
   const fresh = boardCards.filter((c) => !c.deleted && c.at > boardSeen()).length;
-  $("#boardnew").hidden = !fresh || view === "board";
+  $("#boardnew").hidden = !fresh || open;
   $("#boardnew").textContent = fresh > 99 ? "99+" : String(fresh);
-  const stamp = JSON.stringify(boardCards.map((c) => [c.id, c.at, c.x, c.y, c.z, c.s, c.deleted]));
-  if (view === "board" && !boardDrag && !boardPinching() && (now || stamp !== boardStamp)) renderBoard();
-  boardStamp = stamp;
+  const stamp = JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted, c.kind, c.title, c.text, c.url])]);
+  if (open && (now || stamp !== boardStamp)) {
+    boardStamp = stamp;
+    renderBoard();
+  }
 }
 const cardFrom = (c) => c.meta?.host && c.session ? `${c.meta.host}/${c.session}` : c.session || "";
 function renderBoard() {
-  const shown = boardCards.filter((c) => !c.deleted); // one board for every session and host (user: "1 global")
-  const binned = boardCards.length - shown.length;
-  $("#boardtrashn").hidden = !binned; $("#boardtrashn").textContent = binned > 99 ? "99+" : String(binned);
-  $("#boardempty").hidden = shown.length > 0;
-  const box = $("#boardcards"), els = shown.map(boardCard);
-  box.replaceChildren(...els);
-  // Place: moved cards where they are; each other card in the first free spot (the highest, then the leftmost column)
-  // that overlaps no card already placed
-  const cols = Math.max(1, Math.floor(($("#boardcork").clientWidth - CARD_GAP) / (CARD_W + CARD_GAP))); // the board at 100%, whatever the zoom
-  els.forEach((el, j) => sizeCard(el, shown[j].s || 1));
-  const taken = shown.flatMap((c, j) => c.x != null ? [[c.x, c.y, cardW(els[j]), cardH(els[j])]] : []);
-  const hits = (x, y, w, hh) => taken.find(([a, b, c, d]) => x < a + c + CARD_GAP && a < x + w + CARD_GAP && y < b + d + CARD_GAP && b < y + hh + CARD_GAP);
-  shown.forEach((c, j) => {
-    let x = c.x, y = c.y;
-    const w = cardW(els[j]), hh = cardH(els[j]);
-    if (x == null) {
-      let best = null;
-      for (let i = 0; i < cols; i++) {
-        const cx = CARD_GAP + i * (CARD_W + CARD_GAP);
-        let cy = CARD_GAP, hit;
-        while ((hit = hits(cx, cy, w, hh))) cy = hit[1] + hit[3] + CARD_GAP;
-        if (!best || cy < best[1]) best = [cx, cy];
-      }
-      [x, y] = best;
-      taken.push([x, y, w, hh]);
-    }
-    Object.assign(els[j].style, { left: `${x}px`, top: `${y}px`, zIndex: String(c.z || 0) });
-  });
-  sizeBoard();
-}
-// The cards' layer is scaled; the sizer around it takes the scaled size, so the board scrolls to every card
-function sizeBoard() {
-  const box = $("#boardcards");
-  let right = 0, bottom = 0;
-  for (const el of box.children) {
-    right = Math.max(right, el.offsetLeft + cardW(el)); bottom = Math.max(bottom, el.offsetTop + cardH(el));
+  const active = boardCards.filter((c) => !c.deleted);
+  const binned = boardCards.length - active.length;
+  $("#boardtrashn").hidden = !binned;
+  $("#boardtrashn").textContent = binned > 99 ? "99+" : String(binned);
+  for (const b of $("#boardfilters").children) {
+    const f = b.dataset.f, on = f === boardFilter;
+    const count = f === "all" ? active.length : active.filter((c) => matchesFilter(c, f)).length;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+    b.textContent = count && f !== "all" ? `${b.dataset.label || b.textContent.replace(/\s+\d+$/, "")} ${count}`
+      : (b.dataset.label || b.textContent.replace(/\s+\d+$/, ""));
+    b.dataset.label ||= b.textContent.replace(/\s+\d+$/, "");
   }
-  box.style.width = `${right + CARD_GAP}px`; box.style.height = `${bottom + CARD_GAP * 6}px`;
-  box.style.transform = `scale(${boardScale})`;
-  Object.assign($("#boardsizer").style, { width: `${(right + CARD_GAP) * boardScale}px`, height: `${(bottom + CARD_GAP * 6) * boardScale}px` });
-  $("#boardzoom").textContent = `${Math.round(boardScale * 100)}%`;
+  const shown = active.filter((c) => matchesFilter(c, boardFilter))
+    .sort((a, b) => ((KIND_ORDER[a.kind || "note"] ?? 4) - (KIND_ORDER[b.kind || "note"] ?? 4)) || ((b.at || 0) - (a.at || 0)));
+  $("#boardempty").hidden = shown.length > 0;
+  $("#boardcards").replaceChildren(...shown.map(boardCard));
 }
-// A card's own size (pinched on the card; 1: normal), drawn as a scale from its top-left corner
-const cardSize = (el) => +el.dataset.s || 1;
-const cardW = (el) => el.offsetWidth * cardSize(el), cardH = (el) => el.offsetHeight * cardSize(el);
-function sizeCard(el, s) { el.dataset.s = s; el.style.transform = s === 1 ? "" : `scale(${s})`; }
-// Zoom to s, keeping the board point under (px, py) (relative to the board's box) where it is
-function zoomBoard(s, px, py) {
-  const cork = $("#boardcork");
-  s = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
-  if (px == null) { px = cork.clientWidth / 2; py = cork.clientHeight / 2; }
-  const bx = (cork.scrollLeft + px) / boardScale, by = (cork.scrollTop + py) / boardScale;
-  boardScale = s;
-  sizeBoard();
-  cork.scrollLeft = bx * s - px; cork.scrollTop = by * s - py;
-  try { localStorage.setItem("deck-board-zoom", s.toFixed(3)); } catch { /* this visit only */ }
-}
-function fitBoard() {
-  const cork = $("#boardcork"), box = $("#boardcards");
-  const w = box.offsetWidth, hgt = box.offsetHeight;
-  if (!w) return;
-  zoomBoard(Math.min(1, cork.clientWidth / w, cork.clientHeight / hgt), 0, 0);
-  cork.scrollLeft = cork.scrollTop = 0;
-}
-// The trash can: drop a card on it; tap it for what was dropped, to restore (30 days)
-function overTrash(e) {
-  const r = $("#boardtrash").getBoundingClientRect(), m = 14; // a little room around it for a finger
-  return e.clientX > r.left - m && e.clientX < r.right + m && e.clientY > r.top - m && e.clientY < r.bottom + m;
+for (const b of $("#boardfilters").children) {
+  b.dataset.label = b.textContent.trim();
+  b.onclick = () => { boardFilter = b.dataset.f; boardStamp = ""; renderBoard(); };
 }
 function renderBin() {
   const gone = boardCards.filter((c) => c.deleted).sort((a, b) => b.deleted - a.deleted);
-  $("#boardbinlist").replaceChildren(...(gone.length ? gone.map((c) => h("div", { class: "boardbinrow" },
+  renderList($("#boardbinlist"), gone.map((c) => h("div", { class: "boardbinrow" },
     h("span", {}, c.title || (c.text || c.url || "").split("\n")[0].slice(0, 80) || "Card"),
     h("button", { type: "button", class: "ghost", onclick: async () => {
-      await api("POST", `/api/board/${c.id}/restore`).catch((e) => toast(e.message)); await loadBoard(true); renderBin(); } }, "Restore"))) :
-    [h("p", { class: "hint" }, "Empty.")]));
+      await api("POST", `/api/board/${c.id}/restore`).catch((e) => toast(e.message)); await loadBoard(true); renderBin();
+    } }, "Restore"))), "Empty.");
 }
-$("#boardtrash").onclick = () => { if (boardJustDragged) return; renderBin(); $("#boardbin").showModal(); };
-// A card's whole text, in a dialog (the square card cuts it)
+$("#boardtrash").onclick = () => { renderBin(); $("#boardbin").showModal(); };
 function boardRead(c) {
   const dlg = $("#boardread");
-  $("#boardreadh").textContent = c.title || "";
+  $("#boardreadh").textContent = c.title || KIND_LABEL[c.kind || "note"] || "Card";
   $("#boardreadbody").innerHTML = chatMarkdown(c.text || "");
   dlg.showModal();
-}
-async function resizeCardDone(el) {
-  const c = boardCards.find((x) => x.id === el.dataset.id);
-  if (!c) return;
-  c.s = +cardSize(el).toFixed(3);
-  sizeBoard();
-  await api("PUT", `/api/board/${c.id}`, { s: c.s }).catch((e) => toast(e.message));
-  loadBoard(true);
 }
 function boardSessionName(f) {
   const s = sessions.find((x) => x.name === f);
   return s ? `${s.title || s.label || realName(f)} · ${hostOf(f)}` : f;
 }
-// A card shows only what its type needs (user: "reduce fields in card, types instead")
 function boardCard(c) {
   const from = cardFrom(c), live = sessions.some((x) => x.name === from);
-  const kind = c.kind === "result" ? "note" : c.kind || "note";
+  const kind = c.kind || "note";
   const md = (t) => { const d = h("div", { class: "cprose boardtext" }); d.innerHTML = chatMarkdown(t); return d; };
   let body;
   if (kind === "link") {
     let host = "";
-    try { host = new URL(c.url).hostname.replace(/^www\./, ""); } catch { /* shown as is */ }
+    try { host = new URL(c.url).hostname.replace(/^www\./, ""); } catch { /* as is */ }
     body = [h("a", { class: "boardh", href: c.url, target: "_blank", rel: "noopener" }, c.title || host || c.url),
       c.title && host ? h("div", { class: "boardsub" }, host) : null, c.text ? md(c.text) : null];
   } else if (kind === "list") {
@@ -640,140 +525,33 @@ function boardCard(c) {
       h("ul", { class: "boardlist" }, ...(c.text || "").split("\n").map((ln, i) => {
         if (!ln.trim()) return null;
         const done = ln.startsWith("[x] ");
-        return h("li", { class: done ? "done" : "" }, h("button", { class: "boardtick", "aria-pressed": String(done), "aria-label": done ? "Untick" : "Tick",
+        return h("li", { class: done ? "done" : "" }, h("button", { type: "button", class: "boardtick", "aria-pressed": String(done), "aria-label": done ? "Untick" : "Tick",
           onclick: async () => { await api("PUT", `/api/board/${c.id}`, { tick: i }).catch((e) => toast(e.message)); loadBoard(true); } }),
         h("span", {}, done ? ln.slice(4) : ln));
       }))];
   } else {
     body = [c.title ? h("div", { class: "boardh" }, c.title) : null, c.text ? md(c.text) : null];
   }
-  // A square card shows what fits; tap the text to read it all
-  if (c.text && kind !== "list" && kind !== "link") body[body.length - 1].onclick = (e) => { if (!boardJustDragged && !e.target.closest("a")) boardRead(c); };
-  // Who and when, one quiet line; only on a session's card (yours carry none)
-  const meta = from ? h("button", { class: "boardfrom", disabled: live ? null : "", title: `${boardSessionName(from)}${live ? ": open it" : " (ended)"}`,
-    onclick: () => { openSession(from); show("term"); } }, `${realName(from)} · ${since(c.at)}`) : null;
-  // × removes the card to the trash, and the corner handle resizes it by dragging (user 2026-11-10: "let me resize and
-  // click x on board cards"); dragging onto the trash can and pinching still work
-  const remove = h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from the trash for 30 days)",
+  if (c.text && kind !== "list" && kind !== "link") {
+    body[body.length - 1].onclick = (e) => { if (!e.target.closest("a")) boardRead(c); };
+  }
+  const remove = h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from Trash for 30 days)",
     onclick: async (e) => {
       e.stopPropagation();
       card.remove(); c.deleted = Date.now() / 1000;
       await api("DELETE", `/api/board/${c.id}`).catch((err) => toast(err.message));
       loadBoard(true);
     } }, "×");
-  const grip = h("span", { class: "boardgrip", "aria-hidden": "true", title: "Drag to resize" });
-  const card = h("article", { class: `boardcard k-${kind}`, "data-id": c.id, title: "Drag to move; × or the trash can to remove; drag the corner to resize" },
-    remove, ...body, meta, grip);
-  grip.addEventListener("pointerdown", (e) => {
-    if (e.button) return;
-    e.stopPropagation(); e.preventDefault();
-    grip.setPointerCapture(e.pointerId);
-    const start = { x: e.clientX, y: e.clientY, s: cardSize(card), w: card.offsetWidth };
-    const move = (ev) => { // the card stays square: its new size follows the larger of the two directions dragged
-      const d = Math.max(ev.clientX - start.x, ev.clientY - start.y) / boardScale;
-      sizeCard(card, Math.min(3, Math.max(0.3, start.s + d / start.w)));
-    };
-    const up = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up);
-      grip.removeEventListener("pointercancel", up); resizeCardDone(card); };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
-  });
-  // Drag anywhere on the card (user), past a few pixels so a tap still opens a link; a second finger is a pinch instead
-  card.addEventListener("pointerdown", (e) => {
-    if (e.button || e.target.closest("a, button, .boardgrip")) return;
-    if (boardDrag) { boardDrag.cancel(); return; } // second finger: the board's pinch takes over
-    boardDrag = { x: e.clientX, y: e.clientY, left: card.offsetLeft, top: card.offsetTop, z: card.style.zIndex, moved: false, id: e.pointerId,
-      cancel() { Object.assign(card.style, { left: `${this.left}px`, top: `${this.top}px`, zIndex: this.z }); card.classList.remove("lifted"); boardDrag = null; } };
-  });
-  card.addEventListener("pointermove", (e) => {
-    const d = boardDrag;
-    if (!d || e.pointerId !== d.id || !card.isConnected) return;
-    if (!d.moved) {
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
-      d.moved = true;
-      card.setPointerCapture(e.pointerId);
-      card.classList.add("lifted");
-      card.style.zIndex = String(Math.max(0, ...boardCards.map((x) => x.z || 0)) + 1);
-      getSelection()?.removeAllRanges();
-    }
-    e.preventDefault();
-    card.style.left = `${Math.max(0, d.left + (e.clientX - d.x) / boardScale)}px`;
-    card.style.top = `${Math.max(0, d.top + (e.clientY - d.y) / boardScale)}px`;
-    d.bin = overTrash(e);
-    $("#boardtrash").classList.toggle("over", d.bin);
-    card.classList.toggle("binning", d.bin);
-  });
-  const drop = async (e) => {
-    if (!boardDrag || e.pointerId !== boardDrag.id) return;
-    const { moved, bin } = boardDrag;
-    boardDrag = null;
-    card.classList.remove("lifted", "binning");
-    $("#boardtrash").classList.remove("over");
-    if (!moved) return;
-    if (bin) { // dropped on the trash can
-      boardJustDragged = true; setTimeout(() => { boardJustDragged = false; }, 50);
-      card.remove(); c.deleted = Date.now() / 1000;
-      await api("DELETE", `/api/board/${c.id}`).catch((err) => toast(err.message));
-      loadBoard(true);
-      return;
-    }
-    boardJustDragged = true; setTimeout(() => { boardJustDragged = false; }, 50); // the click that ends a drag opens nothing
-    Object.assign(c, { x: card.offsetLeft, y: card.offsetTop, z: +card.style.zIndex });
-    sizeBoard();
-    await api("PUT", `/api/board/${c.id}`, { x: c.x, y: c.y, z: c.z }).catch((err) => toast(err.message));
-    loadBoard(true);
-  };
-  card.addEventListener("pointerup", drop);
-  card.addEventListener("pointercancel", drop);
+  const top = h("div", { class: "boardtop" },
+    h("span", { class: `boardkind k-${kind}` }, KIND_LABEL[kind] || "Note"),
+    c.at ? h("span", { class: "boardage" }, since(c.at)) : null,
+    remove);
+  const foot = from ? h("div", { class: "boardfoot" },
+    h("button", { type: "button", class: "boardfrom", disabled: live ? null : "", title: `${boardSessionName(from)}${live ? ": open session" : " (ended)"}`,
+      onclick: () => { openSession(from); if (!wide.matches) show("term"); } }, realName(from))) : null;
+  const card = h("article", { class: `boardcard k-${kind}`, "data-id": c.id }, top, ...body, foot);
   return card;
 }
-// Pinch (user: "let me pinch to shrink/zoom"): two fingers zoom about their midpoint; one finger still scrolls
-{
-  const cork = $("#boardcork");
-  let pinch = null;
-  boardPinching = () => !!pinch;
-  const mid = (t) => { const r = cork.getBoundingClientRect();
-    return [(t[0].clientX + t[1].clientX) / 2 - r.left, (t[0].clientY + t[1].clientY) / 2 - r.top]; };
-  const gap = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-  // Both fingers on one card: that card's size (user: "let me shrink cards by pinch"); else the whole board's zoom
-  const cardAt = (t) => { const a = t[0].target.closest?.(".boardcard"); return a && a === t[1].target.closest?.(".boardcard") ? a : null; };
-  cork.addEventListener("touchstart", (e) => {
-    if (e.touches.length !== 2) return;
-    boardDrag?.cancel();
-    const card = cardAt(e.touches);
-    pinch = { d: gap(e.touches), s: card ? cardSize(card) : boardScale, card };
-    e.preventDefault();
-  }, { passive: false });
-  cork.addEventListener("touchmove", (e) => {
-    if (!pinch || e.touches.length !== 2) return;
-    e.preventDefault();
-    const s = pinch.s * gap(e.touches) / pinch.d;
-    if (pinch.card) sizeCard(pinch.card, Math.min(3, Math.max(0.3, s)));
-    else zoomBoard(s, ...mid(e.touches));
-  }, { passive: false });
-  cork.addEventListener("touchend", (e) => {
-    if (e.touches.length >= 2 || !pinch) return;
-    if (pinch.card) resizeCardDone(pinch.card);
-    pinch = null;
-  });
-  let wheelDone = 0;
-  cork.addEventListener("wheel", (e) => { // Ctrl+wheel, and a trackpad's pinch (sent as Ctrl+wheel): over a card its size
-    if (!e.ctrlKey) return;
-    e.preventDefault();
-    const card = e.target.closest(".boardcard");
-    if (card) {
-      sizeCard(card, Math.min(3, Math.max(0.3, cardSize(card) * Math.exp(-e.deltaY / 200))));
-      clearTimeout(wheelDone); wheelDone = setTimeout(() => resizeCardDone(card), 400);
-      return;
-    }
-    const r = cork.getBoundingClientRect();
-    zoomBoard(boardScale * Math.exp(-e.deltaY / 200), e.clientX - r.left, e.clientY - r.top);
-  }, { passive: false });
-  $("#boardin").onclick = () => zoomBoard(boardScale * 1.25);
-  $("#boardout").onclick = () => zoomBoard(boardScale / 1.25);
-  $("#boardzoom").onclick = () => zoomBoard(1);
-  $("#boardfit").onclick = fitBoard;
-}
-// The user's own cards (user: "let me add"): + picks a type, which asks only for what that type needs
 let boardType = "note";
 function setBoardType(k) {
   boardType = k;
@@ -800,4 +578,5 @@ $("#boardform").onsubmit = async (e) => {
     loadBoard(true);
   } catch (err) { $("#boardferr").textContent = err.message; }
 };
-addEventListener("resize", () => { if (view === "board" && !boardDrag) renderBoard(); });
+
+export { DOCX, addDoc, downloadItem, fullItem, loadBoard, loadShelf, projBar, renderProjBar, saveFile, saveTurn, shelfLive, shelfOpen, shortPath, when };

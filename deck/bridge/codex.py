@@ -5,13 +5,14 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 import tomllib
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from . import util
-from .adapter import Adapter
+from .adapter import JsonRpcAdapter
 from .util import OUT_LIMIT
 
 
@@ -34,7 +35,7 @@ def live_models(args):
             return None
         token = auth["tokens"]["access_token"]
         version = subprocess.run([*util.resolve("codex"), "--version"], capture_output=True, text=True,
-                                 timeout=10, check=True).stdout.strip().split()[-1]
+                                 timeout=10, check=True, **util.SUBPROCESS_KW).stdout.strip().split()[-1]
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.\-]+)?", version):
             return None
         url = "https://chatgpt.com/backend-api/codex/models?" + urllib.parse.urlencode({"client_version": version})
@@ -66,7 +67,7 @@ def shell_command(cmd: str) -> str:
     return m.group(2) if m else cmd
 
 
-class Codex(Adapter):
+class Codex(JsonRpcAdapter):
     """codex app-server: JSON-RPC over stdio. A thread is the conversation, a turn one request; items (messages,
     commands, file changes, tool calls) start, stream and complete; approvals are requests from the server."""
     YOLO = "--dangerously-bypass-approvals-and-sandbox"
@@ -75,14 +76,14 @@ class Codex(Adapter):
 
     def __init__(self, *a):
         super().__init__(*a)
-        self.n, self.pending, self.thread, self.turn, self.queue, self.asks = 0, {}, None, None, [], {}
+        self.thread, self.turn, self.queue, self.asks = None, None, [], {}
+        self._qlock = threading.RLock()
         self.stop_pending = False  # Stop can arrive before turn/started supplies its id.
         self.parts = ["", "", ""]  # the bar: model, effort, mode
         self.goal = ""  # the bar's Goal chip (set_goal)
-        self.usage, self.limits, self.outputs = {}, {}, {}
+        self.usage, self.limits, self.outputs, self._out_at = {}, {}, {}, {}
         self.model = self.b.prefs.get("model") or self.default_model
         self.effort = self.b.prefs.get("effort")  # /model, /effort: sent with each turn
-        self.nlock = threading.Lock()  # requests go from both threads: run()'s and the commands'
         self.fresh = False  # already fell back to a new thread
         self.instructions = ""
         if "--deck-context" in self.args:
@@ -92,11 +93,7 @@ class Codex(Adapter):
         self.start([*util.resolve("codex"), "app-server", *self.args])
 
     def request(self, method: str, params: dict, then=None) -> None:
-        with self.nlock:
-            self.n += 1
-            n = self.n
-            self.pending[n] = then
-        self.send({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
+        self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
 
     def policy(self) -> dict:
         policy = {"approvalPolicy": "never", "sandbox": "danger-full-access"} if self.yolo else \
@@ -130,14 +127,16 @@ class Codex(Adapter):
             self.request("thread/name/set", {"threadId": self.thread, "name": str(c.get("title", ""))})
             return
         if t == "say" and str(c.get("text", "")).strip():
-            if not self.thread:
-                self.queue.append(str(c["text"]))
-                return
+            with self._qlock:
+                if not self.thread:
+                    self.queue.append(str(c["text"]))
+                    return
+                thread = self.thread
             inp = [{"type": "text", "text": str(c["text"])}]
             if self.turn:  # typed while working: steers the running turn
-                self.request("turn/steer", {"threadId": self.thread, "expectedTurnId": self.turn, "input": inp})
+                self.request("turn/steer", {"threadId": thread, "expectedTurnId": self.turn, "input": inp})
             else:
-                self.request("turn/start", {"threadId": self.thread, "input": inp,
+                self.request("turn/start", {"threadId": thread, "input": inp,
                                             **({"model": self.model} if self.model else {}),
                                             **({"effort": self.effort} if self.effort else {})})
                 self.working(True)
@@ -145,18 +144,22 @@ class Codex(Adapter):
             self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
         elif t == "abort" and self.busy:
             self.stop_pending = True
-        elif t == "answer" and c.get("id") in self.asks:
-            rid, v = self.asks.pop(c["id"]), c.get("value")
-            if isinstance(rid, tuple):  # extra permissions: granted for this turn or the session, or none
-                rid, asked = rid
-                grant = {"permissions": asked, "scope": "session" if v == "Allow for session" else "turn"}
-                self.send({"jsonrpc": "2.0", "id": rid,
-                           "result": grant if v in ("Allow", "Allow for session") else {"permissions": {}}})
-            else:
-                decision = {"Allow": "accept", "Allow for session": "acceptForSession"}.get(v, "decline")
-                self.send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
-            self.b.answered(c["id"])
-            self.b.state("working")
+        elif t == "answer":
+            aid = c.get("id")
+            with self._qlock:
+                rid = self.asks.pop(aid, None) if aid is not None else None
+            if rid is not None:
+                v = c.get("value")
+                if isinstance(rid, tuple):  # extra permissions: granted for this turn or the session, or none
+                    rid, asked = rid
+                    grant = {"permissions": asked, "scope": "session" if v == "Allow for session" else "turn"}
+                    self.send({"jsonrpc": "2.0", "id": rid,
+                               "result": grant if v in ("Allow", "Allow for session") else {"permissions": {}}})
+                else:
+                    decision = {"Allow": "accept", "Allow for session": "acceptForSession"}.get(v, "decline")
+                    self.send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
+                self.b.answered(aid)
+                self.b.state("working")
 
     def item(self, it: dict, done: bool) -> None:
         kind, iid = it.get("type"), it.get("id")
@@ -202,6 +205,7 @@ class Codex(Adapter):
                     self.b.tool_end(iid, out if out is not None else self.outputs.get(iid, ""),
                                     it.get("exitCode") not in (0, None) or it.get("status") == "failed")
                     self.outputs.pop(iid, None)
+                    self._out_at.pop(iid, None)
                 elif kind == "fileChange":
                     self.b.tool_end(iid, "\n".join(ch.get("diff", "") for ch in it.get("changes") or []),
                                     it.get("status") == "failed")
@@ -217,9 +221,9 @@ class Codex(Adapter):
 
     def thread_ready(self, res: dict) -> None:
         th = res.get("thread") or {}
-        self.thread = th.get("id")
-        if self.thread:
-            self.b.save(resume=self.thread)
+        tid = th.get("id")
+        if tid:
+            self.b.save(resume=tid)
         self.parts = [self.model or res.get("model"), self.effort or res.get("reasoningEffort"),
                       "yolo" if self.yolo else
                       res.get("sandbox", {}).get("type") if isinstance(res.get("sandbox"), dict) else res.get("sandbox")]
@@ -236,9 +240,11 @@ class Codex(Adapter):
             for it in turn.get("items") or []:
                 self.item(it, done=True)
         self.b.state("your_turn")
-        for text in self.queue:
-            self.command({"t": "say", "text": text})
-        self.queue = []
+        with self._qlock:
+            self.thread = tid
+            queued, self.queue = self.queue, []
+            for text in queued:
+                self.command({"t": "say", "text": text})
 
     def started(self, _res=None) -> None:
         self.send({"jsonrpc": "2.0", "method": "initialized"})
@@ -366,13 +372,15 @@ class Codex(Adapter):
         if method and "id" in ev:  # a request from the server
             if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
                 key = f"codex-{ev['id']}"
-                self.asks[key] = ev["id"]
+                with self._qlock:
+                    self.asks[key] = ev["id"]
                 what = shell_command(params.get("command") or "") if "command" in method else "Apply file changes?"
                 title = "\n".join(x for x in ("Allow?" if "command" in method else "", what, params.get("reason")) if x)
                 self.b.ask(key, title, ["Allow", "Allow for session", "Deny"])
             elif method == "item/permissions/requestApproval":
                 key = f"codex-{ev['id']}"
-                self.asks[key] = (ev["id"], params.get("permissions") or {})
+                with self._qlock:
+                    self.asks[key] = (ev["id"], params.get("permissions") or {})
                 perms = params.get("permissions") or {}
                 entries = (perms.get("fileSystem") or {}).get("entries") or []
                 what = ", ".join(x for x in (
@@ -422,7 +430,10 @@ class Codex(Adapter):
                 if len(out) > OUT_LIMIT:
                     out = out[:OUT_LIMIT // 2] + "\n…\n" + out[-OUT_LIMIT // 2:]
                 self.outputs[iid] = out
-                self.b.tool_end(iid, out)
+                now = time.monotonic()
+                if now - self._out_at.get(iid, 0.0) >= 0.15:
+                    self._out_at[iid] = now
+                    self.b.tool_end(iid, out)
             elif method == "turn/plan/updated":
                 labels = {"pending": "Pending", "inProgress": "Working", "completed": "Done"}
                 text = "\n".join(f"- {labels.get(s.get('status'), s.get('status', ''))}: {s.get('step', '')}"
@@ -436,11 +447,12 @@ class Codex(Adapter):
                 self.rate_limits(params)
             elif method == "serverRequest/resolved":
                 key = f"codex-{params.get('requestId')}"
-                resolved = key in self.asks or bool(self.quiz and self.quiz["key"] == key)
+                with self._qlock:
+                    had_ask = self.asks.pop(key, None) is not None
+                resolved = had_ask or bool(self.quiz and self.quiz["key"] == key)
                 if self.quiz and self.quiz["key"] == key:
                     self.quiz_drop(key, "Resolved")
-                if key in self.asks:
-                    self.asks.pop(key)
+                if had_ask:
                     self.b.answered(key, "Resolved")
                 if resolved:
                     self.b.state("working" if self.busy else "your_turn")
@@ -459,7 +471,7 @@ class Codex(Adapter):
             elif method == "error":
                 self.b.note(((params.get("error") or {}).get("message")) or "Codex error", err=True)
         elif "id" in ev:  # a response to one of ours
-            then = self.pending.pop(ev["id"], None)
+            then = self.pop_pending(ev["id"])
             if "error" in ev:
                 msg = (ev["error"] or {}).get("message") or "Codex error"
                 if not self.thread and then == self.thread_ready and self.resume and not self.fresh:
@@ -478,6 +490,4 @@ class Codex(Adapter):
         self.request("initialize", {"clientInfo": {"name": "deck", "title": "Deck", "version": "1"}}, self.started)
         if first:
             self.queue.append(first)
-        for ev in util.jsonl(self.p.stdout):
-            self.event(ev)
-        return self.p.wait()
+        return self.pump(self.event)

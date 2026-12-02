@@ -29,7 +29,16 @@ def statusline_main(folder: str, session: str) -> int:
     k = lambda n: f"{n / 1e6:g}M" if n >= 1e6 else f"{round(n / 1e3)}k"
     cw, parts = d.get("context_window") or {}, []
     if cw.get("used_percentage") is not None:
-        size, used = cw.get("context_window_size"), cw.get("total_input_tokens")
+        size = cw.get("context_window_size")
+        cu = cw.get("current_usage") or {}
+        if isinstance(cu, dict) and any(cu.get(f) is not None for f in
+                                        ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")):
+            used = sum(int(cu.get(f) or 0) for f in
+                       ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        elif size:
+            used = round(float(cw["used_percentage"]) * float(size) / 100)
+        else:
+            used = cw.get("total_input_tokens")
         parts.append(f"ctx {cw['used_percentage']}%" + (f" {k(used)}/{k(size)}" if used is not None and size else ""))
     for key, name in (("five_hour", "5h"), ("seven_day", "wk")):
         pct = ((d.get("rate_limits") or {}).get(key) or {}).get("used_percentage")

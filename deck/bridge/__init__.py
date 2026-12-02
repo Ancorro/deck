@@ -9,11 +9,9 @@ Files in <chat dir> (the server tails and appends them, see server.terminal_chat
     <session>.in.jsonl  commands from the page: {"t": "say", "text"}, {"t": "abort"}, {"t": "quit"} (end the bridge),
                         {"t": "answer", "id", "value"},
                         {"t": "sendnow"} (the waiting messages, now), {"t": "unhold"} (take them all back to edit)
-    <session>.state     {"state", "preview", "name"} for the Agents feed and the tab title, and "resume": the agent's
+    <session>.state     {"state", "preview", "name"} for the tab list and tab title, and "resume": the agent's
                         own id for the conversation, read back at a restart (Bridge.prev_resume)
     <session>.hooks.jsonl  Claude's hook input (`chat_bridge.py hook <chat dir> <session>` appends it)
-    <session>.media/    files the agent's replies carry (OpenClaw's images and attachments), for the page through
-                        server.chat_media
 
 Events: clear | user {text} | delta {m, i, kind, d} (streamed text / thinking) | msg {m, blocks} (an assistant message
 so far; replaces its deltas) | tool_end {id, out, err} | state {s} | note {text, err} | name {text} | status {parts}
@@ -25,5 +23,4 @@ Blocks: {kind: text|think, text} or {kind: tool, id, name, args} or {kind: file,
 image or attachment: file is its name in <session>.media once fetched, err why it couldn't be).
 Each agent has an adapter mapping its own protocol onto these: Pi (pi --mode rpc), Claude (run interactively in a
 pseudo-terminal: its transcript and hooks), Codex (codex app-server), OpenCode (opencode serve),
-agy (print mode, stream-json both ways),
-OpenClaw (its Gateway, through deploy/agents/openclaw-bridge)."""
+agy (ACP over stdio)."""

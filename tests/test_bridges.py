@@ -90,7 +90,6 @@ def test_a_bridge_that_ended_shows_its_exit_and_stays_till_cleared(tmp_path):
     assert wait(lambda: not bridges.alive(name))
     row = next(s for s in sessions.list_sessions() if s["name"] == name)
     assert not row["running"] and row["exit"] == 0 and row["state"] == "done"
-    assert sessions.clear_finished() == 1 and not sessions.session_exists(name)
 
 
 def test_a_bridge_killed_without_a_word_is_failed(tmp_path):
@@ -171,33 +170,23 @@ def windows_running(pid: int) -> bool:
     return f" {pid} " in subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
 
 
-def test_restart_moves_a_tmux_chat_out_of_tmux(tmp_path, monkeypatch):
-    """A chat open in tmux before the update: Restart kills its pane (keeping its files) and starts it detached."""
-    name = "deck-old-chat"
-    opts = {"#{@deck_type}": "claude", "#{pane_start_command}": "... --dangerously-skip-permissions",
-            "#{@deck_chat}": "1", "#{@deck_computer}": "", "#{pane_current_path}": str(tmp_path),
-            "#{@deck_label}": "Claude", "#{@deck_button}": "b1", "#{@deck_title}": "kept title", "#{@deck_project}": ""}
-    calls, live = [], {"pane": True}
-
-    def fake_tmux(*a):
-        calls.append(a)
-        if a[0] == "display-message":
-            return subprocess.CompletedProcess(a, 0, opts.get(a[-1], "") + "\n", "")
-        if a[0] == "kill-session":
-            live["pane"] = False
-        if a[0] == "has-session":
-            return subprocess.CompletedProcess(a, 0 if live["pane"] else 1, "", "")
-        return subprocess.CompletedProcess(a, 0, "", "")
-    monkeypatch.setattr(sessions, "tmux", fake_tmux)
-    config.CHAT_DIR.mkdir(parents=True)
+def test_restart_agent_restarts_detached_chat_and_rejects_non_bridge(tmp_path, monkeypatch):
+    """Detached chat restart stops the bridge (keeping .state) and relaunches; non-bridge sessions are rejected."""
+    name = "deck-chat-1"
+    with pytest.raises(ValueError, match="not an agent session"):
+        sessions.restart_agent(name)
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    bridges.store.write_json(bridges._path(name, ".json"), {
+        "name": name, "type": "claude", "cwd": str(tmp_path), "yolo": True,
+    }, indent=None)
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     (config.CHAT_DIR / f"{name}.state").write_text(json.dumps({"resume": "conv-1"}))
-    started = {}
-    monkeypatch.setattr(bridges, "start", lambda n, argv, cwd, **f: started.update(name=n, argv=argv, cwd=cwd, **f))
+    stopped, spawned = [], []
+    monkeypatch.setattr(bridges, "stop", lambda n: stopped.append(n))
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append((n, argv, cwd)) or 5678)
     sessions.restart_agent(name)
-    assert ("kill-session", "-t", f"={name}") in calls and not any(c[0] == "respawn-pane" for c in calls)
-    assert started["name"] == name and started["yolo"] and started["title"] == "kept title"
+    assert stopped == [name] and len(spawned) == 1 and bridges.meta(name)["pid"] == 5678
     assert (config.CHAT_DIR / f"{name}.state").exists(), "Restart must keep the chat's files (its conversation id)"
-
 
 def test_a_new_chat_is_not_failed_while_it_starts(tmp_path):
     name = "deck-starting"
@@ -205,12 +194,6 @@ def test_a_new_chat_is_not_failed_while_it_starts(tmp_path):
     (tmp_path / "bridges" / f"{name}.json").write_text(json.dumps({"name": name, "type": "pi", "created": int(time.time())}))
     row = next(s for s in sessions.list_sessions() if s["name"] == name)
     assert row["running"] and row["state"] != "failed"
-
-
-def test_a_pane_folder_that_is_gone_falls_back_to_one_that_exists(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "WORK", str(tmp_path))
-    assert sessions.native_folder("/no/such/place") == str(tmp_path)
-    assert sessions.native_folder(str(tmp_path)) == str(tmp_path)
 
 
 def test_kill_right_after_start_waits_for_the_bridge(tmp_path):
@@ -226,20 +209,15 @@ def test_kill_right_after_start_waits_for_the_bridge(tmp_path):
     assert all(s["name"] != name for s in sessions.list_sessions())
 
 
-def test_the_trash_is_this_hosts_own_and_starts_from_its_share_of_the_old_file(tmp_path, monkeypatch):
+def test_the_trash_is_this_hosts_own(tmp_path, monkeypatch):
     from deck import session_trash, site
     monkeypatch.setattr(config, "HOST_NAME", "here")
-    old = [{"id": "a", "folder": str(tmp_path), "deleted": time.time()},  # its folder is here: this host's
-           {"id": "b", "folder": "/home/nobody/work", "deleted": time.time()},  # another host's
-           {"id": "c", "host": "here", "folder": "/x", "deleted": time.time()},
-           {"id": "d", "host": "there", "folder": str(tmp_path), "deleted": time.time()}]
-    (tmp_path / "session-trash.json").write_text(json.dumps(old))
-    assert [x["id"] for x in session_trash.load()] == ["a", "c"]
-    assert not site._shared("session-trash-local.json") and not site._shared("session-trash.json")
+    assert not site._shared("session-trash-local.json")
     name = "deck-trash"
     (tmp_path / "bridges").mkdir()
     (tmp_path / "bridges" / f"{name}.json").write_text(json.dumps({"name": name, "type": "claude", "cwd": str(tmp_path)}))
     config.CHAT_DIR.mkdir()
     (config.CHAT_DIR / f"{name}.state").write_text(json.dumps({"resume": "conv"}))
-    assert session_trash.keep(name)["host"] == "here"
-    assert [x["id"] for x in session_trash.load()][1:] == ["a", "c"]
+    kept = session_trash.keep(name)
+    assert kept["host"] == "here"
+    assert [x["id"] for x in session_trash.load()] == [kept["id"]]

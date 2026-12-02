@@ -1,42 +1,39 @@
 """Pi's adapter: pi --mode rpc (JSONL commands on stdin, responses and session events on stdout)."""
 import json
 import os
-import re
 import time
 from pathlib import Path
 
+from ..config import project_slug
 from . import util
-from .adapter import Adapter
+from .adapter import JsonRpcAdapter
 from .util import OUT_LIMIT
 
 
-class Pi(Adapter):
+class Pi(JsonRpcAdapter):
     """pi --mode rpc: JSONL commands on stdin, responses and session events on stdout (Pi's docs/rpc.md)."""
 
     def __init__(self, *a):
         super().__init__(*a)
-        self.m, self.asks, self.n, self.pending, self.provider = 0, {}, 0, {}, ""
+        self.m, self.asks, self.provider = 0, {}, ""
         own = self.b.prev_resume if self.resume else ""  # its session file; else the folder's newest
         self.start([*util.resolve("pi"), "--mode", "rpc", *(["--session", own] if own else ["--continue"] if self.resume else []),
                     *self.args])
 
     def rpc(self, cmd: dict, then=None) -> None:
         """A command whose response matters: then(data) runs on success (a failure shows as a note)."""
-        self.n += 1
-        self.pending[f"deck-{self.n}"] = then
-        self.send({"id": f"deck-{self.n}", **cmd})
+        super().rpc(cmd, then, prefix="deck-")
 
     def conversations(self) -> list[tuple[str, str]]:
-        """Pi's session files for this folder (no RPC lists them), labelled like its /resume: the session's name, or
-        else its first message. The folder is the running session's own (Pi may be told to keep them elsewhere)."""
+        """Pi's session files for this folder (no RPC lists them), labelled like its /resume."""
         cur = self.b.status.get("resume") or ""
         agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
         d = Path(cur).parent if cur.endswith(".jsonl") else \
-            agent_dir / "sessions" / ("--" + re.sub(r"[/\\:]", "-", re.sub(r"^[/\\]", "", self.cwd)) + "--")
-        out = []
-        for f in sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:40]:
+            agent_dir / "sessions" / project_slug(self.cwd, "pi")
+
+        def parse(f: Path, mtime: float, lines: list[bytes]) -> tuple[str, str]:
             name = first = ""
-            for line in f.read_bytes().splitlines():
+            for line in lines:
                 if b'"session_info"' in line or (not first and b'"role":"user"' in line):
                     try:
                         e = json.loads(line)
@@ -46,9 +43,11 @@ class Pi(Adapter):
                         name = e.get("name") or name
                     elif e.get("type") == "message" and (e.get("message") or {}).get("role") == "user":
                         first = util.text_of(e["message"].get("content")).strip()
-            if (name or first) and str(f) != cur:  # not this one
-                out.append((f"{time.strftime('%b %d %H:%M', time.localtime(f.stat().st_mtime))}  {name or first}", str(f)))
-        return out
+            if (name or first) and str(f) != cur:
+                return f"{time.strftime('%b %d %H:%M', time.localtime(mtime))}  {name or first}", str(f)
+            return "", ""
+
+        return self.scan_conversations(list(d.glob("*.jsonl")), parse)
 
     def slash_compact(self, arg: str) -> None:
         def done(data):
@@ -150,7 +149,7 @@ class Pi(Adapter):
         t = ev.get("type")
         if t == "response":
             data = ev.get("data") or {}
-            then = self.pending.pop(ev.get("id"), None)
+            then = self.pop_pending(ev.get("id"))
             if then and ev.get("success"):
                 then(data)
             elif ev.get("command") == "get_messages" and ev.get("success"):
@@ -219,6 +218,4 @@ class Pi(Adapter):
         self.send({"type": "get_messages"})
         if first:
             self.send({"type": "prompt", "message": first})
-        for ev in util.jsonl(self.p.stdout):
-            self.event(ev)
-        return self.p.wait()
+        return self.pump(self.event)

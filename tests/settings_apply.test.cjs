@@ -13,7 +13,7 @@ test('saveSetting applies the change before the PUT, and undoes it if the host r
   const fn = js.slice(js.indexOf('async function saveSetting('), js.indexOf('\n}\n', js.indexOf('async function saveSetting(')));
   const apply = fn.indexOf('applyPrefs();'), put = fn.indexOf('await api("PUT", "/api/settings", fields)');
   assert.ok(apply > 0 && put > apply, 'applied first, saved after');
-  assert.match(fn.slice(put), /Object\.assign\(prefs, before\);\s*applyPrefs\(\);/);
+  assert.match(fn.slice(put), /for \(const \[k, v\] of Object\.entries\(before\)\)[\s\S]*applyPrefs\(\);/);
 });
 
 test('a theme change does not re-measure the chat; a font or chat-shape change does', () => {
@@ -44,25 +44,21 @@ test('a reload from the host keeps the settings this page is still saving', () =
   const refused = ctx.holdPrefs({ font: 20 });
   refused(false); // the host refused it: the host's value wins again
   assert.equal(ctx.withSaving({ font: 14 }).font, 14);
-  assert.match(js.slice(end), /prefs = withSaving\(await api\("GET", "\/api\/settings"\)\)/);
+  assert.match(js.slice(end), /setPrefs\(withSaving\(await api\("GET", "\/api\/settings"\)\)\)/);
   const settings = read('deck/static/app/13-settings.js');
   assert.match(settings, /const done = holdPrefs\(fields\);/);
 });
 
-test("the user's own messages sit on the right in every look", () => {
-  for (const f of fs.readdirSync(path.join(root, 'deck/static/looks')).filter((x) => x.endsWith('.css'))) {
-    const css = read(`deck/static/looks/${f}`);
-    for (const m of css.matchAll(/^\.cmsg\.user \{[^}]*\}/gm)) assert.doesNotMatch(m[0], /align-self: stretch/, f);
-  }
+test("the user's own messages sit on the right in style.css", () => {
+  const css = read('deck/static/style.css');
+  for (const m of css.matchAll(/^\.cmsg\.user \{[^}]*\}/gm)) assert.doesNotMatch(m[0], /align-self: stretch/);
 });
 
-test('no light theme paints a surface pure white', () => {
-  for (const f of fs.readdirSync(path.join(root, 'deck/static/looks')).filter((x) => x.endsWith('.css'))) {
-    const css = read(`deck/static/looks/${f}`);
-    const block = css.match(/^:root\[data-theme=light\] \{[^}]*\}/m)?.[0] || '';
-    for (const m of block.matchAll(/--(bg|frame|frame-2|frame-3|pane|pane-2|pane-3|paper|bubble|sheet|field):\s*(#[0-9a-f]+)/gi))
-      assert.ok(!/^#(fff|ffffff)$/i.test(m[2]), `${f} --${m[1]} is pure white`);
-  }
+test('the light theme does not paint a surface pure white', () => {
+  const css = read('deck/static/style.css');
+  const block = css.match(/^:root\[data-theme=light\] \{[^}]*\}/m)?.[0] || '';
+  for (const m of block.matchAll(/--(bg|frame|frame-2|frame-3|pane|pane-2|pane-3|paper|bubble|sheet|field):\s*(#[0-9a-f]+)/gi))
+    assert.ok(!/^#(fff|ffffff)$/i.test(m[2]), `style.css --${m[1]} is pure white`);
 });
 
 test('Default agent offers every agent, Gemini included, even where it is not installed', () => {

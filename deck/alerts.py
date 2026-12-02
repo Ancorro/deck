@@ -60,7 +60,8 @@ async def watch(_app) -> None:
                 hosts = await loop.run_in_executor(None, settings.hosts)
                 me = next((h for h in hosts["hosts"] if h["current"]), {})
                 for s in changes(seen, live, time.time()):
-                    await http.post(base, json=message(s, me.get("name") or config.HOST_NAME, me.get("url")))
+                    async with http.post(base, json=message(s, me.get("name") or config.HOST_NAME, me.get("url"))) as r:
+                        await r.read()
             except Exception:  # a failed look or post: try again next round
                 log.exception("phone alert")
             await asyncio.sleep(POLL)

@@ -1,25 +1,31 @@
-"use strict";
-// The page's script, in parts by area (deck/static/app/, joined in api/pages.py APP_ORDER and served as /static/app.js):
-// core (helpers, state, the API), prefs (settings, look, layout), pairing, pad, tabs, terminal, chat, markdown,
-// composer (the message box), shelf, review, editor, settings, start (boot).
+// The page's script, loaded as ES modules from deck/static/app/14-start.js:
+// core, prefs, pairing, pad, tabs, terminal, chat, markdown, composer, shelf, review, code, settings, start.
 //
-// Core: small helpers, the page's shared state, the API (every host's sessions through this host), polling.
+// Core: shared agent config, consolidated helpers, shared state, the API (every host's sessions through this host), polling.
+const coreHooks = {};
+function registerCoreHooks(hooks) { Object.assign(coreHooks, hooks); }
 const $ = (s) => document.querySelector(s);
 const KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", ctrlc: "\x03", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C", enter: "\r" };
-const TEXT_LABEL = { shell: "Command", claude: "Prompt (optional)", codex: "Prompt (optional)", opencode: "Prompt (optional)", pi: "Prompt (optional)", agy: "Prompt (optional)", openclaw: "Prompt (optional)" };
-const ICON = { shell: "›_", claude: "✳", codex: "❖", opencode: "▣", pi: "π", agy: "◭", openclaw: "✺", terminal: "$", computer: "▭" };
-// A script key that takes what the user types when it runs: its command uses "$1" ("$2"...), or it names fields, one
-// box each, passed as "$1", "$2"... (buttons.asks)
+const AGENT_NAME = { claude: "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", agy: "Gemini", acp: "ACP" };
+const AGENTS = [
+  { id: "claude", name: "Claude", glyph: "✳", effort: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "codex", name: "Codex", glyph: "❖", effort: ["minimal", "low", "medium", "high", "xhigh"] },
+  { id: "opencode", name: "OpenCode", glyph: "▣", modelHint: "provider/model" },
+  { id: "pi", name: "Pi", glyph: "π", effort: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], noYolo: true },
+  { id: "agy", name: "Gemini", glyph: "◭", modelHint: "agy", effort: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "acp", name: "ACP", glyph: "◈", noModelList: true },
+];
+const TEXT_LABEL = { shell: "Command", ...Object.fromEntries(AGENTS.map((a) => [a.id, "Prompt (optional)"])) };
+const ICON = { shell: "›_", ...Object.fromEntries(AGENTS.map((a) => [a.id, a.glyph])), terminal: "$", computer: "▭" };
+// A script key that takes what the user types when it runs: its command uses "$1" ("$2"...), or it names fields.
 const asksArg = (b) => b?.type === "shell" && (!!b.fields?.length || /\$(\d|\{\d\}|@)/.test(b.text || ""));
-const AGENT_NAME = { claude: "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", agy: "Gemini", openclaw: "OpenClaw" };
-// Agents set up on a host: its settings' `agents` list, or (from a host older than that list) the pi/agy/openclaw flags.
+// Agents set up on a host: its settings' `agents` list.
 function agentsOn(s) {
-  return Array.isArray(s.agents) ? s.agents
-    : Object.keys(AGENT_NAME).filter((a) => !["pi", "agy", "openclaw"].includes(a) || s[a] !== false);
+  return Array.isArray(s.agents) ? s.agents : [];
 }
-// Claude/Codex use the brand marks from the SVG sprite in index.html, OpenClaw its crab; other types are text glyphs.
+// Claude/Codex use the brand marks from the SVG sprite in index.html; other types are text glyphs.
 function icon(type) {
-  if (type !== "claude" && type !== "codex" && type !== "openclaw") return ICON[type] || "›_";
+  if (type !== "claude" && type !== "codex") return ICON[type] || "›_";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "logo");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
@@ -27,66 +33,72 @@ function icon(type) {
   svg.append(use);
   return svg;
 }
-// Each session's logo gets its own colour (its tab and its Agents card), so tabs of the same agent tell apart. Picked
-// by a hash of its name, so every screen agrees; a colour an older session already has moves to the next free one
-// (and may move back when that session closes).
+// Each session's logo gets its own colour (its tab and its Agents card), so tabs of the same agent tell apart.
 const TINTS = ["#ff6a33", "#3d8bff", "#1fa855", "#a070ff", "#ec4f8f", "#10a5b5", "#c99400"];
+let tintFor = null, tintMap = new Map();
 function tint(name) {
-  const taken = new Map();
-  for (const s of [...sessions].sort((a, b) => a.created - b.created || (a.name < b.name ? -1 : 1))) {
-    let i = [...s.name].reduce((x, c) => (x * 31 + c.charCodeAt(0)) >>> 0, 7) % TINTS.length;
-    for (let k = 0; k < TINTS.length && [...taken.values()].includes(i); k++) i = (i + 1) % TINTS.length;
-    taken.set(s.name, i);
-    if (s.name === name) break;
+  if (tintFor !== sessions) {
+    tintFor = sessions;
+    tintMap = new Map();
+    const used = new Set();
+    for (const s of [...sessions].sort((a, b) => a.created - b.created || (a.name < b.name ? -1 : 1))) {
+      let i = 7;
+      for (let j = 0; j < s.name.length; j++) i = (i * 31 + s.name.charCodeAt(j)) >>> 0;
+      i %= TINTS.length;
+      for (let k = 0; k < TINTS.length && used.has(i); k++) i = (i + 1) % TINTS.length;
+      used.add(i);
+      tintMap.set(s.name, TINTS[i]);
+    }
   }
-  return TINTS[taken.get(name) ?? 0];
+  return tintMap.get(name) ?? TINTS[0];
 }
 const AGENT_TYPES = Object.keys(AGENT_NAME); // sessions that are agents (not shells or terminals)
+function applyAgentSpecs(specs) {
+  if (!Array.isArray(specs) || !specs.length) return;
+  const oldIds = AGENTS.map((a) => a.id);
+  AGENTS.splice(0, AGENTS.length, ...specs);
+  for (const id of oldIds) { delete AGENT_NAME[id]; delete TEXT_LABEL[id]; delete ICON[id]; }
+  for (const a of specs) {
+    AGENT_NAME[a.id] = a.name;
+    TEXT_LABEL[a.id] = "Prompt (optional)";
+    ICON[a.id] = a.glyph;
+  }
+  AGENT_TYPES.splice(0, AGENT_TYPES.length, ...specs.map((a) => a.id));
+}
 
 // ---- shared state ----
-let view = "deck"; // the view on screen: "term" (Terminal, with Review or Web beside it, or the Screen above it) or "board"
+let view = "deck"; // the view on screen: "term" (Terminal, with Review, Code, Web, or Screen) or "board"
 let buttons = []; // the Pad's script keys (/api/buttons)
-let sessions = []; // every host's sessions (/api/sessions/all), named host/name; another host's carry host, and offline when it is
-let hostsSeen = []; // each host's last answer: online true, false (its last list kept), or null (not reached yet)
-let syncSeen = ""; // the site journal's position at the last poll: when it moves, the shared data is loaded again
-let term, fit, ws, attached = null; // the xterm.js terminal, its fit addon, the open socket; attached = the open session's name
+let sessions = []; // every host's sessions (/api/sessions/all), named host/name
+let hostsSeen = []; // each host's last answer: online true, false (its last list kept), or null
+let syncSeen = ""; // the site journal's position at the last poll
+let term, fit, ws, attached = null; // the xterm.js terminal, its fit addon, the open socket; attached = open session
 let reconnectTimer;
-let reviewOn = false; // Review: the Terminal view with a document beside the chat (PC)
-let codeOn = false; // Code: the Terminal view with a code editor beside the chat and a file tree for the shelf (PC)
-let chatNames = new Set(), chatView = null; // chat sessions by name; chatView: the open chat {name, box, status, msgs, tools}
+let reviewOn = false; // Review: the Chat view with a document beside the chat (PC)
+let codeOn = false; // Code: the Chat view with a code editor beside the chat and a file tree for the shelf (PC)
+let boardOn = false; // Board: the Chat view with the Board beside the chat (PC)
+let chatNames = new Set(), chatView = null; // chat sessions by name; chatView: the open chat
 let menuReq = null; // the tool row's open menu (openMenu): {rid, btn}
 let menuSession = null; // the session that menu was opened in (placeHarness closes it when another is opened)
 let led = "#ff4f12"; // the host's LED colour from /api/hosts; also the terminal cursor
-// Settings that shape this page (theme, look, font, defaults), cached so they apply before the server answers;
-// /api/settings refreshes them (02-prefs.js).
-let prefs = { agent: "claude", folder: "", yolo: false, start: "term", theme: "system", font: 13, pcfont: 13 };
+let prefs = { agent: "claude", folder: "", yolo: false, theme: "system", font: 13, pcfont: 13 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem("deck-prefs") || "{}")); } catch { /* defaults */ }
-const wide = window.matchMedia("(min-width: 1100px)"); // the PC layout
-// Light is the one light look (light frame and light panes); System picks Light or Dark. "paper" was Light panes.
+const wide = window.matchMedia("(min-width: 1100px)");
 const sysDark = window.matchMedia("(prefers-color-scheme: dark)");
-const shownTheme = () => ({ system: sysDark.matches ? "dark" : "light", paper: "light" })[prefs.theme] || prefs.theme;
-// A phone and the PC each keep their own font size.
+const shownTheme = () => prefs.theme === "system" ? (sysDark.matches ? "dark" : "light") : prefs.theme;
 const fontKey = () => wide.matches ? "pcfont" : "font";
 const font = () => prefs[fontKey()] ?? 13;
-// UI size (the Layouts menu): the whole page zoomed (style.css --uizoom), kept apart for phones and PCs like the font.
-// Under the zoom, pointer and box positions are screen pixels and style lengths page pixels: divide by uiZoom() between them.
 const uiKey = () => wide.matches ? "pcui" : "ui";
 const uiZoom = () => (prefs[uiKey()] ?? 100) / 100;
-// UI text (the Layouts menu): the page's own text (tabs, buttons, menus, settings, shelf) without zooming the rest; every
-// fixed font size in the stylesheets is multiplied by --uitext. Chats and terminals keep Text size.
 const uiTextKey = () => wide.matches ? "pcuitext" : "uitext";
 const uiText = () => (prefs[uiTextKey()] ?? 100) / 100;
-// The terminal is drawn unzoomed (style.css .termhost), so it stays sharp; its font takes the zoom instead
 const termFont = () => Math.round(font() * uiZoom());
 
-// One site on every node (deck/site.py): this page may be served by a follower (its node is not the first one up).
-// It works the same (writes go to the writer through this node), so nothing is shown for it (user 2026-10-26: the
-// banner was in the way); Settings → Hosts → Site order says which node serves.
 async function listSessions() { return takeSessions(await api("GET", "/api/sessions/all")); }
 function takeSessions(all) {
   hostsSeen = all.hosts;
-  const v = String(all.sync?.seq ?? ""); // the site's journal moved: shelf, scripts or settings changed somewhere
-  if (syncSeen && v !== syncSeen) { loadPrefs(); loadButtons(); loadHosts(); if (shelfOpen || chatShell) loadShelf(); }
+  const v = String(all.sync?.rev ?? "");
+  if (syncSeen && v !== syncSeen) coreHooks.onSyncChange?.();
   syncSeen = v;
   return all.hosts.flatMap((x) => x.sessions.filter((s) => s.deck).map((s) => ({ ...s, name: `${x.name}/${s.name}`,
     host: x.name, offline: x.online === false })));
@@ -104,7 +116,22 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-// A trash can (outline icon, in the text colour): emoji draw differently on every device
+// Shared modal list & row helpers (#newlist, #movelist, #devlist, #boardbinlist).
+function hostRow({ glyph, title, sub, tag, onclick, extra, cls = "" }) {
+  const el = onclick ? h("button", { type: "button", class: `hostrow${cls ? ` ${cls}` : ""}`, onclick })
+    : h("div", { class: `hostrow${cls ? ` ${cls}` : ""}` });
+  if (glyph != null) el.append(h("span", { class: "cicon" }, glyph));
+  el.append(h("b", {}, title));
+  if (sub != null) el.append(h("span", {}, sub));
+  if (tag != null) el.append(h("em", {}, tag));
+  if (extra) el.append(...extra.filter(Boolean));
+  return el;
+}
+function renderList(box, rows, empty) {
+  box.replaceChildren(...(rows.length ? rows : [h("p", { class: "hint" }, empty)]));
+}
+
+// A trash can (outline icon, in the text colour): emoji draw differently on every device.
 function trashIcon() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ticon");
@@ -114,55 +141,56 @@ function trashIcon() {
   return svg;
 }
 
-// The page's own asset version; the server sends its current one on every API answer. After an update, an open page
-// (phones keep it open for days) would run old code against the new server, so it reloads once nothing is in progress.
+// The page's own asset version; reloads once nothing active is in progress.
 const ASSETS = document.querySelector('meta[name="deck-assets"]')?.content;
 let reloadTimer = 0;
 function reloadWhenIdle() {
   if (reloadTimer) return;
   reloadTimer = setInterval(() => {
-    // not over unsaved work: a typed message, an open dialog, a code file with unsaved edits (12-code.js)
     if (document.visibilityState === "visible" && !$("#msg")?.value && !document.querySelector("dialog[open]")
-      && !(typeof codeDirty === "function" && codeDirty())) location.reload();
+      && !coreHooks.hasAnyAttachments?.()
+      && !$("#mic")?.classList.contains("on")
+      && !coreHooks.isRenaming?.()
+      && !document.querySelector("#chips input, #layouts input")
+      && !coreHooks.codeDirty?.()) location.reload();
   }, 2000);
 }
-// One Deck on every host: the page lists every host's sessions, named host/name, and works on another host's through
-// the host that served it (its /peer proxy, api/peers.py). The page stays on its own host (user).
+
+// One Deck on every host: requests to another host go through /peer/<host>.
 const HOME_HOST = document.querySelector('meta[name="deck-host"]')?.content || "";
 const fullName = (n) => !n || n.includes("/") ? n : `${HOME_HOST}/${n}`;
 const hostOf = (n) => n.includes("/") ? n.slice(0, n.indexOf("/")) : HOME_HOST;
 const realName = (n) => n.includes("/") ? n.slice(n.indexOf("/") + 1) : n;
-const viaHost = (n) => hostOf(n) === HOME_HOST ? "" : `/peer/${encodeURIComponent(hostOf(n))}`;
-// A session's own calls go to its host: /api/sessions/<host/name>/... -> [/peer/<host>]/api/sessions/<name>/...
+const hostBase = (host) => !host || host === HOME_HOST ? "" : `/peer/${encodeURIComponent(host)}`;
+const viaHost = (n) => hostBase(hostOf(n));
 function route(path) {
   const m = path.match(/^\/api\/sessions\/([^/?]+)(.*)$/);
   const n = m && decodeURIComponent(m[1]);
   return n && n.includes("/") ? `${viaHost(n)}/api/sessions/${encodeURIComponent(realName(n))}${m[2]}` : path;
 }
 const wsPath = (n) => `${viaHost(n)}/ws/${encodeURIComponent(realName(n))}`;
-// A client-only PC (Settings → General → Advanced → Host sessions on this PC, off) starts new sessions on a linked PC that hosts.
-const STARTS = /^\/api\/(agent|shell|build|run\/[^/?]+)$/;
-async function api(method, path, body) {
+const STARTS = /^\/api\/(agent|shell|bug|build|run\/[^/?]+)$/;
+async function api(method, path, body, headers = {}) {
   const at = method === "POST" && STARTS.test(path) && prefs.hosting === false
-    ? hostList.find((x) => !x.current && x.url)?.name || "" : "";
-  const r = await fetch(at ? `/peer/${encodeURIComponent(at)}${path}` : route(path),
-    { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body && JSON.stringify(body) });
+    ? coreHooks.remoteHost?.() || "" : "";
+  const raw = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof FormData;
+  const hds = raw || body == null ? { ...headers } : { "Content-Type": "application/json", ...headers };
+  const payload = raw || body == null ? body : JSON.stringify(body);
+  const r = await fetch(at ? `${hostBase(at)}${path}` : route(path), { method, headers: hds, body: payload });
   const v = r.headers.get("X-Deck-Assets");
   if (ASSETS && v && v !== ASSETS) reloadWhenIdle();
   const data = await r.json().catch(() => ({}));
-  if (data.unpaired || data.pending) showPairGate(data.pending ? "wait" : "help");
+  if (data.unpaired || data.pending) coreHooks.showPairGate?.(data.pending ? "wait" : "help");
   if (!r.ok) throw new Error(data.error || r.statusText);
   if (at && typeof data.session === "string" && !data.session.includes("/")) data.session = `${at}/${data.session}`;
   return data;
 }
 
-// Run time as a counter: 04:12, 1:07:30.
 function clock(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
   const p = (n) => String(n).padStart(2, "0");
   return s < 3600 ? `${p(Math.floor(s / 60))}:${p(s % 60)}` : `${Math.floor(s / 3600)}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
 }
-
 function since(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
   if (s < 60) return `${s}s`;
@@ -179,18 +207,26 @@ function confirmTwice(btn) {
   return false;
 }
 
+// Toasts render in a top-layer popover above modal dialogs, with z-index 70 fallback.
 function toast(text) {
-  const stack = $("#toasts") || document.body.appendChild(h("div", { id: "toasts", role: "status", "aria-live": "polite" }));
+  let stack = $("#toasts");
+  if (!stack) {
+    stack = h("div", { id: "toasts", popover: "manual", role: "status", "aria-live": "polite" });
+    document.body.append(stack);
+  }
   const el = h("div", { class: "toast" }, text);
   stack.append(el);
-  setTimeout(() => el.remove(), 4000);
+  try { if (stack.matches(":popover-open")) stack.hidePopover(); stack.showPopover(); } catch { /* z-index fallback */ }
+  setTimeout(() => {
+    el.remove();
+    if (!stack.childElementCount) try { stack.hidePopover(); } catch { /* ok */ }
+  }, 4000);
 }
-window.toast = toast;  // for screen.js
-// screen.js (a module) messages sessions from under the screen: the page's session list and calls, read live.
+window.toast = toast; // for screen.js
 window.deckPage = { sessions: () => sessions, attached: () => attached, home: HOME_HOST, api, fullName,
-  poll: () => poll(), hostOf };
+  poll: () => poll(), hostOf, hostBase, uiZoom };
 
-// The clipboard API needs a secure page; the app's iroh pages and plain-http hosts aren't: a hidden box's copy instead
+// Clipboard fallback on HTTP origins (e.g., iroh 127.0.0.1 tunnels).
 async function copyText(text) {
   if (window.isSecureContext && navigator.clipboard) return navigator.clipboard.writeText(text);
   const t = h("textarea", { style: "position:fixed;opacity:0" }); t.value = text;
@@ -199,38 +235,118 @@ async function copyText(text) {
   if (!ok) throw new Error("copy refused");
 }
 
-// A small menu at x, y: items(item) gives its buttons; a run returning false keeps the menu open
-function popMenu(x, y, items) {
-  $("#tabmenu")?.remove();
+// Shared popup menu with listener cleanup, viewport >=8 clamping, and owner toggle.
+let popClose = null, popOwnerClosed = null;
+function popMenu(x, y, items, owner = null) {
+  popClose?.();
+  if (owner && popOwnerClosed?.owner === owner && Date.now() - popOwnerClosed.at < 350) {
+    popOwnerClosed = null;
+    return null;
+  }
+  popOwnerClosed = null;
   const item = (text, run) => h("button", { type: "button", onclick: async (e) => {
     const btn = e.currentTarget;
     if (run.length && await run(btn) === false) return;
-    menu.remove();
+    close();
     if (!run.length) run();
   } }, text);
   const menu = h("div", { id: "tabmenu", class: "hpop tabmenu", role: "menu" }, ...items(item));
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, innerWidth - r.width - 8) / uiZoom()}px`;
-  menu.style.top = `${Math.min(y, innerHeight - r.height - 8) / uiZoom()}px`;
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8)) / uiZoom()}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8)) / uiZoom()}px`;
   const away = (e) => {
     if (e.type === "keydown" ? e.key !== "Escape" : menu.contains(e.target)) return;
+    if (e.type === "pointerdown" && owner && owner.contains(e.target)) popOwnerClosed = { owner, at: Date.now() };
+    close();
+  };
+  const close = () => {
     menu.remove();
     for (const ev of ["pointerdown", "keydown"]) removeEventListener(ev, away, true);
+    if (popClose === close) popClose = null;
   };
+  popClose = close;
   for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, away, true);
+  return menu;
 }
 
-// ---- the column: pushed over one socket (deck/api/live.py), polled as a fallback ----
-let boardSeq = null; // the journal position the board was last loaded at: it changes only with the site's state
+// Shared pointer-drag / hold-to-drag helper used by Pad, Tabs, Shelf, and Board.
+function startPointerDrag(box, opts) {
+  let st = null, eat = false, eatTimer = 0;
+  const clearEat = () => { eat = false; clearTimeout(eatTimer); eatTimer = 0; };
+  const armEat = () => { clearEat(); eat = true; eatTimer = setTimeout(clearEat, 0); };
+  const touchStop = (e) => { if (st?.live) e.preventDefault(); };
+  const clean = () => {
+    if (!st) return;
+    clearTimeout(st.timer);
+    removeEventListener("pointermove", move);
+    removeEventListener("pointerup", end);
+    removeEventListener("pointercancel", end);
+    removeEventListener("touchmove", touchStop);
+  };
+  const move = (e) => {
+    if (!st || e.pointerId !== st.pid) return;
+    if (!st.target.isConnected) { clean(); opts.onCancel?.(st); st = null; return; }
+    const far = Math.hypot(e.clientX - st.x, e.clientY - st.y) > (opts.dist ?? 6);
+    if (!st.live) {
+      if (far) { clean(); opts.onAbort?.(st); st = null; }
+      return;
+    }
+    if (!st.moved) {
+      if (!far && opts.waitMove) return;
+      st.moved = true;
+      opts.onStart?.(st, e);
+    }
+    opts.onMove?.(st, e);
+  };
+  const end = (e) => {
+    if (!st || (e && e.pointerId !== undefined && e.pointerId !== st.pid)) return;
+    const cur = st;
+    clean();
+    st = null;
+    if (cur.moved || (cur.held && e?.type === "pointerup")) armEat();
+    if (e?.type === "pointercancel") { opts.onCancel?.(cur); return; }
+    opts.onEnd?.(cur, e);
+  };
+  box.addEventListener("pointerdown", (e) => {
+    clearEat();
+    if (e.button > 0) return;
+    const ctx = opts.onDown?.(e);
+    if (!ctx) return;
+    st = { ...ctx, pid: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, timer: 0, held: false, moved: false, live: false };
+    const startHold = () => {
+      if (!st || !st.target.isConnected) { clean(); st = null; return; }
+      st.held = true;
+      st.live = true;
+      try { st.target.setPointerCapture?.(st.pid); } catch { /* fine */ }
+      opts.onHold?.(st, e);
+    };
+    const imm = opts.immediate?.(st, e);
+    if (imm) {
+      st.live = true;
+      if (!opts.waitMove) { st.moved = true; opts.onStart?.(st, e); }
+    } else if (opts.holdMs) {
+      st.timer = setTimeout(startHold, opts.holdMs);
+    }
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", end);
+    addEventListener("pointercancel", end);
+    addEventListener("touchmove", touchStop, { passive: false });
+  });
+  box.addEventListener("click", (e) => {
+    if (!eat) return;
+    if (opts.allowClick?.(e.target)) return;
+    clearEat();
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+}
+
+// ---- the column: pushed over one socket (deck/api/sessions.py), polled as a fallback ----
 function shown(list) {
   sessions = list;
-  pruneChatCopies();
-  noteChats(sessions);
+  coreHooks.onSessions?.(sessions, syncSeen);
   render();
-  renderProjBar();
-  if (syncSeen !== boardSeq) { boardSeq = syncSeen; loadBoard(true); } else loadBoard();
-  scheduleCrop(); // status card follows the session's latest status
 }
 async function poll() {
   try {
@@ -239,31 +355,29 @@ async function poll() {
     setPulse("NO LINK", "offline");
   }
 }
-// One socket for the column: the host sends every host's sessions when any of it changes, so a change shows at once
-// (polling every 2 s made the column, the board and other hosts' tabs lag: user 2026-11-04). Closed while hidden;
-// reconnects with backoff; a host too old to stream leaves the page on the fallback poll.
-let liveSock = null, liveWait = 1000, liveLast = "";
+let liveSock = null, liveWait = 1000, liveLast = "", liveTimer = 0;
 function connectLive() {
+  clearTimeout(liveTimer); liveTimer = 0;
   if (liveSock || document.visibilityState !== "visible") return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const sock = liveSock = new WebSocket(`${proto}://${location.host}/api/sessions/stream`);
   sock.onopen = () => { liveWait = 1000; };
   sock.onmessage = (e) => {
-    if (e.data === liveLast) return; // nothing new: no redraw
+    if (e.data === liveLast) return;
     liveLast = e.data;
     try { shown(takeSessions(JSON.parse(e.data))); } catch (err) { console.error(err); }
   };
   sock.onclose = () => {
     if (liveSock === sock) liveSock = null;
     if (document.visibilityState !== "visible") return;
-    setTimeout(connectLive, liveWait);
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(connectLive, liveWait);
     liveWait = Math.min(liveWait * 2, 30000);
   };
 }
 function liveOn() { return liveSock?.readyState === WebSocket.OPEN; }
-function dropLive() { if (liveSock) { const s = liveSock; liveSock = null; s.onclose = null; s.close(); } liveLast = ""; }
+function dropLive() { clearTimeout(liveTimer); liveTimer = 0; if (liveSock) { const s = liveSock; liveSock = null; s.onclose = null; s.close(); } liveLast = ""; }
 
-// Shown only when it matters: something needs you, or the host is unreachable (no LIVE count or STANDBY: user)
 function setPulse(text, cls) {
   $("#pulse").hidden = cls !== "alert" && cls !== "offline";
   $("#pulse").className = `lcd ${cls}`;
@@ -272,16 +386,42 @@ function setPulse(text, cls) {
 
 function render() {
   const runs = sessions.filter((s) => s.type !== "terminal");
-  const live = runs.filter((s) => s.state === "working").length; // idle / waiting sessions are not "live"
+  const live = runs.filter((s) => s.state === "working").length;
   const needs = runs.filter((s) => s.state === "needs_you");
   const pad2 = (n) => String(n).padStart(2, "0");
   if (needs.length) setPulse(`${pad2(needs.length)} REQ`, "alert");
   else if (live) setPulse(`${pad2(live)} LIVE`, "live");
   else setPulse("STANDBY", "");
 
-  renderPad(); // the Pad column shows beside every screen
-  if (view === "term") renderChips();
-  computerScreen();
-  split2Apply(); // the PC's second terminal column: its picker follows the sessions (06-terminal.js)
-  if (codeOn) codeFollow(); // the Code view's tree shows the open session's folder (12-code.js)
+  coreHooks.onRender?.();
 }
+
+const setView = (v) => { view = v; };
+const setButtons = (v) => { buttons = v; };
+const setPrefs = (v) => { prefs = v; };
+const setTerm = (v) => { term = v; };
+const setFit = (v) => { fit = v; };
+const setWs = (v) => { ws = v; };
+const setAttached = (v) => { attached = v; };
+const setReconnectTimer = (v) => { reconnectTimer = v; };
+const setReviewOn = (v) => { reviewOn = v; };
+const setCodeOn = (v) => { codeOn = v; };
+const setBoardOn = (v) => { boardOn = v; };
+const setChatNames = (v) => { chatNames = v; };
+const setChatView = (v) => { chatView = v; };
+const setMenuReq = (v) => { menuReq = v; };
+const setMenuSession = (v) => { menuSession = v; };
+const setLed = (v) => { led = v; };
+
+export {
+  $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
+  view, setView, buttons, setButtons, sessions, hostsSeen, syncSeen,
+  term, setTerm, fit, setFit, ws, setWs, attached, setAttached, reconnectTimer, setReconnectTimer,
+  reviewOn, setReviewOn, codeOn, setCodeOn, boardOn, setBoardOn, chatNames, setChatNames, chatView, setChatView,
+  menuReq, setMenuReq, menuSession, setMenuSession, led, setLed, prefs, setPrefs,
+  wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
+  listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,
+  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
+  toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
+  shown, poll, connectLive, liveOn, dropLive, setPulse, render, registerCoreHooks,
+};

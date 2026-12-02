@@ -16,7 +16,8 @@ test("Settings lists no hosts, and the name is the whole Deck's", () => {
 });
 
 test('Build on another host goes through the peer proxy, never to its site', () => {
-  assert.match(source, /api\("POST", `\/peer\/\$\{encodeURIComponent\(at\)\}\/api\/build`/);
+  assert.match(part('01-core'), /const hostBase = \(host\) => !host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`;/);
+  assert.match(source, /api\("POST", `\$\{hostBase\(at\)\}\/api\/build`/);
   assert.doesNotMatch(source, /location\.href = `\$\{target\.dataset\.url\}/);
 });
 
@@ -25,7 +26,7 @@ test('Settings → Hosts → Names and colours: every host a name and colour whe
   assert.match(html, /<label class="setrow stack">Name <small[^>]*>[^<]*<\/small><input id="setalias"/);
   assert.match(html, /<div id="sethosts" class="sethosts"><\/div>/);
   assert.doesNotMatch(html, /id="ledbtn"|id="ledpick"|id="setled"/);
-  assert.match(source, /saveSetting\(\{ hostnames: \{ \[name\]: \{ alias, led: colour \} \} \}\)/);
+  assert.match(source, /saveSetting\(\{ hostnames: \{ \[name\]: \{ alias, led: hexColor\(colour\) \} \} \}\)/);
   const chips = part('05-tabs');
   assert.match(chips, /h\("span", \{ class: "chname" \}, x\?\.aka \|\| host\)/); // the tab column shows the alias
 });
@@ -96,6 +97,6 @@ test('PDFs download on a PC too: the shelf card and the reader have Download (us
   assert.match(html, /id="docdl" class="ghost small" hidden/);
   const review = part('11-review');
   assert.match(review, /\$\("#docdl"\)\.onclick = \(e\) => downloadItem\(it, e\.currentTarget\)/);
-  assert.match(review, /\$\("#docdl"\)\.hidden = it\.kind !== "doc" \|\| !!it\.note/);
-  assert.match(review, /if \(!reviewDoc\) \{[\s\S]{0,40}\$\("#docdl"\)\.hidden = true/);
+  assert.match(review, /\$\("#docdl"\)\.hidden = it\.kind !== "doc" \|\| !!it\.skill/);
+  assert.match(review, /if \(!reviewDoc\) \{[\s\S]{0,120}\$\("#docdl"\)\.hidden = true/);
 });

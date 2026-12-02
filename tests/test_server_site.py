@@ -1,11 +1,11 @@
-"""The site's routes on a running server: pulling the journal, pushing to a follower, snapshots, the site answer the
-page reads, and a follower forwarding a client's write to the writer."""
+"""The site's routes on a running server: snapshots, deprecated journal 410, handover replay, and follower forwarding."""
 import asyncio
 import json
+import time
 
 import pytest
 
-from deck import auth, config, server, settings, site
+from deck import auth, config, server, sessions, settings, shelf, site
 from deck.api import access
 
 
@@ -15,9 +15,10 @@ async def node(aiohttp_client, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
     (tmp_path / "chat").mkdir()
     monkeypatch.setenv("DECK_ORIGINS", "https://good.example")
-    monkeypatch.setattr(site, "_state", {"role": "follower", "seq": 0, "since": 0.0, "misses": {}, "last_seen": {}})
+    monkeypatch.setattr(site, "_state", {"role": "follower", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {},
+                                        "caught_up": False, "synced_from": ""})
 
-    async def idle(app):  # the site loop would make this lone node the writer a moment after the app starts: a race
+    async def idle(app):
         await asyncio.Event().wait()
     monkeypatch.setattr(site, "loop", idle)
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
@@ -29,26 +30,21 @@ async def node(aiohttp_client, tmp_path, monkeypatch):
 HOST = {"Authorization": "Bearer k-test"}
 
 
-async def test_journal_pull_push_and_snapshot(node):
+async def test_snapshot_pull_and_push(node):
     client, data = node
     (data / "buttons.json").write_text("[]")
-    site.record("buttons.json", b"[]")
-    r = await client.get("/api/site/journal", params={"after": "0"}, headers=HOST)
-    got = await r.json()
-    assert r.status == 200 and [e["rel"] for e in got["entries"]] == ["buttons.json"] and got["seq"] == 1
-    assert (await client.get("/api/site/journal", headers=HOST)).status == 200
-    assert (await client.get("/api/site/journal")).status == 403  # host key only
-    # a push from the writer lands in the copy
-    e = {"seq": 2, "rel": "shelf.json", "mode": "w", "offset": 0, "size": 3, "data": "WzFd", "at": 0}  # "[1]"
-    r = await client.post("/api/site/journal", json={"entries": [e]}, headers=HOST)
-    assert (await r.json())["seq"] == 2 and (data / "shelf.json").read_text() == "[1]"
+    site.bump("buttons.json")
+
     r = await client.get("/api/site/snapshot", headers=HOST)
     assert r.status == 200 and r.headers["Content-Type"].startswith("application/gzip")
-    # too far behind: 410, take the snapshot
-    site.KEEP = 1
-    site.trim()
-    assert (await client.get("/api/site/journal", params={"after": "0"}, headers=HOST)).status == 410
-    site.KEEP = 20000
+    snap = await r.read()
+
+    # A push from a writer overwrites follower state via POST /api/site/snapshot.
+    (data / "shelf-files").mkdir()
+    (data / "shelf-files" / "stale.txt").write_text("old")
+    r = await client.post("/api/site/snapshot", data=snap, headers=HOST)
+    assert r.status == 200 and (await r.json())["rev"] == 1
+    assert not (data / "shelf-files" / "stale.txt").exists()
 
 
 async def test_site_answer_for_the_page_and_a_writer_refuses_pushes(node):
@@ -56,10 +52,11 @@ async def test_site_answer_for_the_page_and_a_writer_refuses_pushes(node):
     r = await client.get("/api/site")
     s = await r.json()
     assert s["role"] == "follower" and s["me"] == config.HOST_NAME and "order" in s
+    assert (await client.post("/api/site/replay", json={"entries": []}, headers=HOST)).status == 409
     site.become_writer()
     assert (await (await client.get("/api/site")).json())["role"] == "writer"
-    r = await client.post("/api/site/journal", json={"entries": []}, headers=HOST)
-    assert r.status == 409
+    assert (await client.post("/api/site/snapshot", data=b"", headers=HOST)).status == 409
+    assert (await client.post("/api/site/replay", json={"entries": []}, headers=HOST)).status == 200
 
 
 async def test_a_follower_forwards_a_clients_write_to_the_writer(node, monkeypatch):
@@ -76,25 +73,85 @@ async def test_a_follower_forwards_a_clients_write_to_the_writer(node, monkeypat
     class HTTP:
         async def close(self): pass
         def request(self, method, url, **kw):
-            forwarded.append((method, url))
+            forwarded.append((method, url, dict(kw.get("headers") or {}), kw.get("data")))
             return R()
+
     monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
-    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": __import__("time").time()}
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
-    client.app["peer_http"].close = HTTP.close  # swapped under a started app: fine for a test double
+    await client.app["peer_http"].close()
     client.app._state["peer_http"] = HTTP()
     r = await client.put("/api/settings", json={"alias": "x"})
     assert r.status == 200 and (await r.json()) == {"forwarded": True}
-    assert forwarded == [("PUT", "http://w/api/settings")]
-    assert not (data / "settings.json").exists()  # nothing written here: the journal brings it
-    # a session start stays local (sessions are per node): not forwarded
+    assert forwarded[0][:2] == ("PUT", "http://w/api/settings")
+    assert not (data / "settings.json").exists()
     assert (await client.get("/api/sessions")).status == 200 and len(forwarded) == 1
+
+    # Locked API contract: shelf-arrange, pair/claim, pair/decide forward to writer on followers.
+    await client.post("/api/shelf-arrange", json={})
+    await client.post("/api/pair/claim", json={"code": "1234", "name": "Phone"})
+    await client.post("/api/pair/decide", json={"code": "1234", "allow": True})
+    assert [u for _, u, _, _ in forwarded[1:]] == [
+        "http://w/api/shelf-arrange", "http://w/api/pair/claim", "http://w/api/pair/decide"
+    ]
+    assert "X-Deck-Approver" in forwarded[-1][2]
+
+
+async def test_follower_shelf_pin_enriches_meta_and_sets_local_session_project(node, monkeypatch):
+    client, _ = node
+    forwarded, proj_calls = [], []
+
+    class R:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+        async def read(self): return b'{"id": "i1"}'
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class HTTP:
+        async def close(self): pass
+        def request(self, method, url, **kw):
+            forwarded.append((url, json.loads(kw["data"])))
+            return R()
+
+    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+                                                          {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
+    monkeypatch.setattr(site, "above", lambda name="": ["w"])
+    monkeypatch.setattr(sessions, "session_exists", lambda s: s == "deck-1")
+    monkeypatch.setattr(sessions, "session_meta", lambda s: {"project": f"proj:{s}"} if s == "deck-1" else {})
+    monkeypatch.setattr(sessions, "set_session_project", lambda s, folder="": proj_calls.append((s, folder)))
+    await client.app["peer_http"].close()
+    client.app._state["peer_http"] = HTTP()
+
+    r = await client.post("/api/shelf/pin", json={
+        "url": "https://example.com", "title": "Main", "main": True, "session": "deck-1", "folder": "/repo",
+    })
+    assert r.status == 200 and proj_calls == [("deck-1", "/repo")]
+    assert len(forwarded) == 1 and forwarded[0][0] == "http://w/api/shelf/pin"
+    assert forwarded[0][1]["meta"] == {"project": "proj:deck-1"}
+
+
+async def test_writer_put_shelf_text_updates_shelf_json_metadata(node):
+    client, data = node
+    site.become_writer()
+    doc = data / "local.md"
+    doc.write_text("old", encoding="utf-8")
+    it = shelf.link_file({"path": str(doc), "title": "Local"}, info={
+        "file": {"name": "local.md", "type": "text/markdown", "size": 3, "path": str(doc), "mtime": 1.0,
+                 "host": config.HOST_NAME, "linked": True},
+        "text": "old",
+    })
+    r = await client.put(f"/api/shelf/{it['id']}/text", json={"text": "updated content"})
+    assert r.status == 200
+    assert doc.read_text(encoding="utf-8") == "updated content"
+    stored = json.loads((data / "shelf.json").read_text(encoding="utf-8"))
+    rec = next(x for x in stored if x["id"] == it["id"])
+    assert rec["text"] == "updated content" and rec["file"]["size"] == len(b"updated content")
 
 
 async def test_a_follower_with_no_writer_refuses_a_shared_write(node, monkeypatch):
-    """Applied here, the write was overwritten by the next snapshot from the writer, and the caller had been told it
-    worked (2026-11-06)."""
     client, data = node
     monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
@@ -103,13 +160,11 @@ async def test_a_follower_with_no_writer_refuses_a_shared_write(node, monkeypatc
     r = await client.put("/api/settings", json={"alias": "x"})
     assert r.status == 503 and (await r.json())["retry"] is True
     assert not (data / "settings.json").exists()
-    assert (await client.get("/api/sessions")).status == 200  # reads and session calls stay local
+    assert (await client.get("/api/sessions")).status == 200
 
 
 async def test_a_followers_file_link_reaches_the_writer_with_the_file_read_here(node, monkeypatch, tmp_path):
-    """POST /api/shelf/link on a follower: the file is on the follower's disk, not the writer's, so the follower reads
-    it and sends it along ("info"); the writer stores that without looking for the path itself."""
-    client, data = node
+    client, _ = node
     sent = []
 
     class R:
@@ -124,10 +179,12 @@ async def test_a_followers_file_link_reaches_the_writer_with_the_file_read_here(
         def request(self, method, url, **kw):
             sent.append((url, json.loads(kw["data"])))
             return R()
+
     monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
-    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": __import__("time").time()}
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
+    await client.app["peer_http"].close()
     client.app._state["peer_http"] = HTTP()
     doc = tmp_path / "paper" / "notes.md"
     doc.parent.mkdir()
@@ -139,10 +196,8 @@ async def test_a_followers_file_link_reaches_the_writer_with_the_file_read_here(
     assert body["info"]["file"] == {**body["info"]["file"], "host": config.HOST_NAME, "path": str(doc.resolve()),
                                     "linked": True, "type": "text/markdown"}
     assert body["info"]["text"] == "# Notes\n"
-    # a path this host doesn't have fails here, before anything reaches the writer
     r = await client.post("/api/shelf/link", json={"path": str(tmp_path / "gone.pdf")})
     assert r.status == 400 and len(sent) == 1
-    # the writer's side: it stores the follower's file as is, though the path isn't on its disk
     site.become_writer()
     info = {"file": {"name": "paper.pdf", "type": "application/pdf", "size": 9, "host": "other-pc",
                      "path": "/elsewhere/paper.pdf", "mtime": 1.0}, "text": "(linked file)"}
@@ -152,18 +207,98 @@ async def test_a_followers_file_link_reaches_the_writer_with_the_file_read_here(
     assert r.status == 200 and it["file"]["host"] == "other-pc" and it["file"]["linked"] and it["title"] == "Paper"
     again = await (await client.post("/api/shelf/link", json={"path": "/elsewhere/paper.pdf", "info": info},
                                      headers=HOST)).json()
-    assert again["id"] == it["id"]  # the same file again: the same item
-    # only another host may hand over a file this one doesn't have; a client's "info" is ignored
-    r = await client.post("/api/shelf/link", json={"path": "/elsewhere/paper.pdf", "info": info})
-    assert r.status == 400
+    assert again["id"] == it["id"]
+    assert (await client.post("/api/shelf/link", json={"path": "/elsewhere/paper.pdf", "info": info})).status == 400
 
 
-async def test_an_older_nodes_chat_offer_is_taken_as_nothing(node):
-    """Chats are not copied any more; a node still on older code offers them, and is told nothing was taken."""
-    client, data = node
-    e = {"seq": 0, "rel": "chat/deck-claude-9.jsonl", "mode": "w", "offset": 0, "size": 3, "data": "WzFd", "at": 0}
+async def test_removed_offer_and_goal_routes_are_404(node):
+    client, _ = node
     site.become_writer()
-    r = await client.post("/api/site/offer", json={"entries": [e]}, headers=HOST)
-    assert r.status == 200 and (await r.json()) == {"taken": 0, "whole": []}
-    assert not (data / "chat" / "deck-claude-9.jsonl").exists() and site.seq() == 0
-    assert (await client.post("/api/site/offer", json={"entries": []})).status == 403  # host key only
+    assert (await client.post("/api/site/offer", json={"entries": []}, headers=HOST)).status == 404
+    assert (await client.get("/api/screen/goal")).status == 404
+    assert (await client.get("/api/codex/models")).status == 404
+
+
+async def test_follower_settings_split_per_node_and_forward_shared(node, monkeypatch):
+    client, _ = node
+    forwarded = []
+
+    class R:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+        async def read(self): return b'{"alias": "Deck"}'
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class HTTP:
+        async def close(self): pass
+        def request(self, method, url, **kw):
+            forwarded.append((url, json.loads(kw["data"])))
+            return R()
+
+    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+                                                          {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
+    monkeypatch.setattr(site, "above", lambda name="": ["w"])
+    await client.app["peer_http"].close()
+    client.app._state["peer_http"] = HTTP()
+
+    r = await client.put("/api/settings", json={"led": "#112233", "hosting": False, "alias": "Deck"})
+    assert r.status == 200
+    local = settings.load_settings()
+    assert local["led"] == "#112233" and local["hosting"] is False
+    assert forwarded == [("http://w/api/settings", {"alias": "Deck"})]
+
+
+async def test_pair_claim_sets_secure_cookie_from_forwarded_client_host(node, monkeypatch):
+    client, _ = node
+    captured = {}
+
+    class R:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+        async def read(self): return b'{"ok": true}'
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class HTTP:
+        async def close(self): pass
+        def request(self, method, url, **kw):
+            captured["url"] = url
+            captured["headers"] = kw["headers"]
+            return R()
+
+    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+                                                          {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
+    monkeypatch.setattr(site, "above", lambda name="": ["w"])
+    await client.app["peer_http"].close()
+    client.app._state["peer_http"] = HTTP()
+
+    r = await client.post("/api/pair/claim", json={"code": "1234", "name": "Phone"},
+                          headers={"Host": "me.ts.net", "X-Forwarded-Proto": "https"})
+    assert r.status == 200 and captured["url"] == "http://w/api/pair/claim"
+    assert captured["headers"]["X-Deck-Client-Host"] == "me.ts.net"
+    assert captured["headers"]["X-Forwarded-Proto"] == "https"
+
+    # On the writer receiving the forwarded request from a follower, Secure uses the forwarded client host/proto.
+    site.become_writer()
+    code = auth.new_code("host")["code"]
+    r2 = await client.post("/api/pair/claim", json={"code": code, "name": "Phone"},
+                           headers={**HOST, "X-Deck-Client-Host": "me.ts.net", "X-Forwarded-Proto": "https"})
+    assert r2.status == 200
+    assert "Secure" in r2.headers.get("Set-Cookie", "")
+
+
+async def test_corrupt_snapshot_or_replay_tar_returns_400(node):
+    client, _ = node
+    r_snap = await client.post("/api/site/snapshot", data=b"not-a-gzip-tar", headers=HOST)
+    assert r_snap.status == 400
+
+    site.become_writer()
+    r_rep = await client.post(
+        "/api/site/replay",
+        data=b"not-a-gzip-tar",
+        headers={**HOST, "Content-Type": "application/gzip"},
+    )
+    assert r_rep.status == 400

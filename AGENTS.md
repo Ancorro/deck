@@ -38,7 +38,7 @@ planned).
 ## Running inside Deck
 
 Agent sessions started from Deck get a short note appended to their system prompt (`DECK_CONTEXT` in
-`deck/core.py`). It is the authority; this is a summary. Every pane has `DECK_SESSION=1` and `DECK_SESSION_NAME`.
+`deck/agents.py`). It is the authority; this is a summary. Every pane has `DECK_SESSION=1` and `DECK_SESSION_NAME`.
 The routes below are on `http://127.0.0.1:8787` (`DECK_PORT`).
 
 | You want to | Route | Allowed when |

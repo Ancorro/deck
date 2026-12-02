@@ -3,23 +3,22 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
+SUBPROCESS_KW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 REPO = Path(__file__).resolve().parents[2]  # the checkout: deck/bridge/util.py -> deck -> repo
 SCRIPT = REPO / "deck" / "chat_bridge.py"  # what panes and Claude's hooks run, by path
 OUT_LIMIT = 4000  # characters of tool output kept per call
 
 
 def resolve(cmd: str) -> list[str]:
-    """argv for a CLI. Windows: npm-style .cmd shims go through cmd.exe, which mangles arguments holding quotes or
-    newlines (the Deck context), so run what the shim runs: its .js under node, or its .exe."""
-    path = shutil.which(cmd)
-    if not path and cmd == "agy":
-        from deck.agents import agy_path  # the checkout is on sys.path (chat_bridge.py puts it there)
-        path = agy_path()
+    """argv for a CLI. Windows: npm-style .cmd shims run via node/exe directly."""
+    from deck.agents import find_binary
+    path = find_binary(cmd)
     if not path:
         raise SystemExit(f"{cmd} not found")
     if WINDOWS and path.lower().endswith(".cmd"):
@@ -31,8 +30,7 @@ def resolve(cmd: str) -> list[str]:
 
 
 def show(text: str) -> None:
-    """The pane's own view: a plain transcript, for anyone who opens it as a terminal. Windows: ASCII only (a native
-    program's output reaches an MSYS pane through a pipe that mangles anything else)."""
+    """The pane's own view: a plain transcript."""
     sys.stdout.write(text)
     sys.stdout.flush()
 
@@ -54,20 +52,45 @@ def jsonl(stream):
                 yield json.loads(line)
             except ValueError:
                 pass
+    if buf.strip():
+        try:
+            yield json.loads(buf)
+        except ValueError:
+            pass
 
 
 def kill_tree(p) -> None:
     if p is None or p.poll() is not None:
         return
-    if WINDOWS:  # the agents' launchers start them as children; take the whole tree
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
-    else:
-        p.terminate()
+    if WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, **SUBPROCESS_KW)
+        return
+    pgid = None
+    try:
+        cand = os.getpgid(p.pid)
+        if cand != os.getpgid(0):
+            pgid = cand
+    except OSError:
+        pgid = None
+    try:
+        os.killpg(pgid, signal.SIGTERM) if pgid else p.terminate()
+    except OSError:
+        return
+    try:
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(pgid, signal.SIGKILL) if pgid else p.kill()
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def windows_env() -> None:
-    """A native program in an MSYS tmux pane gets HOME but not USERPROFILE or APPDATA; Python (Path.home) and the
-    agents look for their settings and logins through those."""
+    """A native program in an MSYS tmux pane gets HOME but not USERPROFILE or APPDATA."""
     home = os.environ.get("HOME", "")
     if not WINDOWS or not re.match(r"^[A-Za-z]:", home):
         return

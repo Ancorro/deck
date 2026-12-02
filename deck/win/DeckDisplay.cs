@@ -138,7 +138,18 @@ public static class DeckDisplay {
     var mi = new MONITORINFO(); mi.size = Marshal.SizeOf(mi); GetMonitorInfo(MonitorFromPoint(pt, 2), ref mi); return mi.work; }
   static RECT PhoneRect() { var c = Mode(); EnumDisplaySettings(VddDevice(), -1, ref c);
     var r = new RECT(); r.l = c.dmPositionX; r.t = c.dmPositionY; r.r = c.dmPositionX + c.dmPelsWidth; r.b = c.dmPositionY + c.dmPelsHeight; return r; }
-  static string Esc(string s) { return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ").Replace("\t", " "); }
+  static string Esc(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    var sb = new System.Text.StringBuilder(s.Length + 8);
+    foreach (char ch in s) {
+      if (ch == '\\') sb.Append("\\\\");
+      else if (ch == '"') sb.Append("\\\"");
+      else if (ch == '\r' || ch == '\n' || ch == '\t') sb.Append(' ');
+      else if (ch < 0x20) sb.Append("\\u").Append(((int)ch).ToString("x4"));
+      else sb.Append(ch);
+    }
+    return sb.ToString();
+  }
 
   // Alt-tab-able windows, front to back: [{hwnd, title, app, phone}].
   public static string Windows() {
@@ -148,7 +159,7 @@ public static class DeckDisplay {
       int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;  // other virtual desktops, UWP ghosts
       var t = new System.Text.StringBuilder(256); GetWindowText(h, t, 256); if (t.Length == 0) return true;
       uint pid; GetWindowThreadProcessId(h, out pid); string app = "";
-      try { app = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+      try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) { app = p.ProcessName; } } catch { }
       if (app == "TextInputHost" || app == "ShellExperienceHost") return true;
       RECT r; GetWindowRect(h, out r); int cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2;
       bool on = !IsIconic(h) && cx >= ph.l && cx < ph.r && cy >= ph.t && cy < ph.b;

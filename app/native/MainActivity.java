@@ -69,8 +69,13 @@ public class MainActivity extends BridgeActivity {
     private void openHostLink(Intent intent) {
         Uri uri = intent == null ? null : intent.getData();
         if (uri != null && "deck".equals(uri.getScheme())) {
-            String launcher = "https://localhost/#add=" + Uri.encode(uri.getQueryParameter("key"))
-                + "&name=" + Uri.encode(uri.getQueryParameter("name")) + "&pair=" + Uri.encode(uri.getQueryParameter("code"));
+            String key = uri.getQueryParameter("key");
+            if (key == null || key.isEmpty()) return;
+            String name = uri.getQueryParameter("name");
+            String code = uri.getQueryParameter("code");
+            String launcher = "https://localhost/#add=" + Uri.encode(key)
+                + "&name=" + Uri.encode(name != null ? name : "")
+                + "&pair=" + Uri.encode(code != null ? code : "");
             WebView web = getBridge().getWebView();
             web.post(() -> web.loadUrl(launcher));
             return;
@@ -126,11 +131,16 @@ public class MainActivity extends BridgeActivity {
     // Tunnel pages (http://127.0.0.1:<port>), once their port is known.
     private final Set<String> tunnelOrigins = new HashSet<>();
     void exposePluginsTo(String origin) {
+        exposePluginsTo(origin, null);
+    }
+
+    void exposePluginsTo(String origin, Runnable onDone) {
         runOnUiThread(() -> {
             if (tunnelOrigins.add(origin)) {
                 trusted.add(origin);
                 exposePluginsTo(java.util.Collections.singleton(origin));
             }
+            if (onDone != null) onDone.run();
         });
     }
 

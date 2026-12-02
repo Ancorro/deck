@@ -5,8 +5,8 @@ import sys
 import pytest
 
 from deck import buttons, config, screen, server, sessions, settings
-from deck.api import access, pages
-from deck.api import screen as screen_api
+from deck.api import access
+from deck.api import host as host_api
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ async def test_unknown_host_rejected(client):
 async def test_peer_vnc_is_websocket_only_and_other_paths_stay_closed(client, monkeypatch):
     monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "desk", "url": "https://desk.example", "current": False}]})
     assert (await client.get("/peer/desk/vnc/websockify")).status == 404  # not a WebSocket: nothing proxied
-    assert (await client.get("/peer/desk/static/app.js")).status == 404
+    assert (await client.get("/peer/desk/static/app/14-start.js")).status == 404
 
 
 async def test_screen_over_iroh_shows_only_when_deck_serves_the_bridge(client, monkeypatch, tmp_path):
@@ -87,7 +87,7 @@ async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatc
     # User: "disable the virtual screens whenever not streaming". Keep-alives hold it; silence detaches it.
     calls = []
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": action == "on"})
-    monkeypatch.setattr(screen_api, "PHONE_IDLE", -1)
+    monkeypatch.setattr(host_api, "PHONE_IDLE", -1)
     app = client.server.app
     assert (await client.post("/api/screen/phone", json={"on": True, "w": 1080, "h": 1620})).status == 200
     assert app["phonestate"]["seen"] is not None
@@ -103,7 +103,7 @@ async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatc
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": True})
     loop_app = {"phonestate": {"seen": None}}
     with pytest.raises(asyncio.CancelledError):
-        await screen_api.phone_idle_loop(loop_app)  # starts seeing it on, then (idle -1 s) detaches it
+        await host_api.phone_idle_loop(loop_app)  # starts seeing it on, then (idle -1 s) detaches it
     assert calls[-1] == "off" and loop_app["phonestate"]["seen"] is None
 
 
@@ -121,10 +121,10 @@ async def test_stamp_names_the_device_behind_a_trusted_tailnet_address(monkeypat
         r._transport_peername = ("127.0.0.1", 5)
         monkeypatch.setattr(type(r), "remote", property(lambda self: "127.0.0.1"), raising=False)
         return r
-    assert access.sender(req(**{"X-Forwarded-For": "100.2.2.2"}), "PC browser") == "host-b, PC browser"
-    assert access.sender(req(**{"X-Forwarded-For": "100.1.1.1"}), "PC browser") == "this PC, PC browser"
-    assert access.sender(req(), "PC browser") == "this PC, PC browser"  # straight to 127.0.0.1, no proxy
-    assert access.sender(req(**{"X-Forwarded-For": "100.9.9.9"}), "PC browser") == "PC browser"  # not trusted: no device
+    assert await access.asender(req(**{"X-Forwarded-For": "100.2.2.2"}), "PC browser") == "host-b, PC browser"
+    assert await access.asender(req(**{"X-Forwarded-For": "100.1.1.1"}), "PC browser") == "this PC, PC browser"
+    assert await access.asender(req(), "PC browser") == "this PC, PC browser"  # straight to 127.0.0.1, no proxy
+    assert await access.asender(req(**{"X-Forwarded-For": "100.9.9.9"}), "PC browser") == "PC browser"  # not trusted: no device
 
 
 async def test_app_link_opens_the_apk_to_an_unpaired_browser_for_a_while(aiohttp_client, monkeypatch, tmp_path):
@@ -134,7 +134,7 @@ async def test_app_link_opens_the_apk_to_an_unpaired_browser_for_a_while(aiohttp
     apk = tmp_path / "static" / "deck.apk"
     apk.parent.mkdir()
     apk.write_bytes(b"apk")
-    monkeypatch.setattr(pages, "STATIC", apk.parent)  # before make_app: the static route reads it then
+    monkeypatch.setattr(host_api, "STATIC", apk.parent)  # before make_app: the static route reads it then
     client = await aiohttp_client(server.make_app())
     assert (await client.get("/static/deck.apk")).status == 401
     assert (await client.get("/static/deck.apk?t=guess")).status == 401
@@ -146,11 +146,11 @@ async def test_app_link_opens_the_apk_to_an_unpaired_browser_for_a_while(aiohttp
     token = link["url"].split("?t=")[1]
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 200
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 200  # not one-use: an older app may swallow the first open
-    assert token not in str(pages._app_links)  # the host keeps hashes only
-    for h in pages._app_links:
-        pages._app_links[h] = 0  # expired
+    assert token not in str(host_api._app_links)  # the host keeps hashes only
+    for h in host_api._app_links:
+        host_api._app_links[h] = 0  # expired
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 401
-    assert not pages._app_links
+    assert not host_api._app_links
 
 
 async def test_vnc_server_stops_once_nobody_streams(monkeypatch):
@@ -158,11 +158,11 @@ async def test_vnc_server_stops_once_nobody_streams(monkeypatch):
     calls = []
     monkeypatch.setattr(screen, "vnc_bridge", lambda: "127.0.0.1:6080")
     monkeypatch.setattr(screen, "vnc_service", lambda state: calls.append(state) or True)
-    monkeypatch.setattr(screen_api, "VNC_IDLE", 0)
+    monkeypatch.setattr(host_api, "VNC_IDLE", 0)
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
     app = {"vncstate": {"streams": 1, "idle": 0.0}}
-    loop = asyncio.ensure_future(screen_api.vnc_idle_loop(app))
+    loop = asyncio.ensure_future(host_api.vnc_idle_loop(app))
     await real_sleep(0.01)
     assert calls == []  # a stream is open
     app["vncstate"]["streams"] = 0

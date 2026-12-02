@@ -36,15 +36,18 @@ async def restart_on_dead_listener(_app) -> None:
     asyncio.get_running_loop().set_exception_handler(handler)
 
 
+async def start_skills_pull(_app) -> None:
+    threading.Thread(target=skills.pull_quietly, name="skills-pull", daemon=True).start()
+
+
 def main() -> None:
     # Open terminal sockets would hold a stop/restart for aiohttp's default 60s; phones reconnect on their own.
     # Deck's own port, and the tunnel's (loopback only: deck-iroh connects to it).
     sessions.start_tmux()
-    skills.ensure_quietly()  # every agent CLI sees the shared skills folder (deck/skills.py)
-    if os.environ.get("DECK_SUPERVISED"):  # the PC app opened: pull the skills repo, off the startup path
-        threading.Thread(target=skills.pull_quietly, name="skills-pull", daemon=True).start()
     socks = [bind((config.HOST, config.PORT)), bind(("127.0.0.1", config.TUNNEL_PORT))]
     app = make_app()
+    if os.environ.get("DECK_SUPERVISED"):  # PC app opened: pull infra/skills off the startup bind path
+        app.on_startup.append(start_skills_pull)
     if config.WINDOWS:
         app.on_startup.append(restart_on_dead_listener)
     web.run_app(app, sock=socks, shutdown_timeout=2)

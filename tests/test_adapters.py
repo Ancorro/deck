@@ -1,4 +1,4 @@
-"""Each agent's adapter, offline: Pi, Codex, OpenCode and OpenClaw driven with their own protocols' records (agy and
+"""Each agent's adapter, offline: Pi, Codex and OpenCode driven with their own protocols' records (agy and
 Claude have their own files), the contract every adapter shares, and the command line each agent starts with.
 tests/live_agents.py runs the real CLIs."""
 import io
@@ -9,10 +9,9 @@ import pytest
 from deck import agents, buttons, config
 from deck.bridge import adapter as adapter_mod
 from deck.bridge import codex as codex_mod
-from deck.bridge import openclaw as openclaw_mod
 from deck.bridge import opencode as opencode_mod
 from deck.bridge import util
-from deck.chat_bridge import Bridge, Codex, OpenClaw, OpenCode, Pi
+from deck.chat_bridge import Bridge, Codex, OpenCode, Pi
 
 
 def events(b):
@@ -50,9 +49,6 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(adapter_mod.Adapter, "start", lambda self, argv: setattr(self, "p", Proc()) or
                         setattr(self, "argv_started", argv))
     monkeypatch.setattr(opencode_mod.subprocess, "Popen", lambda argv, **k: Proc())
-    link = tmp_path / "openclaw-bridge"
-    (link / "node_modules" / "@openclaw" / "gateway-client").mkdir(parents=True)
-    monkeypatch.setattr(openclaw_mod, "OPENCLAW_BRIDGE", link)
 
 
 # ---- Pi (pi --mode rpc) ----
@@ -382,85 +378,9 @@ def test_opencode_model_and_effort_picks(opencode):
     assert o.variant is None and o.b.prefs["effort"] is None  # variants are per model
 
 
-# ---- OpenClaw (its Gateway, through deploy/agents/openclaw-bridge) ----
-
-@pytest.fixture
-def openclaw(offline, bridge, tmp_path):
-    return OpenClaw(bridge, [], False, str(tmp_path))
-
-
-def rpc_reply(c, payload, ok=True):
-    rid = sent(c)[-1]["id"]
-    then, fail = c.pending.pop(rid)
-    if ok and then:
-        then(payload)
-    elif not ok and fail:
-        fail(payload)
-
-
-def test_openclaw_hello_replays_history_then_sends_the_first_message(openclaw):
-    c = openclaw
-    c.first = "hi"
-    c.on_hello({"scopes": []})
-    assert [x["method"] for x in sent(c)] == ["sessions.messages.subscribe", "chat.history"]
-    rpc_reply(c, {"messages": [{"role": "user", "content": "earlier"},
-                               {"role": "assistant", "content": [{"type": "text", "text": "reply"}]}],
-                  "sessionInfo": {"model": "claude-x", "thinkingLevel": "high"}})
-    ev = events(c.b)
-    assert [e["text"] for e in ev if e["t"] == "user"] == ["earlier"]
-    assert any(e.get("parts") == ["claude-x", "high"] for e in ev) and ev[-1] == {**ev[-1], "t": "state", "s": "your_turn"}
-    assert sent(c)[-1]["method"] == "chat.send" and sent(c)[-1]["params"]["message"] == "hi"
-
-
-def test_openclaw_streams_a_turn_and_stops(openclaw):
-    c = openclaw
-    c.event("agent", {"stream": "lifecycle", "data": {"phase": "start"}})
-    c.event("agent", {"stream": "tool", "data": {"phase": "start", "toolCallId": "t1", "name": "mcp__openclaw__read"}})
-    c.event("chat", {"state": "delta", "deltaText": "Hel"})
-    c.event("chat", {"state": "delta", "deltaText": "lo"})
-    c.event("agent", {"stream": "lifecycle", "data": {"phase": "end"}})
-    c.event("chat", {"state": "aborted"})
-    c.event("chat", {"state": "delta", "deltaText": "x", "sessionKey": "agent:sub"})  # a subagent's: not shown
-    ev = events(c.b)
-    last = [e for e in ev if e["t"] == "msg"][-1]["blocks"]
-    assert last[0]["name"] == "read" and last[1] == {"kind": "text", "text": "Hello"}
-    assert [e["s"] for e in ev if e["t"] == "state"] == ["working", "your_turn"]
-    assert [e["text"] for e in ev if e["t"] == "note"] == ["Stopped"]
-    c.command({"t": "abort"})
-    assert sent(c)[-1]["method"] == "chat.abort"
-
-
-def test_openclaw_ask_user_question_card(openclaw):
-    c = openclaw
-    c.asked({"id": "q1", "sessionKey": "agent:main:main", "questions": [{"question": "Go?", "options": [{"label": "Yes"}]}]})
-    assert next(e for e in events(c.b) if e["t"] == "ask")["options"] == ["Yes"]
-    c.handle({"t": "answer", "id": events(c.b)[-2]["id"] if events(c.b)[-1]["t"] != "ask" else events(c.b)[-1]["id"],
-              "value": "Yes"})
-    assert sent(c)[-1]["method"].startswith("question.")
-    c.asked({"id": "q2", "sessionKey": "main", "questions": [{"question": "Key?", "isSecret": True}]})
-    assert "secret" in [e for e in events(c.b) if e["t"] == "note"][-1]["text"]
-
-
-def test_openclaw_one_conversation_only(openclaw):
-    openclaw.handle({"t": "say", "text": "/new"})
-    openclaw.handle({"t": "say", "text": "/resume"})
-    notes = [e["text"] for e in events(openclaw.b) if e["t"] == "note"]
-    assert len(notes) == 2 and all("one shared conversation" in n for n in notes)
-    assert openclaw.b.switch_to is None
-
-
-@pytest.mark.parametrize("text,out", [
-    ("Here\nMEDIA:/tmp/a.png", "Here"),
-    ("```\nMEDIA:/keep\n```", "```\nMEDIA:/keep\n```"),
-    ("plain", "plain"),
-])
-def test_openclaw_media_lines_are_dropped_outside_code(text, out):
-    assert openclaw_mod.without_media_lines(text) == out
-
-
 # ---- what every adapter shares (adapter.Adapter) ----
 
-ADAPTERS = {"pi": Pi, "codex": Codex, "opencode": OpenCode, "openclaw": OpenClaw}
+ADAPTERS = {"pi": Pi, "codex": Codex, "opencode": OpenCode}
 
 
 @pytest.fixture(params=list(ADAPTERS))
@@ -479,7 +399,7 @@ def test_messages_get_the_stamp_and_lone_slash_is_dropped(any_adapter):
     assert "A lone / isn't a command" in [e for e in events(a.b) if e["t"] == "note"][-1]["text"]
 
 
-@pytest.mark.parametrize("cls", [Pi, OpenCode])  # Codex lists threads over its protocol; OpenClaw has one conversation
+@pytest.mark.parametrize("cls", [Pi, OpenCode])  # Codex lists threads over its protocol
 def test_resume_pick_switches_conversation(offline, bridge, tmp_path, cls):
     a = cls(bridge, [], False, str(tmp_path))
     a.conversations = lambda: [("Oct 30  same", "id1"), ("Oct 30  same", "id2")]
@@ -519,13 +439,13 @@ def test_every_agent_starts_as_a_chat_with_context_and_yolo(launch, tmp_path, ki
               "agy": "--deck-context"}.get(kind)
     if expect:
         assert expect in args
+    session = key["session"]
     if kind == "opencode":
         cfg = next(a for a in argv if a.startswith("OPENCODE_CONFIG_CONTENT="))
         conf = json.loads(cfg.split("=", 1)[1])
-        assert "\\" not in cfg and conf["instructions"][0].endswith("opencode-context.md")
+        assert "\\" not in cfg and conf["instructions"][0].endswith(f"{session}-opencode-context.md")
     if kind in ("claude", "pi", "codex", "opencode"):
-        name = {"claude": "agent-context.md", "pi": "agent-context.md", "codex": "codex-context.md",
-                "opencode": "opencode-context.md"}[kind]
+        name = f"{session}-opencode-context.md" if kind == "opencode" else f"{session}-context.md"
         assert (tmp_path / name).read_text(encoding="utf-8").startswith("Deck context")
 
 
@@ -548,18 +468,6 @@ def test_protocol_model_default_is_not_a_server_flag(offline, bridge, tmp_path, 
     bridge.prefs["model"] = "session-model" if cls is Codex else {"providerID": "p", "modelID": "session"}
     a = cls(bridge, ["--model", default], True, str(tmp_path))
     assert a.model == bridge.prefs["model"]
-
-
-def test_openclaw_default_applied_before_history_and_first_prompt(offline, bridge, tmp_path):
-    a = OpenClaw(bridge, ["--model", "anthropic/claude-test"], False, str(tmp_path))
-    a.first = "hello"
-    a.on_hello({})
-    requests = sent(a)
-    patch = next(q for q in requests if q.get("method") == "sessions.patch")
-    assert patch["params"]["model"] == "anthropic/claude-test"
-    assert not any(q.get("method") == "chat.send" for q in requests)
-    a.pending[patch["id"]][0]({})
-    assert sent(a)[-1]["method"] == "chat.history"
 
 
 def test_typed_answer_to_an_agents_question_shows_on_its_card(bridge):

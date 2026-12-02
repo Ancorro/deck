@@ -8,23 +8,20 @@ hidden or not installed until you turn it on. Settings are in the page (tap the 
 | Feature | What it adds | Turn it on | Default |
 |---|---|---|---|
 | [Tailscale access](#tailscale-access) | Reach Deck from any browser on your tailnet | `tailscale serve` on the host | Off (the iroh tunnel is used) |
-| [Linked PCs](#linked-pcs) | Several PCs in one tab list, with chats that move between them | Settings → General → More → PCs | Off |
-| [Machine notes](#machine-notes) | A shared git repository of notes every host and agent reads | `DECK_NOTES`, `inventory.toml` | Empty repository |
+| [Multi-host iroh](#multi-host-iroh) | Several PCs in one tab list over iroh without Tailscale | `iroh = "<key>"` in `inventory.toml` | Tailscale URL only |
+| [Machine notes](#machine-notes) | A shared git repository of notes every host and agent reads | `DECK_NOTES`, `inventory.toml`, `infra` | Synced via `infra` |
 | [Phone alerts](#phone-alerts) | A notification when an agent finishes or asks a question | `DECK_NTFY` in `DATA/env` | Off |
-| [Extra agents](#extra-agents) | OpenCode, agy and OpenClaw in the `+` picker | Install the agent | Hidden until installed |
+| [Extra agents](#extra-agents) | OpenCode and agy in the `+` picker | Install the agent | Hidden until installed |
 | [Default agent](#default-agent) | `+` starts your usual agent with no picker | Settings → General → New sessions | Off (the picker asks) |
 | [Skip permissions (YOLO)](#skip-permissions-yolo) | Agents run commands without asking | Settings → General → New sessions | Off |
 | [Scripts](#scripts) | One-tap keys for commands and saved prompts | Settings → General → Advanced → Scripts | Hidden |
 | [Agents can see sessions](#agents-can-see-sessions) | Agents list, read and message your other sessions | Settings → General → Advanced → Agents can see sessions | Off |
 | [Agents read the shelf](#agents-read-the-shelf) | Agents read your saved items | The shelf's Agents box | Off |
-| [Session descriptions](#session-descriptions) | A short summary of each session, written by a small model | Settings → General → Chat | Off |
 | [Screen tab](#screen-tab) | The host's desktop, streamed over VNC | `vnc.json` | Hidden |
 | [Agent browser](#agent-browser) | Headless Chrome for agents, with your logins | `agent-browser.sh` | Not installed |
 | [Host dictation](#host-dictation) | Speech-to-text on your own server instead of Google | `DECK_TRANSCRIBE_URL` | Off |
-| [OpenRouter routing and sampling](#openrouter-routing-and-sampling) | Provider and sampling settings for OpenCode | Settings API, Harness → Sampling | Off |
-| [Brain](#brain) | Send chat messages to a notes wiki chat | Settings → General → Advanced → Brain data | Off |
+| [OpenCode sampling](#opencode-sampling) | Sampling settings for OpenCode | Harness → Sampling | Off |
 | [Client-only PC](#client-only-pc) | A PC that controls others but runs no sessions | Settings → General → Advanced → Host sessions on this PC | Off (every PC hosts) |
-| [Experimental](#experimental) | Text terminal, Durable Pi | Settings → General → Advanced | See below |
 
 ## Access
 
@@ -39,23 +36,15 @@ The default way in is the iroh tunnel built into the phone app: no account and n
 
 Never point a reverse proxy at port 8787; use the tunnel port 8788 and list it in `DECK_ORIGINS`.
 
-### Linked PCs
+### Multi-host iroh
 
-Links several PCs into one Deck over iroh, with no Tailscale and no machine notes. Every PC's sessions share one tab
-list, scripts, shelf and settings, and agent chats can move between PCs (Harness → Move host).
+Copy `~/.config/deck/host-key` (mode 0600) to each host in `inventory.toml` and set `iroh = "<public key>"` (`~/.config/deck/iroh.id`) on each host entry so Deck connects peers over local `deck-iroh connect` forwarders with Tailscale fallback.
 
-1. On PC A: Settings → General → More → PCs → **Link a PC**. A code appears, valid for 5 minutes.
-2. On PC B: Settings → General → More → PCs → **Link to a PC**, then enter the code.
-3. Approve on PC A.
-
-Details: [Linked PCs](guide.md#linked-pcs).
+Details: [Hosts](guide.md#hosts).
 
 ### Machine notes
 
-A git repository of notes that every host keeps a full copy of (`~/deck-notes` by default, `DECK_NOTES`). Agents
-started from Deck are pointed at it when it has an `AGENTS.md`, and get its `PREFERENCES.md` and `PROFILE.md` in
-full, so one set of instructions reaches every agent on every host. Its `inventory.toml` can also list hosts reached
-over Tailscale. Edit it from Settings → General → More → Notes. Details: [Machine notes](guide.md#machine-notes).
+A git repository of notes (`infra`, synced via `infra/bin/fleet-sync.py` and `deploy/deck-notes`) that every host keeps (`~/infra` or `DECK_NOTES`). Agents started from Deck are pointed at its `AGENTS.md` and `hosts/<host>.md`, and its `inventory.toml` lists Deck hosts. Details: [Machine notes](guide.md#machine-notes).
 
 ## Agents
 
@@ -75,7 +64,6 @@ The Linux installer installs Claude Code, Codex and Pi. Others appear in the `+`
 |---|---|---|
 | OpenCode | See [OpenCode](guide.md#opencode) | Works without a login on OpenCode Zen's free model |
 | agy (Google's Antigravity CLI, command-line interface) | Google's installer | [agy](guide.md#agy) |
-| OpenClaw | `openclaw onboard --install-daemon` | One shared conversation through its Gateway; [OpenClaw](guide.md#openclaw) |
 
 ### Default agent
 
@@ -106,12 +94,6 @@ so this is a convenience, not a security boundary. Details: [Agents can see sess
 The Agents box on the shelf lets agents on the host read your saved replies and documents. Agents can always pin
 pages and link files to the shelf; this box only controls reading.
 
-### Session descriptions
-
-Settings → General → Chat → Session descriptions. After each agent turn a small model (Claude Haiku, or an OpenAI model through
-Codex) rewrites a summary of the session in at most 50 words. It shows in the tab's menu and to agents that list
-sessions. Up to the last 6000 characters of each turn are sent to that model.
-
 ## Host extras
 
 ### Screen tab
@@ -137,28 +119,11 @@ The PC mic button uses the browser's speech recognition, which in Chrome sends a
 `{"text"}` (for example WhisperWriter's `/transcribe`), and the host transcribes instead. The phone app always uses
 Android's on-device recognizer where available.
 
-### OpenRouter routing and sampling
+### OpenCode sampling
 
-For OpenCode only. Harness → Sampling sets temperature, top_p and top_k. The `openrouter` setting sets provider
-preferences (price or speed order, no data collection, zero data retention) for every OpenRouter request from Deck's
-OpenCode sessions. Details: [OpenCode](guide.md#opencode).
-
-### Brain
-
-Settings → General → Advanced → Brain data names a notes repository (a "second brain" wiki). The message box's Brain button then
-sends selected chat messages, lint jobs and ingest jobs to the chat working in that repository.
+For OpenCode only. Harness → Sampling sets temperature, top_p and top_k. Details: [OpenCode](guide.md#opencode).
 
 ### Client-only PC
 
-Settings → General → Advanced → Host sessions on this PC, off. The PC controls your other linked PCs but starts no sessions of
+Settings → General → Advanced → Host sessions on this PC, off. The PC controls your other hosts in `inventory.toml` but starts no sessions of
 its own. A new install asks on first open.
-
-## Experimental
-
-These may change or be removed.
-
-| Feature | Where | State |
-|---|---|---|
-| Text terminal | Settings → General → Advanced → Text terminal | On by default on Windows hosts; redraws the pane by polling instead of attaching tmux |
-| Durable Pi | Settings → General → Advanced → Durable Pi | Shown only where `pi-durable` installed; has no effect yet, since every new Pi session is a chat |
-| Agent status bar | Settings → General → Advanced → Agent status bar | Deprecated; affects only old terminal-mode Claude and Codex tabs |

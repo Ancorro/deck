@@ -21,7 +21,21 @@ if ($action -eq "on" -and -not (DriverOn)) {
   Start-Sleep -Milliseconds 1000  # the monitor appears a moment after the device
 }
 if (-not (DriverOn)) { if ($action -in "status", "off") { OffStatus; exit } }
-Add-Type -Path (Join-Path $PSScriptRoot "DeckDisplay.cs") -ReferencedAssemblies System.Linq, System.Core
+$cs = Join-Path $PSScriptRoot "DeckDisplay.cs"
+$hash = (Get-FileHash $cs -Algorithm SHA256).Hash.Substring(0, 12)
+$cacheDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "deck" } else { Join-Path $env:TEMP "deck" }
+$dll = Join-Path $cacheDir "DeckDisplay-$hash.dll"
+if (-not (Test-Path $dll)) {
+  try {
+    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+    $tmpDll = "$dll.$PID.tmp"
+    Add-Type -Path $cs -ReferencedAssemblies System.Linq, System.Core -OutputAssembly $tmpDll
+    Move-Item -Force $tmpDll $dll
+  } catch {
+    Add-Type -Path $cs -ReferencedAssemblies System.Linq, System.Core
+  }
+}
+if (Test-Path $dll) { Add-Type -Path $dll }
 [DeckDisplay]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null  # physical pixels, as VNC sees them
 if ($action -eq "on") {
   if (-not ([DeckDisplay]::Status() | ConvertFrom-Json).on) {

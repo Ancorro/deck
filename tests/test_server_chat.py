@@ -1,5 +1,5 @@
 from deck import config
-from deck.api.chat import chat_media_file, chat_media_headers, chat_resume_at
+from deck.api.terminal import chat_media_file, chat_media_headers, chat_resume_at
 
 
 def test_chat_files(tmp_path, monkeypatch):

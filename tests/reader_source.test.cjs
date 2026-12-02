@@ -13,9 +13,9 @@ test('the reader bar has a Source button, hidden until a Markdown document opens
   assert.match(review, /if \(!reviewDoc\) \{[\s\S]{0,200}\$\("#docsrc"\)\.hidden = true/);
 });
 
-test('Source shows the raw text, Rendered formats it, remembered per browser, never over an open edit', () => {
+test('Source shows the raw text, Rendered formats it, remembered per browser', () => {
   assert.match(review, /md && !docSource\s*\? Object\.assign\(h\("div", \{ class: "cprose" \}\)/);
   assert.match(review, /localStorage\.getItem\("deck-doc-source"\) === "1"/);
-  assert.match(review, /\$\("#docsrc"\)\.onclick = \(\) => \{\s*if \(docEditing[\s\S]*?docSource = !docSource;/);
+  assert.match(review, /\$\("#docsrc"\)\.onclick = \(\) => \{\s*docSource = !docSource;/);
   assert.match(review, /docSource \? "Rendered" : "Source"/);
 });

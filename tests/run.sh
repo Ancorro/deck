@@ -27,8 +27,11 @@ if [ "$group" = live ]; then  # the real agent CLIs (tests/live_agents.py): thei
   export DECK_DATA="$live/data" DECK_LIVE_TMUX="$live/tmux" PYTHONUTF8=1  # its own Deck data and tmux server
   mkdir -p "$DECK_LIVE_TMUX"
   status=0
+  # pytest's default temp root is shared by every run on the host: one bad entry there failed them all at teardown
+  live_basetemp=(--basetemp="$live/pytest")
+  for arg in "$@"; do case "$arg" in --basetemp|--basetemp=*) live_basetemp=() ;; esac; done
   "$uv" run --no-project --python 3.12 $win --with pytest python -m pytest -q -p no:cacheprovider \
-    -o asyncio_mode=strict -W ignore::pytest.PytestConfigWarning tests/live_agents.py "$@" || status=$?
+    -o asyncio_mode=strict -W ignore::pytest.PytestConfigWarning "${live_basetemp[@]}" tests/live_agents.py "$@" || status=$?
   tmux_bin=$([ "$OS" = Windows_NT ] && echo "${DECK_MSYS:-msys}/usr/bin/tmux.exe" || echo tmux)
   TMUX_TMPDIR="$DECK_LIVE_TMUX" "$tmux_bin" kill-server 2>/dev/null || true
   # and every chat bridge it started (they run detached: a failed or interrupted test would leave its agent running)
@@ -59,14 +62,27 @@ if [ "$has_path" = false ]; then
   case "$group" in
     bridge) targets=(tests/test_chat_bridge.py tests/test_adapters.py tests/test_agent_errors.py tests/test_agy.py tests/test_claude*.py) ;;
     server) targets=(tests/test_server*.py) ;;
-    core) targets=(tests/test_core.py tests/test_saves.py tests/test_session_move.py) ;;
+    core) targets=(tests/test_core.py tests/test_session_move.py) ;;
     *) targets=(tests) ;;
   esac
 fi
+has_basetemp=false
+for arg in "$@"; do
+  case "$arg" in
+    --basetemp|--basetemp=*) has_basetemp=true ;;
+  esac
+done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 unset TMUX TMUX_PANE
+if [ "$OS" = Windows_NT ] && [ -z "$UV_CACHE_DIR" ] && [ -n "$LOCALAPPDATA" ]; then
+  export UV_CACHE_DIR="$LOCALAPPDATA/uv/cache"
+fi
 export TMUX_TMPDIR="$tmp" LOCALAPPDATA="$tmp" DECK_DATA="$tmp/data" HOME="$tmp" PYTHONUTF8=1
 win=$([ "$OS" = Windows_NT ] && echo "--with pywinpty" || true)
+basetemp=()
+if [ "$has_basetemp" = false ]; then
+  basetemp=(--basetemp="$tmp/pytest")
+fi
 "$uv" run --no-project --python 3.12 --with aiohttp --with qrcode $win --with pytest --with pytest-aiohttp \
-  --with pytest-asyncio --with pillow python -m pytest -q "${targets[@]}" "$@"
+  --with pytest-asyncio --with pillow python -m pytest -q "${basetemp[@]}" "${targets[@]}" "$@"

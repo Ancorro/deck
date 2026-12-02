@@ -1,56 +1,66 @@
-// ---- start: what runs once the whole script is in (the parts above only declare and wire up their controls) ----
-applyPrefs(); // the cached settings: theme, look, font, columns (and the layout and tool row they shape)
+// ---- start: what runs once the whole script is in ----
+import {
+  $, HOME_HOST, api, attached, chatView, codeOn, clock, connectLive, dropLive, fullName,
+  liveOn, poll, prefs, registerCoreHooks, sessions, setAttached, setWs, toast, view, wide, ws,
+} from "./01-core.js";
+import { applyPrefs, computerScreen, loadPrefs, sessionKey, setBoard, setScreen, show } from "./02-prefs.js";
+import { showPairGate } from "./03-pairing.js";
+import { loadButtons, renderPad } from "./04-pad.js";
+import { renaming, renderChips } from "./05-tabs.js";
+import { detach, restoreTerminal } from "./06-terminal.js";
+import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies } from "./07-chat.js";
+import { hasAnyAttachments, useDraft } from "./09-composer.js";
+import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
+import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
+import { codeDirty, codeFollow, setCode } from "./12-code.js";
+import { hostList, loadHosts, renderLogins, saveSetting } from "./13-settings.js";
 
-// ---- phone app: the phone carries the notes from host to host ----
-// Usually only one host is up at a time, but the same phone visits them all. On every open the app hands this host
-// its copy (git bundle) plus edits queued offline (in the app's host list → Notes), and keeps what comes back.
-// Stored in the app's own files (Capacitor Filesystem), shared by every host's page and the host list.
+let boardSeq = null;
+registerCoreHooks({
+  onSyncChange: () => { loadPrefs(); loadButtons(); loadHosts(); if (shelfOpen || chatShell) loadShelf(); },
+  hasAnyAttachments,
+  isRenaming: () => renaming,
+  codeDirty,
+  remoteHost: () => hostList.find((x) => !x.current && x.url)?.name || "",
+  showPairGate,
+  onSessions: (_list, rev) => {
+    pruneChatCopies();
+    noteChats(sessions);
+    renderProjBar();
+    if (rev !== boardSeq) { boardSeq = rev; loadBoard(true); } else loadBoard();
+  },
+  onRender: () => {
+    renderPad();
+    if (view === "term") renderChips();
+    computerScreen();
+    if (codeOn) codeFollow();
+  },
+});
+
+applyPrefs();
+
+// ---- phone app: carries host list (deck.json) and failover setting (app.json) ----
 const Fs = window.Capacitor?.Plugins?.Filesystem;
 const fsRead = async (path) => {
   try { return (await Fs.readFile({ path, directory: "DATA", encoding: "utf8" })).data; } catch { return null; }
 };
 const fsWrite = (path, data) => Fs.writeFile({ path, data, directory: "DATA", encoding: "utf8", recursive: true });
-// The app's own settings (app/www app.json: failover), shown in Settings → Hosts → Open another host when this one is down, in the app only (user)
 if (Fs) {
   const box = $("#setfailover"), sw = box.querySelector("input");
+  const parseJson = (raw) => { try { return JSON.parse(raw || "{}") || {}; } catch { return {}; } };
   box.hidden = false;
-  fsRead("app.json").then((raw) => { sw.checked = (JSON.parse(raw || "{}").failover) !== false; });
+  fsRead("app.json").then((raw) => { sw.checked = parseJson(raw).failover !== false; });
   sw.onchange = async () => {
-    const prefs = JSON.parse((await fsRead("app.json")) || "{}");
-    prefs.failover = sw.checked;
-    await fsWrite("app.json", JSON.stringify(prefs));
+    const appPrefs = parseJson(await fsRead("app.json"));
+    appPrefs.failover = sw.checked;
+    await fsWrite("app.json", JSON.stringify(appPrefs));
   };
 }
-async function carryNotes() {
-  if (!Fs) return;
-  try {
-    const edits = JSON.parse((await fsRead("notes/edits.json")) || "[]");
-    const r = await api("POST", "/api/notes/carry", { bundle: await fsRead("notes/bundle.b64"), edits, device: "phone" });
-    await fsWrite("notes/bundle.b64", r.bundle);
-    await fsWrite("notes/copy.json", JSON.stringify({ head: r.head, host: r.host, at: Date.now(), files: r.files }));
-    // Applied edits leave the queue; ones the host refused stay, marked, until redone in the host list's Notes.
-    const now = JSON.parse((await fsRead("notes/edits.json")) || "[]"); // re-read: keeps edits made meanwhile
-    const sent = new Set(edits.map((e) => e.path + "\n" + e.base));
-    const left = now.filter((e) => !(sent.has(e.path + "\n" + e.base) && r.applied.includes(e.path)))
-      .map((e) => r.conflicts.includes(e.path) && sent.has(e.path + "\n" + e.base) ? { ...e, conflict: true } : e);
-    await fsWrite("notes/edits.json", JSON.stringify(left));
-    if (r.phone_had) toast(`Notes: brought ${r.phone_had} change${r.phone_had > 1 ? "s" : ""} from other hosts to ${r.host}`);
-    if (r.applied.length) toast(`Notes: saved ${r.applied.length} offline edit${r.applied.length > 1 ? "s" : ""}`);
-    if (r.conflicts.length) toast(`Notes: ${r.conflicts.join(", ")} changed on ${r.host} since your offline edit; redo it in the host list → Notes`);
-
-    for (const p of r.problems) toast(`Notes: ${p}`);
-  } catch (e) { console.warn("notes carry", e); }
-}
-carryNotes();
-// The phone app lists the Deck as one entry (user: no separate host sites): every open tells it the Deck's name and
-// its hosts' addresses and iroh keys, which it keeps (deck.json) and tries in turn (a key works with no Tailscale).
-// Linked PCs' addresses are this host's own forwarders, useless from the phone: they go by key alone.
 async function carryDeck() {
   if (!Fs) return;
   try {
     const info = await api("GET", "/api/hosts");
     const hosts = info.hosts.map((x) => {
-      // x.web: the host's own address (x.url may be this server's local route to it over iroh)
       const web = x.web || x.url;
       const url = !x.linked && /^https:\/\//.test(web) ? new URL(web).origin : x.iroh ? `iroh:${x.iroh}` : "";
       return url && { name: x.name, url, ...(x.iroh ? { key: x.iroh } : {}) };
@@ -61,13 +71,11 @@ async function carryDeck() {
   } catch (e) { console.warn("deck carry", e); }
 }
 carryDeck();
-// (Back on this page closes an open dialog, else leaves the app; its host list is Settings → General → More → Hosts.)
 
 // ---- boot: the host's data, then the saved session ----
 loadButtons();
 loadHosts();
 const prefsReady = loadPrefs();
-// A new install, opened on the PC itself: host sessions here, or client only (then straight to linking a PC).
 prefsReady.then(async () => {
   if (!prefs.fresh) return;
   const me = await fetch("/api/me").then((r) => r.json()).catch(() => null);
@@ -76,52 +84,49 @@ prefsReady.then(async () => {
 for (const [btn, hosting] of [["#hostaskyes", true], ["#hostaskno", false]]) $(btn).onclick = async () => {
   $("#hostask").close();
   await saveSetting({ hosting });
-  if (!hosting) { $("#linkbtn").onclick(); $("#linkjoin").onclick(); return; }
-  // Step 2: sign in to the agents on this PC (Settings → General → Logins does the same later)
+  if (!hosting) { toast("Client only: this PC will connect to sessions on your other hosts."); return; }
   $("#loginasklist").replaceChildren();
   $("#loginask").showModal();
   renderLogins($("#loginasklist"), { fresh: true, only: HOME_HOST });
 };
 $("#loginaskdone").onclick = () => $("#loginask").close();
-$("#hostask").addEventListener("cancel", (e) => e.preventDefault()); // answer it
-// Offline copy: the service worker keeps the app and the latest notes bundle (fetched here on every open).
+$("#hostask").addEventListener("cancel", (e) => e.preventDefault());
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").then(() => fetch("/api/notes/bundle")).catch(() => {});
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
-let lastView = "board"; // read before anything below calls show(), which saves the view on screen
-try { lastView = localStorage.getItem("deck-view") || "board"; } catch { /* private mode: the Board */ }
+let lastView = "board";
+try { lastView = localStorage.getItem("deck-view") || "board"; } catch { /* default */ }
 poll();
-try { // a PC page comes back where it was: Review open, and its document; Code and its files; or the Web view's page
+try {
   const was = localStorage.getItem("deck-review"), page = localStorage.getItem("deck-web");
   const code = JSON.parse(localStorage.getItem("deck-code") || "null");
   if (code?.on && wide.matches) setCode(true);
   else if (was && wide.matches) { setReview(true); if (was !== "1") openDoc(was); }
-  else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page, true); show(view); }
+  else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
 } catch { /* private mode */ }
 connectLive();
-// The fallback: every 2 s with no live socket (an older host, a proxy that drops sockets), else every 30 s
-let pollTick = 0;
-setInterval(() => { if (document.visibilityState === "visible" && (!liveOn() || ++pollTick % 15 === 0)) poll(); }, 2000);
-// Run clocks tick every second between polls (polls alone made them jump 2s at a time).
+setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);
 setInterval(() => { for (const el of document.querySelectorAll("[data-clock]")) el.textContent = clock(+el.dataset.clock); }, 1000);
-let startingTerminal = true;
+let startingTerminal = true, lastResume = 0;
 function resumePage() {
-  if (document.visibilityState !== "visible") dropLive(); else connectLive(); // the column's socket: only while shown
+  if (document.visibilityState !== "visible") { lastResume = 0; dropLive(); } else connectLive();
   if (startingTerminal) return;
   if (document.visibilityState !== "visible") {
-    // A hidden page (PC app in the tray, phone app in the background) lets go of its terminal: each terminal is a tmux
-    // client, and tmux sizes the window to the latest one, so an idle hidden one at another size garbles the visible one.
-    if (ws && !chatView) { ws.onclose = null; ws.close(); ws = null; } // a chat keeps its connection: no tmux client
+    if (ws) { ws.onclose = null; ws.close(); setWs(null); }
+    for (const v of chatCache.values()) {
+      if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; }
+    }
     return;
   }
+  const now = Date.now();
+  if (now - lastResume < 300) return;
+  lastResume = now;
   poll();
   if (view === "term" && attached && chatView?.name === attached) {
-    // a chat: a fresh connection (a suspended phone's may claim OPEN, dead) that sends only what's new, drawn on top
     const v = chatView;
-    if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; ws = null; }
+    if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; setWs(null); }
     connectChat(attached);
   } else if (view === "term" && attached) {
-    // A suspended mobile socket may still claim OPEN even after the network died.
     detach();
     restoreTerminal();
   }
@@ -129,33 +134,13 @@ function resumePage() {
 document.addEventListener("visibilitychange", resumePage);
 window.addEventListener("pageshow", resumePage);
 window.addEventListener("online", resumePage);
-// Landing view from Settings (default Terminal); restore the saved session only after validation.
+
 (async () => {
-  await prefsReady; // the host's open session and tab order, not this page's cached copy
-  const oldSession = localStorage.getItem("deck-session");
-  try { // once: this browser's state from before it moved to the host; kept until a host that stores it has it
-    const moved = {}, l = {}, tabs = JSON.parse(localStorage.getItem("deck-tabs") || "null");
-    if (tabs && !prefs.tabs) moved.tabs = tabs;
-    if (oldSession && !prefs[sessionKey()]) moved[sessionKey()] = oldSession;
-    const cols = { nobottom: 1 };
-    for (const [k, flag] of Object.entries(cols)) {
-      const v = localStorage.getItem(`deck-${k}`);
-      if (flag ? v === "1" : +v) l[k] = flag ? true : +v;
-    }
-    if (Object.keys(l).length && !prefs.layout) moved.layout = l;
-    if (Object.keys(moved).length) {
-      const saved = await api("PUT", "/api/settings", moved);
-      if (!Object.keys(moved).every((k) => k in saved)) throw new Error("this host doesn't store page state yet");
-      saveState(moved);
-      tabOrder = prefs.tabs || [];
-      applyLayout();
-    }
-    for (const k of ["session", "tabs", "textterm", "padw", "nopad", "padcw", "feedcw", ...Object.keys(cols)]) localStorage.removeItem(`deck-${k}`);
-  } catch { /* try again next time */ }
-  attached = fullName(prefs[sessionKey()] || oldSession || null);
+  await prefsReady;
+  setAttached(fullName(prefs[sessionKey()] || null));
   useDraft(attached);
-  // The last view used (user 2026-11-04); the Board on a first visit (user 2026-10-31). Terminal opens the saved session
-  if (lastView === "screen" && wide.matches) { setWeb(false); setReview(false); setCode(false); setScreen(true); }
-  if (lastView === "board") show("board", false); else show("term");
+  if (lastView === "screen" && wide.matches) { setWeb(false); setReview(false); setCode(false); setBoard(false); setScreen(true); }
+  else if (lastView === "board" && wide.matches) { setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(true); }
+  if (lastView === "board" && !wide.matches) show("board", false); else show("term");
   startingTerminal = false;
 })();

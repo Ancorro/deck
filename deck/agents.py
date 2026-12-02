@@ -1,7 +1,6 @@
 # ruff: noqa: E501  (the context prompt is prose: its lines stay whole)
-"""The agents Deck runs (Claude Code, Codex, OpenCode, Pi, agy, OpenClaw): which are installed here, the flags
-that set their permissions, model and effort, the context Deck gives each one, and the command line that starts one
-in a tmux pane (build_argv)."""
+"""The agents Deck runs (Claude Code, Codex, OpenCode, Pi, agy): which are installed here, the flags
+that set their permissions, model and effort, the context Deck gives each one, and the command line that starts one."""
 import json
 import os
 import re
@@ -9,26 +8,75 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, skills
-from .settings import EFFORTS, default_folder, load_settings, valid_model
+from . import computer_mcp, config, store
 
-# The agents, in the picker's order. Every one runs as a chat (deck/chat_bridge.py) when started from Deck.
-AGENTS = ("claude", "codex", "opencode", "pi", "agy", "openclaw")
-CHAT_AGENTS = AGENTS
+# Centralized agent registry: UI metadata, CLI flags, effort/model defaults, and binary discovery.
+AGENT_SPECS = (
+    {"id": "claude", "name": "Claude", "glyph": "✳",
+     "yolo_flag": ["--dangerously-skip-permissions"],
+     "efforts": ("low", "medium", "high", "xhigh", "max"), "effort_flag": lambda x: ["--effort", x],
+     "models": ("fable", "opus", "sonnet", "haiku"),
+     "extra_bins": (".local/bin/claude",)},
+    {"id": "codex", "name": "Codex", "glyph": "❖",
+     "yolo_flag": ["--dangerously-bypass-approvals-and-sandbox"],
+     "efforts": ("minimal", "low", "medium", "high", "xhigh"),
+     "effort_flag": lambda x: ["-c", f"model_reasoning_effort={x}"],
+     "models": (),
+     "extra_bins": (".local/bin/codex",)},
+    {"id": "opencode", "name": "OpenCode", "glyph": "▣",
+     "yolo_flag": ["--auto"],
+     "efforts": (), "effort_flag": None,
+     "models": (), "model_hint": "provider/model",
+     "extra_bins": (".local/bin/opencode", ".opencode/bin/opencode")},
+    {"id": "pi", "name": "Pi", "glyph": "π",
+     "yolo_flag": None, "no_yolo": True,
+     "efforts": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+     "effort_flag": lambda x: ["--thinking", x],
+     "models": (),
+     "extra_bins": (".local/bin/pi", ".pi/agent/bin/pi", ".pi/agent/bin/pi.cmd")},
+    {"id": "agy", "name": "Gemini", "glyph": "◭",
+     "yolo_flag": ["--dangerously-skip-permissions"],
+     "efforts": ("low", "medium", "high", "xhigh", "max"), "effort_flag": lambda x: ["--effort", x],
+     "models": (), "model_hint": "agy",
+     "extra_bins": ()},
+    {"id": "acp", "name": "ACP", "glyph": "◈",
+     "yolo_flag": ["--yolo"],
+     "efforts": (), "effort_flag": None,
+     "models": (), "no_model_list": True,
+     "extra_bins": ()},
+)
+SPECS_BY_ID = {s["id"]: s for s in AGENT_SPECS}
+AGENTS = tuple(s["id"] for s in AGENT_SPECS)
+AGENT_LABELS = {s["id"]: s["name"] for s in AGENT_SPECS}
 TYPES = ("shell", *AGENTS)  # a script key's types
 # "Skip permissions" (YOLO): the agent runs tools and commands without asking. Pi never asks, so it has no flag.
-YOLO_FLAGS = {"claude": ["--dangerously-skip-permissions"], "codex": ["--dangerously-bypass-approvals-and-sandbox"],
-              "opencode": ["--auto"], "agy": ["--dangerously-skip-permissions"]}
-# The flag that continues the folder's most recent conversation (a terminal session's Restart)
-RESUME_FLAG = {"claude": "--continue", "codex": "resume --last", "opencode": "--continue", "pi": "--continue", "agy": "--continue"}
-# The flag that sets an agent's effort level or model (settings.EFFORTS, settings.MODELS list the levels and models)
-EFFORT_FLAG = {"claude": lambda x: ["--effort", x], "codex": lambda x: ["-c", f"model_reasoning_effort={x}"],
-               "pi": lambda x: ["--thinking", x], "agy": lambda x: ["--effort", x]}
-MODEL_FLAG = {kind: lambda x: ["--model", x] for kind in AGENTS}
+YOLO_FLAGS = {s["id"]: s["yolo_flag"] for s in AGENT_SPECS if s.get("yolo_flag")}
+EFFORT_FLAG = {s["id"]: s["effort_flag"] for s in AGENT_SPECS if s.get("effort_flag")}
+EFFORTS = {s["id"]: s["efforts"] for s in AGENT_SPECS if s.get("efforts")}
+MODELS = {**{s["id"]: s["models"] for s in AGENT_SPECS}, "computer": ()}
+MODEL_FLAG = {kind: (lambda x: ["--model", x]) for kind in AGENTS}
+
+
+def client_specs() -> list[dict]:
+    """Serializable agent specs for the frontend UI."""
+    out = []
+    for s in AGENT_SPECS:
+        row: dict = {"id": s["id"], "name": s["name"], "glyph": s["glyph"]}
+        if s.get("efforts"):
+            row["effort"] = list(s["efforts"])
+        if s.get("model_hint"):
+            row["modelHint"] = s["model_hint"]
+        if s.get("no_yolo"):
+            row["noYolo"] = True
+        if s.get("no_model_list"):
+            row["noModelList"] = True
+        out.append(row)
+    return out
 # What Deck ships for the agents (deploy/agents/) and where the bridge is
 _DEPLOY = Path(__file__).resolve().parent.parent / "deploy" / "agents"
 SAMPLING_PLUGIN = _DEPLOY / "opencode-sampling.js"  # OpenCode: Harness → Sampling, applied per request
 PI_NAME = _DEPLOY / "pi-name.ts"  # Pi extension: the session's name from its first message
+PI_COMPUTER = _DEPLOY / "pi-computer.ts"  # Pi extension: registers computer_mcp.py for Computer sessions
 CHAT_BRIDGE = Path(__file__).resolve().parent / "chat_bridge.py"
 COMPUTER_MCP = Path(__file__).resolve().parent / "computer_mcp.py"  # a Computer session's desktop tools
 
@@ -45,10 +93,9 @@ Always:
 - Pin a web page you made or found (an artifact, docs, a dashboard) to the shelf: `curl -s http://127.0.0.1:{port}/api/shelf/pin -H 'Content-Type: application/json' -d '{{"url": "...", "title": "...", "note": "one line"}}'`. The same url again updates its item. Keep one artifact page per project and add to it (same url) instead of making a new artifact for each thing. Make it the project's main page, shown in a bar atop the chat of every session in this project (its git repo), by adding `"main": true, "session": "'"$DECK_SESSION_NAME"'", "folder": "<the repo's path>"` to the pin.
 - Post a card to the user's Board (Deck's first view) when something is worth a glance: `curl -s http://127.0.0.1:{port}/api/board -H 'Content-Type: application/json' -d '{{"kind": "...", "title": "...", "text": "...", "session": "'"$DECK_SESSION_NAME"'"}}'`. Kinds: note (short Markdown text), link (`url`, title optional), list (one item per line of text), status (a run's progress: title and one line), alert (needs the user). Add `"key": "..."` to update that card instead of adding one. Each project has one status card, `"kind": "status", "key": "status-<repo folder name>"`, shared by every session in it: update it (title: the repo, text: where things stand, 30 words max) after each large step of your work.
 - Shelf, Board and pin calls answer with the saved item (its `id`). A 503 with `"retry": true` means Deck's main copy is out of reach from this host: nothing was saved, so retry in a few seconds; never report an item as added without its `id`.
-- Put a file the user wants to read or edit in Deck (a paper's source, its PDF) on the shelf as the file itself, not a copy: `curl -s http://127.0.0.1:{port}/api/shelf/link -H 'Content-Type: application/json' -d '{{"path": "<full path>", "title": "...", "session": "'"$DECK_SESSION_NAME"'"}}'`. Their edits in the reader write the file; your edits (and rebuilds) show in the reader within seconds.
+- Put a file the user wants to read or edit in Deck (a paper's source, its PDF) on the shelf as the file itself, not a copy: `curl -s http://127.0.0.1:{port}/api/shelf/link -H 'Content-Type: application/json' -d '{{"path": "<full path>", "title": "...", "session": "'"$DECK_SESSION_NAME"'"}}'`. The reader shows it live; your edits (and rebuilds) show in the reader within seconds.
 - When you start working in a project's repo, outside the folder you started in, tell Deck (its main-page bar follows): `curl -s -X PUT http://127.0.0.1:{port}/api/sessions/$DECK_SESSION_NAME/project -H 'Content-Type: application/json' -d '{{"folder": "<the repo's path>"}}'`.
-- The user's other sessions, on this host and their other hosts, if the user allows it: `curl -s http://127.0.0.1:{port}/api/agent/sessions` lists them, `/api/agent/sessions/NAME` reads one's recent output (another host's: `/peer/HOST/api/agent/sessions/NAME`), and `curl -s http://127.0.0.1:{port}/api/agent/sessions/NAME/send -H 'Content-Type: application/json' -d '{{"text": "...", "from": "{host}/'"$DECK_SESSION_NAME"'"}}'` messages it (same /peer/HOST prefix for another host). Message another session only for a clear handoff or when the user asks; answer an agent's message only if it asks you something.
-- Editing a Google Doc the user names a part of: read it first; replaceAllText only text that appears once in it, else delete and insert at that one spot's indexes (with the read's revision id).{notes}"""
+- The user's other sessions, on this host and their other hosts, if the user allows it: `curl -s http://127.0.0.1:{port}/api/agent/sessions` lists them, `/api/agent/sessions/NAME` reads one's recent output (another host's: `/peer/HOST/api/agent/sessions/NAME`), and `curl -s http://127.0.0.1:{port}/api/agent/sessions/NAME/send -H 'Content-Type: application/json' -d '{{"text": "...", "from": "{host}/'"$DECK_SESSION_NAME"'"}}'` messages it (same /peer/HOST prefix for another host). Message another session only for a clear handoff or when the user asks; answer an agent's message only if it asks you something.{notes}"""
 # Only when the machine notes repo has agent instructions (DECK_NOTES/AGENTS.md).
 NOTES_LINE = "\n- Machine facts and admin notes live in {path}: follow its AGENTS.md and record any admin change there."
 
@@ -59,32 +106,54 @@ def notes_files() -> list[str]:
     return ["AGENTS.md", f"hosts/{config.HOST_NAME.lower()}.md"]
 
 
-def deck_context() -> str:
+def _native_infra(kind: str) -> bool:
+    """True when this agent CLI already loads infra rules natively, avoiding duplicate full injection."""
+    home = config.HOME
+    try:
+        if kind == "claude":
+            txt = (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
+            return "AGENTS.md" in txt or bool(re.search(r"(?m)^@.*(?:AGENTS\.md|infra)", txt))
+        if kind == "codex":
+            txt = (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
+            return "Generated by" in txt or "AGENTS.md" in txt or "infra/AGENTS.md" in txt
+        if kind == "agy":
+            return (home / ".gemini" / "config" / "rules" / "infra.md").is_file()
+        if kind == "opencode":
+            for name in ("opencode.jsonc", "opencode.json"):
+                p = home / ".config" / "opencode" / name
+                if p.is_file() and "AGENTS.md" in p.read_text(encoding="utf-8", errors="replace"):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def deck_context(kind: str = "") -> str:
     notes, repo = "", config.NOTES
     if (repo / "AGENTS.md").exists():
-        notes = NOTES_LINE.format(path=str(repo).replace(str(config.HOME), "~", 1))
-        for name in notes_files():
-            try:
-                text = (repo / name).read_text(encoding="utf-8").strip()
-                notes += f"\n\n# {name} (from {repo.name}, as of this session's start; follow it)\n\n{text}"
-            except OSError:
-                pass
+        notes = NOTES_LINE.format(path=config.shorten_home(repo))
+        if not _native_infra(kind):
+            for name in notes_files():
+                try:
+                    text = (repo / name).read_text(encoding="utf-8").strip()
+                    notes += f"\n\n# {name} (from {repo.name}, as of this session's start; follow it)\n\n{text}"
+                except OSError:
+                    pass
     return DECK_CONTEXT.format(host=config.HOST_NAME, notes=notes, port=os.environ.get("DECK_PORT", "8787"))
+
+
+def _context_text(kind: str, *, computer: bool = False) -> str:
+    try:
+        text = deck_context(kind)
+    except TypeError:  # unit tests patching deck_context with a zero-arg stub
+        text = deck_context()
+    if computer and kind != "claude" and (cfg := computer_config()):
+        text += "\n\n" + computer_mcp.instructions(cfg)
+    return text
 
 
 # ---- which agents are installed here ----
 
-
-
-def pi_available() -> bool:
-    """The Pi key shows only where pi is installed (Deck's setup installs it)."""
-    own = (".local/bin/pi", ".pi/agent/bin/pi", ".pi/agent/bin/pi.cmd")
-    return bool(shutil.which("pi")) or any((config.HOME / p).exists() for p in own)
-
-
-def agy_available() -> bool:
-    """The agy (Google Antigravity CLI) key shows only where agy is installed."""
-    return bool(agy_path())
 
 
 def agy_path() -> str:
@@ -96,107 +165,133 @@ def agy_path() -> str:
     return str(path) if path.is_file() else ""
 
 
-def openclaw_available() -> bool:
-    """The OpenClaw key shows only where openclaw is installed (its TUI needs a running OpenClaw Gateway)."""
-    return bool(shutil.which("openclaw"))
+def acp_command() -> str:
+    """Configured stdio command line for the generic ACP adapter, or '' if not set."""
+    from . import settings
+    return str(settings.load_settings().get("acp_command") or os.environ.get("DECK_ACP_CMD") or "").strip()
+
+
+def find_binary(cmd: str) -> str:
+    """Locate a CLI binary on PATH or in standard per-user install locations."""
+    if cmd == "acp":
+        import shlex
+        raw = acp_command()
+        if not raw:
+            return ""
+        parts = shlex.split(raw, posix=not config.WINDOWS)
+        if not parts:
+            return ""
+        exe = parts[0]
+        if config.WINDOWS and len(exe) >= 2 and exe[0] == exe[-1] and exe[0] in ('"', "'"):
+            exe = exe[1:-1]
+        return shutil.which(exe) or (exe if Path(exe).is_file() else "")
+    if path := shutil.which(cmd):
+        return path
+    if cmd == "agy":
+        return agy_path()
+    if spec := SPECS_BY_ID.get(cmd):
+        for rel in spec.get("extra_bins", ()):
+            if (p := config.HOME / rel).is_file():
+                return str(p)
+        return ""
+    for d in (".local/bin", ".opencode/bin", "AppData/Roaming/npm"):
+        for name in (cmd, f"{cmd}.exe", f"{cmd}.cmd"):
+            if (p := config.HOME / d / name).is_file():
+                return str(p)
+    return ""
 
 
 def agents_installed() -> list[str]:
-    """The agent types set up on this host, in picker order: + and Default agent offer only these (user)."""
-    home = config.HOME
-    found = {"claude": bool(shutil.which("claude")) or (home / ".local/bin/claude").exists(),
-             "codex": bool(shutil.which("codex")) or (home / ".local/bin/codex").exists(),
-             "opencode": bool(shutil.which("opencode"))
-             or any((home / p).exists() for p in (".local/bin/opencode", ".opencode/bin/opencode")),
-             "pi": pi_available(), "agy": agy_available(), "openclaw": openclaw_available()}
-    return [a for a in AGENTS if found[a]]
+    """The agent types set up on this host, in picker order (+ offers these; Default agent lists all agents)."""
+    return [a for a in AGENTS if find_binary(a)]
 
 
-# ---- Computer sessions: Claude with this host's desktop as tools (computer_mcp.py), shown above the chat ----
+# ---- Computer sessions: any agent with this host's desktop as tools (computer_mcp.py), shown above the chat ----
 
 def computer_config() -> dict | None:
     """This host's computer.json (config.COMPUTER_FILE), or None when computer use isn't set up here."""
-    try:
-        cfg = json.loads(Path(config.COMPUTER_FILE).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return None
+    cfg = store.read_json(Path(config.COMPUTER_FILE), None)
     return cfg if isinstance(cfg, dict) and cfg.get("python") else None
 
 
-def computer_args() -> list[str]:
-    """Claude's flags for a Computer session: the desktop tools as an MCP server (in a file: JSON on the command line
-    goes through tmux and MSYS), allowed without asking at each click (the user watches it above the chat, and the
-    mouse in the top-left corner stops it)."""
+def computer_mcp_file() -> tuple[Path, str, list[str], dict]:
+    """Write DATA/computer-mcp.json for this host's desktop MCP server and return (path, command, args, cfg)."""
     cfg = computer_config()
     if not cfg:
         raise ValueError("computer use isn't set up on this host (computer.json, docs/guide.md#computer-sessions)")
-    mcp = {"mcpServers": {"computer": {"command": os.path.expanduser(cfg["python"]),
-                                       "args": [COMPUTER_MCP.as_posix(), Path(config.COMPUTER_FILE).as_posix()]}}}
+    py = os.path.expanduser(cfg["python"])
+    args = [COMPUTER_MCP.as_posix(), Path(config.COMPUTER_FILE).as_posix()]
+    mcp = {"mcpServers": {"computer": {"command": py, "args": args}}}
     path = config.DATA / "computer-mcp.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(mcp), encoding="utf-8")
-    # --allowedTools=X, one argument: as two, the flag (which takes a list) would also swallow the first message,
-    # which the bridge passes after these
-    return ["--mcp-config", path.as_posix(), "--allowedTools=mcp__computer"]
+    store.write_json(path, mcp, indent=None, trailing_newline=False)
+    return path, py, args, cfg
 
 
-def pi_durable_available() -> bool:
-    """Settings → General → Advanced → Durable Pi shows only where Deck's setup installed pi-durable (deploy/agents/pi-durable)."""
-    return bool(shutil.which("pi-durable")) or (config.HOME / ".local/bin/pi-durable").exists()
+def computer_args(kind: str = "claude") -> list[str]:
+    """Agent flags for a Computer session: the desktop tools as an MCP server."""
+    path, py, args, _cfg = computer_mcp_file()
+    if kind == "claude":
+        # --allowedTools=X, one argument: as two, the flag (which takes a list) would also swallow the first message,
+        # which the bridge passes after these
+        return ["--mcp-config", path.as_posix(), "--allowedTools=mcp__computer"]
+    if kind == "codex":
+        return ["-c", "mcp_servers.computer.command=" + json.dumps(py),
+                "-c", "mcp_servers.computer.args=" + json.dumps(args)]
+    if kind in ("agy", "acp"):
+        return ["--computer-mcp", path.as_posix()]
+    if kind == "pi":
+        return ["-e", str(PI_COMPUTER)]
+    if kind == "opencode":
+        return []  # OpenCode receives mcp.computer in OPENCODE_CONFIG_CONTENT (env_prefix)
+    return []
+
+
+def _computer_args(kind: str) -> list[str]:
+    try:
+        return computer_args(kind)
+    except TypeError:  # unit tests patching computer_args with a zero-arg stub
+        return computer_args()
 
 
 # ---- how each agent is started ----
 
 
-def agy_context() -> Path:
-    """Legacy terminal agy has no system-prompt flag, so write Deck's note in AGENTS.md and each machine-notes file
-    as a separate YAML-frontmatter rule in .agents/rules/ (keeping every file under agy's 24 KB rule limit)."""
-    d = config.DATA / "agy-context"
-    rules = d / ".agents" / "rules"
-    rules.mkdir(parents=True, exist_ok=True)
-    notes = NOTES_LINE.format(path=str(config.NOTES).replace(str(config.HOME), "~", 1)) if (config.NOTES / "AGENTS.md").exists() else ""
-    (d / "AGENTS.md").write_text(
-        DECK_CONTEXT.format(host=config.HOST_NAME, notes=notes, port=os.environ.get("DECK_PORT", "8787")) + "\n",
-        encoding="utf-8",
-    )
-    for f in rules.glob("*.md"):
-        f.unlink(missing_ok=True)
-    if (config.NOTES / "AGENTS.md").exists():
-        for name in notes_files():
-            src = config.NOTES / name
-            if src.exists():
-                hdr = f'---\ntrigger: always_on\ndescription: "Machine notes from {name}."\n---\n'
-                (rules / f"infra-{Path(name).name}").write_text(hdr + src.read_text(encoding="utf-8"), encoding="utf-8")
-    return d
-
-
-def context_args(kind: str) -> list[str]:
-    """Tell Claude/Codex/agy they are in a Deck session (env vars alone are invisible to them)."""
-    text = deck_context()
-    if kind in ("claude", "pi"):  # as a file: the note (with infra's preferences) nearly filled tmux's 16 KB command limit
-        note = config.DATA / "agent-context.md"
+def context_args(kind: str, session: str = "", *, computer: bool = False) -> list[str]:
+    """Tell Claude/Codex/Pi they are in a Deck session (env vars alone are invisible to them)."""
+    text = _context_text(kind, computer=computer)
+    if kind in ("claude", "pi"):
+        fname = f"{session}-context.md" if session else "agent-context.md"
+        note = config.DATA / fname
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text(text + "\n", encoding="utf-8")
         return ["--append-system-prompt-file" if kind == "claude" else "--append-system-prompt", note.as_posix()]
     if kind == "codex":
         return ["-c", "developer_instructions=" + json.dumps(text)]  # a JSON string is a valid TOML string
-    if kind == "agy":
-        return ["--add-dir", str(agy_context())]
     return []
 
 
-def env_prefix(kind: str) -> list[str]:
-    """OpenCode has no system-prompt flag: point its `instructions` at a file holding the Deck note (and give it the
-    agent browser, where this host has one)."""
+def env_prefix(kind: str, session: str = "", *, computer: bool = False) -> list[str]:
+    """Per-agent environment variables stripped and applied by bridges.split_env."""
+    if kind == "pi":
+        if not computer:
+            return []
+        path, *_ = computer_mcp_file()
+        return ["env", f"DECK_COMPUTER_MCP={path.as_posix()}"]
     if kind != "opencode":
         return []
-    note = config.DATA / "opencode-context.md"
+    fname = f"{session}-opencode-context.md" if session else "opencode-context.md"
+    note = config.DATA / fname
     note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(deck_context() + "\n")
-    config_ = {"instructions": [note.as_posix()]}
-    # The agent browser (deploy/agents/agent-browser.sh registers it for Claude and Codex): OpenCode gets it here
-    if (config.HOME / ".config" / "playwright-mcp.json").exists():
-        config_["mcp"] = {"playwright": {"type": "remote", "url": "http://127.0.0.1:8931/mcp"}}
+    note.write_text(_context_text("opencode", computer=computer) + "\n", encoding="utf-8")
+    config_: dict = {"instructions": [note.as_posix()]}
+    pw = config.HOME / ".config" / "playwright-mcp.json"
+    if pw.exists():
+        pw_cfg = store.read_json(pw, {})
+        url = pw_cfg.get("url") if isinstance(pw_cfg, dict) and isinstance(pw_cfg.get("url"), str) else ""
+        config_.setdefault("mcp", {})["playwright"] = {"type": "remote", "url": url or "http://127.0.0.1:8931/mcp"}
+    if computer:
+        _path, py, args, _cfg = computer_mcp_file()
+        config_.setdefault("mcp", {})["computer"] = {"type": "local", "command": [py, *args]}
     # Harness → Sampling: its plugin reads them from the settings file at each request, and skips the models
     # that take none (the skip list, which the chat bridge keeps)
     config_["plugin"] = [SAMPLING_PLUGIN.as_uri()]
@@ -208,76 +303,61 @@ def env_prefix(kind: str) -> list[str]:
 
 
 def build_argv(b: dict) -> list[str]:
-    """Command for the tmux pane (a chat's: for its detached bridge, deck/bridges.py). Login bash so ~/.local/bin is
-    on PATH.
-    User text is passed as an argument ("$@"), never spliced into the script."""
+    """Command for a script key (in tmux) or an agent session (its detached bridge, deck/bridges.py)."""
     kind, text = b["type"], b["text"]
     if kind == "shell":  # an asking key's inputs are "$1", "$2"..., arguments (never spliced into the script)
         args = b.get("args") or ([b["arg"]] if b.get("arg") else [])
         return [config.BASH, "-lc", text, *(["deck", *args] if args else [])]
-    skills.ensure_quietly()  # a skill added since the server started reaches this agent too
+    is_computer = bool(b.get("computer"))
     yolo = YOLO_FLAGS.get(kind, []) if b.get("yolo") else []
-    # Settings defaults, or the key's own (the bug button's); a chat's own /model, /effort pick overrides them. A
-    # Computer session has its own Default model row; blank, it takes Claude's. Read here, so Restart keeps it.
-    picked = b.get("model") or ((load_settings().get("model") or {}).get("computer") if b.get("computer") else None)
+    # Settings defaults, or the key's own; a chat's own /model, /effort pick overrides them. A Claude Computer session
+    # has its own Default model row; blank, it takes Claude's. Other agents use their own Default model.
+    from . import settings
+    picked = b.get("model") or ((settings.load_settings().get("model") or {}).get("computer") if is_computer and kind == "claude" else None)
     model, effort = model_args(kind, picked), effort_args(kind, b.get("effort"))
-    if kind == "agy" and model and effort:  # agy encodes effort in its model ID; conflicting flags fail
-        model[1] = re.sub(r"-(low|medium|high|xhigh|max)$", "-" + effort[1], model[1])
-        effort = []
+    if kind == "agy" and model and effort:  # agy encodes effort in its model ID when suffixed; conflicting flags fail
+        new_m, replaced = re.subn(r"-(low|medium|high|xhigh|max)$", "-" + effort[1], model[1])
+        if replaced:
+            model[1] = new_m
+            effort = []
     yolo = [*yolo, *model, *effort]
-    if b.get("chat"):  # the agent's own arguments go after --; its adapter turns the YOLO flag into its own settings
-        if kind in ("codex", "agy"):  # send the full context over app-server / ACP, beyond tmux and rule size limits
-            note = config.DATA / f"{kind}-context.md"
-            note.parent.mkdir(parents=True, exist_ok=True)
-            note.write_text(deck_context() + "\n", encoding="utf-8")
-            context = ["--deck-context", note.as_posix()]
-        else:
-            context = context_args(kind)
-        args = [*context, *(["-e", str(PI_NAME)] if kind == "pi" else []), *yolo, *b.get("extra", []),
-                *(computer_args() if b.get("computer") and kind == "claude" else [])]
-        # Run detached by deck/bridges.py, not in tmux. Windows: natively (no MSYS bash to rewrite /-looking
-        # arguments); elsewhere through a login bash, for the PATH a person's shell has (~/.local/bin, nvm)
-        bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), b["session"],
-                  "1" if b.get("resume") else "0", text, "--", *args]
-        login = [] if config.WINDOWS else [config.BASH, "-lc", 'exec "$@"', "deck"]
-        return [*env_prefix(kind), *login, *bridge]
-    cmd = "pi-durable" if kind == "pi" and b.get("durable") else kind  # same arguments as pi
-    name = ["-e", str(PI_NAME)] if cmd == "pi" else []  # names the session, so the tab shows a name
-    args = [*context_args(kind), *name, *yolo, *b.get("extra", [])]
-    if kind == "openclaw":  # its TUI on the Gateway's one ongoing conversation ("main"): every tab and Restart continue it
-        tui = ["--session", "main", *(["--message", text] if text else [])]
-        model = model_args(kind, b.get("model"))
-        if model:
-            ref = model[1]
-            claude = ref.startswith(("anthropic/", "claude-cli/")) or ref.split("/")[-1].startswith("claude")
-            params = json.dumps({"key": "main", "model": ref, **({"agentRuntime": None} if claude else {})})
-            return [config.BASH, "-lc", 'openclaw gateway call sessions.patch --params "$1" >/dev/null && shift && exec openclaw tui "$@"',
-                    "deck", params, *tui]
-        return [config.BASH, "-lc", 'exec openclaw tui "$@"', "deck", *tui]
-    if b.get("resume"):
-        # Restart: continue the folder's most recent conversation; if there is none (it errors), start a fresh one.
-        resume = RESUME_FLAG[kind]
-        return [*env_prefix(kind), config.BASH, "-lc", f'{cmd} {resume} "$@" || exec {cmd} "$@"', "deck", *args]
-    if text:  # OpenCode's positional is a project folder; its first message goes in --prompt (agy: -i, interactive)
-        args += {"opencode": ["--prompt", text], "agy": ["-i", text]}.get(kind, [text])
-    return [*env_prefix(kind), config.BASH, "-lc", f'exec {cmd} "$@"', "deck", *args]
+    session = str(b.get("session") or b.get("id") or "session")
+    if kind in ("codex", "agy", "acp"):  # send context via file to app-server / ACP
+        note = config.DATA / f"{session}-context.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(_context_text(kind, computer=is_computer) + "\n", encoding="utf-8")
+        context = ["--deck-context", note.as_posix()]
+        if kind == "acp" and (cmd := acp_command()):
+            context = [*context, "--acp-cmd", cmd]
+    else:
+        context = context_args(kind, session=session, computer=is_computer)
+    args = [*context, *(["-e", str(PI_NAME)] if kind == "pi" else []), *yolo, *b.get("extra", []),
+            *(_computer_args(kind) if is_computer else [])]
+    # Run detached by deck/bridges.py, not in tmux. Windows: natively; elsewhere through login bash for user PATH.
+    bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), session,
+              "1" if b.get("resume") else "0", text, "--", *args]
+    login = [] if config.WINDOWS else [config.BASH, "-lc", 'exec "$@"', "deck"]
+    return [*env_prefix(kind, session=session, computer=is_computer), *login, *bridge]
 
 
 def effort_args(kind: str, level: str | None = None) -> list[str]:
     """The agent's flag for level, else its Settings default effort, or nothing (the agent's own default)."""
-    level = level or (load_settings().get("effort") or {}).get(kind)
+    from . import settings
+    level = level or (settings.load_settings().get("effort") or {}).get(kind)
     return EFFORT_FLAG[kind](level) if level in EFFORTS.get(kind, ()) else []
 
 
 def model_args(kind: str, model: str | None = None) -> list[str]:
     """The agent's flag for model, else its Settings default model, or nothing (the agent's own default)."""
-    model = model or (load_settings().get("model") or {}).get(kind)
-    return MODEL_FLAG[kind](model) if valid_model(kind, model) else []
+    from . import settings
+    model = model or (settings.load_settings().get("model") or {}).get(kind)
+    return MODEL_FLAG[kind](model) if settings.valid_model(kind, model) else []
 
 
 def resolve_cwd(b: dict) -> str:
     """The folder a key runs in: its own, else home for a script and the default folder for an agent."""
-    default = str(config.HOME) if b["type"] == "shell" else default_folder()
+    from . import settings
+    default = str(config.HOME) if b["type"] == "shell" else settings.default_folder()
     return os.path.expanduser(b["cwd"] or default)
 
 

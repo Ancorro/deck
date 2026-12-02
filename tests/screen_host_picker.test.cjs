@@ -14,6 +14,7 @@ function page(screens, kept = null) {
   const fetches = [];
   const ctx = {
     cfg: null, phone: null, wantPhone: false,
+    window: { deckPage: { hostBase: (host) => (!host ? '' : `/peer/${encodeURIComponent(host)}`) } },
     $: (s) => el(s),
     Option: function (text, value, _d, selected) { Object.assign(this, { text, value, selected }); },
     localStorage: { getItem: () => kept, setItem() {} },
@@ -77,7 +78,8 @@ test('no screen anywhere: no Screen tab', async () => {
 test('Stop shows OFF: the closing connection is no longer current, so its own event is ignored', () => {
   const src = source.slice(source.indexOf('function status('), source.indexOf('// Stream start and stop'));
   const els = {};
-  const ctx = { $: (s) => (els[s] ||= { textContent: '' }), rfb: null, closed: 0 };
+  const ctx = { $: (s) => (els[s] ||= { textContent: '' }), rfb: null, closed: 0, resetCalled: 0,
+    resetZoom: () => { ctx.resetCalled++; } };
   vm.createContext(ctx);
   vm.runInContext(src.replace('function disconnect()', 'var _d = 0; function disconnect()') +
     '\nthis.disconnect = disconnect; this.setRfb = (r) => { rfb = r; };', ctx);
@@ -85,5 +87,18 @@ test('Stop shows OFF: the closing connection is no longer current, so its own ev
   ctx.setRfb({ disconnect() { ctx.closed++; } });
   ctx.disconnect();
   assert.equal(ctx.closed, 1);
+  assert.equal(ctx.resetCalled, 1);
   assert.equal(els['#screenstatus'].textContent, 'OFF');
+});
+
+test('Screen and Board share the side-by-side right pane and divider on PC, and use mobile layouts on phones', () => {
+  const prefsJs = fs.readFileSync(path.join(__dirname, '../deck/static/app/02-prefs.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
+  assert.match(prefsJs, /after\(\$\("#webpane"\), \$\("#view-screen"\)\);/);
+  assert.match(prefsJs, /after\(\$\("#view-screen"\), \$\("#view-board"\)\);/);
+  assert.match(prefsJs, /before\(\$\("#screengrip"\), \$\("#view-screen"\)\);/);
+  assert.match(prefsJs, /append\(\$\("#app"\), \$\("#view-board"\)\);/);
+  assert.match(prefsJs, /screenOn \? \$\("#view-screen"\) : boardOn \? \$\("#view-board"\) : \$\("#docpane"\)/);
+  assert.match(css, /#app\.review :is\(#docpane, #webpane, #codepane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(css, /#app\.screening\.scrsolo #screencol, #app\.screening\.scrsolo #docgrip \{ display: none; \}/);
 });

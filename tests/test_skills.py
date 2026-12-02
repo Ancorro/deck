@@ -1,5 +1,7 @@
-"""deck/skills.py: one skills folder linked into every installed agent CLI's own skills folder."""
+"""deck/skills.py: Shelf skill listing/editor and startup pull delegating to infra/bin/fleet-sync.py."""
 import os
+import subprocess
+import sys
 
 from deck import config, skills
 
@@ -11,71 +13,12 @@ def _skill(root, name):
     return d
 
 
-def _setup(tmp_path, monkeypatch):
-    home, src = tmp_path / "home", tmp_path / "skills"
-    home.mkdir()
-    src.mkdir()
-    monkeypatch.setattr(config, "HOME", home)
-    return home, src
-
-
-def test_links_each_skill_into_each_installed_agents_folder(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    _skill(src, "reports")
-    (src / "notes.txt").write_text("not a skill")
-    out = skills.ensure(["claude", "codex", "pi", "agy"], src)
-    for root in (".claude/skills", ".agents/skills", ".gemini/config/skills"):
-        assert (home / root / "reports" / "SKILL.md").read_text().startswith("---")
-        assert not (home / root / "notes.txt").exists()
-    assert len(out) == 3  # codex and pi share .agents/skills: one link
-    assert skills.ensure(["claude", "codex", "pi", "agy"], src) == []  # second run: nothing to do
-
-
-def test_only_installed_agents_get_links(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    _skill(src, "reports")
-    skills.ensure(["codex"], src)
-    assert (home / ".agents/skills/reports").exists()
-    assert not (home / ".claude").exists() and not (home / ".gemini").exists()
-
-
-def test_leaves_a_skill_that_is_not_its_own_alone(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    _skill(src, "reports")
-    mine = _skill(home / ".claude/skills", "reports")
-    (mine / "SKILL.md").write_text("the user's own")
-    out = skills.ensure(["claude"], src)
-    assert (mine / "SKILL.md").read_text() == "the user's own"
-    assert out and out[0].startswith("skipped")
-
-
-def test_removes_its_link_when_the_skill_is_deleted(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    gone = _skill(src, "old")
-    _skill(src, "reports")
-    skills.ensure(["claude"], src)
-    for f in gone.iterdir():
-        f.unlink()
-    gone.rmdir()
-    out = skills.ensure(["claude"], src)
-    assert not os.path.lexists(home / ".claude/skills/old")
-    assert (home / ".claude/skills/reports").exists()
-    assert any(line.startswith("removed") for line in out)
-
-
-def test_folder_that_already_is_the_skills_folder_is_left_as_is(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    _skill(src, "reports")
-    (home / ".claude").mkdir()
-    skills._make_link(home / ".claude/skills", src)
-    assert skills.ensure(["claude"], src) == []
-
-
-def test_missing_or_empty_source_does_nothing(tmp_path, monkeypatch):
-    home, src = _setup(tmp_path, monkeypatch)
-    assert skills.ensure(["claude"], tmp_path / "nope") == []
-    assert skills.ensure(["claude"], src) == []
-    assert not (home / ".claude").exists()
+def _link(link, target):
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
 
 
 def test_listing_reads_descriptions_and_text_files(tmp_path):
@@ -114,7 +57,62 @@ def test_a_linked_skill_reads_and_saves_keeping_line_ends(tmp_path):
     src.mkdir()
     _skill(tmp_path, "repo")
     (elsewhere / "SKILL.md").write_bytes(b"---\r\nname: repo\r\n---\r\nold\r\n")
-    skills._make_link(src / "repo", elsewhere)  # a skill linked in from another folder (a junction on Windows)
+    _link(src / "repo", elsewhere)  # a skill linked in from another folder (a junction on Windows)
     assert skills.read("repo/SKILL.md", src) == "---\r\nname: repo\r\n---\r\nold\r\n"
     skills.write("repo/SKILL.md", "---\nname: repo\n---\nnew é\n", src)
     assert (elsewhere / "SKILL.md").read_bytes() == "---\r\nname: repo\r\n---\r\nnew é\r\n".encode()
+
+
+def test_pull_delegates_to_fleet_sync_when_present(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    repo = tmp_path / "infra"
+    _skill(repo / "skills", "demo")
+    (repo / "bin").mkdir()
+    sync_py = repo / "bin" / "fleet-sync.py"
+    sync_py.write_text("# stub\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    calls, resolved = [], []
+    real_run = skills.subprocess.run
+
+    def fake_run(argv, **kw):
+        if str(sync_py) in map(str, argv):
+            calls.append(argv)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(argv, 0, '{"ok": true}', "")
+            return subprocess.CompletedProcess(argv, 1, "CONFLICT in AGENTS.md", "")
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(skills.subprocess, "run", fake_run)
+    assert skills.pull(repo / "skills") == "skills pull: synced"
+    assert calls[0][:2] == [sys.executable, str(sync_py)] and "--no-auth" in calls[0] and "--json" in calls[0]
+    msg = skills.pull(repo / "skills", launch=lambda top, why: resolved.append((top, why)) or "s-merge")
+    assert "s-merge" in msg and resolved and "CONFLICT" in resolved[0][1]
+
+
+def test_pull_falls_back_to_git_when_fleet_sync_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.name", "Test"], check=True)
+    _skill(work / "skills", "demo")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-qm", "init"], check=True)
+    subprocess.run(["git", "-C", str(work), "push", "-q", "origin", "HEAD"], check=True)
+
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(clone), "config", "user.name", "Test"], check=True)
+    assert skills.pull(clone / "skills") == "skills pull: up to date"
+
+    (work / "skills" / "demo" / "extra.md").write_text("new", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-qm", "upstream"], check=True)
+    subprocess.run(["git", "-C", str(work), "push", "-q"], check=True)
+    assert skills.pull(clone / "skills") == "skills pull: pulled"
+    assert (clone / "skills" / "demo" / "extra.md").read_text(encoding="utf-8") == "new"

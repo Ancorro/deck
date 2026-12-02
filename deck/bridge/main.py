@@ -7,19 +7,19 @@ import time
 from pathlib import Path
 
 from . import util
+from .acp import Acp
 from .agy import Agy
 from .bridge import Bridge
 from .claude import Claude
 from .codex import Codex
 from .hooks import hook_main, statusline_main
-from .openclaw import OpenClaw
 from .opencode import OpenCode
 from .pi import Pi
 from .util import WINDOWS
 
 LOCK_ENV = "DECK_BRIDGE_LOCK"  # deck/bridges.py: set when Deck runs the bridge detached
 
-ADAPTERS = {"pi": Pi, "claude": Claude, "codex": Codex, "opencode": OpenCode, "agy": Agy, "openclaw": OpenClaw}
+ADAPTERS = {"pi": Pi, "claude": Claude, "codex": Codex, "opencode": OpenCode, "agy": Agy, "acp": Acp}
 
 
 def main(argv: list[str]) -> int:
@@ -27,10 +27,8 @@ def main(argv: list[str]) -> int:
         return hook_main(*argv[1:3])
     if argv[:1] == ["statusline"]:
         return statusline_main(*argv[1:3])
-    detached = bool(os.environ.get(LOCK_ENV))  # started by deck/bridges.py, not in a tmux pane
-    # A tmux pane on Windows mangles anything but ASCII (util.show); a detached bridge's output goes to its log file
-    sys.stdout.reconfigure(encoding="ascii" if WINDOWS and not detached else "utf-8", errors="replace")
-    _lock = hold_lock() if detached else None  # held till this process ends
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _lock = hold_lock() if os.environ.get(LOCK_ENV) else None  # held till this process ends
     util.windows_env()
     agent, folder, session, resume, first = argv[:5]
     args = argv[argv.index("--") + 1:] if "--" in argv else []
@@ -40,6 +38,7 @@ def main(argv: list[str]) -> int:
     b.save(agent=agent, folder=os.getcwd(), host=host)  # a takeover from the state copy when this node is down (deck/site.py)
     b.emit({"t": "clear", "log": time.time_ns()})  # this log's id: a page reconnecting to it carries on (api/chat.py)
     cur = []  # the running adapter (replaced by /resume and /new)
+    cur_lock = threading.RLock()
     try:
         # Restart continues this chat's own conversation; the folder's newest only for a chat with no state yet
         # (one /new left empty has none to continue, and "newest" could be another live session's)
@@ -55,7 +54,9 @@ def main(argv: list[str]) -> int:
         to a log that a restart's new bridge may already own."""
         with b.lock:
             b.closed = True
-        cur[-1].kill()
+        with cur_lock:
+            adapter = cur[-1]
+        adapter.kill()
         write_exit(0)
         os._exit(0)
 
@@ -64,31 +65,33 @@ def main(argv: list[str]) -> int:
             if c.get("t") == "quit":  # deck/bridges.py stop: Kill, Restart, Move host
                 end()
             try:
-                cur[-1].handle(c)
+                with cur_lock:
+                    adapter = cur[-1]
+                adapter.handle(c)
             except (OSError, ValueError) as e:
                 b.note(f"Couldn't send that: {e}", err=True)
 
-    def watch():
-        """In a tmux pane (chats started before Deck ran them detached): stdin ends when the pane closes (Kill,
-        Restart). The bridge must go with it: on Windows nothing else ends it (it shares tmux's hidden console, which
-        stays), and it would keep writing to the restarted one's log."""
-        while sys.stdin.buffer.read1(4096):
-            pass
-        end()
     threading.Thread(target=pump, daemon=True).start()
-    if not detached:  # a detached bridge's stdin is empty from the start; it ends on a quit command instead
-        threading.Thread(target=watch, daemon=True).start()
     while True:
-        code = cur[-1].run(first)
+        with cur_lock:
+            adapter = cur[-1]
+        code = adapter.run(first)
         if b.switch_to is None:
             break
         # /resume or /new: the same agent again, on the chosen conversation (the page starts over at "clear")
-        cur[-1].kill()
+        adapter.kill()
         b.prev_resume, b.switch_to, first = b.switch_to, None, getattr(b, "next_first", "")
         b.next_first = ""
-        b.status.update(resume=b.prev_resume, preview="")
-        b.emit({"t": "clear"})
-        cur.append(ADAPTERS[agent](b, args, bool(b.prev_resume), os.getcwd()))
+        with b.lock:
+            b.waiting.clear()
+            b.out.flush()
+            b.out.close()
+            b.out = open(b.out_path, "w", encoding="utf-8")
+        b.save(resume=b.prev_resume, preview="", name="")
+        b.emit({"t": "clear", "log": time.time_ns()})
+        nxt = ADAPTERS[agent](b, args, bool(b.prev_resume), os.getcwd())
+        with cur_lock:
+            cur[0] = nxt
     b.note(f"{agent} exited ({code})", err=bool(code))
     b.state("done" if code == 0 else "failed")
     write_exit(code)
@@ -118,6 +121,4 @@ def write_exit(code: int) -> None:
             pass
 
 if __name__ == "__main__":
-    code = main(sys.argv[1:])
-    sys.stdout.flush()
-    os._exit(code)  # not sys.exit: the watch thread is blocked reading stdin, and shutdown would wait on it
+    sys.exit(main(sys.argv[1:]))

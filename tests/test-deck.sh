@@ -31,7 +31,8 @@ case "$cmd" in
     mkdir -p "$base/home/.config/deck" "$base/data" "$base/tm"
     echo test > "$base/home/.config/deck/app-version"  # skips the Windows app's first-run setup
     # DECK_INVENTORY: a lone node (the real host list would make it a follower of the real hosts, refusing writes)
-    run=(env -u TMUX -u TMUX_PANE DECK_PORT="$port" HOME="$base/home" USERPROFILE="$base/home" DECK_DATA="$base/data"
+    # An agent inside a real Deck inherits its DECK_* (tunnel port, supervisor, session): none may reach the test one
+    run=(env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(DECK_[A-Z_]*\)=.*/-u \1/p') DECK_PORT="$port" HOME="$base/home" USERPROFILE="$base/home" DECK_DATA="$base/data"
          DECK_INVENTORY="$base/inventory.toml"
          LOCALAPPDATA="$base/tm" TMUX_TMPDIR="$base/tm" "$py" -m deck.server)
     if command -v setsid >/dev/null; then setsid "${run[@]}" >"$base/log" 2>&1 </dev/null &

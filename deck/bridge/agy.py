@@ -1,10 +1,9 @@
 """agy's adapter (Google's Antigravity CLI): Agent Client Protocol (ACP, JSON-RPC over stdio)."""
+import contextlib
 import json
 import os
 import re
-import socket
 import subprocess
-import sys
 import threading
 import time
 import urllib.parse
@@ -12,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import util
-from .adapter import Adapter
+from .adapter import JsonRpcAdapter
 from .util import WINDOWS
 
 EFFORT_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
@@ -20,6 +19,34 @@ INFO_COMMANDS = {
     "/help", "/usage", "/quota", "/skills", "/agents", "/credits", "/config", "/settings",
     "/permissions", "/hooks", "/plugin", "/plugins", "/changelog",
 }
+RESET_WORDS = {"reset", "default", "clear", "none"}
+_GENERIC_MODEL_TOKENS = {"gemini", "claude", "gpt", "pro", "orchestrator", "low", "medium", "high", "xhigh", "max", "minimal"}
+
+
+def _model_tokens(mid: str) -> list[str]:
+    return [t for t in (mid or "").lower().split("-")
+            if t and t not in _GENERIC_MODEL_TOKENS and not re.fullmatch(r"\d+(?:\.\d+)*", t)]
+
+
+def _load_computer_mcp(path: str) -> list[dict]:
+    """Read Deck's computer-mcp.json into an ACP mcpServers list."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for name, cfg in (raw.get("mcpServers") or {}).items():
+        if not isinstance(cfg, dict) or not cfg.get("command"):
+            continue
+        env_raw = cfg.get("env") or {}
+        env = [{"name": str(k), "value": str(v)} for k, v in env_raw.items()] if isinstance(env_raw, dict) else []
+        out.append({
+            "name": str(name),
+            "command": str(cfg["command"]),
+            "args": [str(a) for a in cfg.get("args") or []],
+            "env": env,
+        })
+    return out
 
 
 def _clean_tool_out(out: str) -> str:
@@ -76,7 +103,7 @@ def _parse_elicitation(schema: dict) -> list[dict]:
     return out
 
 
-class Agy(Adapter):
+class Agy(JsonRpcAdapter):
     """agy (Google Antigravity CLI) over ACP (`agy acp --stdio`, JSON-RPC over stdio): streaming text and thinking,
     native tool calls, native permission prompts, native ask_question elicitations, live model/effort/mode switching,
     native /compact and Stop (`session/cancel`), context window usage, and full session history replay (`session/load`)."""
@@ -84,8 +111,12 @@ class Agy(Adapter):
     MODEL_IN_PROTOCOL = True
 
     @property
+    def APP_DATA(self) -> Path:
+        return Path.home() / ".gemini" / "antigravity-cli"
+
+    @property
     def SUMMARIES(self) -> Path:  # not at import: on Windows home is known only after util.windows_env()
-        return Path.home() / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+        return self.APP_DATA / "conversation_summaries.db"
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -93,6 +124,11 @@ class Agy(Adapter):
         self.model = self.b.prefs.get("model") or self.default_model or ""
         self.effort = self.b.prefs.get("effort") or ""
         self.mode = self.b.prefs.get("mode") or ""
+        orch = self.b.prefs.get("orchestrator") if isinstance(self.b.prefs.get("orchestrator"), dict) else None
+        if orch is None:
+            orch = self._read_base_orchestrator()
+        self.orch_planner = str((orch or {}).get("planner") or "")
+        self.orch_executor = str((orch or {}).get("executor") or "")
         if "yolo" in self.b.prefs:
             self.yolo = bool(self.b.prefs["yolo"])
         self.allow_all = False
@@ -113,68 +149,75 @@ class Agy(Adapter):
                 except OSError:
                     self.instructions = ""
                 del self.args[i:i + 2]
-        self.n, self.pending, self.nlock = 0, {}, threading.Lock()
+        self.computer_mcp: list[dict] = []
+        if "--computer-mcp" in self.args:
+            i = self.args.index("--computer-mcp")
+            if i + 1 < len(self.args):
+                self.computer_mcp = _load_computer_mcp(self.args[i + 1])
+                del self.args[i:i + 2]
         self.ready = False
         self.replaying = False
         self.queue: list[str] = []
         self.asks: dict[str, tuple] = {}
+        self.qlock = threading.RLock()
         self.active_turns = 0
         self.seq = 0
+        self.tool_seq = 0
+        self.steps_turn = 0
         self.cur_kind, self.cur_key, self.cur_buf = "", "", ""
         self.user_buf = ""
         self.tools: dict[str, dict] = {}
         self.config_options: dict[str, dict] = {}
         self.available_models: list[tuple[str, str]] = []
+        self.model_variants: list[tuple[str, str]] = []
         self.current_mode = ""
         self.ctx_used: int | None = None
         self.ctx_size: int | None = None
         self.limits: list[str] = []
         self.limits_at = 0.0
-        self.notes_synced = False
         self.restarting = False
         self.spawn()
 
+    def _read_base_settings(self) -> dict:
+        try:
+            data = json.loads((self.APP_DATA / "settings.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _read_base_orchestrator(self) -> dict:
+        orch = self._read_base_settings().get("orchestrator")
+        return orch if isinstance(orch, dict) else {}
+
+    def _cli_dir_args(self) -> list[str]:
+        """When this session overrides Orchestrator planner/executor, write a per-session CLI settings overlay."""
+        if not self.orch_planner and not self.orch_executor:
+            return []
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.b.session).strip("-") or "session"
+        cli_dir = f"deck-{safe}"
+        target = self.APP_DATA / cli_dir / "settings.json"
+        merged = self._read_base_settings()
+        orch = {}
+        if self.orch_planner:
+            orch["planner"] = self.orch_planner
+        if self.orch_executor:
+            orch["executor"] = self.orch_executor
+        merged["orchestrator"] = orch
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp.replace(target)
+        except OSError:
+            return []
+        return ["--cli_dir_name", cli_dir]
+
     def spawn(self) -> None:
-        notes = Path(os.path.expanduser(os.environ.get("DECK_NOTES", "~/deck-notes")))
-        if not self.notes_synced and not self.conv and (notes / "AGENTS.md").exists():
-            self.notes_synced = True
-            self.copy_notes(notes)
-
-            def sync():
-                try:
-                    subprocess.run([sys.executable, "-m", "deck.notes", "sync", "-q"],
-                                   cwd=util.REPO, capture_output=True, timeout=60)
-                except (OSError, subprocess.SubprocessError):
-                    return
-                self.copy_notes(notes)
-            threading.Thread(target=sync, daemon=True).start()
         self.start([*util.resolve("agy"), "acp", "--stdio",
-                    *([self.YOLO] if self.yolo else []), *self.args])
-
-    def copy_notes(self, notes: Path) -> None:
-        """Keep legacy --add-dir rules updated with valid YAML frontmatter if an --add-dir context folder is passed."""
-        for i, a in enumerate(self.args[:-1]):
-            if a == "--add-dir":
-                rules = Path(self.args[i + 1]) / ".agents" / "rules"
-                if rules.is_dir():
-                    host = (os.environ.get("DECK_HOST_NAME") or socket.gethostname()).lower()
-                    for name in ("AGENTS.md", f"hosts/{host}.md"):
-                        src = notes / name
-                        try:
-                            if src.exists():
-                                body = src.read_text(encoding="utf-8")
-                                hdr = f'---\ntrigger: always_on\ndescription: "Machine notes from {name}."\n---\n'
-                                (rules / f"infra-{Path(name).name}").write_text(hdr + body, encoding="utf-8")
-                        except OSError:
-                            pass
+                    *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
 
     def request(self, method: str, params: dict, then=None) -> int:
-        with self.nlock:
-            self.n += 1
-            n = self.n
-            self.pending[n] = then
-        self.send({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
-        return n
+        return self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
 
     def _meta(self) -> dict:
         if not self.instructions:
@@ -182,10 +225,14 @@ class Agy(Adapter):
         return {"_meta": {"antigravity": {"systemPrompt": {"append": self.instructions}}}}
 
     def _apply_config_options(self, opts: list[dict] | None) -> None:
-        for opt in opts or []:
+        if opts is None:
+            return
+        seen: set[str] = set()
+        for opt in opts:
             if not isinstance(opt, dict) or not opt.get("id"):
                 continue
             oid = str(opt["id"])
+            seen.add(oid)
             self.config_options[oid] = opt
             val = opt.get("currentValue")
             if oid == "model" and val:
@@ -199,11 +246,18 @@ class Agy(Adapter):
                 self.effort = str(val)
             elif oid == "mode" and val:
                 self.current_mode = str(val)
+        if seen:
+            for old_id in list(self.config_options):
+                if old_id not in seen:
+                    self.config_options.pop(old_id, None)
+                    if old_id == "thought_level":
+                        self.effort = ""
 
     def _flush_user(self) -> None:
         if self.user_buf:
             text, self.user_buf = self.user_buf, ""
             if text.strip():
+                self.steps_turn += 1
                 self.b.user(text)
 
     def _flush_cur(self) -> None:
@@ -215,39 +269,56 @@ class Agy(Adapter):
         else:
             self.cur_kind, self.cur_key, self.cur_buf = "", "", ""
 
-    def _sync_session_prefs(self) -> None:
-        """Apply saved or default model, effort, and mode right after session/new or session/load."""
-        if not self.conv:
-            return
-        cur_model = (self.config_options.get("model") or {}).get("currentValue") or ""
-        if self.model and self.model != cur_model:
-            def on_model(res, err):
-                if not err and isinstance(res, dict):
-                    self._apply_config_options(res.get("configOptions"))
-                    self.bar()
-            self.request("session/set_config_option",
-                         {"sessionId": self.conv, "configId": "model", "value": self.model}, on_model)
-        cur_effort = (self.config_options.get("thought_level") or {}).get("currentValue") or ""
-        want_effort = self.effort
-        if not want_effort and (m := EFFORT_RE.search(self.model)):
-            want_effort = m[1]
-        if want_effort and want_effort != cur_effort:
-            avail = {str(o.get("value")) for o in (self.config_options.get("thought_level") or {}).get("options") or []
-                     if isinstance(o, dict)}
-            if not avail or want_effort in avail:
-                def on_effort(res, err):
+    def _sync_session_prefs(self, done=None) -> None:
+        """Apply saved or default model, effort, and mode right after session/new or session/load; call done() once settled."""
+        calls: list[tuple[str, dict, object]] = []
+        if self.conv:
+            cur_model = (self.config_options.get("model") or {}).get("currentValue") or ""
+            if self.model and self.model != cur_model:
+                def on_model(res, err):
                     if not err and isinstance(res, dict):
                         self._apply_config_options(res.get("configOptions"))
                         self.bar()
-                self.request("session/set_config_option",
-                             {"sessionId": self.conv, "configId": "thought_level", "value": want_effort}, on_effort)
-        want_mode = self.mode if self.mode in ("accept-edits", "auto", "plan") else ("" if self.yolo else "default")
-        if want_mode and want_mode != self.current_mode:
-            def on_mode(_res, err):
-                if not err:
-                    self.current_mode = want_mode
-                    self.bar()
-            self.request("session/set_mode", {"sessionId": self.conv, "modeId": want_mode}, on_mode)
+                calls.append(("session/set_config_option",
+                              {"sessionId": self.conv, "configId": "model", "value": self.model}, on_model))
+            cur_effort = (self.config_options.get("thought_level") or {}).get("currentValue") or ""
+            want_effort = self.effort
+            if not want_effort and (m := EFFORT_RE.search(self.model)):
+                want_effort = m[1]
+            if want_effort and want_effort != cur_effort:
+                avail = {str(o.get("value")) for o in (self.config_options.get("thought_level") or {}).get("options") or []
+                         if isinstance(o, dict)}
+                if not avail or want_effort in avail:
+                    def on_effort(res, err):
+                        if not err and isinstance(res, dict):
+                            self._apply_config_options(res.get("configOptions"))
+                            self.bar()
+                    calls.append(("session/set_config_option",
+                                  {"sessionId": self.conv, "configId": "thought_level", "value": want_effort}, on_effort))
+            want_mode = self.mode if self.mode in ("accept-edits", "auto", "plan") else ("" if self.yolo else "default")
+            if want_mode and want_mode != self.current_mode:
+                def on_mode(_res, err):
+                    if not err:
+                        self.current_mode = want_mode
+                        self.bar()
+                calls.append(("session/set_mode", {"sessionId": self.conv, "modeId": want_mode}, on_mode))
+        if not calls:
+            if done:
+                done()
+            return
+        left = [len(calls)]
+        lock = threading.Lock()
+        for method, params, fn in calls:
+            def wrapped(res, err, fn=fn):
+                try:
+                    fn(res, err)
+                finally:
+                    with lock:
+                        left[0] -= 1
+                        fin = left[0] == 0
+                    if fin and done:
+                        done()
+            self.request(method, params, wrapped)
 
     def session_ready(self, res: dict | None, err: dict | None) -> None:
         self.replaying = False
@@ -258,7 +329,8 @@ class Agy(Adapter):
                 # Stale or missing conversation ID: fall back to a fresh session.
                 self.conv = ""
                 self.resume = False
-                self.request("session/new", {"cwd": self.cwd, "mcpServers": [], **self._meta()}, self.session_ready)
+                self.request("session/new",
+                             {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
                 return
             msg = (err or {}).get("message") if isinstance(err, dict) else "Failed to start agy ACP session"
             self.b.note(str(msg), err=True)
@@ -270,10 +342,12 @@ class Agy(Adapter):
             self.b.save(resume=self.conv)
         models = (res.get("models") or {}).get("availableModels") or []
         if models:
-            self.available_models = [
+            parsed = [
                 (str(m.get("name") or m.get("modelId")), str(m.get("modelId")))
                 for m in models if isinstance(m, dict) and m.get("modelId")
             ]
+            self.available_models = parsed
+            self.model_variants = [(name, mid) for name, mid in parsed if "orchestrator" not in mid.lower()]
         modes = res.get("modes") or {}
         if modes.get("currentModeId"):
             self.current_mode = str(modes["currentModeId"])
@@ -284,14 +358,18 @@ class Agy(Adapter):
             self.model = want_model
         if want_effort:
             self.effort = want_effort
-        self._sync_session_prefs()
-        self.ready = True
-        self.bar()
-        self.usage()
-        self.b.state("your_turn")
-        queued, self.queue = self.queue, []
-        for text in queued:
-            self.command({"t": "say", "text": text})
+
+        def finish_ready():
+            with self.qlock:
+                self.ready = True
+                queued, self.queue = self.queue, []
+                for text in queued:
+                    self.command({"t": "say", "text": text})
+            self.bar()
+            self.usage()
+            self.b.state("your_turn")
+
+        self._sync_session_prefs(finish_ready)
 
     def started(self, res: dict | None, err: dict | None) -> None:
         if err:
@@ -303,10 +381,12 @@ class Agy(Adapter):
             self.conv = convs[0][1] if convs else ""
         if self.resume and self.conv:
             self.replaying = True
-            self.request("session/load", {"sessionId": self.conv, "cwd": self.cwd, "mcpServers": [], **self._meta()},
+            self.request("session/load",
+                         {"sessionId": self.conv, "cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()},
                          self.session_ready)
         else:
-            self.request("session/new", {"cwd": self.cwd, "mcpServers": [], **self._meta()}, self.session_ready)
+            self.request("session/new",
+                         {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
 
     def handle(self, c: dict) -> None:
         text = str(c.get("text") or "").strip()
@@ -316,7 +396,8 @@ class Agy(Adapter):
             try:
                 out = subprocess.run([*util.resolve("agy"), "-p", text, "--output-format", "json",
                                       *(["--model", self.model] if self.model else [])], capture_output=True,
-                                     text=True, encoding="utf-8", errors="replace", timeout=30, cwd=self.cwd)
+                                     text=True, encoding="utf-8", errors="replace", timeout=30,
+                                     cwd=self.cwd, **util.SUBPROCESS_KW)
                 result = json.loads(out.stdout)
                 if result.get("status") == "ERROR":
                     raise ValueError(result.get("error") or "agy command failed")
@@ -330,26 +411,33 @@ class Agy(Adapter):
 
     def _send_prompt(self, text: str, *, show_user: bool = True) -> None:
         if show_user:
+            self.steps_turn += 1
+            self.b.steps([])
             self.b.user(text)
-        self.active_turns += 1
+        with self.qlock:
+            self.active_turns += 1
         self.working(True)
 
         def on_turn(res, err):
             self._flush_cur()
-            self.active_turns = max(0, self.active_turns - 1)
+            with self.qlock:
+                self.active_turns = max(0, self.active_turns - 1)
+                active = self.active_turns
+                has_asks = bool(self.asks)
             if err:
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 self.b.note(str(msg or "agy turn failed"), err=True)
-                for qid, _ in self.b.waiting:
+                with self.b.lock:
+                    waiting, self.b.waiting = list(self.b.waiting), []
+                for qid, _ in waiting:
                     self.b.emit({"t": "unqueued", "id": qid})
-                self.b.waiting = []
             elif isinstance(res, dict):
                 stop = res.get("stopReason")
                 if stop == "cancelled":
                     self.b.note("Stopped")
                 elif stop and stop not in ("end_turn", "max_tokens", "refusal"):
                     self.b.note(f"agy stopped: {stop}")
-            if self.active_turns == 0 and not self.quiz and not self.asks:
+            if active == 0 and not self.quiz and not has_asks:
                 self.working(False)
             self.usage()
 
@@ -359,34 +447,48 @@ class Agy(Adapter):
         t = c.get("t")
         if t == "say" and str(c.get("text", "")).strip():
             text = str(c["text"])
-            if not self.ready or not self.conv:
-                self.queue.append(text)
-                return
+            with self.qlock:
+                if not self.ready or not self.conv:
+                    self.queue.append(text)
+                    return
             self._send_prompt(text)
         elif t == "abort" and self.busy and self.conv:
+            if self.quiz:
+                self.quiz_drop(self.quiz["key"], "Cancelled")
+            with self.qlock:
+                cancelled_asks = list(self.asks.items())
+                self.asks.clear()
+            for aid, (req_id, _) in cancelled_asks:
+                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
+                self.b.answered(aid, "Cancelled")
             self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.conv}})
-        elif t == "answer" and c.get("id") in self.asks:
-            req_id, opt_map = self.asks.pop(c["id"])
-            val = c.get("value")
-            if val == "Allow all for session":
-                self.allow_all = True
-                opt_id = opt_map.get("Allow all for session")
-            else:
-                opt_id = opt_map.get(val)
-            outcome = {"outcome": "selected", "optionId": opt_id} if opt_id is not None else {"outcome": "cancelled"}
-            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": outcome}})
-            self.b.answered(c["id"], value=val)
-            self.b.state("working" if self.active_turns > 0 else "your_turn")
+        elif t == "answer":
+            aid = c.get("id")
+            with self.qlock:
+                entry = self.asks.pop(aid, None) if aid is not None else None
+            if entry is not None:
+                req_id, opt_map = entry
+                val = c.get("value")
+                if val == "Allow all for session":
+                    self.allow_all = True
+                    opt_id = opt_map.get("Allow all for session")
+                else:
+                    opt_id = opt_map.get(val)
+                outcome = {"outcome": "selected", "optionId": opt_id} if opt_id is not None else {"outcome": "cancelled"}
+                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": outcome}})
+                self.b.answered(aid, value=val)
+            with self.qlock:
+                active = self.active_turns
+            self.b.state("working" if active > 0 else "your_turn")
 
     def conversations(self) -> list[tuple[str, str]]:
         """This folder's conversations from agy's own summary index, newest first."""
         import sqlite3
         try:
-            db = sqlite3.connect(f"file:{self.SUMMARIES.as_posix()}?mode=ro", uri=True)
-            rows = db.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from "
-                              "conversation_summaries where parent_conversation_id = '' order by last_modified_time desc "
-                              "limit 200").fetchall()
-            db.close()
+            with contextlib.closing(sqlite3.connect(f"file:{self.SUMMARIES.as_posix()}?mode=ro", uri=True)) as db:
+                rows = db.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from "
+                                  "conversation_summaries where parent_conversation_id = '' order by last_modified_time desc "
+                                  "limit 200").fetchall()
         except Exception:
             return []
         here = os.path.normcase(os.path.normpath(self.cwd))
@@ -469,16 +571,158 @@ class Agy(Adapter):
         self.b.note("Compacting the conversation…")
         self._send_prompt(f"/compact {arg}".strip(), show_user=False)
 
+    def is_orchestrator(self) -> bool:
+        return "orchestrator" in (self.model or "").lower()
+
+    def _orchestrator_preset_for(self, planner: str) -> str:
+        orchs = [m for _, m in self.available_models if "orchestrator" in m.lower()]
+        toks = _model_tokens(planner)
+        if toks:
+            hit = next((m for m in orchs if any(t in m.lower() for t in toks)), "")
+            if hit:
+                return hit
+        if self.is_orchestrator():
+            return self.model
+        return orchs[0] if orchs else self.model
+
+    def _concrete_models(self) -> list[tuple[str, str]]:
+        if self.model_variants:
+            return list(self.model_variants)
+        non_orch = [(n, m) for n, m in self.available_models if "orchestrator" not in m.lower()]
+        if non_orch and any(EFFORT_RE.search(m) for _, m in non_orch):
+            return non_orch
+        try:
+            out = subprocess.run([*util.resolve("agy"), "models"], capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=60, **util.SUBPROCESS_KW).stdout
+            parsed = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
+                      (line.partition("\t") for line in out.splitlines())
+                      if mid.strip() and "orchestrator" not in mid.lower()]
+            if parsed:
+                self.model_variants = parsed
+                return list(parsed)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return non_orch
+
+    def _role_label(self, mid: str) -> str:
+        name = next((n for n, m in self.model_variants if m == mid), mid)
+        return re.sub(r"^(?:Gemini\s+4|Claude)\s+", "", name).strip() or mid
+
+    def _pick_role(self, role: str, arg: str) -> None:
+        cur = self.orch_planner if role == "planner" else self.orch_executor
+        arg_low = arg.strip().lower()
+        if arg_low in RESET_WORDS:
+            self.set_orchestrator_role(role, "")
+            return
+        models = self._concrete_models()
+        # Bare effort level (e.g. "/planner xhigh" or "/executor low") applies to the current role family.
+        if arg_low in ("low", "medium", "high", "xhigh", "max"):
+            fam = EFFORT_RE.sub("", cur) if cur else ""
+            if not fam:
+                fams = list(dict.fromkeys(EFFORT_RE.sub("", m) for _, m in models if EFFORT_RE.search(m)))
+                if role == "planner":
+                    mtoks = set(_model_tokens(self.model))
+                    fam = next((f for f in fams if mtoks & set(_model_tokens(f))), fams[0] if fams else "")
+                else:
+                    ptoks = set(_model_tokens(self.orch_planner or self.model))
+                    with_lvl = [f for f in fams if any(m == f"{f}-{arg_low}" for _, m in models)]
+                    fam = next((f for f in with_lvl if not (ptoks & set(_model_tokens(f)))),
+                               with_lvl[0] if with_lvl else (fams[0] if fams else ""))
+            if fam:
+                candidate = f"{fam}-{arg_low}"
+                if any(m == candidate for _, m in models) or not models:
+                    self.set_orchestrator_role(role, candidate)
+                    return
+        ranked = sorted(models, key=lambda x: x[1] != cur)
+        hits = [m for m in ranked if arg_low in f"{m[0]} {m[1]}".lower()] if arg_low else ranked
+        exact = [m for m in hits if arg_low in (m[0].lower(), m[1].lower())] if arg_low else []
+        if arg_low and len(exact or hits) == 1:
+            self.set_orchestrator_role(role, (exact or hits)[0][1])
+            return
+        if arg_low and not hits:
+            self.set_orchestrator_role(role, arg.strip())
+            return
+        opts: list[tuple[str, object]] = []
+        if cur and not arg_low:
+            opts.append(("Reset to preset default", ""))
+        for name, mid in (hits or ranked):
+            opts.append((f"✓ {name}" if mid == cur else name, mid))
+        cur_name = next((n for n, m in models if m == cur), cur) if cur else "preset default"
+        self.pick(f"Orchestrator {role} ({cur_name})", opts, lambda val: self.set_orchestrator_role(role, str(val)))
+
+    def slash_planner(self, arg: str) -> None:
+        self._pick_role("planner", arg)
+
+    def slash_executor(self, arg: str) -> None:
+        self._pick_role("executor", arg)
+
+    def slash_orchestrator(self, arg: str) -> None:
+        text = arg.strip()
+        if text.lower() in RESET_WORDS:
+            self.set_orchestrator_split("", "")
+            return
+        kv = dict(re.findall(r"\b(planner|executor)\s*=\s*(\S+)", text, re.I))
+        if kv:
+            p = "" if kv.get("planner", "").lower() in RESET_WORDS else kv.get("planner", self.orch_planner)
+            e = "" if kv.get("executor", "").lower() in RESET_WORDS else kv.get("executor", self.orch_executor)
+            self.set_orchestrator_split(p, e)
+            return
+        p_label = self._role_label(self.orch_planner) if self.orch_planner else "preset default"
+        e_label = self._role_label(self.orch_executor) if self.orch_executor else "preset default"
+        opts: list[tuple[str, object]] = [
+            (f"Planner: {p_label}", "planner"),
+            (f"Executor: {e_label}", "executor"),
+        ]
+        if self.orch_planner or self.orch_executor:
+            opts.append(("Reset both to preset defaults", "reset"))
+        def choose(which):
+            if which == "reset":
+                self.set_orchestrator_split("", "")
+            elif which == "planner":
+                self.slash_planner("")
+            elif which == "executor":
+                self.slash_executor("")
+        self.pick("Orchestrator split", opts, choose)
+
+    slash_orch = slash_orchestrator
+
+    def set_orchestrator_role(self, role: str, value: str) -> None:
+        planner = value if role == "planner" else self.orch_planner
+        executor = value if role == "executor" else self.orch_executor
+        self.set_orchestrator_split(planner, executor)
+
+    def set_orchestrator_split(self, planner: str, executor: str) -> None:
+        self.orch_planner = planner.strip()
+        self.orch_executor = executor.strip()
+        saved = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
+        prefs_upd: dict = {"orchestrator": saved}
+        if self.orch_planner or self.orch_executor:
+            target_model = self._orchestrator_preset_for(self.orch_planner)
+            if not self.is_orchestrator() or (self.orch_planner and target_model != self.model):
+                self.model = target_model
+                prefs_upd["model"] = self.model
+        self.b.pref(**prefs_upd)
+        self.bar()
+        if not saved:
+            self.b.note("Orchestrator split reset to preset defaults")
+        else:
+            p_txt = self._role_label(self.orch_planner) if self.orch_planner else "preset default"
+            e_txt = self._role_label(self.orch_executor) if self.orch_executor else "preset default"
+            self.b.note(f"Orchestrator split: planner {p_txt}, executor {e_txt}")
+        if self.ready:
+            self.restart()
+
     def slash_effort(self, arg: str) -> None:
         opt = self.config_options.get("thought_level") or {}
         levels = [str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict) and o.get("value")]
         if not levels:
+            msg = ("Orchestrator sets effort per role — use Planner or Executor"
+                   if self.is_orchestrator() else "This model has fixed reasoning effort")
             if self.menu is not None:
-                self.b.emit({"t": "menu", "rid": self.menu, "options": [],
-                             "message": "This model has fixed reasoning effort"})
+                self.b.emit({"t": "menu", "rid": self.menu, "options": [], "message": msg})
                 self.menu = None
             else:
-                self.b.note("This model has fixed reasoning effort")
+                self.b.note(msg)
             return
         if arg in levels:
             self.set_effort(arg)
@@ -509,7 +753,7 @@ class Agy(Adapter):
         if not models:
             try:
                 out = subprocess.run([*util.resolve("agy"), "models"], capture_output=True, text=True, encoding="utf-8",
-                                     errors="replace", timeout=60).stdout
+                                     errors="replace", timeout=60, **util.SUBPROCESS_KW).stdout
                 models = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
                           (line.partition("\t") for line in out.splitlines()) if mid.strip()]
             except (OSError, subprocess.TimeoutExpired) as e:
@@ -543,18 +787,24 @@ class Agy(Adapter):
 
     def bar(self) -> None:
         parts = [self.model or "agy default"]
-        effort = self.effort
-        if not effort and (m := EFFORT_RE.search(self.model)):
-            effort = m[1]
-        if effort:
-            parts.append(effort)
+        if self.is_orchestrator():
+            if self.orch_planner:
+                parts.append(f"plan: {self._role_label(self.orch_planner)}")
+            if self.orch_executor:
+                parts.append(f"exec: {self._role_label(self.orch_executor)}")
+        else:
+            effort = self.effort
+            if not effort and (m := EFFORT_RE.search(self.model)):
+                effort = m[1]
+            if effort:
+                parts.append(effort)
         if self.ctx_size and self.ctx_used is not None:
             parts.append(f"Context {round(100 * self.ctx_used / self.ctx_size)}% used")
         parts.extend(self.limits)
         mode = "yolo" if self.yolo else self.mode or self.current_mode or "ask"
         if mode == "default":
             mode = "ask"
-        self.b.bar(*parts, mode=mode)
+        self.b.bar(*parts, mode=mode, orchestrator=self.is_orchestrator())
 
     def usage(self) -> None:
         """Plan limits from agy's /usage (5h and weekly quota chips), at most once a minute."""
@@ -564,21 +814,23 @@ class Agy(Adapter):
 
         def go():
             try:
-                out = subprocess.run([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"], capture_output=True,
-                                     text=True, encoding="utf-8", errors="replace", timeout=60, cwd=self.cwd).stdout
+                out = subprocess.run([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     timeout=60, cwd=self.cwd, **util.SUBPROCESS_KW).stdout
                 groups = (json.loads(out).get("command") or {}).get("data", {}).get("groups") or []
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                 return
             m = self.model.lower()
-            want = ("claude", "gpt") if "claude" in m or "gpt" in m else ("gemini", "argon") if m else ()
+            spec = set(_model_tokens(self.model))
+            prefix = m.split("-", 1)[0] if m else ""
+            spec_hits = [g for g in groups if any(t in str(g.get("name", "")).lower() for t in spec)] if spec else []
+            matched = spec_hits or ([g for g in groups if prefix and prefix in str(g.get("name", "")).lower()] if prefix else [])
+            selected = matched or groups
             chips = []
-            for g in groups:
-                name = str(g.get("name", "")).lower()
-                if want and not any(w in name for w in want):
-                    continue
-                if "argon" in name and "argon" not in m and m:
-                    continue
-                tag = "argon " if "argon" in name else "" if want else "3p " if "claude" in name else "gem "
+            multi = len(selected) > 1
+            for g in selected:
+                gname = str(g.get("name") or "").strip()
+                tag = f"{gname.split()[0].lower()} " if multi and gname else ""
                 for k in sorted(g.get("buckets") or [], key=lambda k: k.get("window") != "5h"):
                     if k.get("remaining_fraction") is not None:
                         win = {"5h": "5h", "weekly": "wk"}.get(k.get("window"), k.get("window") or "")
@@ -613,12 +865,21 @@ class Agy(Adapter):
                 self.b.delta(self.cur_key, 0, bkind, d)
         elif kind in ("tool_call", "tool_call_update"):
             self._flush_cur()
-            tid = str(u.get("toolCallId") or f"tool-{self.seq}")
+            if not u.get("toolCallId") and (kind == "tool_call" or not self.tool_seq):
+                self.tool_seq += 1
+            tid = str(u.get("toolCallId") or f"tool-{self.tool_seq}")
             prev = self.tools.get(tid) or {}
             name = str(u.get("name") or prev.get("name") or u.get("title") or "tool")
             args = u.get("rawInput") or u.get("args") or prev.get("args") or {}
             if not isinstance(args, dict):
                 args = {"value": args}
+            if name == "update_steps" or "steps" in args and name.lower() in ("update_steps", "updatesteps", "update steps"):
+                raw_steps = args.get("steps")
+                if isinstance(raw_steps, list) and raw_steps:
+                    if not self.steps_turn:
+                        self.steps_turn = 1
+                    self.b.steps(raw_steps, msg_key=f"steps-{self.steps_turn}")
+                return
             self.tools[tid] = {"name": name, "args": args}
             status = str(u.get("status") or "in_progress")
             done = status in ("completed", "failed", "cancelled")
@@ -626,6 +887,7 @@ class Agy(Adapter):
             if done:
                 out = _tool_output(u)
                 self.b.tool_end(tid, out, err=(status != "completed"))
+                self.tools.pop(tid, None)
         elif kind == "usage_update":
             if u.get("used") is not None:
                 self.ctx_used = int(u["used"])
@@ -671,7 +933,8 @@ class Agy(Adapter):
                 labels.append("Allow all for session")
                 opt_map["Allow all for session"] = allow_opt
             aid = f"acp-perm-{req_id}"
-            self.asks[aid] = (req_id, opt_map)
+            with self.qlock:
+                self.asks[aid] = (req_id, opt_map)
             self.b.ask(aid, prompt, labels)
         elif method == "elicitation/create":
             specs = _parse_elicitation(params.get("requestedSchema") or {})
@@ -714,8 +977,7 @@ class Agy(Adapter):
         if "method" in msg and "id" in msg:
             self._on_server_request(msg["id"], str(msg["method"]), msg.get("params") or {})
         elif "id" in msg:
-            with self.nlock:
-                then = self.pending.pop(msg["id"], None)
+            then = self.pop_pending(msg["id"])
             if then:
                 then(msg.get("result"), msg.get("error"))
         elif msg.get("method") == "session/update":
@@ -726,9 +988,10 @@ class Agy(Adapter):
             self.b.hidden("agy acp event", msg)
 
     def _init_acp(self) -> None:
-        self.ready = False
-        self.active_turns = 0
-        self.asks = {}
+        with self.qlock:
+            self.ready = False
+            self.active_turns = 0
+            self.asks = {}
         self.request("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {"elicitation": {"form": {}}},
@@ -737,18 +1000,22 @@ class Agy(Adapter):
 
     def run(self, first: str) -> int:
         if first:
-            self.queue.append(first)
+            with self.qlock:
+                self.queue.append(first)
         self.bar()
         self._init_acp()
         while True:
-            for msg in util.jsonl(self.p.stdout):
-                self.event(msg)
-            code = self.p.wait()
+            code = self.pump(self.event)
             if not self.restarting:
                 return code
             self.restarting = False
             self._flush_cur()
             self.working(False)
+            with self.b.lock:
+                self.b.out.flush()
+                self.b.out.close()
+                self.b.out = open(self.b.out_path, "w", encoding="utf-8")
+            self.b.emit({"t": "clear", "log": time.time_ns()})
             self.resume = bool(self.conv)
             self.spawn()
             self._init_acp()

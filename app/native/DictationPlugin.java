@@ -78,6 +78,17 @@ public class DictationPlugin extends Plugin {
 
     private void begin(PluginCall call, boolean tryOnDevice) {
         String lang = call.getString("language", Locale.getDefault().toLanguageTag());
+        beginLang(lang, call, tryOnDevice);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        super.handleOnDestroy();
+        if (getActivity() != null) getActivity().runOnUiThread(this::release);
+        else release();
+    }
+
+    private void beginLang(String lang, PluginCall call, boolean tryOnDevice) {
         getActivity().runOnUiThread(() -> {
             release();
             onDevice = tryOnDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext());
@@ -85,7 +96,7 @@ public class DictationPlugin extends Plugin {
                 rec = onDevice ? SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext())
                                : SpeechRecognizer.createSpeechRecognizer(getContext());
             } catch (Exception e) {
-                call.reject(e.getMessage());
+                if (call != null) call.reject(e.getMessage());
                 return;
             }
             final Intent intent = intent(lang);
@@ -119,9 +130,9 @@ public class DictationPlugin extends Plugin {
                         || code == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
                     if (onDevice && noModel) {
                         // Fetch the on-device model for next time; carry on with the regular recognizer now.
-                        try { SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext()).triggerModelDownload(intent); }
+                        try { mine.triggerModelDownload(intent); }
                         catch (Exception ignored) {}
-                        begin(call, false);
+                        beginLang(lang, null, false);
                         return;
                     }
                     JSObject e = new JSObject();
@@ -132,9 +143,11 @@ public class DictationPlugin extends Plugin {
                 }
             });
             rec.startListening(intent);
-            JSObject r = new JSObject();
-            r.put("onDevice", onDevice);
-            call.resolve(r);
+            if (call != null) {
+                JSObject r = new JSObject();
+                r.put("onDevice", onDevice);
+                call.resolve(r);
+            }
         });
     }
 

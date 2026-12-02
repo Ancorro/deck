@@ -1,17 +1,21 @@
-"""One site on every node (deck/site.py): the journal between a writer and a follower, the order, snapshots, and
-what happens when a lower node wrote while the higher one was away."""
+"""One site on every node (deck/site.py): revisioned snapshot sync, deletion replication, and writer handover."""
+import base64
 import json
 
 import pytest
 
-from deck import config, settings, site
+from deck import auth, config, settings, site, store
 
 
 @pytest.fixture
 def nodes(tmp_path, monkeypatch):
     """Two data folders; `on(name)` switches which one deck.config and deck.site see, with its own site state."""
     dirs = {n: tmp_path / n for n in ("a", "b")}
-    states = {n: {"role": "follower", "seq": 0, "since": 0.0, "misses": {}, "last_seen": {}} for n in dirs}
+    states = {n: {"role": "follower", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {},
+                  "caught_up": False, "synced_from": ""} for n in dirs}
+    seens = {n: {} for n in dirs}
+    dirties = {n: set() for n in dirs}
+    sents = {n: {} for n in dirs}
     for d in dirs.values():
         (d / "chat").mkdir(parents=True)
     monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "a", "url": "http://a", "current": config.HOST_NAME == "a"},
@@ -20,8 +24,12 @@ def nodes(tmp_path, monkeypatch):
     def on(name):
         monkeypatch.setattr(config, "DATA", dirs[name])
         monkeypatch.setattr(config, "HOST_NAME", name)
-        monkeypatch.setattr(settings, "load_settings", lambda: json.loads((dirs[name] / "settings.json").read_text()) if (dirs[name] / "settings.json").exists() else {})
+        monkeypatch.setattr(settings, "load_settings",
+                            lambda: store.read_json(dirs[name] / "settings.json", {}))
         monkeypatch.setattr(site, "_state", states[name])
+        monkeypatch.setattr(site, "_seen", seens[name])
+        monkeypatch.setattr(site, "_dirty", dirties[name])
+        monkeypatch.setattr(site, "_sent", sents[name])
         return dirs[name]
     return on
 
@@ -35,241 +43,273 @@ def test_order_is_the_setting_then_the_inventory(nodes):
     assert site.above() == []  # no setting on a: inventory order, a first
 
 
-def test_whole_file_writes_travel_and_per_node_settings_stay(nodes):
+def test_rev_persists_across_restarts_and_ignores_non_shared_files(nodes):
     a = nodes("a")
+    site.become_writer()
+    site.scan(True)
     (a / "buttons.json").write_bytes(b'[{"id": "k1"}]')
-    e1 = site.record("buttons.json", b'[{"id": "k1"}]')
-    (a / "settings.json").write_text(json.dumps({"alias": "Deck", "led": "#111111", "folder": "/a"}))
-    e2 = site.record("settings.json", (a / "settings.json").read_bytes())
-    assert site.record("env", b"x") is None  # not shared
-    b = nodes("b")
-    (b / "settings.json").write_text(json.dumps({"led": "#222222", "folder": "/b"}))
-    assert site.apply(e1) and site.apply(e2)
-    assert json.loads((b / "buttons.json").read_text()) == [{"id": "k1"}]
-    s = json.loads((b / "settings.json").read_text())
-    assert s["alias"] == "Deck" and s["led"] == "#222222" and s["folder"] == "/b"  # per-node fields kept
-    assert site.seq() == 2
-    assert not site.apply(e1)  # old: not applied twice
+    assert site.bump("buttons.json") == 1
+    site.scan(True)
+    (a / "env").write_text("X=1")
+    assert site.scan() == 0  # non-shared files never advance rev
+    assert store.read_json(a / "site-rev.json", {}) == {"rev": 1}
+    # Simulate process restart: in-memory state resets to 0, persisted site-rev.json keeps monotonic rev.
+    site._state["rev"] = 0
+    site._state["role"] = "follower"
+    site.become_writer()
+    assert site.rev() == 1
+    (a / "board.json").write_bytes(b"[]")
+    assert site.scan() == 1 and site.rev() == 2
 
 
 def test_chats_stay_on_their_node(nodes):
-    """Chats are not copied (user 2026-11-04): a chat file is never journaled, applied, snapshotted or replayed, so a
-    chat's output does not move the journal (which made every open page reload the shared state)."""
+    """Chats are per-node: never scanned, snapshotted, or replayed."""
     a = nodes("a")
     site.become_writer()
     site.scan(True)
     (a / "chat" / "s1.jsonl").write_text('{"t":"user"}\n')
-    assert site.scan() == 0 and site.seq() == 0 and site.record("chat/s1.jsonl", b"x\n", "a", 0) is None
-    old = {"seq": 1, "rel": "chat/s1.jsonl", "mode": "a", "offset": 0, "size": 2, "data": "eAo=", "at": 0}
-    b = nodes("b")
-    assert site.apply(old) and site.seq() == 1 and not (b / "chat" / "s1.jsonl").exists()  # an older writer's entry
-    nodes("a")
+    assert site.scan() == 0 and site.rev() == 0
     snap = site.snapshot()
-    nodes("b")
+    b = nodes("b")
     site.restore(snap)
     assert not (b / "chat" / "s1.jsonl").exists()
     a = nodes("a")
-    assert site.replay([old]) == 0 and site.seq() == 0
+    assert site.replay([{"rev": 1, "rel": "chat/s1.jsonl", "mode": "w",
+                         "data": base64.b64encode(b"x\n").decode()}]) == 0 and site.rev() == 0
 
 
-def test_journal_after_and_too_far_behind(nodes):
-    nodes("a")
-    for i in range(5):
-        site.record("buttons.json", json.dumps([{"id": f"k{i}"}]).encode())
-    assert [e["seq"] for e in site.entries_after(2)] == [3, 4, 5]
-    assert site.entries_after(5) == []
-    site.KEEP = 3
-    site.trim()
-    assert [e["seq"] for e in site.entries_after(3)] == [4, 5]
-    assert site.entries_after(1) is None  # before what is kept: snapshot
-    site.KEEP = 20000
-    site.KEEP_BYTES = 1  # over the byte cap: only the newest entry stays
-    site.trim()
-    assert [e["seq"] for e in site.entries_after(4)] == [5]
-    site.KEEP_BYTES = 32 << 20
-
-
-def test_snapshot_restores_shared_files_and_the_seq(nodes):
+def test_snapshot_restores_shared_files_deletes_stale_dirs_files_and_keeps_per_node(nodes):
     a = nodes("a")
     (a / "shelf.json").write_text("[1]")
+    (a / "settings.json").write_text(json.dumps({"alias": "Deck", "led": "#111111", "folder": "/a"}))
     (a / "shelf-files").mkdir()
     (a / "shelf-files" / "x.txt").write_text("doc")
+    (a / "shelf-files" / ".part.tmp").write_text("ignored")
     (a / "env").write_text("SECRET=1")
-    site.record("shelf.json", b"[1]")
+    site.bump("shelf.json")
     snap = site.snapshot()
+
     b = nodes("b")
-    (b / "settings.json").write_text(json.dumps({"led": "#222222"}))
-    assert site.restore(snap) == 1 and site.seq() == 1
-    assert (b / "shelf.json").read_text() == "[1]" and (b / "shelf-files" / "x.txt").read_text() == "doc"
-    assert not (b / "env").exists()  # per-node files never travel
-    assert json.loads((b / "settings.json").read_text())["led"] == "#222222"
+    (b / "settings.json").write_text(json.dumps({"led": "#222222", "folder": "/b", "order": ["a", "b"]}))
+    (b / "shelf-files").mkdir()
+    (b / "shelf-files" / "gone.txt").write_text("deleted on writer")
+    (b / "shelf-files" / ".local.tmp").write_text("keep local tmp")
+    assert site.restore(snap) == 1 and site.rev() == 1
+    assert (b / "shelf.json").read_text() == "[1]"
+    assert (b / "shelf-files" / "x.txt").read_text() == "doc"
+    assert not (b / "shelf-files" / ".part.tmp").exists()
+    assert not (b / "shelf-files" / "gone.txt").exists()  # DIRS deletion replicated
+    assert (b / "shelf-files" / ".local.tmp").exists()
+    assert not (b / "env").exists()
+    s = json.loads((b / "settings.json").read_text())
+    assert s["alias"] == "Deck" and s["led"] == "#222222" and s["folder"] == "/b" and s["order"] == ["a", "b"]
 
 
-def test_replay_rejournals_what_a_lower_node_wrote_while_the_writer_was_away(nodes):
+def test_scan_detects_dir_deletions_and_ignores_temp_files(nodes):
+    a = nodes("a")
+    site.become_writer()
+    (a / "shelf-files").mkdir()
+    (a / "shelf-files" / "doc.txt").write_text("hi")
+    site.scan(True)
+    (a / "shelf-files" / ".x.tmp").write_text("tmp")
+    assert site.scan() == 0
+    (a / "shelf-files" / "doc.txt").unlink()
+    assert site.scan() == 1 and site.rev() == 1
+
+
+def test_replay_hands_over_what_a_lower_node_wrote(nodes):
     b = nodes("b")
     site.become_writer()
     (b / "buttons.json").write_text("[9]")
-    e = site.record("buttons.json", b"[9]")
+    site.bump("buttons.json")
     (b / "shelf.json").write_text("[2]")
-    e2 = site.record("shelf.json", b"[2]")
+    site.bump("shelf.json")
+    entries = [
+        {"rev": 1, "rel": "buttons.json", "mode": "w", "data": base64.b64encode(b"[9]").decode()},
+        {"rev": 2, "rel": "shelf.json", "mode": "w", "data": base64.b64encode(b"[2]").decode()},
+    ]
     a = nodes("a")
     site.become_writer()
     (a / "shelf.json").write_text("[1]")
-    assert site.replay([e, e2]) == 2
+    assert site.replay(entries) == 2
     assert (a / "buttons.json").read_text() == "[9]" and (a / "shelf.json").read_text() == "[2]"
-    assert [x["rel"] for x in site.entries_after(0)] == ["buttons.json", "shelf.json"]  # journaled as a's own
+    assert site.rev() == 1 and store.read_json(a / "site-rev.json", {}) == {"rev": 1}
 
 
-def test_writer_and_follower_roles(nodes):
-    nodes("a")
+def test_writer_and_follower_roles_and_standalone_without_host_key(nodes, monkeypatch):
+    import asyncio
+    nodes("b")
+    monkeypatch.setattr(auth, "host_key", lambda: "")
+    monkeypatch.setattr(site, "above", lambda name="": ["a"])
     assert site.role() == "follower" and site.writer() is None
     site.become_writer()
-    assert site.role() == "writer" and site.writer()["name"] == "a" and site.status()["ready"]
-    site.become_follower("b")
+    assert site.role() == "writer" and site.writer()["name"] == "b" and site.status()["ready"]
+    site.become_follower("a")
     assert site.role() == "follower" and site.status()["ready"] is False
+    # In loop when auth.host_key() is empty, node becomes writer immediately despite above() being non-empty.
+    monkeypatch.setattr(asyncio, "sleep", lambda _s: (_ for _ in ()).throw(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(site.loop({}))
+    assert site.role() == "writer"
 
 
-def test_nodes_include_linked_pcs_whose_forwarder_is_down(nodes, monkeypatch):
-    from deck import links
-    nodes("a")
-    monkeypatch.setattr(links, "members", lambda: [{"id": "c", "name": "c", "iroh": "K", "hosting": True},
-                                                   {"id": "d", "name": "d", "iroh": "K2", "hosting": False}])
-    assert site.nodes() == ["a", "b", "c"]  # c: linked, away (no forwarder); d: client only, never a node
-    assert site.order() == ["a", "b", "c"]
-
-
-def test_a_file_swap_blocked_for_a_moment_is_retried(tmp_path, monkeypatch):
-    # Windows refuses os.replace while another process has the file open; the follower's settings.json write was
-    # dropped then, and that host kept the old look and theme until the next change.
-    real, calls = site.os.replace, []
+def test_store_write_bytes_retries_transient_lock_and_raises_permanent(tmp_path, monkeypatch):
+    real, calls = store.os.replace, []
 
     def flaky(a, b):
         calls.append(a)
         if len(calls) < 3:
-            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            raise PermissionError(13, "locked")
         real(a, b)
-    monkeypatch.setattr(site.os, "replace", flaky)
-    monkeypatch.setattr(site.time, "sleep", lambda s: None)
-    tmp, p = tmp_path / "settings.json.sitetmp", tmp_path / "settings.json"
-    tmp.write_text('{"look": "zine"}')
-    site._replace(tmp, p)
-    assert len(calls) == 3 and json.loads(p.read_text()) == {"look": "zine"} and not tmp.exists()
 
+    monkeypatch.setattr(store.os, "replace", flaky)
+    monkeypatch.setattr(store.time, "sleep", lambda _s: None)
+    p = tmp_path / "settings.json"
+    store.write_bytes(p, b'{"theme": "dark"}')
+    assert len(calls) == 3 and json.loads(p.read_text()) == {"theme": "dark"}
 
-def test_a_file_swap_blocked_for_good_still_fails(tmp_path, monkeypatch):
-    def stuck(a, b):
-        raise PermissionError(13, "in use")
-    monkeypatch.setattr(site.os, "replace", stuck)
-    monkeypatch.setattr(site.time, "sleep", lambda s: None)
+    monkeypatch.setattr(store.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "stuck")))
     with pytest.raises(PermissionError):
-        site._replace(tmp_path / "a", tmp_path / "b")
+        store.write_bytes(p, b"{}")
 
 
-def test_an_empty_settings_copy_never_wipes_a_follower_and_the_order_stays(nodes):
-    """user 2026-10-30: "settings reset on build": the scan read settings.json mid-write as empty, every follower took
-    that, lost the node order, and after a restart served its own stale copy as a second writer."""
+def test_an_empty_settings_copy_never_wipes_a_follower(nodes):
     a = nodes("a")
     site.become_writer()
     (a / "settings.json").write_text("")
-    site._seen.pop("settings.json", None)
-    assert site.scan() == 0 or all(e["rel"] != "settings.json" for e in site.entries_after(0))  # empty: not journaled
-    empty = {**site.record("buttons.json", b"[]"), "rel": "settings.json", "data": "", "size": 0}  # as an older writer sent
-    (a / "settings.json").write_text(json.dumps({"look": "plain"}))  # no order in it
-    e = site.record("settings.json", (a / "settings.json").read_bytes())
+    site.scan()
+    assert site.rev() == 0  # 0-byte settings.json ignored
+    (a / "settings.json").write_text(json.dumps({"alias": "Deck"}))
+    snap = site.snapshot()
     b = nodes("b")
-    (b / "settings.json").write_text(json.dumps({"look": "zine", "order": ["a", "b"], "theme": "dark"}))
-    assert site.apply(empty)
-    assert json.loads((b / "settings.json").read_text())["theme"] == "dark"  # untouched
-    assert site.apply(e)
+    (b / "settings.json").write_text(json.dumps({"order": ["a", "b"], "theme": "dark"}))
+    assert site.replay([{"rev": 1, "rel": "settings.json", "mode": "w", "data": ""}]) == 0
+    assert json.loads((b / "settings.json").read_text())["theme"] == "dark"  # untouched by empty payload
+    site.restore(snap)
     s = json.loads((b / "settings.json").read_text())
-    assert s["look"] == "plain" and s["order"] == ["a", "b"]
+    assert s["alias"] == "Deck" and s["order"] == ["a", "b"]
 
 
 def test_a_node_with_no_order_takes_the_writers(nodes, monkeypatch):
     saved = {}
     monkeypatch.setattr(settings, "save_settings", lambda raw: saved.update(raw))
     nodes("b")
-    assert not site.adopt_order({"role": "follower", "saved": True, "order": ["b", "a"]})  # only a writer's
-    assert not site.adopt_order({"role": "writer", "saved": False, "order": ["b", "a"]})  # only one it has set
+    assert not site.adopt_order({"role": "follower", "saved": True, "order": ["b", "a"]})
+    assert not site.adopt_order({"role": "writer", "saved": False, "order": ["b", "a"]})
     assert site.adopt_order({"role": "writer", "saved": True, "order": ["b", "a"]}) and saved == {"order": ["b", "a"]}
 
 
-def test_settings_are_written_whole(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "DATA", tmp_path)
-    monkeypatch.setattr(config, "settings_path", lambda: tmp_path / "settings.json")
-    settings.save_settings({"alias": "Deck"})
-    assert json.loads((tmp_path / "settings.json").read_text())["alias"] == "Deck"
-    assert not (tmp_path / "settings.json.tmp").exists()
-
-
-def test_a_cut_journal_line_is_skipped_not_fatal(nodes):
-    """A line cut short (two writes at once, 2026-10-30) made entries_after raise on every tick: the node never handed
-    back."""
-    a = nodes("a")
-    site.become_writer()
-    site.record("buttons.json", b"[1]")
-    with open(a / "journal.jsonl", "a", encoding="utf-8") as f:
-        f.write('XN0J3MgZXhwZWN0ZWQ"}\n')
-    site.record("buttons.json", b"[2]")
-    assert [e["seq"] for e in site.entries_after(0)] == [1, 2]
-    assert site._load_seq() == 2
-
-
-def test_seq_survives_a_restart_when_the_last_entry_is_huge(nodes):
-    """A writer restarted with a multi-megabyte last entry (a whole shelf.json) read only the last 4 KB, found no line
-    start, and went back to seq 0; followers then looped on snapshots and never named a writer (2026-11-06)."""
-    nodes("a")
-    site.become_writer()
-    site.record("buttons.json", b"[1]")
-    site.record("shelf.json", b"x" * (3 << 20))
-    assert site._load_seq() == 2
-    with open(site.journal_path(), "a", encoding="utf-8") as f:
-        f.write('XN0J3MgZXhwZWN0ZWQ"}\n')  # a cut line at the end is skipped too
-    assert site._load_seq() == 2
-
-
-def test_a_node_behind_the_journal_is_told_before_any_entry_is_parsed(nodes, monkeypatch):
-    """An offline node at seq 0 made the writer parse 200 entries (whole shelf.json copies) every tick before learning
-    it needed a snapshot: the writer's loop sat at 90% CPU and its pages took 12 s (2026-11-04)."""
-    nodes("a")
-    site.become_writer()
-    for i in range(5):
-        site.record("buttons.json", f"[{i}]".encode())
-    monkeypatch.setattr(site, "KEEP", 2)
-    site.trim()
-    parsed = []
-    real = site.json.loads
-    monkeypatch.setattr(site.json, "loads", lambda b, *a, **k: parsed.append(1) or real(b, *a, **k))
-    assert site.entries_after(0) is None
-    assert parsed == []
-    assert [e["seq"] for e in site.entries_after(3)] == [4, 5]
-
-
-def test_a_follower_ahead_of_its_writer_takes_a_snapshot(nodes, monkeypatch):
-    """A follower served while the writer was away and its seq ran past the writer's: pulling 'after ours' got nothing,
-    so it kept its stale settings. It now takes the writer's copy whole."""
+def test_follower_ahead_of_its_writer_takes_a_snapshot(nodes):
     import asyncio
     a = nodes("a")
     site.become_writer()
     (a / "settings.json").write_text(json.dumps({"yolo": True}))
-    site.record("settings.json", (a / "settings.json").read_bytes())
+    site.bump("settings.json")
     snap = site.snapshot()
+
     b = nodes("b")
     (b / "settings.json").write_text(json.dumps({"yolo": False}))
-    site._state["seq"] = 999
+    site._state["rev"] = 999
 
     class R:
-        def __init__(self, status, body):
-            self.status, self.body = status, body
+        status = 200
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return False
-        async def json(self): return self.body
-        async def read(self): return self.body
+        async def read(self): return snap
 
     class Http:
         def get(self, url, **kw):
-            if url.endswith("/snapshot"):
-                return R(200, snap)
-            return R(200, {"entries": [], "more": False, "seq": 1})
-    asyncio.run(site._pull(Http(), {"url": "http://a"}))
-    assert json.loads((b / "settings.json").read_text())["yolo"] is True and site.seq() == 1
+            assert url.endswith("/api/site/snapshot")
+            return R()
+
+    asyncio.run(site._pull(Http(), {"name": "a", "url": "http://a"}, {"role": "writer", "rev": 1}))
+    assert json.loads((b / "settings.json").read_text())["yolo"] is True and site.rev() == 1
+
+
+def test_pack_handover_and_replay_tar_replicate_files_and_deletions(nodes):
+    a = nodes("a")
+    site.become_writer()
+    (a / "shelf-files").mkdir(exist_ok=True)
+    f_keep = a / "shelf-files" / "keep.txt"
+    f_del = a / "shelf-files" / "gone.txt"
+    f_keep.write_text("kept", encoding="utf-8")
+    f_del.write_text("bye", encoding="utf-8")
+    site.scan(True)
+    site._dirty.add("shelf-files/keep.txt")
+    f_del.unlink()
+    site.scan()
+    pkg = site.pack_handover()
+    assert pkg is not None
+
+    b = nodes("b")
+    site.become_writer()
+    (b / "shelf-files").mkdir(exist_ok=True)
+    (b / "shelf-files" / "gone.txt").write_text("still here", encoding="utf-8")
+    applied = site.replay_tar(pkg)
+    assert applied >= 2
+    assert (b / "shelf-files" / "keep.txt").read_text(encoding="utf-8") == "kept"
+    assert not (b / "shelf-files" / "gone.txt").exists()
+
+
+def test_handover_failure_retries_before_stepping_down(nodes, monkeypatch):
+    import asyncio
+    a = nodes("a")
+    site.become_writer()
+    (a / "buttons.json").write_text("[]", encoding="utf-8")
+    site.scan(True)
+    site._dirty.add("buttons.json")
+    monkeypatch.setattr(site, "above", lambda name="": ["b"])
+
+    async def fail_poll(http, name):
+        return {"role": "writer", "ready": True, "rev": 1}
+
+    async def fail_handover(http, h):
+        return False
+
+    monkeypatch.setattr(site, "_poll", fail_poll)
+    monkeypatch.setattr(site, "_handover", fail_handover)
+    monkeypatch.setattr(site, "_push", lambda http: asyncio.sleep(0))
+
+    class Http:
+        pass
+
+    for i in range(5):
+        asyncio.run(site.tick(Http()))
+        assert site.role() == "writer" and site._state["handover_fails"] == i + 1
+
+    # 6th failure allows stepping down so a partition cannot lock forever.
+    async def noop_pull(*_a):
+        return None
+    monkeypatch.setattr(site, "_pull", noop_pull)
+    asyncio.run(site.tick(Http()))
+    assert site.role() == "follower"
+
+
+def test_restore_and_replay_tar_are_atomic_on_corrupt_or_oversized_archive(nodes, monkeypatch):
+    import io
+    import tarfile
+
+    b = nodes("b")
+    site.become_writer()
+    (b / "settings.json").write_text('{"alias": "Keep"}', encoding="utf-8")
+    site.scan(True)
+
+    # Corrupt tar after valid first member must not overwrite existing settings.json.
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b'{"alias": "Replaced"}'
+        info = tarfile.TarInfo("settings.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    valid_bytes = buf.getvalue()
+    truncated = valid_bytes[:len(valid_bytes) // 2]
+
+    with pytest.raises((tarfile.TarError, EOFError, ValueError, OSError)):
+        site.restore(truncated)
+    assert json.loads((b / "settings.json").read_text())["alias"] == "Keep"
+
+    # Archive exceeding MAX_RESTORE_BYTES must fail before writing any member.
+    monkeypatch.setattr(site, "MAX_RESTORE_BYTES", 5)
+    with pytest.raises(ValueError):
+        site.replay_tar(valid_bytes)
+    assert json.loads((b / "settings.json").read_text())["alias"] == "Keep"

@@ -6,17 +6,16 @@ Design and build status: [ARCHITECTURE.md](../ARCHITECTURE.md). Contribution rul
 
 | Path | Role |
 |---|---|
-| `deck/` | Python backend. `server.py` starts the web server; the API is the package `deck/api/` (one module per area, each with a `routes()` list: `access.py` guards, `pages.py` the page and joined script, `sessions.py`, `agents.py`, `keys.py`, `chat.py`, `terminal.py`, `shelf.py`, `saves.py`, `notes.py`, `links.py`, `peers.py`, `pairing.py`, `screen.py`, `site.py`, `host.py`). Host modules: `config.py` (paths, environment, platform), `settings.py` (settings and their defaults), `agents.py` (agent command lines and the Deck context), `buttons.py` (script keys), `sessions.py` (sessions: tmux, and chats through `bridges.py`), `bridges.py` (chat bridges run detached: start, list, stop), `status.py` (pane analysis), `projects.py`, `screen.py`, `computer_mcp.py` (a Computer session's desktop tools), pairing (`auth.py`), the site (`site.py`), machine notes (`notes.py`), linked PCs (`links.py`), session moves (`session_move.py`), saves, shelf, the board (`board.py`), trash, alerts, descriptions, and the `deck-key` command line interface (CLI, `cli.py`). |
-| `deck/bridge/` | Chat sessions: the bridge between an agent and the chat, run detached by `deck/bridges.py` (`bridge.py` the event log and commands, one adapter per agent: `claude.py`, `codex.py`, `opencode.py`, `pi.py`, `agy.py`, `openclaw.py`; `hooks.py` for Claude's hooks and status line). `deck/chat_bridge.py` is the script each chat runs; it puts the checkout on `sys.path` and calls `bridge.main`. |
-| `deck/static/` | The web page, served as static files with no build step: `index.html`, `style.css` (the structure: layout and behaviour, every colour, font, radius and shadow a token), `sw.js` (service worker), `screen.js` (Screen tab), `manifest.webmanifest`. |
-| `deck/static/looks/` | One stylesheet per look (Settings → Appearance → Look: `pad`, `rack`, `blueprint`, `zine`, `plain`, `message`): the tokens for light and dark, and what the look restyles. `index.html`'s head script loads the saved one before the first paint; `02-prefs.js applyLook` swaps it. A look's fonts are listed in that script's `LOOKS` map. |
-| `deck/static/app/` | The page script in parts by area, joined by the server in `api/pages.py APP_ORDER` order and served as `/static/app.js`, with the assets version as its entity tag (ETag): `01-core` (helpers, shared state, the API, polling), `02-prefs` (settings that shape the page, look, views, the PC's columns), `03-pairing` (devices and linked PCs), `04-pad` (script keys, the ask sheet, the key editor), `05-tabs` (the tab column, new sessions, the session trash), `06-terminal` (xterm.js, input, touch scrolling, the agent footer), `07-chat` (chat sessions and their events), `08-markdown`, `09-composer` (the message box: tool row, Harness, Brain, Send, dictation, drafts, attachments), `10-shelf` (the shelf, documents onto it, the project bar, the Board), `11-review` (Review and Web panes, the PDF reader), `12-editor` (the rich and plain editors), `13-settings` (hosts, Settings, notes), `14-start` (boot: what runs once everything is declared). |
+| `deck/` | Python backend. `server.py` starts the web server; the API is the package `deck/api/` (`access.py` guards and pairing, `host.py` page/settings/logins/screen, `sessions.py` sessions/agents/keys/runs/streams, `terminal.py` terminal/chat WebSockets and uploads, `shelf_board.py` shelf/board/skills/code views, `git.py` Git status/diff/actions/checkpoints, `site_peers.py` site sync and `/peer` proxy). Host modules: `config.py` (paths, environment, platform), `store.py` (atomic file I/O and shared `TrashStore`), `settings.py` (settings and their defaults), `agents.py` (agent command lines and Deck context), `buttons.py` (script keys), `sessions.py` (sessions: tmux, and chats through `bridges.py`), `bridges.py` (chat bridges run detached: start, list, stop), `projects.py`, `screen.py`, `computer_mcp.py` (a Computer session's desktop tools), `auth.py` (pairing), `site.py` (revisioned snapshot replication), `links.py` (`inventory.toml` iroh tunnel forwarders), `session_move.py`, `shelf.py`, `board.py`, `alerts.py`, `code.py`, `git.py`, `skills.py`, `logins.py`, and `cli.py` (`deck-key`). |
+| `deck/bridge/` | Chat sessions: the bridge between an agent and the chat, run detached by `deck/bridges.py` (`adapter.py` shared adapters + `JsonRpcAdapter`, `bridge.py` event log and commands, one adapter per agent: `claude.py`, `codex.py`, `opencode.py`, `pi.py`, `agy.py`, plus generic `acp.py` for third-party ACP agents; `hooks.py` for Claude's hooks and status line). `deck/chat_bridge.py` runs each chat; it puts the checkout on `sys.path` and calls `bridge.main`. |
+| `deck/static/` | The web page, served as static files with no build step: `index.html`, `style.css` (palette tokens, layout, and component rules), `sw.js` (service worker), `screen.js` (Screen tab), `manifest.webmanifest`. |
+| `deck/static/app/` | The page script as native ES modules (`"type": "module"` in `package.json`), loaded from `/static/app/14-start.js`: `01-core` (shared agent config, helpers, shared state, the API, polling), `02-prefs` (settings that shape the page, theme, views, PC columns), `03-pairing` (devices and pairing), `04-pad` (script keys, the ask sheet, the key editor), `05-tabs` (the tab column, new sessions, session trash), `06-terminal` (xterm.js, input, touch scrolling), `07-chat` (chat sessions and their events), `08-markdown`, `09-composer` (the message box: tool row, Harness, Send, dictation, drafts, attachments), `10-shelf` (the shelf, documents onto it, the project bar, the Board), `11-review` (read-only Review and Web panes), `12-code` (Code view + CodeMirror 6 editor), `13-settings` (hosts, Settings), `14-start` (boot). |
 | `deck/win/` | Phone screen for the Screen tab on WSL hosts ([screen.md](screen.md#phone-screen-wsl-hosts)): `phonescreen.ps1` turns a Windows virtual monitor on, off and to the phone's size, compiling `DeckDisplay.cs` at run time. |
 | `tunnel/` | iroh tunnel, Rust crate `deck-tunnel`: the `deck-iroh` binary for hosts, and a `cdylib` (`libdeck_tunnel.so`) that the Android app calls through the Java Native Interface (JNI). |
 | `app/` | Android app (Capacitor): `www/` (host list page), `native/` (`MainActivity`, Dictation, Tunnel and Hosts plugins, copied into the generated `android/` by `build.sh`), `build.sh`, `push.sh` (build and install over Android Debug Bridge (adb)). |
 | `desktop/` | PC app, Go, standard library only: `deck run`/`open`/`stop`/`install`; `msys-kit.sh` builds the MSYS2 tmux kit for Windows. |
-| `deploy/` | `install.sh` (Linux and Windows Subsystem for Linux (WSL)), `windows-setup.py`, systemd units `deck.service` and `deck-iroh.service`, the `deck-key`, `deck-notes` and `deck-pair` commands, `update-all`, `cdn-sri`. |
-| `deploy/agents/` | What Deck adds to agents: status lines (`agent-statusline.py`), agent context (`agent_context.py`), folder trust (`trust.py`), the agent browser (`agent-browser.sh`/`.ps1`), the OpenClaw bridge, Durable Pi (`pi-durable/`), Pi session naming (`pi-name.ts`), OpenCode sampling plugin, and the key builder's rules (`deck-keys/`). |
+| `deploy/` | `install.sh` (Linux and Windows Subsystem for Linux (WSL)), `windows-setup.py`, systemd units `deck.service` and `deck-iroh.service`, the `deck-key`, `deck-notes` (delegating to `infra/bin/fleet-sync.py`) and `deck-pair` commands, `update-all`, `cdn-sri`. |
+| `deploy/agents/` | Deck agent setup helpers: folder trust (`trust.py`), Pi session naming (`pi-name.ts`), OpenCode sampling plugin, and the key builder's rules (`deck-keys/`). Agent skills, rules, statuslines, and browser login sync live in `infra`. |
 | `tests/` | Python tests (`test_*.py`), browser behavior tests (`*.test.cjs`, `node --test`), and the runner `run.sh`. |
 | `docs/` | User docs: `user-guide.md`, `optional-features.md`, `guide.md` (reference), `install.md`, `security.md`, `screen.md`, this file. |
 | `.github/` | Workflows `smoke.yml` and `release.yml`, issue and pull request templates. |
@@ -33,11 +32,11 @@ bash tests/run.sh [GROUP] [pytest args]
 | Group | Runs |
 |---|---|
 | `frontend` | `node --test tests/*.test.cjs` only. |
-| `bridge` | `test_chat_bridge.py`, `test_adapters.py` (Pi, Codex, OpenCode, OpenClaw, the shared adapter, each agent's command line), `test_agent_errors.py`, `test_agy.py`, `test_claude*.py` |
+| `bridge` | `test_chat_bridge.py`, `test_adapters.py` (Pi, Codex, OpenCode, the shared adapter, each agent's command line), `test_agent_errors.py`, `test_agy.py`, `test_claude*.py` |
 | `server` | `test_server*.py` |
 | `core` | `test_core.py`, `test_saves.py`, `test_session_move.py` |
 | `lint` | `ruff check deck deploy tests` (settings in `ruff.toml`) and `node --check` on every page script. |
-| `live` | `live_agents.py`: each installed agent CLI for real (one short turn, its `/model` menu), started as Deck starts a chat. Spends one small model call per agent; `DECK_LIVE_AGENTS=codex,pi` picks some; OpenClaw only while its Gateway runs. Not part of `all`. Run it after updating an agent CLI. |
+| `live` | `live_agents.py`: each installed agent CLI for real (one short turn, its `/model` menu), started as Deck starts a chat. Spends one small model call per agent; `DECK_LIVE_AGENTS=codex,pi` picks some. Not part of `all`. Run it after updating an agent CLI. |
 | `all` (default with no arguments) | `frontend`, then all of `tests/`. |
 | none, flags only (e.g. `-k stop`) | All Python tests in `tests/`, filtered; no frontend. |
 | none, with a pytest path | Only the given Python tests, e.g. `bash tests/run.sh tests/test_claude_stop.py` or `tests/test_core.py::test_name`. |
@@ -47,7 +46,7 @@ bash tests/run.sh [GROUP] [pytest args]
 - A frontend-only patch does not need the Python suite. Use `all` for shared changes.
 - Requirements: `uv` (fetches Python 3.12, `aiohttp`, `qrcode`, `pytest`, `pytest-aiohttp`, `pytest-asyncio`) and Node.js for `frontend`. On Windows (`OS=Windows_NT`, Git Bash or MSYS2 bash) it adds `pywinpty` and falls back to `uv.exe` in the checkout's parent folder.
 - Isolation: the runner unsets `TMUX` and `TMUX_PANE` and points `TMUX_TMPDIR`, `LOCALAPPDATA`, `HOME` and `DECK_DATA` at a temp folder, so tests never touch a real Deck's tmux server or data. Running `python -m pytest` directly skips this; set the same variables yourself.
-- `live` keeps the real `HOME` (the agents' logins) but gives Deck a temp `DECK_DATA` and its own tmux server (`DECK_LIVE_TMUX`), stopped at the end. On Windows it uses the checkout's `msys` kit, else the installed server's.
+- `live` keeps the real `HOME` (the agents' logins) but gives Deck a temp `DECK_DATA`, its own pytest `--basetemp` (unless you pass one) and its own tmux server (`DECK_LIVE_TMUX`), stopped at the end. On Windows it uses the checkout's `msys` kit, else the installed server's.
 - The chat bridge tests look up `claude` on `PATH` (they never run it).
 - Add regression tests for features when practical. Fix or remove broken or skipped tests; never keep them. Check user interface (UI) and agent changes live too.
 
@@ -68,16 +67,14 @@ The page loads libraries from jsDelivr and cdnjs, each pinned to a `sha384` hash
 
 | Where | What is pinned |
 |---|---|
-| `deck/static/index.html` | `integrity` on `<script>` and stylesheet tags (xterm.js, addon-fit, KaTeX); the import map's `integrity` block for modules (noVNC `rfb.js` and every module it imports, pdf.js). |
-| `deck/static/app/10-shelf.js` | mammoth (`integrity` on its script) and the pdf.js worker (`PDFJS_WORKER_SRI`, fetched with its hash and run from a blob). |
+| `deck/static/index.html` | `integrity` on `<script>` and stylesheet tags (xterm.js, addon-fit, KaTeX); the import map's `integrity` block for modules (noVNC `rfb.js` and every module it imports, CodeMirror 6). |
 
 After changing a library version, run `deploy/cdn-sri` and paste its output over the old hashes. It prints:
 
 - Classic files: one hash per CDN `.js`/`.css` URL found in `index.html` and `app/*.js`.
-- Workers: the pdf.js worker.
-- Import map: the module list in `MODULES` (noVNC `rfb.js`, pdf.js), followed through relative imports, as a JavaScript Object Notation (JSON) `integrity` object.
+- Import map: the module list in `MODULES` (noVNC `rfb.js`, CodeMirror 6 packages), followed through relative imports, as a JavaScript Object Notation (JSON) `integrity` object.
 
-A new module or worker URL must be added to `MODULES` or `WORKERS` in `deploy/cdn-sri`. TipTap, loaded from esm.sh in `7-editor.js`, is not pinned: esm.sh builds per browser, so a fixed hash would break.
+A new module URL must be added to `MODULES` in `deploy/cdn-sri`.
 
 ## Releases
 
@@ -103,7 +100,7 @@ Local builds: [install.md, PC app](install.md#pc-app) and [Phone app](install.md
 Ideas, not done and not promised:
 
 - A Windows installer and a code-signed `deck.exe`.
-- The in-page host switcher lists the inventory's uniform resource locators (URLs) and linked PCs; add hosts the phone app reaches over iroh that aren't linked PCs.
+- The in-page host switcher lists `inventory.toml` uniform resource locators (URLs) and iroh forwarders; add ad-hoc hosts the phone app reaches over iroh outside the inventory.
 - Optional features stay off until set up: a feature this host or connection lacks is hidden or says why, never an empty panel. Done for Screen; other features not yet checked.
-- Failover without Tailscale: the phone app learns a host's iroh key only after opening that host or one linked to it, so failover reaches only those.
+- Failover without Tailscale: the phone app learns a host's iroh key only after opening that host or another host sharing the same `inventory.toml`, so failover reaches only those.
 - Notifications while the app is closed: Firebase Cloud Messaging (FCM), or a foreground service holding the iroh connection. Today alerts go through ntfy ([Phone alerts](guide.md#phone-alerts)).

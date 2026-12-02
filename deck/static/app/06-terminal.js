@@ -179,7 +179,7 @@ function detach() {
 // ---- input to the session ----
 function send(d) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "in", d })); return true; }
 const VIA = window.Capacitor ? "phone app" : matchMedia("(pointer: coarse)").matches && !wide.matches ? "phone browser" : "PC browser";
-function say(d) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "say", d, via: VIA })); return true; }
+function say(d, extra = null) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "say", d, via: VIA, ...(extra || {}) })); return true; }
 if (wide.matches) {
   history.pushState({ deckBack: true }, "");
   window.addEventListener("popstate", () => {

@@ -7,7 +7,7 @@ import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
 import { renderPad, setPadOrder } from "./04-pad.js";
 import { loadTabTrash, renderChips } from "./05-tabs.js";
 import { openSession, termTheme } from "./06-terminal.js";
-import { thinkBlock } from "./07-chat.js";
+import { refreshStatusBar, thinkBlock } from "./07-chat.js";
 import { loadShelf, shelfLive } from "./10-shelf.js";
 import { loadPlugins } from "./13-plugins.js";
 
@@ -32,9 +32,13 @@ async function loadHosts() {
     if (info.led) setLed(info.led);
     setPower(led);
     if (term) term.options.theme = termTheme();
-    $("#hostname").textContent = deckName || current;
-    document.title = `${deckName || current} deck`;
-    try { localStorage.setItem("deck-name", JSON.stringify({ name: deckName || current, led })); } catch { /* fine */ }
+    const me = hostList.find((x) => x.current);
+    const shown = me?.aka || deckName || current;
+    $("#hostname").textContent = shown;
+    document.title = `${shown} deck`;
+    try { localStorage.setItem("deck-name", JSON.stringify({ name: shown, led })); } catch { /* fine */ }
+    renderChips();
+    refreshStatusBar();
   } catch { /* placeholder stays */ }
 }
 try {

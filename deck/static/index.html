@@ -240,8 +240,7 @@
         <button data-view="term"><span class="tl">Chat</span></button>
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
-        <button data-view="web"><span class="tl">Web</span></button>
-        <button data-view="screen" id="screentab" hidden><span class="tl">Screen</span></button>
+        <button data-view="screen" id="screentab"><span class="tl">Screen</span></button>
         <!-- Board last (user 2026-11-02: "make the board last view tab") -->
         <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
       </nav>
@@ -297,15 +296,6 @@
         <div id="codebody"><p class="codehint">Pick a file in the tree on the right.</p></div>
         <div id="codefoot"><span id="codestatus"></span></div>
       </section>
-      <!-- Web view (PC): a web page beside the chat; while it's open, links clicked in Deck open here (app.js "Web") -->
-      <section id="webpane" hidden>
-        <form class="dochead" id="webform">
-          <input id="webaddr" placeholder="Address, or click a link in the chat" autocomplete="off" spellcheck="false" aria-label="Address">
-          <button type="button" id="webreload" class="ghost small" aria-label="Reload" title="Reload">↻</button>
-          <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
-        </form>
-        <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
-      </section>
       <!-- Plugins view: Antigravity-compatible plugins and MCP App panes (13-plugins.js) -->
       <section id="pluginpane" hidden>
         <div class="dochead pluginhead">
@@ -318,27 +308,38 @@
       <!-- The screen column: the chat status bar, the screen (terminal or chat), then the key row and the message
            box under it (a chat takes them inside itself: 07-chat.js attachChat) -->
       <div id="screencol">
-      <!-- Screen: the host desktop over VNC (screen.js), beside the chat on PC (02-prefs.js placeHarness) or above it on a phone -->
+      <!-- Screen: host desktop over VNC (screen.js) or embedded native browser (11-review.js), beside chat on PC or above on phone -->
       <section id="view-screen" class="console" hidden>
         <div class="screenbar">
           <span class="screenhead">
-            <span class="screendot" aria-hidden="true"></span>
-            <span class="screentitle">Screen</span>
-            <select id="screenhost" class="lcd" aria-label="Host whose desktop is shown" hidden></select>
-            <span id="screenstatus" class="lcd">OFF</span>
+            <span class="screendot scrvnc" aria-hidden="true"></span>
+            <span class="screenmode" role="tablist" aria-label="Screen mode">
+              <button type="button" id="screenmode-vnc" role="tab" class="on" aria-selected="true">Desktop</button>
+              <button type="button" id="screenmode-web" role="tab" aria-selected="false">Browser</button>
+            </span>
+            <select id="screenhost" class="lcd scrvnc" aria-label="Host whose desktop is shown" hidden></select>
+            <span id="screenstatus" class="lcd scrvnc">OFF</span>
           </span>
           <span class="screenacts">
-            <button type="button" id="screentoggle" class="primary">Stream</button>
-            <button type="button" id="screenzoom" class="ghost">Zoom</button>
-            <label class="screenctl"><input type="checkbox" id="screencontrol"> Control</label>
-            <label class="screenctl" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
-            <button type="button" id="screenwins" class="ghost" hidden>Windows</button>
+            <button type="button" id="screentoggle" class="primary scrvnc">Stream</button>
+            <button type="button" id="screenzoom" class="ghost scrvnc">Zoom</button>
+            <label class="screenctl scrvnc"><input type="checkbox" id="screencontrol"> Control</label>
+            <label class="screenctl scrvnc" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
+            <button type="button" id="screenwins" class="ghost scrvnc" hidden>Windows</button>
             <button type="button" id="screenchat" class="ghost" aria-pressed="true" title="Show or hide the chat beside the screen">Chat</button>
           </span>
         </div>
         <div id="screen"><div id="screenvnc"></div></div>
         <div id="screenkeys" class="keys">
           <button type="button" data-sk="esc">Esc</button><button type="button" data-sk="tab">Tab</button><button type="button" data-sk="backspace">⌫</button><button type="button" data-sk="enter">⏎</button>
+        </div>
+        <div id="webpane" hidden>
+          <form class="dochead" id="webform">
+            <input id="webaddr" placeholder="Address, or click a link in the chat" autocomplete="off" spellcheck="false" aria-label="Address">
+            <button type="button" id="webreload" class="ghost small" aria-label="Reload" title="Reload">↻</button>
+            <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
+          </form>
+          <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
         </div>
       </section>
       <div id="screengrip" role="separator" aria-orientation="horizontal" aria-label="Resize screen and chat" hidden></div>

@@ -86,7 +86,10 @@ async def terminal_chat(ws, request, name: str, log: str = "", seen: str = ""):
                 if not str(m.get("d", "")).strip():
                     continue
                 frm = await access.asender(request, m.get("via"))
-                await asyncio.to_thread(sessions.chat_command, name, {"t": "say", "text": str(m.get("d", "")), "from": frm})
+                cmd = {"t": "say", "text": str(m.get("d", "")), "from": frm}
+                if "now" in m:
+                    cmd["now"] = bool(m.get("now"))
+                await asyncio.to_thread(sessions.chat_command, name, cmd)
             elif m.get("t") == "in" and m.get("d") in ("\x1b", "\x03"):
                 await asyncio.to_thread(sessions.chat_command, name, {"t": "abort"})
             elif m.get("t") in ("abort", "answer", "sendnow", "unhold"):

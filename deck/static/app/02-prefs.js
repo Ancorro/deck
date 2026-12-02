@@ -110,7 +110,7 @@ function show(v, connect = true) {
   try { localStorage.setItem("deck-view", savedView); } catch { /* this visit only */ }
   $("#chips").hidden = v !== "term";
   for (const el of document.querySelectorAll(".view")) el.hidden = !isVisible(el.id, v);
-  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : "term";
+  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : codeOn ? "code" : "term";
   for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
   syncPluginTabs();
   if (connect) {
@@ -120,7 +120,7 @@ function show(v, connect = true) {
     }
     else detach();
   }
-  window.deckScreen?.onShow(v === "term" && screenOn ? "screen" : v);
+  window.deckScreen?.onShow(v === "term" && screenOn && !webOn ? "screen" : v);
   if (v === "board" || (v === "term" && boardOn && wide.matches)) loadBoard(true);
   if (v === "term") requestAnimationFrame(() => { if ($("#msg") && !$("#say").hidden) fitMsg($("#msg")); });
   render();
@@ -131,7 +131,6 @@ function syncSplit() {
 }
 function setBoard(on) {
   setBoardOn(on);
-  if (on && webOn) setWeb(false);
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
@@ -141,10 +140,9 @@ function setBoard(on) {
   if (on) loadBoard(true);
   fit?.fit();
 }
-function setScreen(on) {
+function setScreen(on, { forWeb = false } = {}) {
   screenOn = on;
   if (!on) screenAuto = false;
-  if (on && webOn) setWeb(false);
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
@@ -152,13 +150,21 @@ function setScreen(on) {
   $("#view-screen").hidden = !on;
   $("#screengrip").hidden = !on || wide.matches;
   $("#app").classList.toggle("screening", on);
+  if (!on && webOn) {
+    setWeb(false, { keepMode: true });
+  } else if (on && !forWeb) {
+    let wantWeb = false;
+    try { wantWeb = localStorage.getItem("deck-screen-mode") === "web"; } catch { /* vnc */ }
+    if (window.deckScreen?.hasVnc && !window.deckScreen.hasVnc()) wantWeb = true;
+    setWeb(wantWeb, { keepMode: true });
+  }
   syncSplit();
   fit?.fit();
 }
 function computerScreen() {
   const s = view === "term" && attached ? sessions.find((x) => x.name === attached) : null;
   if (s?.computer && screenDismissed !== s.name) {
-    if (!screenOn) { setWeb(false); setReview(false); setCode(false); setPlugins(false); setBoard(false); setScreen(true); screenAuto = true; }
+    if (!screenOn) { setReview(false); setCode(false); setPlugins(false); setBoard(false); setScreen(true, { forWeb: true }); setWeb(false, { keepMode: true }); screenAuto = true; }
     if (screenFor !== s.name && window.deckScreen) { screenFor = s.name; window.deckScreen.follow(s.host, true); }
   } else {
     screenFor = "";
@@ -166,7 +172,7 @@ function computerScreen() {
     setScreen(false); window.deckScreen?.onShow("term");
   }
   if (view === "term") {
-    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : "term";
+    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : codeOn ? "code" : "term";
     for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
     syncPluginTabs();
   }
@@ -184,13 +190,13 @@ $(".tabbar").addEventListener("click", (e) => {
     return;
   }
   if (v.startsWith("plugin:")) {
-    setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(false);
+    setReview(false); setCode(false); setScreen(false); setBoard(false);
     setPlugins(true, v.slice(7));
     show("term");
     return;
   }
-  if (["term", "code", "web", "screen", "board"].includes(v)) {
-    setWeb(v === "web"); setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
+  if (["term", "code", "screen", "board"].includes(v)) {
+    setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
   }
   show("term");
 });
@@ -341,7 +347,7 @@ $("#layoutbtn").onclick = (e) => {
   makeSplitter($("#docgrip"), {
     init() { try { const f = +localStorage.getItem("deck-review-split"); if (f > 0.15 && f < 0.85) split(f); } catch { /* half and half */ } },
     measure() {
-      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#docpane") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
+      const pane = codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#docpane") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
       const t = $("#term").getBoundingClientRect(), d = pane.getBoundingClientRect(), g = $("#docgrip").getBoundingClientRect();
       const a = t.left;
       const fixed = (el) => { const s = getComputedStyle(el); return ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(s[k]), 0); };
@@ -383,7 +389,7 @@ function placeHarness() {
   else before($("#view-term .termwrap"), $("#agentbar"));
   // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat and Board is full-screen.
   if (wide.matches) {
-    after($("#webpane"), $("#view-screen"));
+    after($("#codepane"), $("#view-screen"));
     after($("#view-screen"), $("#view-board"));
   } else {
     before($("#screengrip"), $("#view-screen"));

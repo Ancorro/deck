@@ -10,36 +10,51 @@ import { chatMarkdown } from "./08-markdown.js";
 import { editInBox, fillMenu, renderAttached, sessionAttaches } from "./09-composer.js";
 import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
+import { hostLabel } from "./13-settings.js";
 
 function noteChats(list) { setChatNames(new Set(list.filter((s) => s.chat).map((s) => s.name))); }
 
-function shortPart(p) {
+function fullStatusPart(p) {
   let m;
-  if (/^Goal[^:]*: /.test(p)) return "Goal";
-  if ((m = p.match(/^(?:ctx|Context) (\d+)% (used)?/i))) return `ctx ${m[1]}%`;
-  if ((m = p.match(/^Context (\d+)% left/i))) return `ctx ${100 - m[1]}%`;
-  if ((m = p.match(/^\$(\d+)(\.\d*)?$/))) return +m[1] >= 10 || !m[2] || m[2].length < 3 ? `$${m[1]}` : p;
-  if ((m = p.match(/^(5h|five-hour|weekly|wk)\D*(\d+)% (left|used)?/i)))
-    return `${/^(5h|five)/i.test(m[1]) ? "5h" : "wk"} ${m[3] === "left" ? 100 - m[2] : m[2]}%`;
-  return p.replace(/\b(default)\b/, "").replace(/\bmedium\b/, "med").replace(/\s*\((\d+[KM]) context\)/i, " $1")
-    .replace(/\s+/g, " ").trim();
+  const s = String(p || "").trim();
+  if (!s) return "";
+  if ((m = s.match(/^ctx\b(.*)$/i))) return `Context${m[1]}`;
+  if ((m = s.match(/^(\S+\s+)?5h\b(.*)$/i))) return `${m[1] || ""}5-hour${m[2]}`;
+  if ((m = s.match(/^(\S+\s+)?(?:wk|7d)\b(.*)$/i))) return `${m[1] || ""}Weekly${m[2]}`;
+  if ((m = s.match(/^(\S+\s+)?(\d+)d\b(.*)$/i))) return `${m[1] || ""}${m[2]}-day${m[3]}`;
+  if ((m = s.match(/^(\S+\s+)?(\d+)h\b(.*)$/i))) return `${m[1] || ""}${m[2]}-hour${m[3]}`;
+  if ((m = s.match(/^plan:\s*(.+)$/i))) return `Planner: ${m[1]}`;
+  if ((m = s.match(/^exec:\s*(.+)$/i))) return `Executor: ${m[1]}`;
+  if (/^med$/i.test(s)) return "Medium";
+  return s;
 }
 
 const STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"];
+const MODE_LABELS = {
+  bypassPermissions: "Bypass permissions",
+  acceptEdits: "Accept edits",
+  bypass: "Bypass permissions",
+  edits: "Accept edits",
+  yolo: "Skip permissions",
+  ask: "Ask",
+  plan: "Plan",
+  default: "",
+};
 function classifyStatus(ev) {
-  const parts = (wide.matches ? ev.parts : ev.parts.map(shortPart)) || [];
-  const mode = (wide.matches ? { bypassPermissions: "bypass permissions", acceptEdits: "accept edits", default: "" }
-    : { bypassPermissions: "bypass", acceptEdits: "edits", default: "" })[ev.mode] ?? (ev.mode || "");
+  const rawParts = ev.parts || [];
+  const parts = rawParts.map((p, i) => i === 0 ? String(p || "") : fullStatusPart(p));
+  const mode = MODE_LABELS[ev.mode] ?? (ev.mode || "");
   const out = { model: parts[0] || "", context: [], limits: [], cost: [], other: [], mode, folder: "", host: "" };
   for (const p of parts.slice(1)) {
+    if (!p) continue;
     if (/^(?:ctx|context)\b/i.test(p)) out.context.push(p);
-    else if (/^(?:5h|wk|7d|week|hour|limit)\b/i.test(p)) out.limits.push(p);
+    else if (/^(?:\S+\s+)?(?:5h|5-hour|wk|7d|\d+-?(?:day|hour)|week|weekly|hour|limit)\b/i.test(p)) out.limits.push(p);
     else if (/^\$\d/.test(p)) out.cost.push(p);
     else out.other.push(p);
   }
   const s = attached && sessions.find((x) => x.name === attached);
   if (s) {
-    out.host = s.host || "";
+    out.host = s.host ? hostLabel(s.host) : "";
     const p = s.project || s.cwd || "";
     out.folder = p ? p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
   }
@@ -82,14 +97,14 @@ function renderStatusBar(ev) {
     mBtn.textContent = prettyModelLabel(info?.model || "");
     mBtn.title = info?.model ? `Model: ${info.model}` : "Choose model";
   }
+  const EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
   const eBtn = $('.msgbar button[data-cmd="/effort"]');
   if (eBtn) {
     eBtn.dataset.raw = effortVal || "";
-    eBtn.textContent = effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort";
+    eBtn.textContent = EFFORT_LABELS[effortVal.toLowerCase()] || (effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort");
   }
   const modeBtn = $('.msgbar button[data-cmd="/mode"]');
-  const shortMode = { "bypass permissions": "Auto", "accept edits": "Edits", bypass: "Auto", edits: "Edits" }[info?.mode] ?? (info?.mode || "");
-  if (modeBtn) modeBtn.textContent = shortMode || "Mode";
+  if (modeBtn) modeBtn.textContent = info?.mode || "Mode";
   const ringBtn = $("#statusring");
   if (ringBtn) {
     const pct = parseContextPct(info?.context);
@@ -757,7 +772,7 @@ function deckContextBlock(v) {
 const AGENT_FROM = /^(agent in .+|another agent)$/;
 function peerLine(dir, who) {
   const full = who.replace(/^agent in /, ""), s = full.includes("/") && sessions.find((x) => x.name === full);
-  const name = s ? `${s.title || s.label}${hostOf(full) !== HOME_HOST ? ` · ${hostOf(full)}` : ""}` : full;
+  const name = s ? `${s.title || s.label}${hostOf(full) !== HOME_HOST ? ` · ${hostLabel(hostOf(full))}` : ""}` : full;
   return h("div", { class: "cfrom" }, `${dir} `, s ? h("button", { type: "button", class: "csess", title: full,
     onclick: (e) => { e.stopPropagation(); openSession(full); } }, name) : h("span", {}, name));
 }

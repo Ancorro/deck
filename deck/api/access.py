@@ -257,7 +257,7 @@ COMPRESS = re.compile(r"text/|application/(json|javascript)|image/svg")
 async def revalidate(request, handler):
     resp = await handler(request)
     if not resp.prepared:
-        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers.setdefault("X-Frame-Options", "DENY")
         csp = resp.headers.get("Content-Security-Policy", "")
         if not csp:
             resp.headers["Content-Security-Policy"] = "frame-ancestors 'none'"

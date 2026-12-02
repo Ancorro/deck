@@ -9,13 +9,16 @@ const body = source.slice(source.indexOf('let via ='), source.indexOf('// ---- p
 
 function page(screens, kept = null) {
   const els = {};
-  const el = (id) => (els[id] ||= { id, hidden: false, disabled: false, children: [], checked: false,
+  const el = (id) => (els[id] ||= { id, hidden: false, disabled: false, children: [], checked: false, clicked: 0,
+    classes: new Set(), classList: { add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); } },
+    click() { this.clicked++; },
     replaceChildren(...c) { this.children = c; } });
+  const getEl = (id) => { const e = el(id); e.classList._s = e.classes; return e; };
   const fetches = [];
   const ctx = {
     cfg: null, phone: null, wantPhone: false,
     window: { deckPage: { hostBase: (host) => (!host ? '' : `/peer/${encodeURIComponent(host)}`) } },
-    $: (s) => el(s),
+    $: (s) => getEl(s),
     Option: function (text, value, _d, selected) { Object.assign(this, { text, value, selected }); },
     localStorage: { getItem: () => kept, setItem() {} },
     fetch: async (url) => {
@@ -66,13 +69,15 @@ test('only this host has a screen: no picker', async () => {
   const { ctx, els } = page({ home: on() });
   await ctx.init();
   assert.equal(els['#screenhost'].hidden, true);
-  assert.equal(els['#screentab'].hidden, false);
+  assert.equal(els['#screenmode-vnc'].hidden, false);
 });
 
-test('no screen anywhere: no Screen tab', async () => {
+test('no VNC screen anywhere: Desktop toggle hides and Screen switches to Browser mode', async () => {
   const { ctx, els } = page({});
   await ctx.init();
-  assert.equal(els['#screentab'].hidden, true);
+  assert.equal(els['#screenmode-vnc'].hidden, true);
+  assert.equal(els['#view-screen'].classes.has('webmode'), true);
+  assert.equal(els['#screenmode-web'].clicked, 1);
 });
 
 test('Stop shows OFF: the closing connection is no longer current, so its own event is ignored', () => {
@@ -94,11 +99,11 @@ test('Stop shows OFF: the closing connection is no longer current, so its own ev
 test('Screen and Board share the side-by-side right pane and divider on PC, and use mobile layouts on phones', () => {
   const prefsJs = fs.readFileSync(path.join(__dirname, '../deck/static/app/02-prefs.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
-  assert.match(prefsJs, /after\(\$\("#webpane"\), \$\("#view-screen"\)\);/);
+  assert.match(prefsJs, /after\(\$\("#codepane"\), \$\("#view-screen"\)\);/);
   assert.match(prefsJs, /after\(\$\("#view-screen"\), \$\("#view-board"\)\);/);
   assert.match(prefsJs, /before\(\$\("#screengrip"\), \$\("#view-screen"\)\);/);
   assert.match(prefsJs, /append\(\$\("#app"\), \$\("#view-board"\)\);/);
   assert.match(prefsJs, /screenOn \? \$\("#view-screen"\) : boardOn \? \$\("#view-board"\) : \$\("#docpane"\)/);
-  assert.match(css, /#app\.review :is\(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(css, /#app\.review :is\(#docpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
   assert.match(css, /#app\.screening\.scrsolo #screencol, #app\.screening\.scrsolo #docgrip \{ display: none; \}/);
 });

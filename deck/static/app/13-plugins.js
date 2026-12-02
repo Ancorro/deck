@@ -264,7 +264,6 @@ function setPlugins(on, pid = "") {
     activePluginId = chosen;
   }
   setPluginsOn(on);
-  if (on && webOn) setWeb(false);
   if (on && codeOn) setCode(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
@@ -284,7 +283,7 @@ function setPlugins(on, pid = "") {
     $("#shelf").hidden = true;
     $("#pluginpane").hidden = false;
     if (activeIframeFor !== activePluginId || !activeIframe) {
-      openPluginApp(activePluginId);
+      mountPluginApp(activePluginId);
     }
   }
   syncSplit();
@@ -305,22 +304,10 @@ function pluginBadges(p) {
   return badges;
 }
 
-async function openPluginApp(pid, { forceReload = false } = {}) {
+async function mountPluginApp(pid, { forceReload = false } = {}) {
   const p = pluginList.find((x) => x.id === pid);
   if (!p || !p.enabled) {
     setPlugins(false);
-    show("term");
-    return;
-  }
-  if (pid === "shelf") {
-    setPlugins(true, "shelf");
-    show("term");
-    return;
-  }
-  if (!pluginsOn || activePluginId !== pid || view !== "term") {
-    activePluginId = pid;
-    activeIframeFor = "";
-    setPlugins(true, pid);
     show("term");
     return;
   }
@@ -361,8 +348,30 @@ async function openPluginApp(pid, { forceReload = false } = {}) {
     if (seq !== activeOpenSeq) return;
     body.replaceChildren(h("div", { class: "pluginerr" },
       h("p", {}, `Could not open ${p.displayName}: ${err.message}`),
-      h("button", { type: "button", class: "ghost small", onclick: () => openPluginApp(pid, { forceReload: true }) }, "Retry")));
+      h("button", { type: "button", class: "ghost small", onclick: () => mountPluginApp(pid, { forceReload: true }) }, "Retry")));
   }
+}
+
+async function openPluginApp(pid, { forceReload = false } = {}) {
+  const p = pluginList.find((x) => x.id === pid);
+  if (!p || !p.enabled) {
+    setPlugins(false);
+    show("term");
+    return;
+  }
+  if (pid === "shelf") {
+    setPlugins(true, "shelf");
+    show("term");
+    return;
+  }
+  if (forceReload) {
+    activeIframeFor = "";
+    activeIframe = null;
+  }
+  const already = pluginsOn && activePluginId === pid;
+  setPlugins(true, pid);
+  show("term");
+  if (already && forceReload) mountPluginApp(pid, { forceReload: true });
 }
 
 async function togglePlugin(pid, enabled) {

@@ -14,11 +14,12 @@ async function findScreens() {
   const mine = await fetch("/api/screen").then((r) => r.json()).catch(() => ({ enabled: false }));
   let hosts = [];
   try { hosts = (await (await fetch("/api/hosts")).json()).hosts; } catch { /* no other hosts */ }
-  const me = hosts.find((h) => h.current)?.name || "";
-  if (mine.enabled) found.push({ name: me, via: "", cfg: mine });
+  const meHost = hosts.find((h) => h.current);
+  const me = meHost?.name || "";
+  if (mine.enabled) found.push({ name: me, aka: meHost?.aka || "", via: "", cfg: mine });
   const others = await Promise.all(hosts.filter((h) => !h.current).map(async (h) => {
     const c = await fetch(`/peer/${encodeURIComponent(h.name)}/api/screen`).then((r) => r.json()).catch(() => null);
-    return c?.enabled ? { name: h.name, via: h.name, cfg: c } : null;
+    return c?.enabled ? { name: h.name, aka: h.aka || "", via: h.name, cfg: c } : null;
   }));
   return found.concat(others.filter(Boolean));
 }
@@ -31,11 +32,16 @@ async function init() {
   cfg = pick ? pick.cfg : { enabled: false };
   via = pick ? pick.via : "";
   const sel = $("#screenhost");
-  sel.replaceChildren(...screens.map((x) => new Option(x.name || "this host", x.via, false, x.via === via)));
+  sel.replaceChildren(...screens.map((x) => new Option(x.aka || x.name || "this host", x.via, false, x.via === via)));
   sel.hidden = screens.length < 2 && !via;
   sel.disabled = screens.length < 2;
-  $("#screentab").hidden = !cfg.enabled;
-  if (!cfg.enabled) return;
+  const vncBtn = $("#screenmode-vnc");
+  if (vncBtn) vncBtn.hidden = !cfg.enabled;
+  if (!cfg.enabled) {
+    $("#view-screen")?.classList.add("webmode");
+    $("#screenmode-web")?.click();
+    return;
+  }
   try { phone = await (await fetch(at("/api/screen/phone"))).json(); } catch { phone = null; }
   $("#screenphonectl").hidden = !phone;
   try { wantPhone = localStorage.getItem("deck.screenphone") === "1"; } catch { wantPhone = !!phone?.on; }
@@ -280,6 +286,7 @@ screenBox.addEventListener("touchend", touchEnd, { capture: true, passive: false
 screenBox.addEventListener("touchcancel", touchEnd, { capture: true, passive: false });
 
 window.deckScreen = {
+  hasVnc() { return !!cfg?.enabled; },
   async follow(host, start) {
     await ready;
     const pick = screens.find((x) => (x.via || window.deckPage?.home) === host);

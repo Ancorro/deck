@@ -499,23 +499,45 @@ async function openAttachPicker(btn) {
   const rid = `ap${Date.now()}`, pop = $("#msgmenu");
   setMenuReq({ rid, btn }); setMenuSession(attached);
   btn.setAttribute("aria-expanded", "true");
-  pop.classList.add("mmwide");
-  pop.hidden = false;
-  if (!shelfLive.length) await loadShelf();
-  if (menuReq?.rid !== rid) return;
-  const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
-  let query = "";
-  const uploadBtn = h("button", { type: "button", class: "mmitem mmaction", onclick: () => { closeMenu(); $("#upfile").click(); } },
-    h("span", { class: "mmitemname" }, "Upload files from device…"));
-  const search = items.length > 4
-    ? h("input", { class: "mmsearch", type: "search", placeholder: "Filter shelf items…", autocomplete: "off" })
-    : null;
+  let shelfExpanded = false, query = "", shelfLoading = false;
+  const shelfWrap = h("div", { class: "mmlist", hidden: "" });
+  const uploadBtn = h("button", {
+    type: "button",
+    class: "mmitem mmaction",
+    onclick: () => { closeMenu(); $("#upfile").click(); },
+  }, h("span", { class: "mmitemname" }, "Upload files from device…"));
+  const shelfBtn = h("button", {
+    type: "button",
+    class: "mmitem",
+    onclick: async () => {
+      shelfExpanded = !shelfExpanded;
+      shelfBtn.querySelector(".mmbadge").textContent = shelfExpanded ? "▾" : "▸";
+      shelfWrap.hidden = !shelfExpanded;
+      if (shelfExpanded) {
+        pop.classList.add("mmwide");
+        if (!shelfLive.length && !shelfLoading) {
+          shelfLoading = true;
+          shelfWrap.replaceChildren(h("div", { class: "mmnote" }, "Loading Shelf…"));
+          placeMenu();
+          await loadShelf();
+          shelfLoading = false;
+          if (menuReq?.rid !== rid) return;
+        }
+        renderShelf();
+      } else {
+        pop.classList.remove("mmwide");
+        placeMenu();
+      }
+    },
+  }, h("span", { class: "mmitemname" }, "Attach from Shelf"), h("span", { class: "mmbadge" }, "▸"));
+  const search = h("input", { class: "mmsearch", type: "search", placeholder: "Filter shelf items…", autocomplete: "off" });
   const list = h("div", { class: "mmlist" });
   const kindIcon = (it) => it.kind === "doc" ? "📄" : it.kind === "link" ? "🔗" : "💬";
-  const render = () => {
+  const renderShelf = () => {
+    const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
     const q = query.trim().toLowerCase();
     const matched = q ? items.filter((it) => `${it.title || ""} ${it.file?.name || ""} ${it.url || ""}`.toLowerCase().includes(q)) : items;
-    const rows = [h("div", { class: "mmgroup" }, h("span", {}, "From Shelf"))];
+    const rows = [];
     if (!matched.length) {
       rows.push(h("div", { class: "mmnote" }, items.length ? "No matching shelf items" : "Shelf is empty"));
     } else {
@@ -525,17 +547,19 @@ async function openAttachPicker(btn) {
         rows.push(h("button", {
           type: "button",
           class: `mmitem${added ? " added" : ""}`,
-          onclick: () => { attachFromShelf(it.id); render(); toast(`Attached: ${title}`); },
+          onclick: () => { attachFromShelf(it.id); renderShelf(); toast(`Attached: ${title}`); },
         }, h("span", { class: "mmitemname" }, `${kindIcon(it)} ${title}`), added ? h("span", { class: "mmbadge" }, "added") : ""));
       }
     }
     list.replaceChildren(...rows);
+    shelfWrap.replaceChildren(...(items.length > 4 ? [search] : []), list);
     placeMenu();
+    if (items.length > 4 && document.activeElement !== search) search.focus();
   };
-  if (search) search.oninput = () => { query = search.value; render(); };
-  pop.replaceChildren(uploadBtn, ...(search ? [search] : []), list);
-  render();
-  if (search) search.focus();
+  search.oninput = () => { query = search.value; renderShelf(); };
+  pop.replaceChildren(uploadBtn, shelfBtn, shelfWrap);
+  pop.hidden = false;
+  placeMenu();
 }
 function openMenu(btn) {
   closeMenu();
@@ -728,8 +752,8 @@ function submitMsg({ forceSendNow = null } = {}) {
   if (chatView && !typed.trim()) return false;
   const target = attached;
   const text = withReader(typed);
-  if (!say(text)) { toast("Terminal not connected yet"); return false; }
   const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
+  if (!say(text, chatView ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
   if (chatView && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
   msg.value = ""; fitMsg(msg);
   attachedItems = [];

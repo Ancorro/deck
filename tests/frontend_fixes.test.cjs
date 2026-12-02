@@ -159,7 +159,7 @@ test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts p
   });
   assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
   assert.match(shelf, /const boardVisible = \(\) => view === "board" \|\| \(view === "term" && boardOn && wide\.matches\)/);
-  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
 });
 
 test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back to cache on 5xx', async () => {
@@ -205,9 +205,9 @@ test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back
   assert.deepEqual(plain(cacheHits.get('https://desk.ts.net/static/app/14-start.js?v=2')), { ignoreSearch: true });
 });
 
-test('07-chat.js status line supports hiding, chip selection, and custom format templates', () => {
+test('07-chat.js status line supports hiding, chip selection, full words, host alias, and custom format templates', () => {
   const js = read('deck/static/app/07-chat.js');
-  const shortFn = js.slice(js.indexOf('function shortPart('), js.indexOf('const STATUS_DEFAULTS'));
+  const fullFn = js.slice(js.indexOf('function fullStatusPart('), js.indexOf('const STATUS_DEFAULTS'));
   const statusFns = js.slice(js.indexOf('const STATUS_DEFAULTS'), js.indexOf('const chatCache'));
   const bar = { hidden: false, dataset: {}, kids: [], replaceChildren(...c) { this.kids = c; } };
   const ctx = {
@@ -216,22 +216,23 @@ test('07-chat.js status line supports hiding, chip selection, and custom format 
     wide: { matches: true },
     attached: 'workstation/deck',
     sessions: [{ name: 'workstation/deck', host: 'workstation', project: '/home/u/projects/deck' }],
-    prefs: { statusbar: true, statusitems: ['model', 'context', 'folder'], statusfmt: '' },
+    hostLabel: (n) => n === 'workstation' ? 'desktop' : n,
+    prefs: { statusbar: true, statusitems: ['model', 'context', 'limits', 'folder'], statusfmt: '' },
     placeHarness: () => {},
     chatShown: () => null,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${shortFn}\n${statusFns}\nthis.renderStatusBar = renderStatusBar;`, ctx);
-  const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', '$0.42'], mode: 'bypassPermissions' };
+  vm.runInContext(`${fullFn}\n${statusFns}\nthis.renderStatusBar = renderStatusBar;`, ctx);
+  const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', 'wk 30%', '$0.42'], mode: 'bypassPermissions' };
 
   ctx.renderStatusBar(ev);
   assert.equal(bar.hidden, false);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
-  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'ctx 42% 84k/200k', 'deck']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12%', 'Weekly 30%', 'deck']);
 
   ctx.prefs.statusfmt = '[{host}] {folder} · {model} · {cost}';
   ctx.renderStatusBar(ev);
-  assert.deepEqual(bar.kids.map((k) => k.text), ['[workstation] deck · opus 4.6 medium · $0.42']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['[desktop] deck · opus 4.6 medium · $0.42']);
 
   ctx.prefs.statusbar = false;
   ctx.renderStatusBar(ev);

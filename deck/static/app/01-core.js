@@ -380,19 +380,13 @@ function liveOn() { return liveSock?.readyState === WebSocket.OPEN; }
 function dropLive() { clearTimeout(liveTimer); liveTimer = 0; if (liveSock) { const s = liveSock; liveSock = null; s.onclose = null; s.close(); } liveLast = ""; }
 
 function setPulse(text, cls) {
-  $("#pulse").hidden = cls !== "alert" && cls !== "offline";
+  $("#pulse").hidden = cls !== "offline";
   $("#pulse").className = `lcd ${cls}`;
   $("#pulsetext").textContent = text;
 }
 
 function render() {
-  const runs = sessions.filter((s) => s.type !== "terminal");
-  const live = runs.filter((s) => s.state === "working").length;
-  const needs = runs.filter((s) => s.state === "needs_you");
-  const pad2 = (n) => String(n).padStart(2, "0");
-  if (needs.length) setPulse(`${pad2(needs.length)} REQ`, "alert");
-  else if (live) setPulse(`${pad2(live)} LIVE`, "live");
-  else setPulse("STANDBY", "");
+  setPulse("", "");
 
   coreHooks.onRender?.();
 }

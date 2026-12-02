@@ -406,6 +406,7 @@ class Claude(Adapter):
             self.b.note("Claude: " + " ".join(m[0].split()) + ". Stop cancels the retry.", err=True)
 
     # ---- its queue (messages typed while it works) ----
+    NATIVE_QUEUE = True
     QUEUE_KEYS = ["sendnow", "edit"]
 
     def send_now(self) -> None:

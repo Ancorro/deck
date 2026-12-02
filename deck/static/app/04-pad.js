@@ -120,7 +120,7 @@ function key(b) {
     h("span", { class: "kicon" }, icon(b.type)),
     h("span", { class: "klabel" }, b.label),
     h("span", { class: `kstate${run ? "" : " off"}`, "data-clock": run && st !== "needs_you" ? run.created : null },
-      run ? (st === "needs_you" ? "REQ" : clock(run.created)) : "00:00"));
+      run ? clock(run.created) : "00:00"));
   const cell = h("div", { class: "cell", "data-id": b.id }, el);
   cell.addEventListener("contextmenu", (e) => {
     if (window.matchMedia("(pointer: coarse)").matches) return;

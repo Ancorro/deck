@@ -54,10 +54,10 @@ The Android app (`app/`, see [Phone app](install.md#phone-app)) is downloadable 
 
 | Element | Behaviour |
 |---|---|
-| Name | The Deck's name (Settings → General → Deck → Name), else the host name. Tap to open Settings |
+| Name | This host's alias (Settings → Hosts → Names and colours), else the Deck's name (Settings → General → Deck → Name), else the host name. Tap to open Settings |
 | Power LED (light-emitting diode) | This host's colour (see [Hosts](#hosts)) |
-| View tabs | Terminal; Review, Code and Web (PC only); Screen (only when set up). On a PC, resting the mouse on Terminal for a second drops down One column / Two columns: Two columns opens a second live terminal beside the screen, with its own session picker (terminal sessions; chats stay in the main column) and × back to one column. Its session is the shared setting `pcsession2` |
-| Readout | `NN REQ` when NN sessions need you; `NO LINK` when the host is unreachable. Hidden otherwise |
+| View tabs | Chat; Shelf & Review (native built-in plugin); Code (PC only); Plugins ▾ dropdown (enabled external UI plugins); Screen (Desktop VNC and embedded native Browser modes); Board |
+| Readout | `NO LINK` when the host is unreachable. Hidden otherwise |
 | PC buttons | Layouts (UI size 75–150%, UI text 75–150% and Text size, then save the current layout as a button: the columns plus those three sizes, all restored by its button; each saved one has Edit: Rename, Save current layout here, Delete. Right-clicking a layout's button opens the same menu), Keys and message box (hides both; not shown in chats) |
 | Bug (top right) | Type what went wrong; a new Claude session (Opus, medium effort, YOLO) starts in Deck's checkout, fixes it, pushes, and runs `deploy/update-all` |
 

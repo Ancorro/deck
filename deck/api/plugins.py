@@ -66,7 +66,11 @@ async def plugin_ui(request):
     try:
         html, _, _ = await mod.read_ui_html(pid, server_name=server_name, uri=uri)
         return web.Response(text=html, content_type="text/html", charset="utf-8",
-                            headers={"Cache-Control": "no-store"})
+                            headers={
+                                "Cache-Control": "no-store",
+                                "X-Frame-Options": "SAMEORIGIN",
+                                "Content-Security-Policy": "frame-ancestors 'self'",
+                            })
     except ValueError as e:
         return bad_request(e)
     except (mod.McpError, OSError) as e:

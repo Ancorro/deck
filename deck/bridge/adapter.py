@@ -20,6 +20,7 @@ def stamp_text(text: str, src: str = "") -> str:
 class Adapter:
     """One agent. command() takes the page's commands, run() drives the agent until it exits (its exit code)."""
     MODEL_IN_PROTOCOL = False
+    NATIVE_QUEUE = False  # True when the agent queues input itself while busy (Claude PTY); else Adapter holds it
     YOLO = ""  # the agent's skip-permissions flag in args: the adapter applies it itself
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str):
@@ -34,6 +35,9 @@ class Adapter:
                 del self.args[i:i + 2]
         self.p = None
         self.wlock = threading.Lock()
+        self._hold_lock = threading.Lock()
+        self._hold_queue: list[tuple[str, str, dict]] = []
+        self._aborted = False
         self.picks = {}  # pick() asks still open: id -> (then, {label: value})
         self.quiz = None  # questions() asked and not all answered: their cards go one at a time
         self.menu = None  # the page's tool row asked for a small menu (its request id): the next pick() goes there
@@ -48,9 +52,45 @@ class Adapter:
             self.p.stdin.flush()
 
     def working(self, on: bool) -> None:
+        if on:
+            self._aborted = False
         if on != self.busy:
             self.busy = on
             self.b.state("working" if on else "your_turn")
+            if not on and not getattr(self, "_aborted", False):
+                self._drain_hold_next()
+
+    def _drain_hold_next(self) -> None:
+        lock = getattr(self, "_hold_lock", None)
+        if lock is None:
+            return
+        with lock:
+            if not self._hold_queue:
+                return
+            _, _, cmd = self._hold_queue.pop(0)
+        threading.Thread(target=self.command, args=(cmd,), daemon=True).start()
+
+    def _flush_hold_now(self) -> bool:
+        with self._hold_lock:
+            items, self._hold_queue = self._hold_queue, []
+        if not items:
+            return False
+        self._aborted = False
+        for _, _, cmd in items:
+            self.command(cmd)
+        return True
+
+    def _drop_hold_queue(self) -> bool:
+        with self._hold_lock:
+            items, self._hold_queue = self._hold_queue, []
+        if not items:
+            return False
+        drop = {qid for qid, _, _ in items}
+        with self.b.lock:
+            self.b.waiting = [(q, t) for q, t in self.b.waiting if q not in drop]
+        for qid, _, _ in items:
+            self.b.emit({"t": "unqueued", "id": qid})
+        return True
 
     def handle(self, c: dict) -> None:
         if c.get("t") == "menu":
@@ -84,16 +124,28 @@ class Adapter:
             self.quiz_answer(c.get("value"))
         elif text and self.asking():
             self.command(c)
+        elif c.get("t") == "abort":
+            self._aborted = True
+            self.command(c)
         elif text and self.busy:
             qid = f"q-{time.monotonic_ns()}"
-            self.b.waiting.append((qid, text))
-            self.b.emit({"t": "queued", "id": qid, "text": text, "keys": self.QUEUE_KEYS,
-                         **({"from": src} if AGENT_FROM.fullmatch(src) else {})})
-            self.command(c)
+            want_now = bool(c.get("now"))
+            from_meta = {"from": src} if AGENT_FROM.fullmatch(src) else {}
+            if self.NATIVE_QUEUE or want_now:
+                self.b.waiting.append((qid, text))
+                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": self.QUEUE_KEYS, **from_meta})
+                self.command(c)
+            else:
+                with self._hold_lock:
+                    self._hold_queue.append((qid, text, c))
+                self.b.waiting.append((qid, text))
+                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": ["sendnow", "edit"], **from_meta})
         elif c.get("t") == "sendnow":
-            self.send_now()
+            if not self._flush_hold_now():
+                self.send_now()
         elif c.get("t") == "unhold":
-            self.take_back()
+            if not self._drop_hold_queue():
+                self.take_back()
         elif c.get("t") == "answer" and c.get("id") in self.picks:
             then, values = self.picks.pop(c["id"])
             self.b.answered(c["id"])

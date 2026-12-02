@@ -29,7 +29,7 @@ function renderChips() {
     return `chip tabfolder${f.open ? " open" : ""}${kids.some((s) => s.name === attached) ? " hason" : ""}` +
       `${kids.some((s) => s.state === "needs_you") ? " c-needs_you" : ""}`;
   };
-  const title = (s) => `${s.title || s.label}${s.host !== HOME_HOST ? ` · on ${s.host}${s.offline ? " (offline)" : ""}` : ""}`;
+  const title = (s) => `${s.title || s.label}${s.host !== HOME_HOST ? ` · on ${hostLabel(s.host)}${s.offline ? " (offline)" : ""}` : ""}`;
   const key = order.map((s) => `${s.name}\t${s.label}\t${s.title || ""}\t${tint(s.name)}`).join("\n") +
     `\n${JSON.stringify(folders.map((f) => [f.id, f.title, f.open, f.tabs]))}\n${JSON.stringify(prefs.hostshut || [])}` +
     `\n${hostsSeen.map((x) => `${x.name}:${x.online}`).join(",")}|${hostList.map((x) => `${x.name}:${x.aka || ""}:${x.led || ""}`).join(",")}|${prefs.hosting}`;
@@ -80,14 +80,14 @@ function renderChips() {
       const x = hostList.find((y) => y.name === host);
       const shut = (prefs.hostshut || []).includes(host), mine = units.filter((u) => u.host === host);
       items.push(h("div", { class: `chiphost${host === HOME_HOST ? " here" : ""}${shut ? " shut" : ""}`, style: `--hostled: ${x?.led || "var(--screen-dim)"}` },
-        h("button", { type: "button", class: "chfold", title: shut ? `Show ${host}'s sessions` : `Hide ${host}'s sessions`,
+        h("button", { type: "button", class: "chfold", title: shut ? `Show ${hostLabel(host)}'s sessions` : `Hide ${hostLabel(host)}'s sessions`,
           "aria-expanded": String(!shut), onclick: () => toggleHost(host) },
           h("span", { class: "chled" }), h("span", { class: "chname" }, x?.aka || host),
           shut ? h("em", {}, String(mine.reduce((k, u) => k + u.els.filter((e) => e.dataset.name).length, 0))) : null,
           h("span", { class: "fchev" }, "›")),
         off ? h("em", {}, "offline") : null,
-        off || (host === HOME_HOST && prefs.hosting === false) ? null : h("button", { class: "chnew", title: `New session on ${host}`,
-          "aria-label": `New session on ${host}`, ...newPress(host) }, "+")));
+        off || (host === HOME_HOST && prefs.hosting === false) ? null : h("button", { class: "chnew", title: `New session on ${hostLabel(host)}`,
+          "aria-label": `New session on ${hostLabel(host)}`, ...newPress(host) }, "+")));
       if (!shut) items.push(...mine.flatMap((u) => u.els));
     }
   }

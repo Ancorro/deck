@@ -285,22 +285,31 @@ def test_opencode_bar_shows_the_sessions_cost():
 
 
 def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):
-    """Edit and Send now show only where they work: Claude both, Pi Edit (its clear_queue), the rest neither."""
+    """Queue mode holds messages on non-PTY adapters with Send now + Edit; now=True steers immediately."""
     from deck.chat_bridge import Claude, Pi
     monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
-    assert Claude.QUEUE_KEYS == ["sendnow", "edit"] and Codex.QUEUE_KEYS == []
+    assert Claude.NATIVE_QUEUE is True and Claude.QUEUE_KEYS == ["sendnow", "edit"] and Codex.QUEUE_KEYS == []
     b = Bridge(str(tmp_path), "pi")
     monkeypatch.setattr(Pi, "start", lambda *_: None)
     p = Pi(b, [], False, str(tmp_path))
     sent = []
     p.send = sent.append
     p.busy = True
+    # Queue mode (default): held until idle or sendnow, not forwarded to agent yet
     p.handle({"t": "say", "text": "wait, use the other file"})
-    assert sent[-1]["type"] == "prompt" and sent[-1]["streamingBehavior"] == "steer"
+    assert sent == []
     p.handle({"t": "unhold"})
-    assert sent[-1]["type"] == "clear_queue" and b.waiting == []
+    assert sent == [] and b.waiting == []
+    # Queue again, then explicit sendnow dispatches immediately (steers)
+    p.handle({"t": "say", "text": "send this now"})
+    assert sent == []
+    p.handle({"t": "sendnow"})
+    assert sent[-1]["type"] == "prompt" and sent[-1]["streamingBehavior"] == "steer"
+    # now=True bypasses the hold queue and steers immediately
+    p.handle({"t": "say", "text": "immediate steer", "now": True})
+    assert sent[-1]["type"] == "prompt" and sent[-1]["streamingBehavior"] == "steer"
     b.out.close()
     evs = [json.loads(x) for x in (tmp_path / "pi.jsonl").read_text(encoding="utf-8").splitlines()]
     queued = next(e for e in evs if e["t"] == "queued")
-    assert queued["keys"] == ["edit"]
+    assert queued["keys"] == ["sendnow", "edit"]
     assert any(e["t"] == "unqueued" and e["id"] == queued["id"] for e in evs)

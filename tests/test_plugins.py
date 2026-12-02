@@ -197,9 +197,11 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
         assert opened["resourceUri"] == "ui://demo/app.html"
         assert opened["toolResult"]["structuredContent"] == {"ok": True}
 
-        # UI HTML resource
+        # UI HTML resource (same-origin frameable inside Deck, not blocked by frame-ancestors 'none')
         r = await client.get("/api/plugins/demo-plugin/ui?server=demo&uri=ui://demo/app.html")
         assert r.status == 200
+        assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in r.headers.get("Content-Security-Policy", "")
         assert "demo-ui" in await r.text()
 
         # RPC tools/call

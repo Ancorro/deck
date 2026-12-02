@@ -64,8 +64,14 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Install the aws-lc-rs rustls CryptoProvider (with prefer-post-quantum -> X25519MLKEM768 first).
+pub fn init_crypto() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Host side: accept connections from anyone who knows the key; Deck's pairing decides who gets in.
 pub async fn serve(key: SecretKey, target: SocketAddr, ready: impl FnOnce(EndpointId)) -> Result<()> {
+    init_crypto();
     let endpoint = Endpoint::builder(presets::N0).secret_key(key).alpns(vec![ALPN.to_vec()]).bind().await?;
     ready(endpoint.id());
     let conn_sem = Arc::new(Semaphore::new(64));
@@ -115,6 +121,7 @@ pub struct Client {
 
 impl Client {
     pub async fn new() -> Result<Arc<Self>> {
+        init_crypto();
         let endpoint = Endpoint::bind(presets::N0).await?;
         Ok(Arc::new(Self { endpoint, ports: Mutex::new(HashMap::new()) }))
     }
@@ -247,5 +254,17 @@ mod android {
                 -1
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_post_quantum_x25519_mlkem768() {
+        init_crypto();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
     }
 }

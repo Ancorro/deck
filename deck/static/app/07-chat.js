@@ -667,7 +667,7 @@ function chatEvent(ev) {
     }
   }
   else if (ev.t === "checkpoint") { if (!chatBatch) refreshGit(); }
-  else if (ev.t === "menu") { if (menuReq?.rid === ev.rid) fillMenu(ev); }
+  else if (ev.t === "menu") { fillMenu(ev); }
   else if (ev.t === "status" && (v.lastStatus = ev, v.orchestrator = !!ev.orchestrator, v !== chatShown())) { /* parked: shown when it is */ }
   else if (ev.t === "status") {
     renderStatusBar(ev);

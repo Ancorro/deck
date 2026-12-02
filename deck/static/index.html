@@ -267,8 +267,8 @@
           <button type="button" id="padadd" class="chnew" title="New script" aria-label="New script">+</button></div>
         <div id="padslot"><div id="pad"></div></div>
         <div id="chips" hidden></div>
-        <!-- Closed agent chats (05-tabs.js loadTabTrash): Restore starts one again on its conversation -->
-        <details id="tabtrash" hidden><summary></summary><div id="tabtrashlist"></div></details>
+        <!-- Closed agent chats (05-tabs.js loadTabTrash): opens the Trash modal -->
+        <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Trash" title="Closed chats trash"></button></div>
       </aside>
       <!-- Review view (PC): a document from the shelf beside the chat (11-review.js) -->
       <section id="docpane" hidden>
@@ -818,6 +818,21 @@
     <h2>Trash</h2>
     <p class="hint">Cards dropped here are kept 30 days.</p>
     <div id="boardbinlist" class="boardbinlist"></div>
+    <div class="row"><span></span><button class="primary">Close</button></div>
+  </form>
+</dialog>
+<dialog id="tabtrashdlg" class="trashdlg">
+  <form method="dialog">
+    <div class="trashhead">
+      <div class="trashtitle"><h2>Closed chats</h2><span id="tabtrashcount" class="trashbadge">0</span></div>
+      <button type="button" id="tabtrashempty" class="ghost small danger" hidden>Empty trash</button>
+    </div>
+    <p class="hint">Closed agent chats are kept for 30 days. Restore resumes the conversation.</p>
+    <div class="trashbar">
+      <input id="tabtrashq" type="search" placeholder="Filter by title, folder, or agent…" autocomplete="off" aria-label="Filter trashed chats">
+      <div id="tabtrashhosts" class="trashhosts" hidden></div>
+    </div>
+    <div id="tabtrashlist" class="trashlist"></div>
     <div class="row"><span></span><button class="primary">Close</button></div>
   </form>
 </dialog>

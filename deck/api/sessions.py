@@ -188,6 +188,12 @@ async def run_button(request):
     b = {**b, **{k: str(body[k]).strip() for k in ("text", "cwd") if body.get(k)}}
     if "yolo" in body and b["type"] != "shell":
         b["yolo"] = bool(body["yolo"])
+    if "clean" in body and b["type"] != "shell":
+        b["clean"] = bool(body["clean"])
+    if "wsl" in body and b["type"] != "shell":
+        b["wsl"] = bool(body["wsl"])
+    if body.get("bin") and b["type"] != "shell":
+        b["bin"] = str(body["bin"]).strip()
     b = {**b, **buttons.run_arg(body)}
     try:
         if body.get("worktree") and b["type"] != "shell":
@@ -210,7 +216,11 @@ async def new_agent(request):
             cwd = worktree_info["path"]
         b = buttons.new_agent_button(agent, str(body.get("text", "")).strip(),
                                      cwd,
-                                     bool(body.get("yolo", settings.settings()["yolo"])), bool(body.get("computer")))
+                                     bool(body.get("yolo", settings.settings()["yolo"])), bool(body.get("computer")),
+                                     clean=bool(body.get("clean")), wsl=bool(body.get("wsl")),
+                                     bin_name=str(body.get("bin", "")).strip())
+        if body.get("label"):
+            b["label"] = str(body["label"]).strip()[:60] or b["label"]
         out = {"session": await asyncio.to_thread(sessions.start_run, b)}
         if worktree_info:
             out["worktree"] = worktree_info
@@ -269,6 +279,11 @@ async def restore_session(request):
 
 async def forget_session(request):
     await asyncio.to_thread(session_trash.delete, request.match_info["id"])
+    return web.json_response({"ok": True})
+
+
+async def clear_session_trash(_):
+    await asyncio.to_thread(session_trash.clear)
     return web.json_response({"ok": True})
 
 
@@ -484,6 +499,7 @@ def routes() -> list:
         web.get("/api/sessions", get_sessions),
         web.delete("/api/sessions/{name}", del_session),
         web.get("/api/session-trash", get_session_trash),
+        web.delete("/api/session-trash", clear_session_trash),
         web.post("/api/session-trash/{id}/restore", restore_session),
         web.delete("/api/session-trash/{id}", forget_session),
         web.post("/api/sessions/{name}/restart", restart_session),

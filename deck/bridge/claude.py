@@ -311,7 +311,8 @@ class Claude(Adapter):
             own, self.resume = "", False
         conv = ["--resume", own] if own else ["--continue"] if self.resume else []
         model = pr.get("model") or self.default_model
-        self.argv = [*util.resolve("claude"), "--settings", json.dumps({"hooks": hooks, "statusLine": line}), *conv,
+        bin_name = getattr(b, "custom_bin", "") or "claude"
+        self.argv = [*util.resolve(bin_name), "--settings", json.dumps({"hooks": hooks, "statusLine": line}), *conv,
                      *([self.YOLO] if self.yolo else []), *self.args,
                      *(["--model", model] if model else []),
                      *(["--effort", self.effort] if self.effort else []),
@@ -885,7 +886,9 @@ class Claude(Adapter):
         self.redraw(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude",
                     self.b.prefs.get("mode") or ("bypassPermissions" if self.yolo else "default"))
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
-        stamped = stamp_text(first) if first and not first.startswith("/") and not STAMP.match(first) else first
+        clean = getattr(self.b, "clean", False)
+        needs_stamp = first and not clean and not first.startswith("/") and not STAMP.match(first)
+        stamped = stamp_text(first) if needs_stamp else first
         # Through cmd.exe (a .cmd shim, e.g. one that injects a token) an argument ends at its first newline and loses
         # % and ^: a multi-line first message (the bug button's report) arrived as its first line. Typed instead.
         typed = stamped if stamped and via_cmd(self.argv) else ""
@@ -914,7 +917,11 @@ class Claude(Adapter):
     # ---- transcripts ----
     def projects(self) -> Path:
         """Where Claude keeps this folder's transcripts, one <session id>.jsonl each."""
-        return Path.home() / ".claude" / "projects" / project_slug(self.cwd, "claude")
+        cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+        if not cfg and getattr(self.b, "custom_bin", "") == "rv-claude":
+            cfg = str(Path.home() / ".config" / "rv-claude" / "home")
+        base = Path(cfg) if cfg else (Path.home() / ".claude")
+        return base / "projects" / project_slug(self.cwd, "claude")
 
     def conversations(self) -> list:
         """This folder's transcripts, labelled like claude --resume."""

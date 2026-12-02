@@ -109,7 +109,7 @@ class Adapter:
             self.b.note("A lone / isn't a command: type the command's name after it, or send a message")
             return
         src = " ".join(str(c.get("from") or "").replace("]", ")").split())
-        if text and not text.startswith("/") and not self.asking():
+        if text and not text.startswith("/") and not self.asking() and not getattr(self.b, "clean", False):
             c = {**c, "text": stamp_text(text, src)}
         m = re.match(r"^/([a-z][\w-]*)\s*(.*)$", text, re.S)
         fn = m and getattr(self, "slash_" + m.group(1).replace("-", "_"), None)

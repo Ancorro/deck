@@ -1,0 +1,32 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const root = path.resolve(__dirname, "..");
+const html = fs.readFileSync(path.join(root, "deck/static/index.html"), "utf8");
+const tabsJs = fs.readFileSync(path.join(root, "deck/static/app/05-tabs.js"), "utf8");
+const composerJs = fs.readFileSync(path.join(root, "deck/static/app/09-composer.js"), "utf8");
+const padJs = fs.readFileSync(path.join(root, "deck/static/app/04-pad.js"), "utf8");
+const chatJs = fs.readFileSync(path.join(root, "deck/static/app/07-chat.js"), "utf8");
+
+test("closed-chats trash uses modal dialog instead of inline details drawer", () => {
+  assert.doesNotMatch(html, /<details id="tabtrash"/);
+  assert.match(html, /<button type="button" id="tabtrashbtn"/);
+  assert.match(html, /<dialog id="tabtrashdlg" class="trashdlg">/);
+  assert.match(html, /id="tabtrashq"/);
+  assert.match(html, /id="tabtrashhosts"/);
+  assert.match(html, /id="tabtrashempty"/);
+  assert.match(tabsJs, /function renderTabTrash\(\)/);
+  assert.match(tabsJs, /\/api\/session-trash`?\)/);
+});
+
+test("Chat composer menus and Scripts pad buttons cache in localStorage", () => {
+  assert.match(composerJs, /const MENU_CACHE_KEY = "deck-menu-cache"/);
+  assert.match(composerJs, /getCachedMenu\(cacheKey\)/);
+  assert.match(composerJs, /saveCachedMenu\(menuReq\.cacheKey/);
+  assert.match(composerJs, /pendingMenuPicks\.set\(/);
+  assert.match(chatJs, /else if \(ev\.t === "menu"\) \{ fillMenu\(ev\); \}/);
+  assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);
+  assert.match(padJs, /localStorage\.setItem\(BUTTONS_CACHE_KEY/);
+});

@@ -309,6 +309,9 @@ def build_argv(b: dict) -> list[str]:
         args = b.get("args") or ([b["arg"]] if b.get("arg") else [])
         return [config.BASH, "-lc", text, *(["deck", *args] if args else [])]
     is_computer = bool(b.get("computer"))
+    is_clean = bool(b.get("clean"))
+    is_wsl = bool(b.get("wsl")) and config.WINDOWS
+    custom_bin = str(b.get("bin") or "").strip()
     yolo = YOLO_FLAGS.get(kind, []) if b.get("yolo") else []
     # Settings defaults, or the key's own; a chat's own /model, /effort pick overrides them. A Claude Computer session
     # has its own Default model row; blank, it takes Claude's. Other agents use their own Default model.
@@ -322,7 +325,9 @@ def build_argv(b: dict) -> list[str]:
             effort = []
     yolo = [*yolo, *model, *effort]
     session = str(b.get("session") or b.get("id") or "session")
-    if kind in ("codex", "agy", "acp"):  # send context via file to app-server / ACP
+    if is_clean:
+        context = []
+    elif kind in ("codex", "agy", "acp"):  # send context via file to app-server / ACP
         note = config.DATA / f"{session}-context.md"
         note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text(_context_text(kind, computer=is_computer) + "\n", encoding="utf-8")
@@ -331,13 +336,19 @@ def build_argv(b: dict) -> list[str]:
             context = [*context, "--acp-cmd", cmd]
     else:
         context = context_args(kind, session=session, computer=is_computer)
-    args = [*context, *(["-e", str(PI_NAME)] if kind == "pi" else []), *yolo, *b.get("extra", []),
-            *(_computer_args(kind) if is_computer else [])]
+    clean_flags = [*([ "--clean" ] if is_clean else []), *(["--bin", custom_bin] if custom_bin else [])]
+    args = [*clean_flags, *context, *(["-e", str(PI_NAME)] if kind == "pi" and not is_clean else []), *yolo, *b.get("extra", []),
+            *(_computer_args(kind) if is_computer and not is_clean else [])]
+    if is_wsl:
+        wsl_cwd = str(b.get("wsl_cwd") or b.get("cwd") or "~").strip() or "~"
+        return [sys.executable, str(CHAT_BRIDGE), "wsl", str(config.CHAT_DIR), session, wsl_cwd,
+                "--", kind, "1" if b.get("resume") else "0", text, "--", *args]
     # Run detached by deck/bridges.py, not in tmux. Windows: natively; elsewhere through login bash for user PATH.
     bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), session,
               "1" if b.get("resume") else "0", text, "--", *args]
     login = [] if config.WINDOWS else [config.BASH, "-lc", 'exec "$@"', "deck"]
-    return [*env_prefix(kind, session=session, computer=is_computer), *login, *bridge]
+    prefix = [] if is_clean else env_prefix(kind, session=session, computer=is_computer)
+    return [*prefix, *login, *bridge]
 
 
 def effort_args(kind: str, level: str | None = None) -> list[str]:

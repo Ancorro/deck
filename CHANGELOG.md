@@ -6,6 +6,9 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added clean (no-harness) chat mode (`clean: true`, optional `wsl: true` on Windows, and optional `bin` wrapper on agent buttons / `POST /api/agent`) so isolated agent chats run with zero Deck context, timestamp stamps, or `DECK_*` environment variables.
+- Reworked the closed-chats **Trash** menu from a cramped inline sidebar drawer into a modal dialog (`#tabtrashdlg`) with live search, host filter chips, one-row **Restore** / **Delete** actions, and confirmed **Empty trash** (`DELETE /api/session-trash`).
+- Added stale-while-revalidate `localStorage` caching for Chat composer menu buttons (`/effort`, `/mode`, `/planner`, `/executor`, `/resume` via `deck-menu-cache`, with instant click queueing before live reply) and the Scripts pad buttons (`deck-buttons-cache`).
 - Added Antigravity-compatible plugin support (`deck/plugins.py`, `deck/api/plugins.py`, `deck/static/app/13-plugins.js`):
   - Discovers plugins with `plugin.json` from `DECK_PLUGINS` or default roots (`DATA/plugins` and `~/.gemini/config/plugins`), alongside the built-in **Shelf & Review** plugin (combining the Review document reader and Shelf sidebar into one plugin), with **Settings → General → Plugins** toggles stored in `settings.plugins`.
   - Gives native built-in plugins (**Shelf & Review**) their own view tab in the top bar, while grouping enabled external GUI plugins (Antigravity MCP Apps) into a **Plugins ▾** dropdown menu in the top bar, opening in a right-hand split view beside Chat on PC (full-screen on phones).

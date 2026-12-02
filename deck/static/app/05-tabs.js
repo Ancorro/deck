@@ -410,31 +410,122 @@ async function killCurrent() {
   loadTabTrash();
 }
 
+let trashItems = [], trashHost = "", trashQuery = "";
+const trashAgo = (t) => {
+  const sec = Math.max(0, Date.now() / 1000 - t);
+  if (sec < 3600) return `${Math.max(1, Math.floor(sec / 60))}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+};
+function renderTabTrash() {
+  const dlg = $("#tabtrashdlg");
+  if (!dlg) return;
+  const hosts = [...new Set(trashItems.map((it) => it.host))];
+  if (trashHost && !hosts.includes(trashHost)) trashHost = "";
+  const q = trashQuery.trim().toLowerCase();
+  const filtered = trashItems.filter((it) => {
+    if (trashHost && it.host !== trashHost) return false;
+    if (!q) return true;
+    const hay = `${it.title || ""} ${it.label || ""} ${it.folder || ""} ${it.type || ""} ${AGENT_NAME[it.type] || ""} ${hostLabel(it.host)}`.toLowerCase();
+    return hay.includes(q);
+  });
+  $("#tabtrashcount").textContent = String(trashItems.length);
+  const emptyBtn = $("#tabtrashempty");
+  emptyBtn.hidden = !trashItems.length;
+  emptyBtn.textContent = trashHost ? `Empty ${hostLabel(trashHost)}` : "Empty trash";
+  const hostBar = $("#tabtrashhosts");
+  hostBar.hidden = hosts.length < 2;
+  if (hosts.length >= 2) {
+    const chip = (value, label, led) => h("button", {
+      type: "button",
+      class: `fchip${trashHost === value ? " on" : ""}`,
+      onclick: () => { trashHost = value; renderTabTrash(); },
+    }, ...(led ? [h("span", { class: "trashdot", style: `--hostled: ${led}` })] : []), label);
+    hostBar.replaceChildren(
+      chip("", `All (${trashItems.length})`, null),
+      ...hosts.map((host) => chip(
+        host,
+        `${hostLabel(host)} (${trashItems.filter((x) => x.host === host).length})`,
+        hostList.find((x) => x.name === host)?.led || "var(--screen-dim)",
+      )),
+    );
+  }
+  const act = (label, cls, run, title) => h("button", {
+    type: "button",
+    class: cls,
+    title: title || label,
+    onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await run(); } catch (err) { toast(err.message); }
+      await loadTabTrash();
+    },
+  }, label);
+  const list = $("#tabtrashlist");
+  if (!filtered.length) {
+    list.replaceChildren(h("p", { class: "hint trashempty" }, trashItems.length ? "No matching trashed chats." : "Trash is empty."));
+    return;
+  }
+  list.replaceChildren(...filtered.map((it) => {
+    const led = hostList.find((x) => x.name === it.host)?.led || "var(--screen-dim)";
+    return h("div", { class: "trashrow" },
+      h("span", { class: "trashicon", title: AGENT_NAME[it.type] || it.type }, icon(it.type)),
+      h("div", { class: "trashinfo" },
+        h("div", { class: "trashname" }, it.title || it.label || AGENT_NAME[it.type] || it.type),
+        h("div", { class: "trashmeta" },
+          h("span", { class: "trashhost", style: `--hostled: ${led}` }, hostLabel(it.host)),
+          it.folder ? ` · ${shortPath(it.folder)}` : "",
+          ` · ${trashAgo(it.deleted)}`)),
+      h("div", { class: "trashacts" },
+        act("Restore", "ghost small", async () => {
+          const { session } = await api("POST", `${hostBase(it.host)}/api/session-trash/${it.id}/restore`);
+          if (dlg.open) dlg.close();
+          await poll();
+          openSession(it.host === HOME_HOST ? session : `${it.host}/${session}`);
+        }, "Restore and resume conversation"),
+        act("Delete", "ghost small danger", () => api("DELETE", `${hostBase(it.host)}/api/session-trash/${it.id}`), "Delete forever")));
+  }));
+}
+$("#tabtrashbtn")?.addEventListener("click", () => {
+  const dlg = $("#tabtrashdlg");
+  if (!dlg) return;
+  renderTabTrash();
+  dlg.showModal();
+  $("#tabtrashq")?.focus();
+  loadTabTrash();
+});
+$("#tabtrashq")?.addEventListener("input", (e) => {
+  trashQuery = e.target.value;
+  renderTabTrash();
+});
+$("#tabtrashempty")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const targets = trashHost ? [trashHost] : [...new Set(trashItems.map((it) => it.host))];
+  if (!targets.length) return;
+  if (!confirmTwice(btn, trashHost ? `Empty ${hostLabel(trashHost)}?` : `Empty all (${trashItems.length})?`)) return;
+  btn.disabled = true;
+  try {
+    await Promise.all(targets.map((host) => api("DELETE", `${hostBase(host)}/api/session-trash`)));
+    await loadTabTrash();
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+});
 async function loadTabTrash() {
   const hosts = [HOME_HOST, ...hostList.filter((x) => !x.current && x.name !== HOME_HOST).map((x) => x.name)];
   const lists = await Promise.all(hosts.map((host) => api("GET", `${hostBase(host)}/api/session-trash`)
     .then((l) => l.map((it) => ({ ...it, host })), () => null)));
   if (lists[0] === null) return;
-  const items = lists.flat().filter(Boolean).sort((a, b) => b.deleted - a.deleted);
-  const box = $("#tabtrash");
-  box.hidden = !items.length;
-  box.querySelector("summary").replaceChildren(trashIcon(), h("span", { class: "ttlabel" }, ` Trash (${items.length})`));
-  const act = (label, run) => h("button", { type: "button", onclick: async (e) => {
-    e.target.disabled = true;
-    try { await run(); } catch (err) { toast(err.message); }
-    loadTabTrash();
-  } }, label);
-  const ago = (t) => { const d = (Date.now() / 1000 - t) / 86400; return d < 1 ? "today" : `${Math.floor(d)}d ago`; };
-  $("#tabtrashlist").replaceChildren(...items.map((it) => h("details", { class: "shelfitem" },
-    h("summary", {}, h("span", { class: "cicon" }, icon(it.type)), " ", it.title || it.label),
-    h("div", { class: "shelfmeta" }, h("span", { class: "trashhost", style: `--hostled: ${hostList.find((x) => x.name === it.host)?.led || "var(--screen-dim)"}` },
-      hostLabel(it.host)), ` · ${shortPath(it.folder)} · ${ago(it.deleted)}`),
-    h("div", { class: "shelfacts" },
-      act("Restore", async () => {
-        const { session } = await api("POST", `${hostBase(it.host)}/api/session-trash/${it.id}/restore`);
-        await poll(); openSession(it.host === HOME_HOST ? session : `${it.host}/${session}`);
-      }),
-      act("Delete forever", () => api("DELETE", `${hostBase(it.host)}/api/session-trash/${it.id}`))))));
+  trashItems = lists.flat().filter(Boolean).sort((a, b) => b.deleted - a.deleted);
+  const box = $("#tabtrash"), btn = $("#tabtrashbtn");
+  if (box) box.hidden = !trashItems.length;
+  if (btn) {
+    btn.title = `Closed chats trash (${trashItems.length})`;
+    btn.replaceChildren(
+      trashIcon(),
+      h("span", { class: "ttlabel" }, "Trash"),
+      h("span", { class: "ttcount" }, String(trashItems.length)),
+    );
+  }
+  if ($("#tabtrashdlg")?.open) renderTabTrash();
 }
 
 const setTabOrder = (v) => { tabOrder = v; };

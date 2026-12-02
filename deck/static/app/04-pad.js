@@ -19,8 +19,17 @@ $("#edit .types").replaceChildren(
   h("label", {}, h("input", { type: "radio", name: "type", value: "shell" }), h("span", {}, `${ICON.shell} Shell`)),
   ...AGENTS.map((a) => h("label", {}, h("input", { type: "radio", name: "type", value: a.id }), h("span", {}, icon(a.id), " ", a.name))));
 
+const BUTTONS_CACHE_KEY = "deck-buttons-cache";
+try {
+  const cachedBtns = JSON.parse(localStorage.getItem(BUTTONS_CACHE_KEY) || "null");
+  if (Array.isArray(cachedBtns) && cachedBtns.length) setButtons(cachedBtns);
+} catch { /* defaults */ }
+
 async function loadButtons() {
-  setButtons(await api("GET", "/api/buttons"));
+  if (buttons.length) { renderPad(); applyScriptShut(); }
+  const fresh = await api("GET", "/api/buttons");
+  setButtons(fresh);
+  try { localStorage.setItem(BUTTONS_CACHE_KEY, JSON.stringify(fresh)); } catch { /* private mode */ }
   renderPad();
   applyScriptShut();
 }
@@ -44,12 +53,6 @@ $("#padcol").addEventListener("click", (e) => {
   if ([$("#padcol"), $("#padslot"), $("#pad"), $("#chips")].includes(e.target)) $("#padhead").click();
 });
 
-$("#tabtrash > summary").addEventListener("click", (e) => {
-  if (!$("#padcol").classList.contains("shut")) return;
-  e.preventDefault();
-  $("#padhead").click();
-  $("#tabtrash").open = true;
-});
 $("#padadd").onclick = () => openEdit(null);
 function applyScriptShut() {
   $("#padcol").classList.toggle("scriptshut", !!prefs.scriptshut);

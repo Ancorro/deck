@@ -39,9 +39,14 @@ def keep(name: str) -> dict | None:
     kind = meta.get("agent")
     if kind not in agents.AGENTS or not st.get("resume"):
         return None
+    bmeta = sessions.bridges.meta(name) if sessions.bridges.exists(name) else {}
+    folder = bmeta.get("wsl_cwd") if bmeta.get("wsl") else config.win_path(meta.get("folder", ""))
     item = {"id": uuid.uuid4().hex[:10], "host": config.HOST_NAME, "type": kind, "label": meta.get("label") or kind,
-            "title": st.get("name") or meta.get("title", ""), "folder": config.win_path(meta.get("folder", "")),
+            "title": st.get("name") or meta.get("title", ""), "folder": folder,
             "yolo": sessions.yolo(name), "computer": bool(meta.get("computer")),
+            **({"clean": True} if bmeta.get("clean") else {}),
+            **({"wsl": True} if bmeta.get("wsl") else {}),
+            **({"bin": bmeta["bin"]} if bmeta.get("bin") else {}),
             "state": {"resume": st["resume"], "prefs": st.get("prefs") or {}, "name": st.get("name", "")},
             "deleted": time.time()}
     with _lock:
@@ -54,7 +59,9 @@ def restore(id_: str) -> str:
     with _lock:
         items = load()
         item = next(x for x in items if x["id"] == id_)
-        b = buttons.new_agent_button(item["type"], "", item["folder"], item["yolo"], bool(item.get("computer")))
+        b = buttons.new_agent_button(item["type"], "", item["folder"], item["yolo"], bool(item.get("computer")),
+                                     clean=bool(item.get("clean")), wsl=bool(item.get("wsl")),
+                                     bin_name=str(item.get("bin") or ""))
         name = sessions.start_run(b, state=item["state"])
         _save([x for x in items if x["id"] != id_])
         return name
@@ -63,3 +70,8 @@ def restore(id_: str) -> str:
 def delete(id_: str) -> None:
     with _lock:
         _save([x for x in load() if x["id"] != id_])
+
+
+def clear() -> None:
+    with _lock:
+        _save([])

@@ -39,7 +39,7 @@ def clean_button(raw: dict) -> dict:
             raise ValueError("invalid button id")
     else:
         bid = uuid.uuid4().hex[:8]
-    return {
+    out = {
         "id": bid,
         "label": label,
         "type": kind,
@@ -49,6 +49,17 @@ def clean_button(raw: dict) -> dict:
         "host": str(raw.get("host", "")).strip(),  # run on this Deck host (its /peer proxy); "" = the host serving the pad
         "fields": clean_fields(raw.get("fields")) if kind == "shell" else [],
     }
+    if kind != "shell":
+        if str(raw.get("clean", False)).lower() in ("1", "true", "on"):
+            out["clean"] = True
+        if str(raw.get("wsl", False)).lower() in ("1", "true", "on"):
+            out["wsl"] = True
+        bin_name = str(raw.get("bin", "")).strip()
+        if bin_name:
+            if not re.fullmatch(r"[\w./-]{1,120}", bin_name):
+                raise ValueError("invalid bin")
+            out["bin"] = bin_name
+    return out
 
 
 def clean_fields(raw) -> list[str]:
@@ -137,13 +148,15 @@ def bug_button(report: str, agent: str | None = None) -> dict:
                          "text": BUG_PROMPT.format(report=report)})
 
 
-def new_agent_button(agent: str, text: str = "", cwd: str = "", yolo: bool = False, computer: bool = False) -> dict:
+def new_agent_button(agent: str, text: str = "", cwd: str = "", yolo: bool = False, computer: bool = False,
+                     *, clean: bool = False, wsl: bool = False, bin_name: str = "") -> dict:
     """A one-off agent session from the pad's New key; blank text = empty interactive session. computer: a Computer
-    session, this host's desktop as MCP tools (agents.computer_args)."""
+    session, this host's desktop as MCP tools (agents.computer_args). clean: no Deck harness metadata/env/stamps."""
     label = AGENT_LABELS.get(agent)
     if not label:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-    b = clean_button({"id": "new", "label": label, "type": agent, "cwd": cwd, "text": text, "yolo": yolo})
+    b = clean_button({"id": "new", "label": label, "type": agent, "cwd": cwd, "text": text, "yolo": yolo,
+                      "clean": clean, "wsl": wsl, "bin": bin_name})
     if not computer:
         return b
     return {**b, "label": "Computer" if agent == "claude" else f"Computer ({label})", "computer": True}

@@ -561,17 +561,86 @@ async function openAttachPicker(btn) {
   pop.hidden = false;
   placeMenu();
 }
+const menuCache = new Map();
+const pendingMenuPicks = new Map();
+const MENU_CACHE_KEY = "deck-menu-cache";
+function readStoredMenus() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MENU_CACHE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
+}
+function menuCacheKey(btn) {
+  const cmd = btn?.dataset?.cmd || "";
+  if (cmd === "/resume") return `resume|${attached || ""}`;
+  const cur = sessions.find((x) => x.name === attached);
+  return `${hostOf(attached) || "local"}|${cur?.type || ""}|${cmd}`;
+}
+function getCachedMenu(key) {
+  let hit = menuCache.get(key);
+  if (hit) return hit;
+  const stored = readStoredMenus()[key];
+  if (stored && Array.isArray(stored.options) && stored.options.length) {
+    hit = { title: stored.title || "", options: stored.options, at: Number(stored.at) || 0 };
+    menuCache.set(key, hit);
+    return hit;
+  }
+  return null;
+}
+function saveCachedMenu(key, title, options) {
+  const entry = { title: title || "", options: [...options], at: Date.now() };
+  menuCache.set(key, entry);
+  try {
+    const all = readStoredMenus();
+    all[key] = entry;
+    // Cap stored keys so localStorage stays compact across many sessions.
+    const keys = Object.keys(all);
+    if (keys.length > 48) {
+      keys.sort((a, b) => (all[a]?.at || 0) - (all[b]?.at || 0));
+      for (const old of keys.slice(0, keys.length - 48)) delete all[old];
+    }
+    localStorage.setItem(MENU_CACHE_KEY, JSON.stringify(all));
+  } catch { /* private mode / quota */ }
+}
+function renderMenuOptions(pop, req, title, options) {
+  const sig = `${title || ""}\0${options.join("\0")}`;
+  if (pop.dataset.sig === sig && pop.querySelector("button")) return;
+  pop.dataset.sig = sig;
+  pop.replaceChildren(
+    ...(title ? [h("div", { class: "mmtitle" }, title)] : []),
+    ...options.map((o) => h("button", { type: "button", onclick: () => {
+      if (ws?.readyState !== 1) return toast("Chat not connected yet");
+      if (req.liveId) {
+        ws.send(JSON.stringify({ t: "answer", id: req.liveId, value: o }));
+      } else {
+        pendingMenuPicks.set(req.rid, { value: o, at: Date.now() });
+      }
+      closeMenu();
+    } }, o.trim())),
+  );
+  placeMenu();
+}
 function openMenu(btn) {
   closeMenu();
   if (ws?.readyState !== 1) { toast("Chat not connected yet"); return; }
   const rid = `m${Date.now()}`, pop = $("#msgmenu");
-  setMenuReq({ rid, btn }); setMenuSession(attached);
+  const cacheKey = menuCacheKey(btn);
+  const req = { rid, btn, cacheKey, liveId: null, answered: false };
+  setMenuReq(req); setMenuSession(attached);
   btn.setAttribute("aria-expanded", "true");
-  pop.replaceChildren(h("div", { class: "mmnote" }, "…"));
-  pop.hidden = false;
-  placeMenu();
+  pop.dataset.sig = "";
+  const cached = getCachedMenu(cacheKey);
+  if (cached?.options?.length) {
+    pop.hidden = false;
+    renderMenuOptions(pop, req, cached.title, cached.options);
+  } else {
+    pop.replaceChildren(h("div", { class: "mmnote" }, "…"));
+    pop.hidden = false;
+    placeMenu();
+  }
   ws.send(JSON.stringify({ t: "menu", text: btn.dataset.cmd, rid }));
   setTimeout(() => {
+    if (pendingMenuPicks.has(rid)) pendingMenuPicks.delete(rid);
     if (menuReq?.rid === rid && !menuReq.answered && !pop.querySelector("button")) {
       pop.replaceChildren(h("div", { class: "mmnote" }, "No answer: Harness → Restart gives this chat the menus"));
       placeMenu();
@@ -579,16 +648,26 @@ function openMenu(btn) {
   }, 30000);
 }
 function fillMenu(ev) {
-  if (menuReq) menuReq.answered = true;
+  const pending = pendingMenuPicks.get(ev.rid);
+  if (pending) {
+    pendingMenuPicks.delete(ev.rid);
+    if (ev.id && ev.options?.length && ws?.readyState === 1) {
+      const exact = ev.options.find((o) => o === pending.value) || ev.options.find((o) => o.trim() === pending.value.trim());
+      if (exact) ws.send(JSON.stringify({ t: "answer", id: ev.id, value: exact }));
+    }
+  }
+  if (!menuReq || menuReq.rid !== ev.rid) return;
+  menuReq.answered = true;
+  menuReq.liveId = ev.id || null;
   const pop = $("#msgmenu");
-  pop.replaceChildren(...(ev.options?.length ? [
-    ...(ev.title ? [h("div", { class: "mmtitle" }, ev.title)] : []),
-    ...ev.options.map((o) => h("button", { type: "button", onclick: () => {
-      if (ws?.readyState !== 1) return toast("Chat not connected yet");
-      ws.send(JSON.stringify({ t: "answer", id: ev.id, value: o }));
-      closeMenu();
-    } }, o.trim()))] : [h("div", { class: "mmnote" }, ev.message || "Nothing to choose from")]));
-  placeMenu();
+  if (ev.options?.length) {
+    if (menuReq.cacheKey) saveCachedMenu(menuReq.cacheKey, ev.title || "", ev.options);
+    renderMenuOptions(pop, menuReq, ev.title || "", ev.options);
+  } else {
+    pop.dataset.sig = "";
+    pop.replaceChildren(h("div", { class: "mmnote" }, ev.message || "Nothing to choose from"));
+    placeMenu();
+  }
 }
 function placeMenu() {
   const { btn } = menuReq || {}, pop = $("#msgmenu"), box = pop.parentElement;

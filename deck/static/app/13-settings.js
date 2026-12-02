@@ -218,7 +218,7 @@ function openSettings() {
   renderAgentDefaults();
   $("#setform details.setsec").open = wide.matches;
   let tab = "look";
-  try { tab = ["general", "hosts"].includes(localStorage.getItem("deck-settab")) ? localStorage.getItem("deck-settab") : "look"; } catch { /* first visit */ }
+  try { tab = ["general", "plugins", "hosts"].includes(localStorage.getItem("deck-settab")) ? localStorage.getItem("deck-settab") : "look"; } catch { /* first visit */ }
   setTab(tab);
   $("#setalias").value = deckName;
   $("#setalias").placeholder = hostCurrent;

@@ -474,7 +474,7 @@ Tap the Deck name. One page; every control saves the moment it changes (`PUT /ap
 
 ### Plugins
 
-Deck discovers Antigravity-compatible plugins (subdirectories with `plugin.json`) in `DECK_PLUGINS` (path-separated) or, by default, `DATA/plugins` and `~/.gemini/config/plugins`. Enable or disable plugins in Settings → General → Plugins (`settings.plugins.<id>.enabled`, overriding `plugin.json`'s `disabled`).
+Deck discovers Antigravity-compatible plugins (subdirectories with `plugin.json`) in `DECK_PLUGINS` (path-separated) or, by default, `DATA/plugins` and `~/.gemini/config/plugins`. Enable or disable plugins in **Settings → Plugins**. Choices are stored in `settings.plugins.<id>.enabled` (overriding `plugin.json`'s `disabled`).
 
 The built-in **Review** plugin combines the Review document reader and the Shelf sidebar into one native plugin with its own view tab in the top bar (opening both Review and Shelf beside Chat on PC, or Shelf full-screen on phones). Enabled external plugins with a user interface — such as Antigravity MCP (Model Context Protocol) Apps — appear in the **Plugins ▾** dropdown menu in the top bar and open in the right-hand split pane beside Chat on PC (full-screen on phones). Plugins that declare an MCP server in `mcp_config.json` with a `ui://` MCP App resource start on demand over stdio, stream JSON-RPC tool calls and resource reads through `/api/plugins/{id}/rpc`, follow Deck's light/dark theme, and stop automatically after 10 minutes idle or when disabled.
 

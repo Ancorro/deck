@@ -47,7 +47,7 @@ function places() {
   const add = (...parts) => { for (let i = 1; i <= parts.length; i++) out.add(['Settings', ...parts.slice(0, i)].join(' → ')); };
   for (const m of form.matchAll(/<(section|details) class="setsec" data-sec="(\w+)"[\s\S]*?<\/\1>/g)) {
     const sec = m[0], key = m[2], name = text(sec.match(/class="setgroup">([^<]+)</)[1]);
-    const tab = key === 'look' ? 'Appearance' : key === 'hosts' ? 'Hosts' : 'General';
+    const tab = key === 'look' ? 'Appearance' : key === 'plugins' ? 'Plugins' : key === 'hosts' ? 'Hosts' : 'General';
     const at = tab === name ? [tab] : [tab, name];
     add(...at);
     // a row's name: its text up to its hint or wide control (a switch's input comes first and is dropped)

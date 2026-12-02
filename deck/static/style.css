@@ -1240,9 +1240,11 @@ button.hostrow .cicon { width: 18px; text-align: center; font: 600 var(--fs)/1 v
 .settabs button:hover { color: var(--frame-text); }
 .settabs button[aria-selected=true] { background: var(--pane); color: var(--pane-text); font-weight: 600; box-shadow: 0 1px 3px #0002, inset 0 0 0 1px var(--frame-line); }
 #setform { display: flex; flex-direction: column; gap: 12px; }
-#setform[data-tab=general] .setsec:is([data-sec=look], [data-sec=hosts]), #setform[data-tab=look] .setsec:not([data-sec=look]),
+#setform[data-tab=general] .setsec:is([data-sec=look], [data-sec=plugins], [data-sec=hosts]),
+#setform[data-tab=look] .setsec:not([data-sec=look]),
+#setform[data-tab=plugins] .setsec:not([data-sec=plugins]),
 #setform[data-tab=hosts] .setsec:not([data-sec=hosts]) { display: none !important; }
-#setform:is([data-tab=look], [data-tab=hosts]) .setsec > .setgroup { display: none; } /* the tab names it */
+#setform:is([data-tab=look], [data-tab=plugins], [data-tab=hosts]) .setsec > .setgroup { display: none; } /* the tab names it */
 .settabs button.off { opacity: .4; cursor: not-allowed; }
 .settabs button.off:hover { color: var(--frame-text-2); }
 #setaccentwheel { position: relative; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; background: var(--c);

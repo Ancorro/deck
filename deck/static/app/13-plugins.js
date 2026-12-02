@@ -132,6 +132,10 @@ window.addEventListener("message", async (ev) => {
     reply({ mode: params?.mode || "inline" });
     return;
   }
+  if (method === "ui/update-model-context" || method === "ui/notifications/size-changed" || method === "notifications/message") {
+    reply({});
+    return;
+  }
   if (method === "ui/message") {
     const blocks = Array.isArray(params?.content) ? params.content : [];
     const text = blocks.filter((b) => b?.type === "text" && b.text).map((b) => b.text).join("\n").trim();

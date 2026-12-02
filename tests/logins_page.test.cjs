@@ -36,7 +36,7 @@ test('Log in goes to the host that runs the tool and opens its tab once the colu
 test('Settings tabs: Appearance first and opened by default; each tab shows only its own sections (user 2026-11-08)', () => {
   const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
   assert.match(html, /<div id="settabs" class="settabs" role="tablist">\s*<button[^>]*data-tab="look"[^>]*>Appearance<\/button>\s*<button[^>]*data-tab="general"[^>]*>General<\/button>/);
-  assert.match(css, /#setform\[data-tab=general\] \.setsec:is\(\[data-sec=look\], \[data-sec=hosts\]\), #setform\[data-tab=look\] \.setsec:not\(\[data-sec=look\]\)/);
+  assert.match(css, /#setform\[data-tab=general\] \.setsec:is\(\[data-sec=look\], \[data-sec=plugins\], \[data-sec=hosts\]\),\s*#setform\[data-tab=look\] \.setsec:not\(\[data-sec=look\]\),\s*#setform\[data-tab=plugins\] \.setsec:not\(\[data-sec=plugins\]\)/);
   assert.match(settings, /function setTab\(tab\) \{[\s\S]*?localStorage\.setItem\("deck-settab", tab\)/);
   assert.match(settings, /\$\("#setform details\.setsec"\)\.open = wide\.matches;\s*let tab = "look";[\s\S]*?setTab\(tab\);/);
 });

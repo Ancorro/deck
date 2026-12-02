@@ -9,15 +9,153 @@ import { loadTabTrash } from "./05-tabs.js";
 import { say } from "./06-terminal.js";
 import { chatShell, sendWaitingNow, setSendNowNext } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
-import { fullItem, shelfLive } from "./10-shelf.js";
+import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
 import { hostList, loadHosts } from "./13-settings.js";
 
 for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar button[data-cmd]")) k.onclick = () => {
   showHarness(false);
-  if (k.closest(".msgbar") && chatShell) { if (menuReq?.btn === k) closeMenu(); else openMenu(k); return; }
+  if (k.closest(".msgbar") && chatShell) {
+    if (menuReq?.btn === k) { closeMenu(); return; }
+    if (k.dataset.cmd === "/model") { openModelPicker(k); return; }
+    openMenu(k);
+    return;
+  }
   if (!say(k.dataset.cmd)) toast("Terminal not connected yet");
 };
+const providerCache = new Map();
+async function openModelPicker(btn) {
+  closeMenu();
+  if (!attached) { toast("No session open"); return; }
+  const rid = `mp${Date.now()}`, pop = $("#msgmenu");
+  const cur = sessions.find((x) => x.name === attached);
+  const curType = cur?.type || "";
+  const at = hostBase(hostOf(attached));
+  setMenuReq({ rid, btn }); setMenuSession(attached);
+  btn.setAttribute("aria-expanded", "true");
+  pop.classList.add("mmwide");
+  pop.replaceChildren(h("div", { class: "mmnote" }, "Loading providers & models…"));
+  pop.hidden = false;
+  placeMenu();
+  let providers = null;
+  const cached = providerCache.get(at);
+  if (cached && Date.now() - cached.at < 120e3) providers = cached.providers;
+  else {
+    try {
+      const res = await api("GET", `${at}/api/models`);
+      providers = Array.isArray(res?.providers) ? res.providers : [];
+      providerCache.set(at, { at: Date.now(), providers });
+    } catch {
+      providers = null;
+    }
+  }
+  if (menuReq?.rid !== rid) return;
+  if (!providers || !providers.length) {
+    pop.classList.remove("mmwide");
+    return openMenu(btn);
+  }
+  let activeProv = "all", query = "";
+  const search = h("input", { class: "mmsearch", type: "search", placeholder: "Filter providers or models…", autocomplete: "off" });
+  const tabs = h("div", { class: "mmtabs" });
+  const list = h("div", { class: "mmlist" });
+  const pickModel = async (prov, modelId) => {
+    closeMenu();
+    if (prov.id === curType) {
+      if (modelId) {
+        if (!say(`/model ${modelId}`)) toast("Chat not connected yet");
+      } else {
+        openMenu(btn);
+      }
+      return;
+    }
+    try {
+      toast(`Switching to ${prov.name}${modelId ? ` (${modelId})` : ""}…`);
+      await api("POST", `/api/sessions/${encodeURIComponent(attached)}/swap`, { agent: prov.id, model: modelId || "" });
+      poll();
+    } catch (err) {
+      toast(err.message || "Could not switch agent");
+    }
+  };
+  const render = () => {
+    const q = query.trim().toLowerCase();
+    tabs.replaceChildren(
+      h("button", { type: "button", class: `mmtab${activeProv === "all" ? " on" : ""}`, onclick: () => { activeProv = "all"; render(); } }, "All"),
+      ...providers.map((p) => h("button", {
+        type: "button",
+        class: `mmtab${activeProv === p.id ? " on" : ""}${p.id === curType ? " cur" : ""}`,
+        onclick: () => { activeProv = p.id; render(); },
+      }, `${p.glyph || ""} ${p.name}`.trim())),
+    );
+    const rows = [];
+    for (const p of providers) {
+      if (activeProv !== "all" && activeProv !== p.id) continue;
+      const models = (p.models && p.models.length) ? p.models : [{ model: "", displayName: "Default" }];
+      const matched = q ? models.filter((m) =>
+        `${p.name} ${p.id} ${m.displayName || ""} ${m.model || ""}`.toLowerCase().includes(q)) : models;
+      if (!matched.length) continue;
+      rows.push(h("div", { class: "mmgroup" },
+        h("span", {}, `${p.glyph || ""} ${p.name}`.trim()),
+        p.id === curType ? h("span", { class: "mmbadge" }, "current") : ""));
+      for (const m of matched) {
+        const label = m.displayName || m.model || "Default";
+        const sub = m.model && m.model !== label ? m.model : "";
+        rows.push(h("button", { type: "button", class: "mmitem", onclick: () => pickModel(p, m.model || "") },
+          h("span", { class: "mmitemname" }, label),
+          sub ? h("span", { class: "mmitemsub" }, sub) : ""));
+      }
+    }
+    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "mmnote" }, "No matching models")]));
+    placeMenu();
+  };
+  search.oninput = () => { query = search.value; render(); };
+  pop.replaceChildren(search, tabs, list);
+  render();
+  search.focus();
+}
+async function openAttachPicker(btn) {
+  if (menuReq?.btn === btn) { closeMenu(); return; }
+  closeMenu();
+  const rid = `ap${Date.now()}`, pop = $("#msgmenu");
+  setMenuReq({ rid, btn }); setMenuSession(attached);
+  btn.setAttribute("aria-expanded", "true");
+  pop.classList.add("mmwide");
+  pop.hidden = false;
+  if (!shelfLive.length) await loadShelf();
+  if (menuReq?.rid !== rid) return;
+  const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
+  let query = "";
+  const uploadBtn = h("button", { type: "button", class: "mmitem mmaction", onclick: () => { closeMenu(); $("#upfile").click(); } },
+    h("span", { class: "mmitemname" }, "Upload files from device…"));
+  const search = items.length > 4
+    ? h("input", { class: "mmsearch", type: "search", placeholder: "Filter shelf items…", autocomplete: "off" })
+    : null;
+  const list = h("div", { class: "mmlist" });
+  const kindIcon = (it) => it.kind === "doc" ? "📄" : it.kind === "link" ? "🔗" : "💬";
+  const render = () => {
+    const q = query.trim().toLowerCase();
+    const matched = q ? items.filter((it) => `${it.title || ""} ${it.file?.name || ""} ${it.url || ""}`.toLowerCase().includes(q)) : items;
+    const rows = [h("div", { class: "mmgroup" }, h("span", {}, "From Shelf"))];
+    if (!matched.length) {
+      rows.push(h("div", { class: "mmnote" }, items.length ? "No matching shelf items" : "Shelf is empty"));
+    } else {
+      for (const it of matched.slice(0, 40)) {
+        const added = attachedItems.some((a) => a.id === it.id);
+        const title = it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
+        rows.push(h("button", {
+          type: "button",
+          class: `mmitem${added ? " added" : ""}`,
+          onclick: () => { attachFromShelf(it.id); render(); toast(`Attached: ${title}`); },
+        }, h("span", { class: "mmitemname" }, `${kindIcon(it)} ${title}`), added ? h("span", { class: "mmbadge" }, "added") : ""));
+      }
+    }
+    list.replaceChildren(...rows);
+    placeMenu();
+  };
+  if (search) search.oninput = () => { query = search.value; render(); };
+  pop.replaceChildren(uploadBtn, ...(search ? [search] : []), list);
+  render();
+  if (search) search.focus();
+}
 function openMenu(btn) {
   closeMenu();
   if (ws?.readyState !== 1) { toast("Chat not connected yet"); return; }
@@ -58,7 +196,9 @@ function placeMenu() {
   if (!right && over > 0) pop.style.left = `${Math.max(0, l - over)}px`;
 }
 function closeMenu() {
-  $("#msgmenu").hidden = true;
+  const pop = $("#msgmenu");
+  pop.hidden = true;
+  pop.classList.remove("mmwide");
   menuReq?.btn.setAttribute("aria-expanded", "false");
   setMenuReq(null);
 }
@@ -172,7 +312,7 @@ $("#copyall").onclick = async () => {
 };
 document.addEventListener("pointerdown", (ev) => {
   if (!$("#harness").hidden && !ev.target.closest("#harness, #harnessbtn")) showHarness(false);
-  if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd]")) closeMenu();
+  if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd], #upbtn")) closeMenu();
 });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && menuReq) closeMenu(); });
 
@@ -453,7 +593,7 @@ document.addEventListener("paste", (e) => {
   e.preventDefault();
   uploadToChat(files);
 });
-$("#upbtn").onclick = () => $("#upfile").click();
+$("#upbtn").onclick = (e) => openAttachPicker(e.currentTarget);
 $("#upfile").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files); };
 const hasFiles = (e) => e.dataTransfer?.types.includes("Files") && $("#term").classList.contains("chat");
 $("#term").addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); $("#term").classList.add("dropchat"); } });

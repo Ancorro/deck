@@ -309,6 +309,22 @@ async def restart_session(request):
     return web.json_response({"ok": True})
 
 
+async def swap_session_agent(request):
+    name = request.match_info["name"]
+    if not await asyncio.to_thread(sessions.session_exists, name):
+        raise web.HTTPNotFound()
+    body = await read_json_obj(request)
+    agent = str(body.get("agent") or "").strip()
+    model = str(body.get("model") or "").strip()
+    if not agent:
+        return bad_request("agent is required")
+    try:
+        res = await asyncio.to_thread(sessions.swap_agent, name, agent, model)
+    except (ValueError, RuntimeError) as e:
+        return bad_request(e)
+    return web.json_response(res)
+
+
 async def shell_session(request):
     body = await read_json_obj(request, optional=True)
     try:
@@ -471,6 +487,7 @@ def routes() -> list:
         web.post("/api/session-trash/{id}/restore", restore_session),
         web.delete("/api/session-trash/{id}", forget_session),
         web.post("/api/sessions/{name}/restart", restart_session),
+        web.post("/api/sessions/{name}/swap", swap_session_agent),
         web.post("/api/sessions/{name}/move", move_session),
         web.post("/api/sessions/{name}/rename", rename_session),
         web.put("/api/sessions/{name}/project", project_session),

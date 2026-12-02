@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from . import bridges, config, settings, store
-from .agents import AGENTS, YOLO_FLAGS, build_argv, resolve_cwd
+from .agents import AGENT_LABELS, AGENTS, YOLO_FLAGS, build_argv, resolve_cwd
 from .projects import project_of
 from .settings import remember_folder
 
@@ -144,6 +144,42 @@ def restart_agent(name: str) -> None:
     argv = build_argv(b)
     bridges.update(name, argv=argv, pid=bridges.spawn(name, argv, m.get("cwd") or str(config.HOME)),
                    spawned=int(time.time()))
+
+
+def swap_agent(name: str, agent: str, model: str = "") -> dict:
+    """Swap the agent (and optionally model) running in an existing chat session, keeping its folder and chat log."""
+    if not bridges.exists(name):
+        raise ValueError("not an agent session")
+    if agent not in AGENTS:
+        raise ValueError(f"unknown agent: {agent}")
+    if model and not settings.valid_model(agent, model):
+        raise ValueError(f"invalid model for {agent}: {model}")
+    m = bridges.meta(name)
+    old_type = m.get("type", "")
+    if old_type not in AGENTS:
+        raise ValueError("not an agent session")
+    bridges.stop(name)
+    # Reset resume/session id when switching to a different agent CLI; keep chat log intact.
+    st = chat_state(name)
+    if agent != old_type:
+        for k in ("resume", "thread", "conv", "session_id", "orchestrator", "planner", "executor", "effort", "mode"):
+            st.pop(k, None)
+    if model:
+        st["model"] = model
+    elif agent != old_type:
+        st.pop("model", None)
+    store.write_json(config.CHAT_DIR / f"{name}.state", st, indent=None, trailing_newline=False)
+    label = AGENT_LABELS.get(agent, agent)
+    note_text = f"Switched agent to {label}" + (f" ({model})" if model else "")
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    with (config.CHAT_DIR / f"{name}.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"t": "note", "text": note_text, "ts": int(time.time())}) + "\n")
+    b = {"type": agent, "text": "", "resume": agent == old_type, "yolo": bool(m.get("yolo")), "chat": True,
+         "session": name, "computer": bool(m.get("computer")), **({"model": model} if model else {})}
+    argv = build_argv(b)
+    pid = bridges.spawn(name, argv, m.get("cwd") or str(config.HOME))
+    bridges.update(name, type=agent, argv=argv, pid=pid, spawned=int(time.time()))
+    return {"ok": True, "type": agent, "model": model}
 
 
 SHELL_SESSION = "deck-shell"

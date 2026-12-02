@@ -222,3 +222,23 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
         r = await client.post("/api/plugins/demo-plugin/open", json={})
         assert r.status == 400
     await plugins.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_all_models_endpoint(tmp_path, monkeypatch):
+    from deck import agents
+    from deck.api import host as host_api
+
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(agents, "agents_installed", lambda: ["claude"])
+    monkeypatch.setattr(host_api, "_models_cache", {})
+
+    app = make_app()
+    async with TestClient(TestServer(app)) as client:
+        r = await client.get("/api/models")
+        assert r.status == 200
+        body = await r.json()
+        assert len(body["providers"]) == 1
+        assert body["providers"][0]["id"] == "claude"
+        assert any(m["model"] == "opus" for m in body["providers"][0]["models"])
+

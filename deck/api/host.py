@@ -166,6 +166,30 @@ async def _local_models(kind: str) -> list[dict] | None:
 _models_cache: dict[str, tuple[float, list[dict], str]] = {}
 
 
+async def all_models(_):
+    installed = await asyncio.to_thread(agents.agents_installed)
+    now = time.time()
+
+    async def load_one(kind: str) -> dict:
+        spec = agents.SPECS_BY_ID.get(kind) or {}
+        hit = _models_cache.get(kind)
+        if hit and now - hit[0] < 600:
+            data = hit[1]
+        else:
+            data = await _local_models(kind) or []
+            if data:
+                _models_cache[kind] = (now, data, config.HOST_NAME)
+        return {
+            "id": kind,
+            "name": spec.get("name", kind),
+            "glyph": spec.get("glyph", "◈"),
+            "models": data,
+        }
+
+    providers = await asyncio.gather(*(load_one(k) for k in installed))
+    return web.json_response({"providers": list(providers)})
+
+
 async def agent_models(request):
     import aiohttp
     kind = request.match_info["kind"]
@@ -424,6 +448,7 @@ def routes() -> list:
     return [
         web.get("/api/settings", get_settings),
         web.put("/api/settings", put_settings),
+        web.get("/api/models", all_models),
         web.get("/api/models/{kind}", agent_models),
         web.get("/api/hosts", get_hosts),
         web.get("/api/logins", get_logins),

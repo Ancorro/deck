@@ -14,7 +14,7 @@ import { loadBoard, shelfOpen } from "./10-shelf.js";
 import { setReview, setWeb, webOn } from "./11-review.js";
 import { codeRetheme, setCode } from "./12-code.js";
 import { saveSetting } from "./13-settings.js";
-import { rethemePlugins, setPlugins } from "./13-plugins.js";
+import { activePlugin, rethemePlugins, setPlugins } from "./13-plugins.js";
 
 let chatShape = ""; // the prefs the chat's heights depend on, as last applied
 function applyPrefs() {
@@ -25,6 +25,7 @@ function applyPrefs() {
   $("#docsendon").checked = $("#codesendon").checked = prefs.readernote !== false;
   $("#term").classList.toggle("notools", prefs.chattools === false);
   $("#app").classList.toggle("debug", !!prefs.debug);
+  $("#app").classList.toggle("padfullshut", !!prefs.padfullshut);
   document.documentElement.dataset.theme = shownTheme();
   themeColor();
   if (term) term.options.theme = termTheme();
@@ -109,7 +110,7 @@ function show(v, connect = true) {
   try { localStorage.setItem("deck-view", savedView); } catch { /* this visit only */ }
   $("#chips").hidden = v !== "term";
   for (const el of document.querySelectorAll(".view")) el.hidden = !isVisible(el.id, v);
-  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? "plugins" : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
+  const on = v !== "term" ? v : boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
   for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
   if (connect) {
     if (v === "term") {
@@ -166,11 +167,13 @@ function computerScreen() {
     setScreen(false); window.deckScreen?.onShow("term");
   }
   if (view === "term") {
-    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? "plugins" : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
+    const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : reviewOn ? "review" : "term";
     for (const t of document.querySelectorAll(".tabbar button")) t.classList.toggle("on", t.dataset.view === on);
   }
 }
-for (const t of document.querySelectorAll(".tabbar button")) t.onclick = () => {
+$(".tabbar").addEventListener("click", (e) => {
+  const t = e.target.closest("button[data-view]");
+  if (!t) return;
   const v = t.dataset.view;
   const cur = attached && sessions.find((x) => x.name === attached);
   screenDismissed = cur?.computer && v !== "screen" ? cur.name : "";
@@ -180,11 +183,17 @@ for (const t of document.querySelectorAll(".tabbar button")) t.onclick = () => {
     show("board");
     return;
   }
+  if (v.startsWith("plugin:")) {
+    setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(false);
+    setPlugins(true, v.slice(7));
+    show("term");
+    return;
+  }
   if (["term", "review", "code", "web", "plugins", "screen", "board"].includes(v)) {
     setWeb(v === "web"); setReview(v === "review"); setCode(v === "code"); setPlugins(v === "plugins"); setScreen(v === "screen"); setBoard(v === "board");
   }
   show("term");
-};
+});
 
 // Shared splitter-resize helper (#screengrip vertical, #docgrip horizontal), cleaning up both pointerup and pointercancel.
 function makeSplitter(grip, { init, measure, apply, onDone, onReset }) {
@@ -332,7 +341,7 @@ $("#layoutbtn").onclick = (e) => {
   makeSplitter($("#docgrip"), {
     init() { try { const f = +localStorage.getItem("deck-review-split"); if (f > 0.15 && f < 0.85) split(f); } catch { /* half and half */ } },
     measure() {
-      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? $("#pluginpane") : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
+      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#shelf") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
       const t = $("#term").getBoundingClientRect(), d = pane.getBoundingClientRect(), g = $("#docgrip").getBoundingClientRect();
       const a = t.left;
       const fixed = (el) => { const s = getComputedStyle(el); return ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(s[k]), 0); };

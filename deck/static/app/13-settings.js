@@ -229,6 +229,7 @@ function openSettings() {
   f.thinkopen.checked = !!prefs.thinkopen; f.notesopen.checked = !!prefs.notesopen;
   f.sessionagents.checked = !!prefs.sessionagents;
   f.composer.checked = prefs.composer !== false; f.font.value = font();
+  if (f.padfullshut) f.padfullshut.checked = !!prefs.padfullshut;
   if (f.ui) f.ui.value = String(Math.round(uiZoom() * 100));
   if (f.uitext) f.uitext.value = String(Math.round(uiText() * 100));
   if (f.statusbar) f.statusbar.checked = prefs.statusbar !== false;

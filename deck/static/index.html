@@ -242,7 +242,6 @@
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
         <button data-view="web"><span class="tl">Web</span></button>
-        <button data-view="plugins" id="pluginstab" hidden><span class="tl">Plugins</span></button>
         <button data-view="screen" id="screentab" hidden><span class="tl">Screen</span></button>
         <!-- Board last (user 2026-11-02: "make the board last view tab") -->
         <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
@@ -311,7 +310,7 @@
       <!-- Plugins view: Antigravity-compatible plugins and MCP App panes (13-plugins.js) -->
       <section id="pluginpane" hidden>
         <div class="dochead pluginhead">
-          <div id="plugintabs"></div>
+          <div id="plugintitle" class="plugintitle"></div>
           <button type="button" id="pluginreload" class="ghost small" hidden aria-label="Reload plugin" title="Restart and reload plugin">↻</button>
           <button type="button" id="pluginstop" class="ghost small" hidden aria-label="Stop plugin" title="Stop plugin server">Stop</button>
         </div>
@@ -548,6 +547,7 @@
     <label class="setrow stack">Status line format <small class="sethint">optional template: {model} {context} {limits} {cost} {mode} {folder} {host} {other}</small>
       <input name="statusfmt" placeholder="{model} · {context} · {limits} · {mode}" maxlength="160" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <h4 class="setsub">Layout &amp; keys</h4>
+    <label class="setrow"><input type="checkbox" name="padfullshut"> Session column fully collapses <small class="sethint">on: collapse to a thin edge strip instead of the icon rail</small></label>
     <div class="setrow stack">Shelf: new items go
     <div class="agentpick" role="radiogroup" aria-label="Shelf: new items go">
       <label><input type="radio" name="shelfnew" value="bottom"><span>Bottom</span></label>

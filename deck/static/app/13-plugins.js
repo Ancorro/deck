@@ -1,9 +1,10 @@
-// ---- Plugins: Antigravity-compatible plugin discovery, Settings toggles, and MCP Apps iframe host ----
+// ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
   $, api, boardOn, codeOn, fit, h, pluginsOn, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
+import { loadShelf } from "./10-shelf.js";
 import { openLink, setReview, setWeb, webOn } from "./11-review.js";
 import { setCode } from "./12-code.js";
 
@@ -24,7 +25,10 @@ let activePluginId = "";
 let activeServer = "";
 let activeToolResult = null;
 let activeIframe = null;
+let activeIframeFor = "";
 let activeOpenSeq = 0;
+
+const activePlugin = () => activePluginId;
 
 function pluginLogo(p, cls = "pluginlogo") {
   if (p.hasLogo) {
@@ -145,7 +149,7 @@ window.addEventListener("message", async (ev) => {
   if (method && PROXIED_METHODS.has(method)) {
     const pid = activePluginId;
     const srv = activeServer;
-    if (!pid) { fail(-32000, "No active plugin"); return; }
+    if (!pid || pid === "shelf") { fail(-32000, "No active MCP plugin"); return; }
     try {
       const res = await api("POST", `/api/plugins/${encodeURIComponent(pid)}/rpc`, {
         method,
@@ -171,7 +175,41 @@ function savePluginState() {
   } catch { /* fine */ }
 }
 
-function setPlugins(on) {
+function renderPluginViewTabs() {
+  const nav = $(".tabbar");
+  if (!nav) return;
+  const anchor = $("#screentab") || nav.querySelector('button[data-view="board"]');
+  for (const old of nav.querySelectorAll("button.plugintabbtn")) old.remove();
+  const uiPlugins = pluginList.filter((p) => p.enabled && p.hasUi);
+  for (const p of uiPlugins) {
+    const btn = h("button", {
+      type: "button",
+      "data-view": `plugin:${p.id}`,
+      "data-plugin": p.id,
+      class: `plugintabbtn${pluginsOn && view === "term" && activePluginId === p.id ? " on" : ""}`,
+      title: p.description || p.displayName,
+    }, h("span", { class: "tl" }, p.displayName));
+    nav.insertBefore(btn, anchor || null);
+  }
+}
+
+function setPlugins(on, pid = "") {
+  if (on) {
+    const enabledUi = pluginList.filter((p) => p.enabled && p.hasUi);
+    const chosen = (pid && enabledUi.some((p) => p.id === pid)) ? pid
+      : (activePluginId && enabledUi.some((p) => p.id === activePluginId)) ? activePluginId
+        : (enabledUi[0]?.id || pid || "");
+    if (!chosen) {
+      setPluginsOn(false);
+      $("#app").classList.remove("plugging");
+      $("#pluginpane").hidden = true;
+      $("#shelf").hidden = true;
+      syncSplit();
+      savePluginState();
+      return;
+    }
+    activePluginId = chosen;
+  }
   setPluginsOn(on);
   if (on && webOn) setWeb(false);
   if (on && reviewOn) setReview(false);
@@ -179,43 +217,30 @@ function setPlugins(on) {
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
   $("#app").classList.toggle("plugging", on);
-  $("#pluginpane").hidden = !on;
+  if (!on) {
+    $("#pluginpane").hidden = true;
+    $("#shelf").hidden = true;
+  } else if (activePluginId === "shelf") {
+    $("#pluginpane").hidden = true;
+    $("#shelf").hidden = false;
+    $("#shelf").classList.remove("shut");
+    loadShelf();
+  } else {
+    $("#shelf").hidden = true;
+    $("#pluginpane").hidden = false;
+    if (activeIframeFor !== activePluginId || !activeIframe) {
+      openPluginApp(activePluginId);
+    }
+  }
   syncSplit();
   savePluginState();
-  if (on) {
-    loadPlugins().then(() => {
-      if (!activePluginId) renderPluginHome();
-      else if (!activeIframe) openPluginApp(activePluginId);
-    });
-  }
   fit?.fit();
-}
-
-function renderPluginTabs() {
-  const bar = $("#plugintabs");
-  if (!bar) return;
-  const uiPlugins = pluginList.filter((p) => p.enabled && p.hasUi);
-  const allBtn = h("button", {
-    type: "button",
-    class: `plugintab${!activePluginId ? " on" : ""}`,
-    onclick: () => { activePluginId = ""; activeServer = ""; activeToolResult = null; activeIframe = null; savePluginState(); renderPluginTabs(); renderPluginHome(); },
-  }, "All");
-  const tabs = uiPlugins.map((p) =>
-    h("button", {
-      type: "button",
-      class: `plugintab${activePluginId === p.id ? " on" : ""}`,
-      title: p.description || p.displayName,
-      onclick: () => openPluginApp(p.id),
-    }, pluginLogo(p, "plugintabicon"), h("span", {}, p.displayName)));
-  bar.replaceChildren(allBtn, ...tabs);
-  const hasActive = !!activePluginId;
-  $("#pluginreload").hidden = !hasActive;
-  $("#pluginstop").hidden = !hasActive;
 }
 
 function pluginBadges(p) {
   const badges = [];
-  if (p.hasUi) badges.push("App");
+  if (p.builtin) badges.push("Built-in");
+  if (p.hasUi && !p.builtin) badges.push("App");
   if (p.hasMcp) badges.push("MCP");
   if (p.skills?.length) badges.push(`${p.skills.length} skill${p.skills.length === 1 ? "" : "s"}`);
   if (p.rules?.length) badges.push(`${p.rules.length} rule${p.rules.length === 1 ? "" : "s"}`);
@@ -224,66 +249,35 @@ function pluginBadges(p) {
   return badges;
 }
 
-function renderPluginHome() {
-  const body = $("#pluginbody");
-  if (!body) return;
-  activeIframe = null;
-  if (!pluginList.length) {
-    body.replaceChildren(h("p", { class: "hint" },
-      "No plugins found. Add Antigravity-compatible plugins (with plugin.json) to ~/.gemini/config/plugins or ~/.config/deck/plugins."));
-    return;
-  }
-  const cards = pluginList.map((p) => {
-    const acts = [];
-    if (p.enabled && p.hasUi) {
-      acts.push(h("button", { type: "button", class: "primary small", onclick: () => openPluginApp(p.id) }, "Open"));
-    }
-    acts.push(h("button", {
-      type: "button",
-      class: "ghost small",
-      onclick: () => togglePlugin(p.id, !p.enabled),
-    }, p.enabled ? "Disable" : "Enable"));
-    const prompts = (p.enabled && p.suggestedPrompts?.length)
-      ? h("div", { class: "pluginprompts" }, ...p.suggestedPrompts.slice(0, 3).map((pr) =>
-        h("button", {
-          type: "button",
-          class: "pluginprompt",
-          title: "Place prompt in chat box",
-          onclick: () => { editInBox(pr); if (!wide.matches) { setPlugins(false); show("term"); } },
-        }, pr)))
-      : null;
-    return h("div", { class: `plugincard${p.enabled ? "" : " off"}` },
-      h("div", { class: "plugincardhead" },
-        pluginLogo(p, "pluginlogo"),
-        h("div", { class: "plugincardtitle" },
-          h("b", {}, p.displayName),
-          p.version ? h("span", { class: "pluginver" }, `v${p.version}`) : ""),
-        h("div", { class: "plugincardacts" }, ...acts)),
-      p.description ? h("p", { class: "plugincarddesc" }, p.description) : "",
-      h("div", { class: "pluginbadges" }, ...pluginBadges(p).map((b) => h("span", { class: "pluginbadge" }, b))),
-      prompts || "");
-  });
-  body.replaceChildren(h("div", { class: "plugincards" }, ...cards));
-}
-
 async function openPluginApp(pid, { forceReload = false } = {}) {
   const p = pluginList.find((x) => x.id === pid);
   if (!p || !p.enabled) {
-    activePluginId = "";
-    renderPluginTabs();
-    renderPluginHome();
+    setPlugins(false);
+    show("term");
     return;
   }
-  if (!pluginsOn || view !== "term") {
-    setPlugins(true);
+  if (pid === "shelf") {
+    setPlugins(true, "shelf");
     show("term");
+    return;
+  }
+  if (!pluginsOn || activePluginId !== pid || view !== "term") {
+    activePluginId = pid;
+    activeIframeFor = "";
+    setPlugins(true, pid);
+    show("term");
+    return;
   }
   const seq = ++activeOpenSeq;
   activePluginId = pid;
   activeToolResult = null;
   activeIframe = null;
+  activeIframeFor = "";
   savePluginState();
-  renderPluginTabs();
+  const titleEl = $("#plugintitle");
+  if (titleEl) titleEl.replaceChildren(pluginLogo(p, "plugintabicon"), h("span", {}, p.displayName));
+  $("#pluginreload").hidden = false;
+  $("#pluginstop").hidden = false;
   const body = $("#pluginbody");
   body.replaceChildren(h("div", { class: "pluginloading" }, `Starting ${p.displayName}…`));
   try {
@@ -305,6 +299,7 @@ async function openPluginApp(pid, { forceReload = false } = {}) {
       sandbox: "allow-scripts allow-forms allow-downloads allow-popups",
     });
     activeIframe = iframe;
+    activeIframeFor = pid;
     body.replaceChildren(iframe);
   } catch (err) {
     if (seq !== activeOpenSeq) return;
@@ -322,10 +317,11 @@ async function togglePlugin(pid, enabled) {
       activeServer = "";
       activeToolResult = null;
       activeIframe = null;
-      savePluginState();
+      activeIframeFor = "";
+      setPlugins(false);
+      show("term");
     }
     await loadPlugins();
-    if (pluginsOn && !activePluginId) renderPluginHome();
   } catch (err) {
     toast(err.message || "Could not update plugin");
   }
@@ -364,28 +360,27 @@ async function loadPlugins() {
   } catch {
     pluginList = [];
   }
-  const tab = $("#pluginstab");
-  if (tab) tab.hidden = pluginList.length === 0;
-  renderPluginTabs();
+  renderPluginViewTabs();
   renderSettingsPlugins();
   return pluginList;
 }
 
 $("#pluginreload")?.addEventListener("click", () => {
-  if (activePluginId) openPluginApp(activePluginId, { forceReload: true });
+  if (activePluginId && activePluginId !== "shelf") openPluginApp(activePluginId, { forceReload: true });
 });
 $("#pluginstop")?.addEventListener("click", async () => {
-  if (!activePluginId) return;
+  if (!activePluginId || activePluginId === "shelf") return;
   const pid = activePluginId;
   await api("POST", `/api/plugins/${encodeURIComponent(pid)}/stop`).catch(() => {});
   activePluginId = "";
   activeServer = "";
   activeToolResult = null;
   activeIframe = null;
-  savePluginState();
+  activeIframeFor = "";
+  setPlugins(false);
+  show("term");
   await loadPlugins();
-  renderPluginHome();
   toast("Plugin stopped");
 });
 
-export { loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins };
+export { activePlugin, loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins };

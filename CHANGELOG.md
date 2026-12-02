@@ -7,10 +7,11 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 
 ### Changes
 - Added Antigravity-compatible plugin support (`deck/plugins.py`, `deck/api/plugins.py`, `deck/static/app/13-plugins.js`):
-  - Discovers plugins with `plugin.json` from `DECK_PLUGINS` or default roots (`DATA/plugins` and `~/.gemini/config/plugins`), showing bundled MCP servers, skills, rules, hooks, logos, and suggested prompts.
-  - Adds a **Plugins** view tab (beside Chat on PC, full-screen on phones) and **Settings → General → Plugins** toggles persisted in `settings.plugins`, matching Antigravity's enable/disable precedence.
+  - Discovers plugins with `plugin.json` from `DECK_PLUGINS` or default roots (`DATA/plugins` and `~/.gemini/config/plugins`), alongside the built-in **Shelf** plugin (no longer pinned to the side of Chat), with **Settings → General → Plugins** toggles stored in `settings.plugins`.
+  - Gives each enabled GUI plugin (including **Shelf** and Antigravity MCP Apps) its own view tab in the top bar, opening in a right-hand split view beside Chat on PC (full-screen on phones) with no side shelf visible.
   - Hosts MCP Apps (`ui://.../app.html`) interactively in a sandboxed iframe bridged via JSON-RPC `postMessage` (`ui/initialize`, `tools/call`, `resources/read`, `ui/open-link`, `ui/message`, live theme sync) over lazy-started stdio MCP servers with 10-minute idle shutdown.
 - Added **Settings → General → Chat → Messages while busy** (`sendmode`: `queue` or `now`) to toggle whether messages typed while an agent works queue by default or deliver immediately (`Ctrl+Enter` swaps).
+- Added **Settings → Appearance → Layout & keys → Session column fully collapses** (`padfullshut`) so the PC session column can collapse to a thin edge strip instead of the icon rail.
 
 ## 0.7.0 (2026-12-01)
 

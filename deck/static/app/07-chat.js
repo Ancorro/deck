@@ -174,7 +174,6 @@ function attachChat(name) {
     renderAttached();
     $("#say").hidden = false;
     placeHarness();
-    $("#shelf").hidden = false;
     loadShelf();
     renderProjBar();
     refreshBars(false);

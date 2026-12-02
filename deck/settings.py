@@ -57,7 +57,7 @@ DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "
             "shelfnew": "bottom", "shelfagents": False, "sessionagents": False,
             "chattools": True,
             "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True,
-            "sendmode": "queue",
+            "sendmode": "queue", "padfullshut": False,
             "git_checkpoints": False, "acp_command": ""}
 
 
@@ -248,6 +248,8 @@ def _save_settings_locked(raw: dict) -> dict:
         s["sessionagents"] = bool(raw["sessionagents"])
     if "composer" in raw:  # Terminal message box; off = type straight into the terminal
         s["composer"] = bool(raw["composer"])
+    if "padfullshut" in raw:  # PC session column collapses to a thin edge strip instead of an icon rail
+        s["padfullshut"] = bool(raw["padfullshut"])
     if "statusbar" in raw:  # Chat footer status line visibility
         s["statusbar"] = bool(raw["statusbar"])
     if "statusitems" in raw:  # Enabled status line chips (order preserved)

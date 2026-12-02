@@ -14,7 +14,7 @@ import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
 import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
 import { codeDirty, codeFollow, setCode } from "./12-code.js";
 import { hostList, loadHosts, renderLogins, saveSetting } from "./13-settings.js";
-import { loadPlugins, openPluginApp, setPlugins } from "./13-plugins.js";
+import { loadPlugins, setPlugins } from "./13-plugins.js";
 
 let boardSeq = null;
 registerCoreHooks({
@@ -106,7 +106,7 @@ try {
   if (code?.on && wide.matches) setCode(true);
   else if (was && wide.matches) { setReview(true); if (was !== "1") openDoc(was); }
   else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
-  else if (plug?.on) { setPlugins(true); if (plug.id) loadPlugins().then(() => openPluginApp(plug.id)); }
+  else if (plug?.on) { loadPlugins().then(() => { setPlugins(true, plug.id || ""); show("term"); }); }
 } catch { /* private mode */ }
 connectLive();
 setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);

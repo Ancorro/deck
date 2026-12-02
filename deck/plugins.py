@@ -145,13 +145,42 @@ def _expand_vars(value: str, pdir: Path, data_dir: Path) -> str:
     )
 
 
+def _builtin_shelf(prefs_map: dict[str, Any]) -> dict[str, Any]:
+    override = prefs_map.get("shelf")
+    enabled = bool(override["enabled"]) if isinstance(override, dict) and "enabled" in override else True
+    return {
+        "id": "shelf",
+        "name": "shelf",
+        "displayName": "Shelf",
+        "version": "",
+        "description": "Saved turns, documents, pinned links, and skill files.",
+        "author": "Deck",
+        "homepage": "",
+        "enabled": enabled,
+        "builtin": True,
+        "hasLogo": False,
+        "hasMcp": False,
+        "hasUi": True,
+        "servers": [],
+        "skills": [],
+        "rules": [],
+        "agents": [],
+        "hasHooks": False,
+        "suggestedPrompts": [],
+        "running": False,
+        "_dir": "",
+        "_logo": "",
+        "_servers": {},
+    }
+
+
 def discover(roots: list[Path] | None = None) -> list[dict[str, Any]]:
     """Discover all plugins across roots, applying settings['plugins'] enabled overrides."""
     prefs_map = settings.settings().get("plugins") or {}
     if not isinstance(prefs_map, dict):
         prefs_map = {}
-    seen: set[str] = set()
-    plugins: list[dict[str, Any]] = []
+    seen: set[str] = {"shelf"}
+    plugins: list[dict[str, Any]] = [_builtin_shelf(prefs_map)]
     for root in (roots if roots is not None else plugin_roots()):
         if not root.is_dir():
             continue

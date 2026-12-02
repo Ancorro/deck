@@ -330,6 +330,9 @@ a { color: var(--link); }
 .trashhost::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--hostled); vertical-align: 1px; }
 @media (min-width: 1100px) { /* a PC: Antigravity/ORX-style compact workspace sidebar */
   #padcol { width: 54px; border-radius: 0; cursor: default; }
+  #app.padfullshut #padcol.shut { width: 16px; cursor: pointer; }
+  #app.padfullshut #padcol.shut > :not(#padhead) { display: none; }
+  #app.padfullshut #padcol.shut #padhead { flex: 1; height: auto; }
   #padcol:not(.shut) { position: relative; inset: auto; width: 252px; margin: 0; box-shadow: inset -1px 0 0 var(--frame-line); }
   .termwrap:has(#padcol:not(.shut)) { padding-left: 0; }
   #padcol .chip { min-height: 36px; padding: 6px 10px; gap: 9px; font-size: var(--fs); }
@@ -797,9 +800,11 @@ div.cfile.err { color: var(--danger); }
   .tabbar button[data-view=review], .tabbar button[data-view=code], .tabbar button[data-view=web] { display: flex; }
   #app.review :is(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
     background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
-  /* Code: the file tree takes the shelf's place; Plugins: full right pane with no shelf */
+  /* Code: the file tree takes the shelf's place; Plugins: right split pane (Shelf plugin opens #shelf here) */
   #app.coding #shelf { display: none; }
-  #app.plugging #shelf { display: none; }
+  #app.plugging #shelf:not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; width: auto; min-width: 0; order: 2; border-radius: 0;
+    background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
+  #app.plugging #shelf #shelfhead { display: none; }
   #app.coding #codetree:not([hidden]) { display: flex; order: 3; }
   #app.review #screencol { flex: var(--chatfr, 1) 1 0; min-width: 0; overflow: hidden; }
   #app.review #shelf { order: 3; }
@@ -1276,9 +1281,13 @@ a.boardh { color: var(--link); } a.boardh::after { content: " ↗"; font-weight:
 
 /* ---- Plugins (13-plugins.js): Antigravity-compatible plugins and MCP App panes ---- */
 @media (max-width: 1099px) {
-  #app.plugging #screencol, #app.plugging #shelf { display: none; }
-  #pluginpane:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane); color: var(--pane-text); overflow: hidden; }
+  #app.plugging #screencol { display: none; }
+  #pluginpane:not([hidden]), #app.plugging #shelf:not([hidden]) { display: flex; flex-direction: column; position: static; inset: auto; flex: 1; width: auto; min-width: 0; min-height: 0;
+    background: var(--pane); color: var(--pane-text); overflow: hidden; box-shadow: none; }
+  #app.plugging #shelf #shelfhead { display: none; }
 }
+.plugintitle { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; gap: 7px; font: 600 var(--fs) var(--ui); color: var(--frame-text); overflow: hidden; }
+.plugintitle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #plugintabs { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .plugintab { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-s);
   background: transparent; color: var(--frame-text-2); font: 500 var(--fs) var(--ui); cursor: pointer; white-space: nowrap; transition: background var(--quick), color var(--quick); }

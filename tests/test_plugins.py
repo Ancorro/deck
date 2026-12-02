@@ -112,13 +112,16 @@ def _make_demo_plugin(root: Path, pid: str = "demo-plugin", disabled: bool = Fal
     return pdir
 
 
-def test_sendmode_setting(tmp_path, monkeypatch):
+def test_sendmode_and_padfullshut_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     assert settings.settings()["sendmode"] == "queue"
-    settings.save_settings({"sendmode": "now"})
+    assert settings.settings()["padfullshut"] is False
+    settings.save_settings({"sendmode": "now", "padfullshut": True})
     assert settings.settings()["sendmode"] == "now"
-    settings.save_settings({"sendmode": "queue"})
+    assert settings.settings()["padfullshut"] is True
+    settings.save_settings({"sendmode": "queue", "padfullshut": False})
     assert settings.settings()["sendmode"] == "queue"
+    assert settings.settings()["padfullshut"] is False
     with pytest.raises(ValueError):
         settings.save_settings({"sendmode": "invalid"})
 
@@ -131,7 +134,10 @@ def test_plugin_discovery_and_enabled_precedence(tmp_path, monkeypatch):
     monkeypatch.setenv("DECK_PLUGINS", str(proot))
 
     found = {p["id"]: p for p in plugins.discover()}
-    assert set(found) == {"alpha", "beta"}
+    assert set(found) == {"shelf", "alpha", "beta"}
+    assert found["shelf"]["builtin"] is True
+    assert found["shelf"]["enabled"] is True
+    assert found["shelf"]["hasUi"] is True
     assert found["alpha"]["enabled"] is True
     assert found["alpha"]["hasUi"] is True
     assert found["alpha"]["hasMcp"] is True
@@ -168,13 +174,13 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
 
     app = make_app()
     async with TestClient(TestServer(app)) as client:
-        # List
+        # List (built-in shelf + demo-plugin)
         r = await client.get("/api/plugins")
         assert r.status == 200
         body = await r.json()
-        assert len(body["plugins"]) == 1
-        assert body["plugins"][0]["id"] == "demo-plugin"
-        assert "_dir" not in body["plugins"][0]
+        by_id = {p["id"]: p for p in body["plugins"]}
+        assert set(by_id) == {"shelf", "demo-plugin"}
+        assert "_dir" not in by_id["demo-plugin"]
 
         # Logo
         r = await client.get("/api/plugins/demo-plugin/logo")

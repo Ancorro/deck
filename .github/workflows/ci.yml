@@ -1,10 +1,37 @@
-# Fresh Linux and macOS machines: start the Deck server, run a session in tmux, check pairing holds on the tunnel port,
-# and run the unit tests. Manual (Actions → smoke → Run workflow), and on pull requests.
-name: smoke
-on: [workflow_dispatch, pull_request]
+# Checks every push to main and every pull request (plus Actions → CI → Run workflow):
+#   checks (ubuntu-latest): ruff + JS syntax lint, browser behavior tests, and desktop Go vet/tests/cross-compile.
+#   smoke (ubuntu-latest, macos-latest): full Python test suite + live Deck server, tmux session, and tunnel auth check.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions: { contents: read }
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Lint (ruff + JS syntax)
+        run: bash tests/run.sh lint
+      - name: Browser behavior tests
+        run: bash tests/run.sh frontend
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: { go-version: stable, cache: false }
+      - name: Desktop Go vet, tests, and cross-compile
+        working-directory: desktop
+        env: { CGO_ENABLED: "0" }
+        run: |
+          go vet . && go test .
+          GOOS=windows go vet . && GOOS=windows go test -c -o /dev/null .
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null .
+
   smoke:
     strategy:
       fail-fast: false
@@ -13,16 +40,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Browser behavior tests
-        run: node --test tests/*.test.cjs
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with: { prune-cache: false }  # the server still runs at the end and holds the cache lock
       - name: tmux
-        run: if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
+        run: if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get update -qq && sudo apt-get install -y tmux; fi
       - name: A stand-in claude on PATH (the chat bridge tests look it up; they never run it)
         run: mkdir -p "$HOME/bin" && echo '#!/bin/sh' > "$HOME/bin/claude" && chmod +x "$HOME/bin/claude" && echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: Unit tests
-        run: uv run --no-project --python 3.12 --with aiohttp --with qrcode --with pytest --with pytest-asyncio --with pytest-aiohttp python -m pytest -q tests
+        run: uv run --no-project --python 3.12 --with aiohttp --with qrcode --with pillow --with pytest --with pytest-asyncio --with pytest-aiohttp python -m pytest -q tests
       - name: Server, a session, pairing
         run: |
           uv run --no-project --python 3.12 --with aiohttp --with qrcode python -m deck.server > deck.log 2>&1 &

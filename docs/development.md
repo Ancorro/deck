@@ -18,7 +18,7 @@ Design and build status: [ARCHITECTURE.md](../ARCHITECTURE.md). Contribution rul
 | `deploy/agents/` | Deck agent setup helpers: folder trust (`trust.py`), Pi session naming (`pi-name.ts`), OpenCode sampling plugin, and the key builder's rules (`deck-keys/`). Agent skills, rules, statuslines, and browser login sync live in `infra`. |
 | `tests/` | Python tests (`test_*.py`), browser behavior tests (`*.test.cjs`, `node --test`), and the runner `run.sh`. |
 | `docs/` | User docs: `user-guide.md`, `optional-features.md`, `guide.md` (reference), `install.md`, `security.md`, `screen.md`, this file. |
-| `.github/` | Workflows `smoke.yml` and `release.yml`, issue and pull request templates. |
+| `.github/` | Workflows `ci.yml` and `release.yml`, issue and pull request templates. |
 | `pyproject.toml` | pytest settings only (`asyncio_mode = "auto"`). |
 
 ## Tests
@@ -54,12 +54,13 @@ Running a test Deck next to a real install: `bash tests/test-deck.sh start|stop|
 
 ### Continuous integration (CI)
 
-`.github/workflows/smoke.yml` runs on pull requests and by hand (Actions → smoke → Run workflow), on `ubuntu-latest` and `macos-latest`:
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests, and by hand (Actions → CI → Run workflow):
 
-1. Browser behavior tests (`node --test`).
-2. All of `tests/` with pytest, with a stand-in `claude` on `PATH`.
-3. Starts `python -m deck.server`, creates a shell button through `/api/buttons`, runs it, and checks that the session appears in `/api/sessions`.
-4. Checks that the tunnel port (8788) returns 401 for `/api/sessions`, `/api/settings` and `/api/devices`.
+- `checks` (`ubuntu-latest`): lint (`ruff` + `node --check`), browser behavior tests (`node --test`), and `desktop/` Go vet, tests, and Windows/macOS cross-compile checks.
+- `smoke` (`ubuntu-latest` and `macos-latest`):
+  1. All of `tests/` with pytest (including `pillow`), with a stand-in `claude` on `PATH`.
+  2. Starts `python -m deck.server`, creates a shell button through `/api/buttons`, runs it, and checks that the session appears in `/api/sessions`.
+  3. Checks that the tunnel port (8788) returns 401 for `/api/sessions`, `/api/settings` and `/api/devices`.
 
 ## Content delivery network (CDN) libraries and Subresource Integrity (SRI)
 

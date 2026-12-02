@@ -120,7 +120,8 @@ BUG_PROMPT = """You are Deck's bug fixer, in Deck's own checkout. The user press
 {report}
 
 Read ./AGENTS.md first and follow it. Find the cause, fix it, add a regression test where practical, run the tests,
-check it on a test Deck, then commit, push and run `deploy/update-all` so every host gets the fix. If the report is
+check it on a test Deck, then commit locally (only push and run `deploy/update-all` when several commits have
+accumulated, the update is large, or the user asks). If the report is
 unclear, ask one short question first. Reply at the end in a few lines: what was wrong and what changed."""
 
 

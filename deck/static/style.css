@@ -797,8 +797,9 @@ div.cfile.err { color: var(--danger); }
   .tabbar button[data-view=review], .tabbar button[data-view=code], .tabbar button[data-view=web] { display: flex; }
   #app.review :is(#docpane, #webpane, #codepane, #pluginpane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
     background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
-  /* Code: the file tree takes the shelf's place */
+  /* Code: the file tree takes the shelf's place; Plugins: full right pane with no shelf */
   #app.coding #shelf { display: none; }
+  #app.plugging #shelf { display: none; }
   #app.coding #codetree:not([hidden]) { display: flex; order: 3; }
   #app.review #screencol { flex: var(--chatfr, 1) 1 0; min-width: 0; overflow: hidden; }
   #app.review #shelf { order: 3; }
@@ -1275,7 +1276,7 @@ a.boardh { color: var(--link); } a.boardh::after { content: " ↗"; font-weight:
 
 /* ---- Plugins (13-plugins.js): Antigravity-compatible plugins and MCP App panes ---- */
 @media (max-width: 1099px) {
-  #app.plugging #screencol { display: none; }
+  #app.plugging #screencol, #app.plugging #shelf { display: none; }
   #pluginpane:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--pane); color: var(--pane-text); overflow: hidden; }
 }
 #plugintabs { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }

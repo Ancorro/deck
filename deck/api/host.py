@@ -151,14 +151,18 @@ def cli_models(kind: str) -> list[dict] | None:
                 continue
             cols = [f"{cols[0]}/{cols[1]}"]
         if cols and settings.valid_model(kind, cols[0].strip()):
-            models.append({"model": cols[0].strip(), "displayName": (cols[1].strip() if len(cols) > 1 else cols[0].strip())})
+            mid = cols[0].strip()
+            if kind in ("opencode", "pi") and "/" not in mid:
+                continue
+            models.append({"model": mid, "displayName": (cols[1].strip() if len(cols) > 1 else mid)})
     return models or None
 
 
 async def _local_models(kind: str) -> list[dict] | None:
     if kind == "codex":
         from ..bridge.codex import live_models
-        return ((await asyncio.to_thread(live_models, [])) or {}).get("data") or None
+        data = ((await asyncio.to_thread(live_models, [])) or {}).get("data") or []
+        return [m for m in data if isinstance(m, dict) and not m.get("hidden")] or None
     if kind != "claude" and kind not in MODEL_LISTS:
         return None
     return await asyncio.to_thread(cli_models, kind)

@@ -2,7 +2,7 @@
 // drafts, and the shelf items attached to the next message ----
 import {
   $, AGENT_TYPES, api, attached, chatView, codeOn, copyText, h, hostBase, hostOf, hostRow,
-  menuReq, poll, prefs, renderList, reviewOn, sessions, setMenuReq, setMenuSession,
+  menuReq, poll, prefs, realName, renderList, reviewOn, sessions, setMenuReq, setMenuSession,
   toast, uiZoom, view, wide, ws,
 } from "./01-core.js";
 import { loadTabTrash } from "./05-tabs.js";
@@ -214,7 +214,7 @@ async function openModelPicker(btn) {
     }
     try {
       toast(`Switching to ${prov.name}${modelId ? ` (${modelId})` : ""}…`);
-      await api("POST", `/api/sessions/${encodeURIComponent(attached)}/swap`, { agent: prov.id, model: modelId || "" });
+      await api("POST", `${at}/api/sessions/${encodeURIComponent(realName(attached))}/swap`, { agent: prov.id, model: modelId || "" });
       poll();
     } catch (err) {
       toast(err.message || "Could not switch agent");

@@ -748,6 +748,11 @@ class Agy(JsonRpcAdapter):
         self.bar()
         self.b.note(f"Effort: {effort}")
 
+    @staticmethod
+    def _split_model_effort(raw: str) -> tuple[str, str]:
+        m = re.match(r"^(.*)-(low|medium|high|xhigh|max|ultra)$", raw.strip(), re.I)
+        return (m.group(1), m.group(2).lower()) if m else (raw.strip(), "")
+
     def slash_model(self, arg: str) -> None:
         models = list(self.available_models)
         if not models:
@@ -759,13 +764,36 @@ class Agy(JsonRpcAdapter):
             except (OSError, subprocess.TimeoutExpired) as e:
                 self.b.note(f"Couldn't list agy's models: {e}", err=True)
                 return
-        hits = [m for m in models if arg.lower() in f"{m[0]} {m[1]}".lower()] if arg else models
-        if arg and len(hits) == 1:
-            self.set_model(hits[0][1])
-        else:
+        if arg:
+            al = arg.strip().lower()
+            exact = [m for m in models if al in (m[1].lower(), m[0].lower())]
+            if len(exact) == 1:
+                self.set_model(exact[0][1])
+                return
+            base, eff = self._split_model_effort(arg)
+            if eff:
+                bl = base.lower()
+                base_exact = [m for m in models if bl in (m[1].lower(), m[0].lower())]
+                base_hits = base_exact or [m for m in models if bl in f"{m[0]} {m[1]}".lower()]
+                if len(base_hits) == 1:
+                    self.set_model(base_hits[0][1])
+                    self.set_effort(eff)
+                    return
+            hits = [m for m in models if al in f"{m[0]} {m[1]}".lower()]
+            if len(hits) == 1:
+                self.set_model(hits[0][1])
+                return
             self.pick("Which model?", hits or models, self.set_model)
+            return
+        self.pick("Which model?", models, self.set_model)
 
     def set_model(self, model: str) -> None:
+        live_ids = {mid for _, mid in self.available_models}
+        eff = ""
+        if live_ids and model not in live_ids:
+            base, maybe_eff = self._split_model_effort(model)
+            if maybe_eff and base in live_ids:
+                model, eff = base, maybe_eff
         self.model, self.limits_at = model, 0.0
         self.b.pref(model=model)
         if self.ready and self.conv:
@@ -780,6 +808,8 @@ class Agy(JsonRpcAdapter):
         self.bar()
         self.usage()
         self.b.note(f"Model: {model}")
+        if eff:
+            self.set_effort(eff)
 
     def restart(self) -> None:
         self.restarting = True

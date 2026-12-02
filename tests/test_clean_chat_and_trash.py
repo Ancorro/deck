@@ -118,3 +118,39 @@ def test_session_trash_clear(monkeypatch, tmp_path):
     assert len(session_trash.load()) == 2
     session_trash.clear()
     assert session_trash.load() == []
+
+
+def test_agy_slash_model_splits_effort_suffix_and_exact_matches():
+    from deck.bridge.agy import Agy
+
+    picked = []
+    efforts = []
+
+    class FakeAgy(Agy):
+        def __init__(self):
+            self.available_models = [
+                ("Gemini 4 Neon", "gemini-4-neon"),
+                ("Orchestrator (Neon)", "gemini-pro-orchestrator-neon"),
+                ("Orchestrator (Carbon)", "gemini-pro-orchestrator"),
+                ("Orchestrator (Argon)", "gemini-pro-orchestrator-argon"),
+            ]
+
+        def set_model(self, m):
+            picked.append(m)
+
+        def set_effort(self, e):
+            efforts.append(e)
+
+        def pick(self, *_a, **_kw):
+            raise AssertionError("should not fall back to pick()")
+
+    a = FakeAgy()
+    a.slash_model("gemini-4-neon-high")
+    assert picked == ["gemini-4-neon"]
+    assert efforts == ["high"]
+
+    picked.clear()
+    efforts.clear()
+    a.slash_model("gemini-pro-orchestrator")
+    assert picked == ["gemini-pro-orchestrator"]
+    assert efforts == []

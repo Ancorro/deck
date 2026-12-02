@@ -193,6 +193,12 @@ $("#say").onsubmit = (ev) => {
   if (ev.submitter && Date.now() - touchSentAt < 800) return;
   submitMsg();
 };
+$("#stopbtn")?.addEventListener("click", () => {
+  if (!chatView || chatView.socket?.readyState !== 1) return toast("Chat not connected yet");
+  chatView.socket.send(JSON.stringify({ t: "abort" }));
+});
+const syncHasText = () => $("#say")?.classList.toggle("has-text", Boolean($("#msg")?.value.trim() || attachedItems.length));
+$("#msg")?.addEventListener("input", syncHasText);
 let stopDictation = () => {};
 function submitMsg({ forceSendNow = null } = {}) {
   stopDictation(true);
@@ -209,6 +215,7 @@ function submitMsg({ forceSendNow = null } = {}) {
   if (draftFor) sessionAttaches.delete(draftFor);
   keepDraft();
   renderAttached();
+  syncHasText();
   return true;
 }
 

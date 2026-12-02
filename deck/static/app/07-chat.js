@@ -49,6 +49,10 @@ function renderStatusBar(ev) {
   const bar = $("#agentbar");
   const info = ev ? classifyStatus(ev) : null;
   bar.dataset.model = info?.model || "";
+  const mBtn = $('.msgbar button[data-cmd="/model"]');
+  if (mBtn) mBtn.textContent = info?.model || "Model";
+  const modeBtn = $('.msgbar button[data-cmd="/mode"]');
+  if (modeBtn) modeBtn.textContent = info?.mode || "Mode";
   if (!info || prefs.statusbar === false) {
     bar.hidden = true;
     return placeHarness();
@@ -170,6 +174,8 @@ function attachChat(name) {
     for (const box of keep) box.classList.toggle("parked", box !== v.box);
     if (v.lastStatus) chatEvent(v.lastStatus);
     else $("#agentbar").hidden = true;
+    $("#say")?.classList.toggle("working", !!v.working);
+    const sb = $("#stopbtn"); if (sb) sb.hidden = !v.working;
     renderLiveSteps(v);
     renderAttached();
     $("#say").hidden = false;
@@ -571,6 +577,10 @@ function chatEvent(ev) {
     if (v.working) clearChatFailure(v);
     else syncChatFailure(v);
     v.status.hidden = ev.s !== "working";
+    if (v === chatShown()) {
+      $("#say")?.classList.toggle("working", v.working);
+      const sb = $("#stopbtn"); if (sb) sb.hidden = !v.working;
+    }
     renderLiveSteps(v);
     if (wasWorking && !v.working && !chatBatch) refreshGit();
     const acts = ev.s !== "working" && ev.ts && box.querySelector(`.cturnacts[data-acts="${v.turn}"]`);

@@ -749,9 +749,16 @@ div.cfile.err { color: var(--danger); }
 .composer #mic, .composer #upbtn { width: 26px; height: 26px; border-radius: 99px; background: none; color: var(--c-text-2); box-shadow: inset 0 0 0 1px var(--c-line); }
 .composer #mic.on { background: var(--accent); color: var(--on-accent); animation: mic 1.2s ease-in-out infinite; }
 @keyframes mic { 50% { opacity: .65; } }
-.msgfield { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 10px; background: var(--frame-2); box-shadow: inset 0 0 0 1px var(--c-line); transition: box-shadow var(--quick), background var(--quick); }
+.msgfield { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: 14px; background: var(--frame-2); box-shadow: inset 0 0 0 1px var(--c-line); transition: box-shadow var(--quick), background var(--quick); }
 #term.chat .msgfield { background: var(--pane-2); }
 .msgfield:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--c-line)); }
+.msgpill { display: flex; flex-direction: column; min-width: 0; }
+.msgrow { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
+.msgact { display: flex; align-items: center; gap: 4px; flex: none; }
+.msgact:empty { display: none; }
+.stopbtn { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 7px; background: none; color: var(--c-text); transition: opacity var(--quick), background var(--quick); }
+.stopbtn:hover { background: var(--wash-2); }
+.stopbtn[hidden] { display: none; }
 .msgfield #msg { flex: 1 0 auto; }
 #msg { min-width: 0; padding: 5px 10px; border: none; outline: none; resize: none; background: transparent; color: var(--c-text); font: 400 var(--fs-chat)/1.36 var(--ui);
   min-height: calc(1.3em + 10px); }
@@ -768,27 +775,35 @@ div.cfile.err { color: var(--danger); }
 /* the message box inside a chat (attachChat moves it there) */
 #term.chat .composer { padding: 3px 10px 6px; border-top: none; }
 #term.chat .keybar + .composer { border-top: none; }
-@media (max-width: 1099px) { .composer #mic { display: none !important; } } /* no mic on phones */
-/* A PC has a keyboard: compact rounded message box with its tool row inside (placeHarness). */
+@media (max-width: 1099px) { .composer #mic, .composer #stopbtn { display: none !important; } } /* no mic or in-pill stop on phones */
+/* A PC has a keyboard: rounded reply pill with Stop/Send inside and a clean utility bar below (placeHarness). */
 @media (min-width: 1100px) {
   #screenkeys, #view-term:has(#say:not([hidden])) .keybar .keys { display: none; } /* message box off: the keys stay */
   #view-term:has(#say:not([hidden])) #harness :is([data-cmd="/resume"], [data-cmd="/model"], [data-cmd="/planner"], [data-cmd="/executor"], [data-cmd="/effort"]) { display: none !important; }
   #say .msgside { display: none; }
-  #say, #term.chat #say { padding: 0 var(--gutter) 6px; }
+  #say, #term.chat #say { padding: 2px var(--gutter) 8px; }
   .chatstatus { padding: 0 var(--gutter) 4px; border-top: none; }
-  #say .msgfield { position: relative; gap: 0; padding: 3px 7px; border-radius: 10px; }
-  #say #msg, #say #msg:focus { padding: 2px 5px 1px; min-height: calc(1.3em + 3px); line-height: 1.35; }
-  #say .msgbar { display: flex; align-items: center; gap: 2px; padding-top: 0; }
-  #say .msgbar span { display: flex; align-items: center; gap: 2px; }
-  #say .mbr { margin-left: auto; }
-  #say .msgbar button { width: auto; height: 22px; padding: 0 6px; border-radius: 5px; font: 500 var(--fs-sm)/1 var(--ui); background: none; color: var(--c-text-3);
+  .chatstatus button { display: none; } /* Stop lives inside the reply pill on PC */
+  #say .msgfield, #term.chat #say .msgfield { position: relative; gap: 6px; padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  #say .msgpill { padding: 9px 10px 9px 16px; border-radius: 16px; background: var(--pane-2); box-shadow: inset 0 0 0 1px var(--c-line); transition: box-shadow var(--quick), background var(--quick); }
+  #say .msgpill:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-text-3) 55%, var(--c-line)); }
+  #say #msg, #say #msg:focus { padding: 2px 0; min-height: 24px; line-height: 1.45; }
+  #say .msgact { padding-bottom: 1px; }
+  #say.working:not(.has-text) .msgact button[type=submit] { display: none; }
+  #say .msgact button[type=submit] { width: 26px; height: 26px; padding: 0; border-radius: 8px; background: var(--ink); color: var(--paper); box-shadow: none; }
+  #say .msgact button[type=submit]:hover { filter: brightness(1.08); }
+  #say .msgact button[type=submit] svg { width: 14px; height: 14px; }
+  #say .msgbar { display: flex; align-items: center; gap: 4px; padding: 0 4px; }
+  #say .msgbar span { display: flex; align-items: center; gap: 4px; }
+  #say .mbr { margin-left: auto; gap: 8px; }
+  #say .msgbar button { width: auto; height: 24px; padding: 0 6px; border-radius: 6px; font: 400 var(--fs)/1 var(--ui); background: none; color: var(--c-text-3);
     box-shadow: none; transition: background var(--quick), color var(--quick); }
   #say .msgbar button:hover, #say .msgbar button[aria-expanded=true] { background: var(--wash-2); color: var(--c-text); }
-  #say .msgbar :is(#mic, #upbtn) { width: 22px; height: 22px; padding: 0; border-radius: var(--r-s); background: transparent; box-shadow: none; animation: none; }
+  #say .msgbar .mbr button[data-cmd="/model"], #say .msgbar .mbr button[data-cmd="/mode"] { color: var(--c-text); font-weight: 500; }
+  #say .msgbar :is(#mic, #upbtn) { width: 26px; height: 26px; padding: 0; border-radius: 6px; background: transparent; color: var(--c-text-2); box-shadow: none; animation: none; }
   #say .msgbar #mic.on { background: var(--accent); color: var(--on-accent); }
-  #say .msgbar button[type=submit] { width: 22px; height: 22px; padding: 0; border-radius: 99px; background: var(--ink); color: var(--paper); box-shadow: none; margin-left: 4px; }
-  #say .msgbar button[type=submit]:hover { filter: brightness(1.08); }
-  #say .msgbar button[type=submit] svg { width: 12px; height: 12px; }
+  #say .msgbar #harnessbtn { font-size: 0; width: 24px; padding: 0; display: grid; place-items: center; }
+  #say .msgbar #harnessbtn::after { content: "⌄"; font-size: 14px; line-height: 1; transform: translateY(-2px); }
   .msgmenu { bottom: calc(100% + 6px); }
   #app.review .msgbar { flex-wrap: wrap; row-gap: 4px; }
 }

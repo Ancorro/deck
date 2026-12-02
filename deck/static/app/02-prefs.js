@@ -370,8 +370,8 @@ function placeHarness() {
   const send = $("#say button[type=submit]");
   if (wide.matches && !$("#say").hidden) {
     append($("#say .msgfield"), $("#msgmenu"), $(".msgbar"));
-    prepend($("#say .mbl"), $("#harnessbtn"));
-    append($("#say .mbr"), $("#upbtn"), $("#mic"), send);
+    prepend($("#say .mbl"), $("#upbtn"), $("#mic"), $("#harnessbtn"));
+    append($("#say .msgact"), send);
   } else {
     prepend($(".keybar .keys"), $("#harnessbtn"), $(".msgbar"));
     append($(".keybar"), $("#msgmenu"));

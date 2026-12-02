@@ -49,14 +49,20 @@ function renderStatusBar(ev) {
   const bar = $("#agentbar");
   const info = ev ? classifyStatus(ev) : null;
   bar.dataset.model = info?.model || "";
+  const effortIdx = info ? info.other.findIndex((p) => /^(?:off|minimal|low|medium|high|xhigh|max)$/i.test(p)) : -1;
+  const effortVal = effortIdx >= 0 ? info.other[effortIdx] : "";
   const mBtn = $('.msgbar button[data-cmd="/model"]');
   if (mBtn) mBtn.textContent = info?.model || "Model";
+  const eBtn = $('.msgbar button[data-cmd="/effort"]');
+  if (eBtn) eBtn.textContent = effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort";
   const modeBtn = $('.msgbar button[data-cmd="/mode"]');
-  if (modeBtn) modeBtn.textContent = info?.mode || "Mode";
+  const shortMode = { "bypass permissions": "Auto", "accept edits": "Edits", bypass: "Auto", edits: "Edits" }[info?.mode] ?? (info?.mode || "");
+  if (modeBtn) modeBtn.textContent = shortMode || "Mode";
   if (!info || prefs.statusbar === false) {
     bar.hidden = true;
     return placeHarness();
   }
+  const inMsgBar = Boolean(wide.matches && $("#term")?.classList.contains("chat") && !$("#say")?.hidden);
   const fmt = (prefs.statusfmt || "").trim();
   let items;
   if (fmt) {
@@ -74,10 +80,16 @@ function renderStatusBar(ev) {
     const enabled = Array.isArray(prefs.statusitems) ? prefs.statusitems : STATUS_DEFAULTS;
     items = [];
     for (const k of enabled) {
-      if (k === "model" && info.model) items.push({ text: info.model, cls: "model" });
-      else if (k === "mode" && info.mode) items.push({ text: info.mode, cls: "mode" });
+      if (k === "model" && info.model) { if (!inMsgBar) items.push({ text: info.model, cls: "model" }); }
+      else if (k === "mode" && info.mode) { if (!inMsgBar) items.push({ text: info.mode, cls: "mode" }); }
       else if ((k === "folder" || k === "host") && info[k]) items.push({ text: info[k], cls: "" });
-      else if (Array.isArray(info[k])) for (const v of info[k]) if (v) items.push({ text: v, cls: "" });
+      else if (Array.isArray(info[k])) {
+        for (const v of info[k]) {
+          if (!v) continue;
+          if (inMsgBar && k === "other" && v === effortVal) continue;
+          items.push({ text: v, cls: "" });
+        }
+      }
     }
   }
   bar.hidden = !items.length;

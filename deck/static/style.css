@@ -779,7 +779,7 @@ div.cfile.err { color: var(--danger); }
 /* A PC has a keyboard: rounded reply pill with Stop/Send inside and a clean utility bar below (placeHarness). */
 @media (min-width: 1100px) {
   #screenkeys, #view-term:has(#say:not([hidden])) .keybar .keys { display: none; } /* message box off: the keys stay */
-  #view-term:has(#say:not([hidden])) #harness :is([data-cmd="/resume"], [data-cmd="/model"], [data-cmd="/planner"], [data-cmd="/executor"], [data-cmd="/effort"]) { display: none !important; }
+  #view-term:has(#say:not([hidden])) #harness :is([data-cmd="/model"], [data-cmd="/planner"], [data-cmd="/executor"], [data-cmd="/effort"]) { display: none !important; }
   #say .msgside { display: none; }
   #say, #term.chat #say { padding: 2px var(--gutter) 8px; }
   .chatstatus { padding: 0 var(--gutter) 4px; border-top: none; }
@@ -793,9 +793,14 @@ div.cfile.err { color: var(--danger); }
   #say .msgact button[type=submit] { width: 26px; height: 26px; padding: 0; border-radius: 8px; background: var(--ink); color: var(--paper); box-shadow: none; }
   #say .msgact button[type=submit]:hover { filter: brightness(1.08); }
   #say .msgact button[type=submit] svg { width: 14px; height: 14px; }
-  #say .msgbar { display: flex; align-items: center; gap: 4px; padding: 0 4px; }
-  #say .msgbar span { display: flex; align-items: center; gap: 4px; }
+  #say .msgbar { display: flex; align-items: center; gap: 6px; padding: 0 4px; min-height: 26px; }
+  #say .msgbar .mbl, #say .msgbar .mbr { flex: none; display: flex; align-items: center; gap: 4px; }
+  #say .msgbar .mbl [data-cmd="/resume"] { display: none; }
   #say .mbr { margin-left: auto; gap: 8px; }
+  #say .msgbar .agentbar { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 0; margin: 0 8px; padding: 0; min-height: 0; overflow: hidden; color: var(--c-text-3); }
+  #say .msgbar .agentbar[hidden] { display: none; }
+  #say .msgbar .agentbar .fpart { flex: 0 1 auto; padding: 0; font: 400 var(--fs-sm)/1.2 var(--ui); color: var(--c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #say .msgbar .agentbar .fpart + .fpart::before { content: "·"; margin: 0 6px; opacity: .55; }
   #say .msgbar button { width: auto; height: 24px; padding: 0 6px; border-radius: 6px; font: 400 var(--fs)/1 var(--ui); background: none; color: var(--c-text-3);
     box-shadow: none; transition: background var(--quick), color var(--quick); }
   #say .msgbar button:hover, #say .msgbar button[aria-expanded=true] { background: var(--wash-2); color: var(--c-text); }

@@ -378,7 +378,8 @@ function placeHarness() {
     append($("#say .msgside"), $("#upbtn"), $("#mic"));
     append($("#say"), send);
   }
-  if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
+  if (wide.matches && $("#term").classList.contains("chat") && !$("#say").hidden) after($("#say .mbl"), $("#agentbar"));
+  else if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
   else if (wide.matches) before($("#term"), $("#agentbar"));
   else before($("#view-term .termwrap"), $("#agentbar"));
   // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat and Board is full-screen.

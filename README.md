@@ -105,7 +105,6 @@ Off or hidden until you set them up. Details and steps: [docs/optional-features.
 
 | For | Read |
 |---|---|
-| What Deck is for | [Spec](docs/spec.md) (draft) |
 | Everyday use | [User guide](docs/user-guide.md), and the in-app Guide (Settings → General → More → Guide) |
 | Turning features on | [Optional features](docs/optional-features.md) |
 | Every screen, setting and route | [Reference](docs/guide.md) |

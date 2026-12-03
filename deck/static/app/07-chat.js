@@ -516,12 +516,13 @@ function toolArg(args) {
 }
 
 const OLD_KEYS = ["old_string", "oldText", "old_str", "Target"], NEW_KEYS = ["new_string", "newText", "new_str", "Replacement"];
+const editList = (args) => Array.isArray(args.edits) ? args.edits : Array.isArray(args.Edits) ? args.Edits : null;
 function toolBody(args) {
-  const out = [], hide = new Set(["description", "toolSummary", "WaitMsBeforeAsync", "BypassSandbox", "IsDaemon", "Overwrite", "Append", "ArtifactMetadata", "edits", "replace_all", ...OLD_KEYS, ...NEW_KEYS]);
-  const pick = (o, keys) => keys.map((k) => o[k]).find((v) => typeof v === "string");
+  const out = [], hide = new Set(["description", "toolSummary", "WaitMsBeforeAsync", "BypassSandbox", "IsDaemon", "Overwrite", "Append", "ArtifactMetadata", "edits", "Edits", "replace_all", ...OLD_KEYS, ...NEW_KEYS]);
+  const pick = (o, keys) => o && typeof o === "object" ? keys.map((k) => o[k]).find((v) => typeof v === "string") : undefined;
   const cmd = typeof args.command === "string" ? args.command : typeof args.CommandLine === "string" ? args.CommandLine : "";
   if (cmd) { out.push(h("pre", { class: "ccmd" }, cmd)); hide.add("command"); hide.add("CommandLine"); }
-  const edits = (Array.isArray(args.edits) ? args.edits : [args]).filter((e) => pick(e, OLD_KEYS) !== undefined && pick(e, NEW_KEYS) !== undefined);
+  const edits = (editList(args) || [args]).filter((e) => pick(e, OLD_KEYS) !== undefined && pick(e, NEW_KEYS) !== undefined);
   for (const e of edits) out.push(diffPre(lineDiff(pick(e, OLD_KEYS), pick(e, NEW_KEYS))));
   const content = typeof args.content === "string" ? args.content : typeof args.Content === "string" ? args.Content : null;
   if (!edits.length && content !== null) { out.push(h("pre", {}, content)); hide.add("content"); hide.add("Content"); }
@@ -538,7 +539,7 @@ function notesChange(args) {
   if (!name) return false;
   const has = (s) => s.split(/[\\/\s"';&|]+/).includes(name);
   const path = ["file_path", "path", "Path", "notebook_path"].map((k) => args[k]).find((v) => typeof v === "string");
-  const writes = Array.isArray(args.edits) || ["content", "Content", "new_source", ...NEW_KEYS].some((k) => typeof args[k] === "string");
+  const writes = Boolean(editList(args)) || ["content", "Content", "new_source", ...NEW_KEYS].some((k) => typeof args[k] === "string");
   if (path && writes) return has(path);
   const cmd = typeof args.command === "string" ? args.command : typeof args.CommandLine === "string" ? args.CommandLine : "";
   return Boolean(cmd && has(cmd) && /\bgit\b[^\n]*\bcommit\b|apply_patch|\*\*\* (Update|Add) File/.test(cmd));

@@ -319,6 +319,36 @@ def test_native_permission_request_allow_and_allow_all(agy):
     assert sent(a)[-1] == {"jsonrpc": "2.0", "id": "p2", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
 
 
+def test_native_permission_request_multi_edit_uses_kind_and_edit_count(agy):
+    a = agy
+    a.yolo = False
+    ready_session(a)
+    a.active_turns = 1
+    a.event({
+        "jsonrpc": "2.0", "id": "p3", "method": "session/request_permission",
+        "params": {
+            "sessionId": "session-1",
+            "toolCall": {
+                "kind": "edit",
+                "title": "File /C:/proj/nums.py",
+                "rawInput": {
+                    "Path": "C:\\proj\\nums.py",
+                    "Edits": [
+                        {"Target": "alpha = 1", "Replacement": "alpha = 10"},
+                        {"Target": "delta = 4", "Replacement": "delta = 40"},
+                    ],
+                },
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            ],
+        },
+    })
+    ask = next(e for e in events(a) if e["t"] == "ask")
+    assert ask["title"] == "Allow edit? C:\\proj\\nums.py (2 edits)"
+
+
 def test_native_elicitation_single_and_multi_select(agy):
     a = agy
     ready_session(a)

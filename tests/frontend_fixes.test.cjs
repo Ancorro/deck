@@ -247,3 +247,40 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   assert.equal(bar.hidden, true);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
 });
+
+test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const slice = js.slice(js.indexOf('const TOOL_KEYS ='), js.indexOf('function setToolOut('));
+  const h = (tag, attrs, ...kids) => {
+    const el = {
+      tag,
+      attrs: attrs || {},
+      kids,
+      replaceChildren(...c) { this.kids = c; },
+    };
+    return el;
+  };
+  const ctx = { h, prefs: { notesname: 'infra' }, Uint16Array };
+  vm.createContext(ctx);
+  vm.runInContext(`${slice}\nthis.toolBody = toolBody; this.notesChange = notesChange;`, ctx);
+
+  const payload = {
+    Edits: [
+      { Replacement: 'alpha = 10', Target: 'alpha = 1' },
+      { Replacement: 'delta = 40', Target: 'delta = 4' },
+    ],
+    Path: 'C:\\proj\\nums.py',
+  };
+  const body = ctx.toolBody(payload);
+  assert.equal(body.length, 2, 'should render two diff blocks and no raw Edits row');
+  assert.ok(body.every((el) => el.tag === 'pre' && el.attrs.class === 'cdiff'));
+  assert.ok(!body.some((el) => el.attrs.class === 'ckv'), 'Edits must not appear as a raw key/value row');
+  const spans = body.map((pre) => pre.kids.map((s) => [s.attrs.class, s.kids.join('')]));
+  assert.deepEqual(plain(spans), [
+    [['ddel', 'alpha = 1'], ['dadd', 'alpha = 10']],
+    [['ddel', 'delta = 4'], ['dadd', 'delta = 40']],
+  ]);
+
+  assert.equal(ctx.notesChange({ Path: 'C:\\Users\\u\\Desktop\\projects\\infra\\AGENTS.md', Edits: payload.Edits }), true);
+  assert.equal(ctx.notesChange(payload), false);
+});

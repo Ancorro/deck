@@ -949,10 +949,17 @@ class Agy(JsonRpcAdapter):
                 self.send({"jsonrpc": "2.0", "id": req_id,
                            "result": {"outcome": {"outcome": "selected", "optionId": allow_opt}}})
                 return
-            name = tc.get("name") or "tool"
+            name = tc.get("name") or tc.get("kind") or "tool"
             title = tc.get("title") or name
             args = tc.get("rawInput") or tc.get("args") or {}
+            if not isinstance(args, dict):
+                args = {}
             detail = args.get("CommandLine") or args.get("Path") or args.get("Url") or ""
+            edits = args.get("Edits") if isinstance(args.get("Edits"), list) else (
+                args.get("edits") if isinstance(args.get("edits"), list) else None
+            )
+            if edits and len(edits) > 1:
+                detail = f"{detail or title} ({len(edits)} edits)"
             prompt = f"Allow {name}? {detail or title}".strip()
             labels, opt_map = [], {}
             for o in opts:

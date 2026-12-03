@@ -35,6 +35,9 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 - Redesigned the PC chat composer into a rounded `Reply` pill with an in-pill Stop/Send button and a single unified footer row below (`+`, mic, and Harness chevron on the left; centered status line telemetry; live Model, Effort, and Mode controls on the right).
 - Added an ORX-inspired grouped provider/model picker (`GET /api/models`) with disk + `localStorage` stale-while-revalidate caching, startup prewarming, live search, manual refresh (`↻`), and in-session agent swapping (`POST /api/sessions/{name}/swap`), plus a `+` attachment picker to choose files/items directly from Shelf or upload from device.
 
+### Fixes
+- Chat tool cards and notes-file detection now read `agy` 1.5.22+'s capitalized `Edits` array (`Target`/`Replacement` hunks) as red/green diffs instead of a raw JSON row, and `agy` multi-edit permission cards show the tool kind and edit count.
+
 ## 0.7.0 (2026-12-01)
 
 ### Changes

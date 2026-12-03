@@ -166,7 +166,10 @@ def slash_skills(src: Path | None = None) -> list[dict]:
         for p in plugins.discover():
             if not p.get("enabled") or p.get("builtin"):
                 continue
-            pdir = Path(p.get("dir", ""))
+            raw_dir = p.get("_dir") or p.get("dir") or ""
+            if not raw_dir:
+                continue
+            pdir = Path(raw_dir)
             sdir = pdir / "skills"
             if not sdir.is_dir():
                 continue

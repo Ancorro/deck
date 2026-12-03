@@ -449,7 +449,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
 .cprose th, .cprose td { padding: 5px 9px; border: 1px solid var(--pane-line); text-align: left; vertical-align: top; }
 .cprose th { background: var(--wash); }
 .cprose .katex { font-size: 1em; white-space: normal; }
-.cprose .katex-display { margin: 6px 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.cprose .katex-display { margin: 6px 0; white-space: normal; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .cprose .katex-display::-webkit-scrollbar { display: none; }
 /* a file in a reply: an image fits the column, a download is a link */
 .cfile { align-self: flex-start; max-width: 100%; color: var(--link); font-size: 1em; }

@@ -55,7 +55,7 @@ test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Sourc
   assert.match(mdJs, /securityLevel: "strict"/);
   assert.match(mdJs, /class="ccode cmermaid"/);
   assert.match(mdJs, /class="ccode clatex"/);
-  assert.match(mdJs, /\\\\begin\\\{\(\?:equation\|align\|gather\|multline\)/);
+  assert.match(mdJs, /\\\\begin\\\{\(\?:equation\|align\|alignat\|gather\|multline\)/);
   assert.match(prefsJs, /rethemeMermaid\(\)/);
 });
 

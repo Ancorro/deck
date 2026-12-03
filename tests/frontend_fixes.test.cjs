@@ -118,8 +118,14 @@ test('08-markdown.js handles CRLF, long backtick fences, shell variables vs KaTe
   assert.ok(!crlf.includes('\r'));
 
   mathCalls.length = 0;
-  ctx.chatMarkdown('Use $HOME/$USER and compute $x+1$ today');
+  const mathOut = ctx.chatMarkdown('Use $HOME/$USER and compute $x+1$ today');
   assert.deepEqual(mathCalls, ['x+1']);
+  assert.equal(mathOut, 'Use $HOME/$USER and compute <KATEX d="false">x+1</KATEX> today');
+
+  const blockMath = ctx.chatMarkdown('$$E = mc^2$$\n\n| val |\n| --- |\n| $|x|$ |\n\n**$a+b$** and \\$5 and $y$');
+  assert.match(blockMath, /<KATEX d="true">E = mc\^2<\/KATEX>/);
+  assert.match(blockMath, /<td><KATEX d="false">\|x\|<\/KATEX><\/td>/);
+  assert.match(blockMath, /<b><KATEX d="false">a\+b<\/KATEX><\/b> and \\\$5 and <KATEX d="false">y<\/KATEX>/);
 
   const nestedFence = ctx.chatMarkdown('````markdown\n```\ncode\n```\n````');
   assert.equal((nestedFence.match(/class="ccode"/g) || []).length, 1);

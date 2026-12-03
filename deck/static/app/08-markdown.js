@@ -82,7 +82,7 @@ function stepFence(line, fence) {
   return /^`{3,}[ \t]*$/.test(line) && line.trimEnd().length >= fence ? { fence: 0, closed: true } : { fence };
 }
 function chatMarkdown(text) {
-  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n"), out = [];
+  const lines = String(text ?? "").replace(/[\u0000\u0001\u0002]/g, "").replace(/\r\n?/g, "\n").split("\n"), out = [];
   const flush = (a, b) => { if (b > a) out.push(mdBlocks(lines.slice(a, b).join("\n").replace(/^\n+|\n+$/g, ""))); };
   let from = 0, fence = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -99,7 +99,7 @@ function chatMarkdown(text) {
     }
     if (j === lines.length) continue;
     flush(from, i);
-    out.push(`<details class="cfold"><summary>${mdInline(head.summary)}</summary><div>${
+    out.push(`<details class="cfold"><summary>${withMath(head.summary, mdInline)}</summary><div>${
       chatMarkdown(lines.slice(head.next, j).join("\n").replace(/^\n+|\n+$/g, ""))}</div></details>`);
     from = j + 1;
     i = j;
@@ -114,7 +114,7 @@ function detailsHead(lines, i) {
   const s = lines[i + 1]?.match(/^\s*<summary>(.*?)<\/summary>\s*$/i);
   return s ? { summary: s[1], next: i + 2 } : { summary: "Details", next: i + 1 };
 }
-const mdEsc = (t) => t.replace(/[\u0000\u0001\u0002]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const mdEsc = (t) => t.replace(/\u0001/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function stripMathFences(raw) {
   const s = raw.trim();
   if (s.startsWith("$$") && s.endsWith("$$") && s.length > 4) return s.slice(2, -2).trim();
@@ -177,11 +177,11 @@ function mdInline(t) {
     .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`))
     .replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*)\)/g,
       (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">${style(label)}</a>`)))
-    .replace(/(https?:\/\/(?:[^\s<&\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0001]|&amp;))/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
+    .replace(/(https?:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
     .replace(/(?:^&gt; ?.*(?:\n|$))+/gm, (q) => `<blockquote>${lines(q.replace(/\n$/, "").replace(/^&gt; ?/gm, ""))}</blockquote>`)));
 }
 function mdTables(text, inline) {
-  text = String(text ?? "").replace(/[\u0000\u0001\u0002]/g, "");
+  text = String(text ?? "").replace(/\u0002/g, "");
   const SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
   const row = (l) => {
     const codes = [];
@@ -216,8 +216,8 @@ function mdTables(text, inline) {
   return out.join("");
 }
 function withMath(text, inline) {
-  text = String(text ?? "").replace(/[\u0000\u0001\u0002]/g, "");
-  const MATH = /(`[^`\n]+`)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(\\begin\{(?:equation|align|gather|multline)\*?\}[\s\S]+?\\end\{(?:equation|align|gather|multline)\*?\})|\$(?=\S)((?:\\\$|[^$\n`])+?)(?<=\S)\$(?!\w)/g;
+  text = String(text ?? "").replace(/\u0000/g, "");
+  const MATH = /(`[^`\n]+`)|(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(\\begin\{(?:equation|align|alignat|gather|multline)\*?\}[\s\S]+?\\end\{(?:equation|align|alignat|gather|multline)\*?\})|(?<!\\)\$(?=\S)((?:\\\$|[^$\n`])+?)(?<=\S)(?<!\\)\$(?!\w)/g;
   if (typeof window === "undefined" || !window.katex) return inline(text);
   const out = [];
   const marked = text.replace(MATH, (all, code, dd, sq, par, env, d) => {

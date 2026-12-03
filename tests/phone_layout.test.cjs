@@ -26,22 +26,12 @@ test("a phone's open shelf is as wide as the open tab column, so the chat shows 
   assert.match(css, /#shelfrow \{[^}]*flex-wrap: wrap;/);
 });
 
-// The shut tab strip and shut shelf share one width on a phone (style.css: 14px), overridden only inside @media (min-width: 1100px).
-test("the shut tab strip and shut shelf share 14px width on a phone", () => {
-  const outsidePc = (text) => { // the stylesheet without its @media (min-width: 1100px) blocks
-    let out = "", i = 0;
-    for (const m of text.matchAll(/@media \(min-width: 1100px\)\s*\{/g)) {
-      if (m.index < i) continue;
-      out += text.slice(i, m.index);
-      let depth = 1, j = m.index + m[0].length;
-      for (; depth && j < text.length; j++) depth += text[j] === "{" ? 1 : text[j] === "}" ? -1 : 0;
-      i = j;
-    }
-    return out + text.slice(i);
-  };
-  const phoneCss = outsidePc(css);
-  assert.match(phoneCss, /#padcol \{[^}]*width: 14px;/);
-  assert.match(phoneCss, /#shelf\.shut \{[^}]*width: 14px;/);
+// Mobile navigation redesign: bottom tab bar and slide-out drawer (no 14px sliver on phones).
+test("phones use a bottom navigation bar and slide-out drawer instead of 14px side strips", () => {
+  assert.match(css, /#app > \.tabbar \{/);
+  assert.match(css, /#mobmenubtn \{/);
+  assert.match(css, /#padcol\.shut \{ width: 0;/);
+  assert.match(css, /#app:not\(\.plugging\) #shelf\.shut \{ display: none; \}/);
 });
 
 test("the agent picker wraps rather than running off a phone", () => {

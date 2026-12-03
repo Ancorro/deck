@@ -2,9 +2,9 @@
 import {
   $, AGENTS, AGENT_NAME, HOME_HOST, ICON, TEXT_LABEL, agentsOn, api, asksArg,
   buttons, clock, confirmTwice, fullName, h, hostBase, icon, poll, prefs, realName,
-  route, sessions, setButtons, startPointerDrag, toast, wide,
+  route, sessions, setButtons, startPointerDrag, toast, view, wide,
 } from "./01-core.js";
-import { saveState } from "./02-prefs.js";
+import { saveState, show } from "./02-prefs.js";
 import { scriptMenu } from "./05-tabs.js";
 import { openSession } from "./06-terminal.js";
 import { saveFile } from "./10-shelf.js";
@@ -41,13 +41,51 @@ function runFor(b) {
 
 let padOrder = [], padBusy = false;
 let padOpen = false;
-try { padOpen = localStorage.getItem("deck-padcol") === "open"; } catch { /* default: shut */ }
-$("#padcol").classList.toggle("shut", !padOpen);
+try { padOpen = wide.matches && localStorage.getItem("deck-padcol") === "open"; } catch { /* default: shut */ }
+const mobScrim = h("div", { id: "mobscrim", class: "mobscrim", hidden: "" });
+$("#app")?.append(mobScrim);
+const mobMenuBtn = h("button", {
+  type: "button",
+  id: "mobmenubtn",
+  class: "mobmenubtn",
+  "aria-label": "Chats and scripts",
+  "aria-expanded": "false",
+  title: "Chats and scripts",
+});
+mobMenuBtn.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
+const mobTitle = h("button", {
+  type: "button",
+  id: "mobtitle",
+  class: "mobtitle",
+  title: "Switch chat",
+}, "Deck");
+$(".top .brand")?.prepend(mobMenuBtn, mobTitle);
+
+function syncPadDrawer() {
+  $("#padcol").classList.toggle("shut", !padOpen);
+  mobScrim.hidden = wide.matches || !padOpen;
+  mobMenuBtn.setAttribute("aria-expanded", String(!wide.matches && padOpen));
+}
+syncPadDrawer();
 $("#padhead").onclick = () => {
   padOpen = !padOpen;
   try { localStorage.setItem("deck-padcol", padOpen ? "open" : "shut"); } catch { /* this visit only */ }
-  $("#padcol").classList.toggle("shut", !padOpen);
+  syncPadDrawer();
 };
+mobMenuBtn.onclick = () => {
+  if (view === "board") {
+    show("term");
+    if (!padOpen) $("#padhead").click();
+    return;
+  }
+  $("#padhead").click();
+};
+mobTitle.onclick = () => { if (!wide.matches && view === "term") mobMenuBtn.click(); };
+mobScrim.onclick = () => { if (padOpen && !wide.matches) $("#padhead").click(); };
+wide.addEventListener("change", () => {
+  if (!wide.matches && padOpen) { padOpen = false; }
+  syncPadDrawer();
+});
 $("#padcol").addEventListener("click", (e) => {
   if (wide.matches) return;
   if ([$("#padcol"), $("#padslot"), $("#pad"), $("#chips")].includes(e.target)) $("#padhead").click();

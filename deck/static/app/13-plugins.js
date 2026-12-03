@@ -1,8 +1,8 @@
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
+  $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, uiZoom, view, wide,
 } from "./01-core.js";
-import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
+import { ensureNavIcons, screenOn, setBoard, setScreen, show, syncMobTitle, syncSplit } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
 import { loadShelf, shelfOpen } from "./10-shelf.js";
 import { openLink, setReviewPane, setWeb, webOn } from "./11-review.js";
@@ -198,13 +198,14 @@ function syncPluginTabs() {
     const label = drop.querySelector(".tl");
     if (label) label.textContent = activeExt ? activeExt.displayName : "Plugins";
   }
+  syncMobTitle();
 }
 
 function openPluginsMenu(btn) {
   const ext = extUiPlugins();
   if (!ext.length) return;
   const r = btn.getBoundingClientRect();
-  popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
+  const menu = popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
     const isOn = pluginsOn && view === "term" && activePluginId === p.key;
     const el = item("", () => {
       setPlugins(true, p.key);
@@ -218,6 +219,10 @@ function openPluginsMenu(btn) {
       isOn ? h("span", { class: "pluginmenucheck", "aria-hidden": "true" }, "✓") : "");
     return el;
   }), btn);
+  if (menu && r.bottom > window.innerHeight - 140) {
+    const mr = menu.getBoundingClientRect();
+    menu.style.top = `${Math.max(8, r.top - mr.height - 8) / uiZoom()}px`;
+  }
 }
 
 function renderPluginViewTabs() {
@@ -252,6 +257,7 @@ function renderPluginViewTabs() {
     }, h("span", { class: "tl" }, "Plugins"), h("span", { class: "plugindropcaret", "aria-hidden": "true" }, "▾"));
     nav.insertBefore(drop, dropAnchor || null);
   }
+  ensureNavIcons();
   syncPluginTabs();
 }
 

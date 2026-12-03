@@ -128,27 +128,42 @@ a { color: var(--link); }
 .tabbar button.on { background: var(--pane); color: var(--frame-text); font-weight: 600;
   box-shadow: 0 1px 2px #0000002e, inset 0 0 0 1px var(--frame-line); }
 .tabbar .tl { display: inline-block; padding-bottom: 0; border-bottom: none; }
+.ticon-nav { display: none; flex: none; }
+#mobmenubtn, #mobtitle, #mobscrim { display: none; }
 @media (max-width: 1099px) {
-  .top { padding-left: 8px; padding-right: 8px; }
-  .brand { gap: 4px; }
-  .brand .tabbar { flex: 1 1 auto; min-width: 0; gap: 1px; margin-left: 2px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
-  .brand .tabbar::-webkit-scrollbar { display: none; }
-  .brand .tabbar button { padding: 3px 6px; font-size: var(--fs-sm); }
-  .hostbtn { gap: 5px; padding: 2px 4px; margin-left: 0; max-width: 24vw; }
+  .top { padding: max(6px, env(safe-area-inset-top)) 10px 6px; }
+  .brand { gap: 8px; min-height: 36px; }
+  #mobmenubtn { display: grid; place-items: center; flex: none; width: 36px; height: 36px; margin-left: -4px; border-radius: 10px;
+    color: var(--frame-text); transition: background var(--quick); }
+  #mobmenubtn:hover, #mobmenubtn:active { background: var(--wash); }
+  #mobtitle { display: block; flex: 1 1 auto; min-width: 0; padding: 4px 2px; text-align: left;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font: 600 var(--fs-lg)/1.2 var(--ui); letter-spacing: -.01em; color: var(--frame-text); }
+  .hostbtn { order: 2; flex: none; gap: 6px; padding: 5px 10px; margin-left: 0; max-width: 34vw; border-radius: 99px;
+    background: var(--frame-2); box-shadow: inset 0 0 0 1px var(--frame-line); }
   .hostbtn .word { display: none; }
-  #plugindropbtn .tl { max-width: 76px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-  .bugbtn { width: 22px; height: 22px; }
+  .brand .chatstatus { order: 1; margin-left: 0; gap: 6px; }
+  .brand .chatstatus button { padding: 4px 10px; border-radius: 99px; font-weight: 600; }
+  .bugbtn { order: 3; width: 32px; height: 32px; margin-left: 0; border-radius: 10px; }
   .brand:has(.chatstatus:not([hidden])) .bugbtn { display: none; }
   .brand:has(.chatstatus:not([hidden])) .hostbtn .deckname { display: none; }
-  .brand .chatstatus { gap: 4px; }
-  .brand .chatstatus button { padding: 2px 7px; }
-}
-@media (max-width: 420px) {
-  .top { padding-left: 6px; padding-right: 6px; }
-  .brand { gap: 3px; }
-  .brand .tabbar { gap: 1px; margin-left: 0; }
-  .brand .tabbar button { padding: 3px 5px; }
-  .hostbtn { max-width: 22vw; }
+  .brand:has(.chatstatus:not([hidden])) .hostbtn { padding: 7px; }
+  /* Native-style bottom navigation bar on phones */
+  #app > .tabbar { flex: none; display: flex; align-items: stretch; justify-content: space-around; gap: 2px;
+    margin: 0; padding: 5px 6px max(6px, env(safe-area-inset-bottom)); border-radius: 0;
+    background: var(--frame); border-top: 1px solid var(--frame-line); box-shadow: none; }
+  #app > .tabbar button { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    min-height: 46px; padding: 4px 2px; border-radius: 10px; background: transparent; box-shadow: none;
+    color: var(--frame-text-3); font: 500 var(--fs-sm)/1.1 var(--ui); }
+  #app > .tabbar button[data-view=code] { display: none; }
+  #app > .tabbar button::before { inset: 0; }
+  #app > .tabbar button .ticon-nav { display: block; width: 19px; height: 19px; }
+  #app > .tabbar button .tl { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #app > .tabbar button.on { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-weight: 600; box-shadow: none; }
+  #app > .tabbar .plugindropcaret { display: none; }
+  #app > .tabbar #boardnew { position: absolute; top: 6px; right: calc(50% - 14px); }
+  #app.typing > .tabbar { display: none; }
+  #mobscrim:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 35; background: #00000066; backdrop-filter: blur(2px); }
 }
 .bugbtn { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-left: auto; border-radius: var(--r-s); color: var(--frame-text-3); transition: background var(--quick), color var(--quick); }
 .bugbtn:hover { background: var(--wash); color: var(--frame-text); }
@@ -195,15 +210,11 @@ a { color: var(--link); }
 .fpart.model { color: var(--pane-text); font-weight: 500; }
 .fpart.mode { color: var(--warn); }
 @media (max-width: 1099px) {
-  .agentbar { justify-content: flex-start; gap: 10px; height: auto; margin: 0; padding: 4px 10px; border-bottom: 1px solid var(--frame-line); overflow-x: auto; scrollbar-width: none; background: var(--frame); color: var(--frame-text-2); }
+  .agentbar { justify-content: flex-start; gap: 10px; height: auto; margin: 0; padding: 5px 12px; border-bottom: 1px solid var(--frame-line); overflow-x: auto; scrollbar-width: none; background: var(--frame); color: var(--frame-text-2); }
   .agentbar::-webkit-scrollbar { display: none; }
   .agentbar .fpart { flex: none; padding: 0; border: none; overflow: visible; text-overflow: clip; }
   .agentbar .fpart.model { color: var(--frame-text); }
   #app.plugging .agentbar { display: none; }
-  #padcol.shut #padbar, #padcol.shut #tabtrash, #padcol.shut .cidle { display: none; }
-  #padcol.shut .chip .cicon { width: 12px; font-size: 10px; }
-  #padcol.shut .chip .cicon .logo { width: 10px; height: 10px; }
-  #padcol:not(.shut) .chip.c-working { padding-right: 22px; }
 }
 @media (min-width: 1100px) {
   #term.chat { --gutter: max(24px, calc(50% - 410px)); }
@@ -410,6 +421,22 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
 .cmsg.user { position: relative; align-self: flex-end; max-width: 82%; margin-top: 6px; padding: 8px 13px; border-radius: 13px 13px 4px 13px;
   background: var(--pane-2); box-shadow: inset 0 0 0 1px var(--pane-line); color: var(--pane-text); white-space: pre-wrap; }
 .cmsg.user:not(.cqueued) { cursor: pointer; }
+@media (max-width: 1099px) {
+  /* Full slide-out drawer on phone (replaces the cramped 14px left rail) */
+  #padcol.shut { width: 0; min-width: 0; border: 0; box-shadow: none; visibility: hidden; pointer-events: none; }
+  #padcol:not(.shut) { position: fixed; top: 0; left: 0; bottom: 0; z-index: 40; width: min(82vw, 310px);
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: inset -1px 0 0 var(--frame-line), 16px 0 44px #0008; }
+  .termwrap:has(#padcol:not(.shut)) { padding-left: 0; }
+  #padcol .colhead { height: 42px; justify-content: flex-end; padding: 0 14px; border-bottom: 1px solid var(--frame-line); }
+  #padcol:not(.shut) .chip { height: 42px; min-height: 42px; padding: 0 12px; border-radius: 10px; }
+  #padcol:not(.shut) .chip.c-working { padding-right: 26px; }
+  #padcol:not(.shut) .key { height: 38px; min-height: 38px; border-radius: 10px; }
+  #padcol:not(.shut) .tabtrashbtn { height: 40px; border-radius: 10px; }
+  #term.chat { --gutter: 14px; }
+  .cmsg { max-width: 100%; }
+  .cmsg.user { max-width: 88%; padding: 9px 14px; border-radius: 18px 18px 4px 18px; }
+}
 .cmsg.user > span { display: block; }
 .cmsg.agent { align-self: flex-start; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 100%; }
 .cmsg.agent + .cmsg.agent { margin-top: -5px; }
@@ -755,7 +782,7 @@ div.cfile.err { color: var(--danger); }
 .shelfitem.drop-into { box-shadow: inset 0 0 0 2px var(--accent); }
 #shelflist.drop-end { box-shadow: inset 0 -3px 0 var(--accent); }
 #term.chat.dropchat, #docpane.dropchat { box-shadow: inset 0 0 0 2px var(--accent); }
-@media (max-width: 1099px) { #app:not(.plugging) #shelf.shut { width: 14px; margin-left: 0; border-radius: 0; cursor: pointer; } #app:not(.plugging) #shelf.shut #shelfhead { font-size: var(--fs-sm); } #app:not(.plugging) #shelf.shut .chev { display: none; } }
+@media (max-width: 1099px) { #app:not(.plugging) #shelf.shut { display: none; } }
 @media (max-width: 700px) {
   #shelf:not(.shut) { position: absolute; top: 0; right: 0; bottom: 0; z-index: 5; width: min(48%, 210px); margin: 0; box-shadow: inset 1px 0 0 var(--frame-line), -16px 0 40px #0006; }
   .termwrap:has(#shelf:not(.shut)) { padding-right: 19px; }
@@ -772,7 +799,10 @@ div.cfile.err { color: var(--danger); }
 .keys button:active, .keys button[aria-expanded=true] { background: var(--wash-2); color: var(--c-text); }
 .keys button[hidden], .hpop button[hidden] { display: none; }
 #term.chat .keys { padding: 5px 12px 3px; border-top: 1px solid var(--pane-line); }
-@media (max-width: 1099px) { #term.chat .keys { gap: 5px; padding: 5px 12px 3px; } #term.chat .keys button { padding: 4px 7px; min-width: 34px; } }
+@media (max-width: 1099px) {
+  #term.chat .keys { gap: 6px; padding: 6px 12px 4px; border-top: 1px solid var(--pane-line); }
+  #term.chat .keys button { padding: 5px 11px; min-width: 34px; border-radius: 99px; font-family: var(--ui); background: var(--pane-2); }
+}
 /* the row's right end, pinned as the row scrolls: Working… / Stop, then + */
 .keys .kright { flex: none; display: flex; align-items: stretch; gap: 10px; margin-left: auto; position: sticky; right: 0; z-index: 1; padding-left: 10px;
   background: var(--c-bg); box-shadow: 8px 0 0 var(--c-bg), -6px 0 6px -2px var(--c-bg); }
@@ -931,7 +961,15 @@ div.cfile.err { color: var(--danger); }
 /* the message box inside a chat (attachChat moves it there) */
 #term.chat .composer { padding: 3px 10px 6px; border-top: none; }
 #term.chat .keybar + .composer { border-top: none; }
-@media (max-width: 1099px) { .composer #mic, .composer #stopbtn { display: none !important; } } /* no mic or in-pill stop on phones */
+@media (max-width: 1099px) {
+  .composer #mic, .composer #stopbtn { display: none !important; }
+  #term.chat .composer { padding: 4px 10px 8px; gap: 8px; align-items: flex-end; }
+  #term.chat .composer .msgside { align-self: flex-end; padding-bottom: 2px; }
+  #term.chat .composer button[type=submit], #term.chat .composer #upbtn { width: 36px; height: 36px; }
+  #term.chat .composer button[type=submit] svg { width: 17px; height: 17px; }
+  #term.chat .msgfield { border-radius: 22px; }
+  #term.chat #msg { padding: 9px 14px; min-height: calc(1.36em + 18px); }
+} /* no mic or in-pill stop on phones */
 /* A PC has a keyboard: rounded reply pill with Stop/Send inside and a clean utility bar below (placeHarness). */
 @media (min-width: 1100px) {
   #screenkeys, #view-term:has(#say:not([hidden])) .keybar .keys { display: none; } /* message box off: the keys stay */

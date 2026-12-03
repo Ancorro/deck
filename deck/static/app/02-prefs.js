@@ -105,6 +105,40 @@ const sessionKey = () => wide.matches ? "pcsession" : "session";
 wide.addEventListener("change", applyPrefs);
 const isVisible = (id, v) => (id === "view-board" && wide.matches) ? (v === "term" && boardOn) : id === `view-${wide.matches && v !== "board" ? "term" : v}`;
 let bootRestore = true;
+const NAV_ICON_SVG = {
+  term: '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L3 21l1.4-5.2A8.5 8.5 0 1 1 21 12z"/></svg>',
+  "plugin:shelf": '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h10l4 4v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v5h5M8 13h8M8 17h5"/></svg>',
+  plugins: '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>',
+  screen: '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+  board: '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="9" rx="1.5"/><rect x="14" y="4" width="7" height="5" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/><rect x="3" y="17" width="7" height="3" rx="1.5"/></svg>',
+  code: '<svg class="ticon-nav" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12"/></svg>',
+};
+
+function ensureNavIcons() {
+  for (const btn of document.querySelectorAll(".tabbar button")) {
+    if (btn.querySelector(".ticon-nav")) continue;
+    const key = btn.id === "plugindropbtn" ? "plugins" : btn.dataset.view || "";
+    const markup = NAV_ICON_SVG[key];
+    if (markup) btn.insertAdjacentHTML("afterbegin", markup);
+  }
+}
+
+function syncMobTitle() {
+  const el = $("#mobtitle");
+  if (!el) return;
+  let label = "Deck";
+  if (view === "board") label = "Board";
+  else if (pluginsOn) {
+    const active = document.querySelector(".tabbar button.on .tl")?.textContent?.trim();
+    label = active || (activePlugin() === "shelf" ? "Review" : "Plugins");
+  } else if (screenOn) label = "Stream";
+  else {
+    const s = attached && sessions.find((x) => x.name === attached);
+    label = s?.title || s?.label || "Chat";
+  }
+  el.textContent = label;
+}
+
 function show(v, connect = true) {
   setView(v);
   const savedView = v === "term" && boardOn && wide.matches ? "board"
@@ -125,6 +159,8 @@ function show(v, connect = true) {
   window.deckScreen?.onShow(v === "term" && screenOn && !webOn ? "screen" : v);
   if (v === "board" || (v === "term" && boardOn && wide.matches)) loadBoard(true);
   if (v === "term") requestAnimationFrame(() => { if ($("#msg") && !$("#say").hidden) fitMsg($("#msg")); });
+  ensureNavIcons();
+  syncMobTitle();
   render();
 }
 let screenOn = false, screenAuto = false, screenFor = "", screenDismissed = "";
@@ -389,14 +425,19 @@ function placeHarness() {
   if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
   else if (wide.matches) before($("#term"), $("#agentbar"));
   else before($("#view-term .termwrap"), $("#agentbar"));
-  // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat and Board is full-screen.
+  // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat, Board is full-screen, and the view tabs live in a bottom nav bar.
+  const tabbar = $(".tabbar");
   if (wide.matches) {
+    if (tabbar) after($("#hostbtn"), tabbar);
     after($("#codepane"), $("#view-screen"));
     after($("#view-screen"), $("#view-board"));
   } else {
     before($("#screengrip"), $("#view-screen"));
-    append($("#app"), $("#view-board"));
+    if (tabbar) append($("#app"), $("#view-board"), tabbar);
+    else append($("#app"), $("#view-board"));
   }
+  ensureNavIcons();
+  syncMobTitle();
   $("#screengrip").hidden = !screenOn || wide.matches;
   syncSplit();
   if (chatView && $("#term").classList.contains("chat")) {
@@ -417,8 +458,19 @@ function placeHarness() {
   if (menuReq && menuSession !== attached) closeMenu();
 }
 wide.addEventListener("change", placeHarness);
+{
+  let typingTimer = 0;
+  $("#msg")?.addEventListener("focus", () => {
+    clearTimeout(typingTimer);
+    if (!wide.matches) $("#app").classList.add("typing");
+  });
+  $("#msg")?.addEventListener("blur", () => {
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => $("#app").classList.remove("typing"), 120);
+  });
+}
 
 export {
-  applyLayout, applyPrefs, computerScreen, holdPrefs, loadPrefs,
-  placeHarness, saveState, screenOn, sessionKey, setBoard, setScreen, show, syncSplit,
+  applyLayout, applyPrefs, computerScreen, ensureNavIcons, holdPrefs, loadPrefs,
+  placeHarness, saveState, screenOn, sessionKey, setBoard, setScreen, show, syncMobTitle, syncSplit,
 };

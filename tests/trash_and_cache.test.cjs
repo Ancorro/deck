@@ -46,3 +46,15 @@ test("Chat composer provides / slash command and skill autocomplete palette", ()
   assert.match(composerJs, /function updateSlash\(\)/);
   assert.match(composerJs, /function applySlashItem\(/);
 });
+
+test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Source toggle", () => {
+  const mdJs = fs.readFileSync(path.join(root, "deck/static/app/08-markdown.js"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(root, "deck/static/app/02-prefs.js"), "utf8");
+  assert.match(mdJs, /const MERMAID_URL = "https:\/\/cdn\.jsdelivr\.net\/npm\/mermaid@\d+\.\d+\.\d+\/dist\/mermaid\.min\.js"/);
+  assert.match(mdJs, /const MERMAID_SRI = "sha384-[A-Za-z0-9+/=]{64}"/);
+  assert.match(mdJs, /securityLevel: "strict"/);
+  assert.match(mdJs, /class="ccode cmermaid"/);
+  assert.match(mdJs, /class="ccode clatex"/);
+  assert.match(mdJs, /\\\\begin\\\{\(\?:equation\|align\|gather\|multline\)/);
+  assert.match(prefsJs, /rethemeMermaid\(\)/);
+});

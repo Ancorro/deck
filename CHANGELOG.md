@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added rendered **Mermaid** (` ```mermaid `) diagram blocks (lazy-loaded SRI-pinned `mermaid@11.17.2`, strict security mode, light/dark theme sync, error fallback, and Source/Preview toggle) and rendered **LaTeX** (` ```latex ` / ` ```tex ` / ` ```math ` fenced blocks plus standalone `\begin{equation|align|gather|multline}` environments) across Chat, Review, Shelf, and Board.
 - Upgraded `deck-iroh` (`tunnel/`) to hybrid post-quantum TLS 1.3 key exchange (**`X25519MLKEM768`**) by switching `iroh` from `tls-ring` to `tls-aws-lc-rs` with `rustls` `prefer-post-quantum`.
 - Added clean (no-harness) chat mode (`clean: true`, optional `wsl: true` on Windows, and optional `bin` wrapper on agent buttons / `POST /api/agent`) so isolated agent chats run with zero Deck context, timestamp stamps, or `DECK_*` environment variables.
 - Reworked the closed-chats **Trash** menu from a cramped inline sidebar drawer into a modal dialog (`#tabtrashdlg`) with live search, host filter chips, one-row **Restore** / **Delete** actions, and confirmed **Empty trash** (`DELETE /api/session-trash`).

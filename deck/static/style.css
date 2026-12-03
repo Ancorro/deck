@@ -415,10 +415,18 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   border-bottom: 1px solid color-mix(in srgb, var(--pane-line) 75%, transparent);
   font: 500 max(12px, .88em)/1.2 var(--mono); color: var(--pane-text-3); }
 .cprose .ccodelang { text-transform: lowercase; }
-.cprose .ccopy { padding: 2px 7px; border-radius: 4px; font: 500 1em/1.2 var(--ui); color: var(--pane-text-3);
+.cprose .ccodeacts { display: inline-flex; align-items: center; gap: 4px; }
+.cprose .ccopy, .cprose .csrcbtn { padding: 2px 7px; border-radius: 4px; font: 500 1em/1.2 var(--ui); color: var(--pane-text-3);
   transition: background var(--quick), color var(--quick); }
-.cprose .ccopy:hover { background: var(--wash-2); color: var(--pane-text); }
+.cprose .ccopy:hover, .cprose .csrcbtn:hover { background: var(--wash-2); color: var(--pane-text); }
 .cprose .ccopy.copied { color: var(--ok); }
+.cprose .cmmdview { padding: 12px; overflow-x: auto; display: flex; justify-content: center; }
+.cprose .cmmdview[hidden] { display: none; }
+.cprose .cmmdview svg { max-width: 100%; height: auto; }
+.cprose .cmmderr { padding: 6px 11px; border-top: 1px solid color-mix(in srgb, var(--danger) 35%, var(--pane-line)); color: var(--danger); font: 400 var(--fs-sm)/1.35 var(--ui); }
+.cprose .clatexview { padding: 10px 14px; overflow-x: auto; text-align: center; }
+.cprose .clatexview[hidden] { display: none; }
+.cprose .clatexview .katex-display { margin: 0; }
 .cprose .ccode pre { margin: 0; padding: 9px 11px; border: none; border-radius: 0; background: none; overflow-x: auto; }
 .cprose pre > code, .cprose .ccode pre code { padding: 0; border: none; border-radius: 0; box-shadow: none; background: none; font: inherit; color: inherit; font-weight: inherit; }
 .cprose a { color: var(--link); }

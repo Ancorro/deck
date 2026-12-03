@@ -1,5 +1,78 @@
-// Markdown renderer for agent replies and documents (XSS-escaped, KaTeX math, tables, folds).
+// Markdown renderer for agent replies and documents (XSS-escaped, KaTeX math, Mermaid diagrams, tables, folds).
 import { copyText } from "./01-core.js";
+
+const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js";
+const MERMAID_SRI = "sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2";
+let mermaidLoad = null, mermaidSeq = 0, mermaidQueued = false, mermaidTheme = "";
+
+function currentMermaidTheme() {
+  return typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light" ? "default" : "dark";
+}
+function loadMermaid() {
+  if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve(null);
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (mermaidLoad) return mermaidLoad;
+  mermaidLoad = new Promise((resolve) => {
+    const s = document.createElement("script");
+    s.src = MERMAID_URL;
+    s.integrity = MERMAID_SRI;
+    s.crossOrigin = "anonymous";
+    s.onload = () => resolve(window.mermaid || null);
+    s.onerror = () => { mermaidLoad = null; resolve(null); };
+    document.head.appendChild(s);
+  });
+  return mermaidLoad;
+}
+function scheduleMermaid() {
+  if (typeof document === "undefined" || mermaidQueued) return;
+  mermaidQueued = true;
+  const run = () => { mermaidQueued = false; renderMermaid(); };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else queueMicrotask(run);
+}
+async function renderMermaid(root = typeof document !== "undefined" ? document : null, { force = false } = {}) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  const sel = force ? ".cmermaid" : '.cmermaid[data-mmd="pending"]';
+  const blocks = [...root.querySelectorAll(sel)];
+  if (!blocks.length) return;
+  const mmd = await loadMermaid();
+  if (!mmd) return;
+  const theme = currentMermaidTheme();
+  if (mermaidTheme !== theme) {
+    mermaidTheme = theme;
+    mmd.initialize({ startOnLoad: false, securityLevel: "strict", theme, suppressErrorRendering: true });
+  }
+  for (const el of blocks) {
+    const pre = el.querySelector("pre"), code = pre?.querySelector("code"), view = el.querySelector(".cmmdview");
+    if (!pre || !code || !view) continue;
+    const src = (code.textContent || "").trim();
+    if (!src) continue;
+    el.dataset.mmd = "rendering";
+    el.querySelector(".cmmderr")?.remove();
+    try {
+      const { svg } = await mmd.render(`deck-mmd-${++mermaidSeq}`, src);
+      if (!el.isConnected) continue;
+      view.innerHTML = svg;
+      const showSrc = el.dataset.showsrc === "1";
+      view.hidden = showSrc;
+      pre.hidden = !showSrc;
+      el.dataset.mmd = "done";
+    } catch (err) {
+      if (!el.isConnected) continue;
+      view.hidden = true;
+      pre.hidden = false;
+      el.dataset.mmd = "err";
+      const note = document.createElement("div");
+      note.className = "cmmderr";
+      note.textContent = `Mermaid syntax error: ${err?.message || err || "invalid diagram"}`;
+      el.appendChild(note);
+    }
+  }
+}
+function rethemeMermaid() {
+  if (typeof document === "undefined" || !document.querySelector(".cmermaid")) return;
+  renderMermaid(document, { force: true });
+}
 
 function stepFence(line, fence) {
   if (!fence) {
@@ -42,9 +115,28 @@ function detailsHead(lines, i) {
   return s ? { summary: s[1], next: i + 2 } : { summary: "Details", next: i + 1 };
 }
 const mdEsc = (t) => t.replace(/[\u0000\u0001\u0002]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function stripMathFences(raw) {
+  const s = raw.trim();
+  if (s.startsWith("$$") && s.endsWith("$$") && s.length > 4) return s.slice(2, -2).trim();
+  if (s.startsWith("\\[") && s.endsWith("\\]") && s.length > 4) return s.slice(2, -2).trim();
+  return s;
+}
 function mdCode(langText, code) {
   const lang = langText.trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_+#.-]/g, "");
-  return `<div class="ccode"><div class="ccodebar"><span class="ccodelang">${mdEsc(lang || "text")}</span><button type="button" class="ccopy">Copy</button></div><pre><code>${mdEsc(code.replace(/\n$/, ""))}</code></pre></div>`;
+  const low = lang.toLowerCase();
+  const raw = code.replace(/\n$/, "");
+  if (low === "mermaid") {
+    scheduleMermaid();
+    return `<div class="ccode cmermaid" data-mmd="pending"><div class="ccodebar"><span class="ccodelang">mermaid</span><span class="ccodeacts"><button type="button" class="csrcbtn">Source</button><button type="button" class="ccopy">Copy</button></span></div><div class="cmmdview" hidden></div><pre><code>${mdEsc(raw)}</code></pre></div>`;
+  }
+  const isLatexBlock = low === "math" || ((low === "latex" || low === "tex") && !/\\(?:documentclass|usepackage|begin\{document\})/.test(raw));
+  if (isLatexBlock && typeof window !== "undefined" && window.katex) {
+    try {
+      const rendered = window.katex.renderToString(stripMathFences(raw), { displayMode: true, throwOnError: false });
+      return `<div class="ccode clatex"><div class="ccodebar"><span class="ccodelang">${mdEsc(lang || "latex")}</span><span class="ccodeacts"><button type="button" class="csrcbtn">Source</button><button type="button" class="ccopy">Copy</button></span></div><div class="clatexview">${rendered}</div><pre hidden><code>${mdEsc(raw)}</code></pre></div>`;
+    } catch { /* fall through to plain code block */ }
+  }
+  return `<div class="ccode"><div class="ccodebar"><span class="ccodelang">${mdEsc(lang || "text")}</span><button type="button" class="ccopy">Copy</button></div><pre><code>${mdEsc(raw)}</code></pre></div>`;
 }
 function mdBlocks(text) {
   const lines = text.split("\n"), out = [];
@@ -125,12 +217,13 @@ function mdTables(text, inline) {
 }
 function withMath(text, inline) {
   text = String(text ?? "").replace(/[\u0000\u0001\u0002]/g, "");
-  const MATH = /(`[^`\n]+`)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?=\S)((?:\\\$|[^$\n`])+?)(?<=\S)\$(?!\w)/g;
-  if (!window.katex) return inline(text);
+  const MATH = /(`[^`\n]+`)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(\\begin\{(?:equation|align|gather|multline)\*?\}[\s\S]+?\\end\{(?:equation|align|gather|multline)\*?\})|\$(?=\S)((?:\\\$|[^$\n`])+?)(?<=\S)\$(?!\w)/g;
+  if (typeof window === "undefined" || !window.katex) return inline(text);
   const out = [];
-  const marked = text.replace(MATH, (all, code, dd, sq, par, d) => {
+  const marked = text.replace(MATH, (all, code, dd, sq, par, env, d) => {
     if (code) return all;
-    try { out.push(katex.renderToString(dd ?? sq ?? par ?? d, { displayMode: dd !== undefined || sq !== undefined, throwOnError: false })); }
+    const display = dd !== undefined || sq !== undefined || env !== undefined;
+    try { out.push(window.katex.renderToString(dd ?? sq ?? par ?? env ?? d, { displayMode: display, throwOnError: false })); }
     catch { return all; }
     return `\u0000${out.length - 1}\u0000`;
   });
@@ -138,6 +231,26 @@ function withMath(text, inline) {
 }
 if (typeof document !== "undefined") {
   document.addEventListener("click", (e) => {
+    const srcBtn = e.target.closest?.(".csrcbtn");
+    if (srcBtn) {
+      const wrap = srcBtn.closest(".ccode");
+      const view = wrap?.querySelector(".cmmdview, .clatexview");
+      const pre = wrap?.querySelector("pre");
+      if (!wrap || !view || !pre) return;
+      const showSrc = !pre.hidden;
+      if (showSrc && view.innerHTML.trim()) {
+        pre.hidden = true;
+        view.hidden = false;
+        wrap.dataset.showsrc = "0";
+        srcBtn.textContent = "Source";
+      } else {
+        pre.hidden = false;
+        view.hidden = true;
+        wrap.dataset.showsrc = "1";
+        srcBtn.textContent = "Preview";
+      }
+      return;
+    }
     const btn = e.target.closest?.(".ccopy");
     if (!btn) return;
     const code = btn.closest(".ccode")?.querySelector("code")?.textContent ?? "";
@@ -150,4 +263,4 @@ if (typeof document !== "undefined") {
   });
 }
 
-export { chatMarkdown };
+export { chatMarkdown, renderMermaid, rethemeMermaid };

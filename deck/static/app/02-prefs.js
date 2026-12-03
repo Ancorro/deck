@@ -14,6 +14,7 @@ import { loadBoard, shelfOpen } from "./10-shelf.js";
 import { setReview, setWeb, webOn } from "./11-review.js";
 import { codeRetheme, setCode } from "./12-code.js";
 import { saveSetting } from "./13-settings.js";
+import { rethemeMermaid } from "./08-markdown.js";
 import { activePlugin, rethemePlugins, setPlugins, syncPluginTabs } from "./13-plugins.js";
 
 let chatShape = ""; // the prefs the chat's heights depend on, as last applied
@@ -31,6 +32,7 @@ function applyPrefs() {
   if (term) term.options.theme = termTheme();
   codeRetheme();
   rethemePlugins();
+  rethemeMermaid();
   document.documentElement.style.setProperty("--uizoom", uiZoom());
   document.documentElement.style.setProperty("--uitext", uiText());
   document.documentElement.style.setProperty("--chatfont", `${font()}px`);

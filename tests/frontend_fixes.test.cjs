@@ -55,7 +55,7 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.match(css, /#shelf \{[^}]*box-shadow: inset 1px 0 0 var\(--frame-line\);/);
   assert.match(css, /\.cmsg\.user \{[^}]*background: var\(--pane-2\);[^}]*box-shadow: inset 0 0 0 1px var\(--pane-line\);/);
   assert.match(css, /\.cmsg\.agent > \.cprose \{[^}]*background: none;/);
-  assert.match(css, /\.composer button\[type=submit\][^{]*\{[^}]*border-radius: 99px;[^}]*background: var\(--ink\);/);
+  assert.match(css, /\.composer button\[type=submit\][^{]*\{[^}]*border-radius: var\(--r-pill\);[^}]*background: var\(--ink\);/);
   assert.match(css, /\.shelfitem \{[^}]*border-bottom: 1px solid var\(--pane-line\);/);
   // Strict 3-step UI typography scale (--fs-sm / --fs / --fs-lg) + proportional chat scale: no stray calcs, removed tokens, or ad-hoc weights
   const afterRoot = css.slice(css.indexOf('/* ---- base ---- */'));

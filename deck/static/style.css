@@ -591,11 +591,15 @@ div.cfile.err { color: var(--danger); }
 .cask button:disabled { opacity: .4; }
 .cask.stack > div:not(.cprose) { max-width: 560px; }
 .cask.stack > div:not(.cprose) > button:not(.csubmit, .cskip) { flex: 1 1 100%; }
-/* multi-select: unpressed is an empty outline, pressed is filled */
-.cask button[aria-pressed=false] { background: var(--pane); }
+/* multi-select: each option carries a check box, empty or ticked; a picked one is also outlined. Submit stays the one filled button. */
+.cask button[aria-pressed] { display: inline-flex; align-items: flex-start; gap: 8px; background: var(--pane); }
+.cask button[aria-pressed]::before { content: ""; flex: none; display: grid; place-items: center; width: 15px; height: 15px; margin-top: 1px;
+  border: 1.5px solid var(--pane-text-3); border-radius: var(--r-xs); font: 600 var(--fs-sm)/1 var(--ui); }
 .cask button[aria-pressed=false]:hover:not(:disabled) { background: var(--wash-2); }
-.cask button[aria-pressed=true], .cask button.csubmit { background: var(--ink); color: var(--paper); box-shadow: none; }
-.cask button:is([aria-pressed=true], .csubmit):hover:not(:disabled) { background: var(--pane-text-2); box-shadow: none; }
+.cask button[aria-pressed=true] { background: var(--wash-2); box-shadow: inset 0 0 0 1px var(--pane-text-2); }
+.cask button[aria-pressed=true]::before { content: "✓"; border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.cask button.csubmit { background: var(--ink); color: var(--paper); box-shadow: none; }
+.cask button.csubmit:hover:not(:disabled) { background: var(--pane-text-2); box-shadow: none; }
 .cask button.cskip { background: none; color: var(--pane-text-3); box-shadow: none; }
 .cask button.cskip:hover:not(:disabled) { background: var(--wash); color: var(--pane-text); box-shadow: none; }
 .cask .cother { flex: 1 1 160px; min-width: 0; padding: 6px 10px; border-radius: var(--r-s); border: 1px solid var(--pane-line); background: var(--pane);

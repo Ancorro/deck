@@ -130,6 +130,10 @@ $("#codetreeform").onsubmit = (e) => {
   renderCodeTree(true);
 };
 $("#codetreepath").addEventListener("blur", (e) => { e.target.scrollLeft = e.target.scrollWidth; });
+if (typeof ResizeObserver === "function") new ResizeObserver(() => {
+  const p = $("#codetreepath");
+  if (document.activeElement !== p) p.scrollLeft = p.scrollWidth;
+}).observe($("#codetreepath"));
 $("#codetreereload").onclick = () => { renderCodeTree(true); refreshGit(true); };
 $("#codetreesession").onclick = () => { codePinned = false; codeFollow(true); };
 $("#codetreeup").onclick = () => {

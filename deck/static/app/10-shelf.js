@@ -487,8 +487,13 @@ function renderBoard() {
     .sort((a, b) => ((KIND_ORDER[a.kind || "note"] ?? 4) - (KIND_ORDER[b.kind || "note"] ?? 4)) || ((b.at || 0) - (a.at || 0)));
   $("#boardempty").hidden = shown.length > 0;
   $("#boardcards").replaceChildren(...shown.map(boardCard));
-  for (const t of document.querySelectorAll("#boardcards .boardtext")) t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2); // more than fits: a click reads it all
+  markCutCards();
 }
+// a card with more text than fits fades at its end (a click reads it all); the pane's width changes what fits
+function markCutCards() {
+  for (const t of document.querySelectorAll("#boardcards .boardtext")) t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2);
+}
+if (typeof ResizeObserver === "function") new ResizeObserver(markCutCards).observe($("#boardcards"));
 for (const b of $("#boardfilters").children) {
   b.dataset.label = b.textContent.trim();
   b.onclick = () => { boardFilter = b.dataset.f; boardStamp = ""; renderBoard(); };

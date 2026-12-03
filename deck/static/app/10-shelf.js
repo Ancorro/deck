@@ -28,7 +28,10 @@ function turnText(n, kind) {
             (res ? `\n\`\`\`\n${res.length > 4000 ? `${res.slice(0, 4000)}\n…` : res}\n\`\`\`` : ""));
         }
       }
-    } else if (el.matches(".cmsg.agent") && el.textContent.trim()) out.push(el.textContent.trim());
+    } else if (el.matches(".cmsg.agent")) {
+      const raw = [...el.children].map((c) => c._raw ?? c.textContent).join("\n\n").trim();
+      if (raw) out.push(raw);
+    }
     else if (!nl && el.matches(".cnote, .cask")) out.push(`*${el.querySelector(".cprose")?.textContent || el.textContent}*`);
   }
   return { text: out.join("\n\n"), title: asked.split("\n")[0].slice(0, 120) };

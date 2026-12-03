@@ -406,9 +406,11 @@ function drawChatBatch(data, shown) {
   const v = chatView;
   for (const ev of evs) { if (ev.t === "clear" && ev.log) { v.log = ev.log; v.seen = 0; } v.seen = (v.seen || 0) + 1; }
   chatBatch = true;
+  liveDirty = new Set();
   try {
     evs.forEach((ev, i) => chatEvent(ev.t === "msg" && last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev));
-  } finally { chatBatch = false; }
+    for (const blk of liveDirty) if (blk.isConnected) renderLiveProse(blk);
+  } finally { chatBatch = false; liveDirty = null; }
   foldOldSteps(b);
   if (!shown) return;
   if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars();
@@ -675,6 +677,13 @@ function chatFailure(v, text) {
   v.failure = card;
   syncChatFailure(v);
 }
+function renderLiveProse(blk) {
+  const openFolds = new Set([...blk.querySelectorAll("details.cfold[open] > summary")].map((s) => s.textContent));
+  blk.innerHTML = chatMarkdown(blk._raw || "", { live: true });
+  if (openFolds.size) blk.querySelectorAll("details.cfold").forEach((d) => {
+    if (openFolds.has(d.querySelector("summary")?.textContent)) d.open = true;
+  });
+}
 function chatEvent(ev) {
   const v = chatView, box = v.box;
   if (ev.t === "clear") { box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v); }
@@ -695,7 +704,13 @@ function chatEvent(ev) {
       el.append(blk);
       syncMsgClass(el);
     }
-    blk.textContent += ev.d;
+    if (ev.kind === "text") {
+      blk._raw = (blk._raw || "") + ev.d;
+      if (liveDirty) liveDirty.add(blk);
+      else renderLiveProse(blk);
+    } else {
+      blk.textContent += ev.d;
+    }
   } else if (ev.t === "msg") {
     const el = chatMsg(ev.m);
     if (ev.blocks) {
@@ -816,7 +831,7 @@ function chatEvent(ev) {
     const acts = box.querySelector(`.cturnacts[data-acts="${v.turn}"]`);
     if (acts) {
       if (acts.hidden) acts.hidden = ![...box.querySelectorAll(`:scope > [data-turn="${v.turn}"]`)]
-        .some((el) => el.textContent.trim() || el.querySelector(".ctool"));
+        .some((el) => el.textContent.trim() || el.querySelector(".ctool") || [...el.querySelectorAll(".cprose.live")].some((b) => b._raw?.trim()));
       box.append(acts);
     }
     if (!chatBatch) turnBar(v.turn);
@@ -916,7 +931,7 @@ function sendWaitingNow(v = chatView) {
   v.socket.send(JSON.stringify({ t: "sendnow" }));
   return true;
 }
-let chatBatch = false;
+let chatBatch = false, liveDirty = null;
 function turnBar(n) {
   const bar = chatView.box.querySelector(`.cturn[data-for="${n}"]`);
   if (bar) setBars([measureBar(bar)]);

@@ -1,0 +1,265 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const mdSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/08-markdown.js'), 'utf8')
+  .replace(/^import\s+\{[^}]+\}\s+from\s+["'][^"']+["'];\s*$/gm, '')
+  .replace(/^export\s+\{[^}]+\};\s*$/gm, '');
+const chatSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/07-chat.js'), 'utf8');
+
+function loadMarkdown({ withKatex = false } = {}) {
+  const ctx = {
+    copyText: () => Promise.resolve(),
+    window: withKatex ? { katex: { renderToString: (s) => `<span class="katex">${s}</span>` } } : {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(mdSrc + '\nthis.chatMarkdown = chatMarkdown;', ctx);
+  return ctx.chatMarkdown;
+}
+
+function makeNode(tag, attrs = {}, ...kids) {
+  const dataset = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('data-')) dataset[k.slice(5)] = String(v);
+  }
+  const el = {
+    tag,
+    attrs,
+    className: attrs.class || '',
+    hidden: 'hidden' in attrs,
+    dataset,
+    children: [],
+    parentNode: null,
+    _text: '',
+    _html: '',
+    get isConnected() {
+      let cur = this;
+      while (cur.parentNode) cur = cur.parentNode;
+      return !!cur._root;
+    },
+    get textContent() {
+      if (this._html) return this._html.replace(/<[^>]+>/g, '');
+      return this._text + this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+    },
+    set textContent(v) { this._html = ''; this._text = String(v); },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); this._text = ''; },
+    get lastElementChild() { return this.children.at(-1) || null; },
+    get previousElementSibling() {
+      const sibs = this.parentNode?.children || [];
+      const i = sibs.indexOf(this);
+      return i > 0 ? sibs[i - 1] : null;
+    },
+    classList: {
+      contains(c) { return el.className.split(/\s+/).includes(c); },
+      add(...cs) { el.className = [...new Set([...el.className.split(/\s+/).filter(Boolean), ...cs])].join(' '); },
+      toggle(c, on) {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        if (on) set.add(c); else set.delete(c);
+        el.className = [...set].join(' ');
+      },
+    },
+    matches(sel) {
+      return sel.split(',').some((part) => {
+        const p = part.trim();
+        if (p === '.cturn') return el.classList.contains('cturn');
+        if (p === '.cturnacts') return el.classList.contains('cturnacts');
+        if (p === '.cqueued') return el.classList.contains('cqueued');
+        if (p === '.cmsg.user:not(.cqueued)') return el.classList.contains('cmsg') && el.classList.contains('user') && !el.classList.contains('cqueued');
+        return false;
+      });
+    },
+    append(...xs) {
+      for (const x of xs.flat()) {
+        if (x == null || x === false) continue;
+        if (typeof x === 'object') {
+          if (x.parentNode) x.parentNode.children = x.parentNode.children.filter((c) => c !== x);
+          x.parentNode = this;
+        }
+        this.children.push(x);
+      }
+    },
+    replaceChildren(...xs) {
+      for (const c of this.children) if (c && typeof c === 'object') c.parentNode = null;
+      this.children = [];
+      this.append(...xs);
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const match = (n) => {
+        if (sel === '.cprose') return n.classList.contains('cprose');
+        if (sel === '.cprose.live') return n.classList.contains('cprose') && n.classList.contains('live');
+        if (sel === '.ctool') return n.classList.contains('ctool');
+        if (sel === '.ctool, .cthink, .csteps') return n.classList.contains('ctool') || n.classList.contains('cthink') || n.classList.contains('csteps');
+        if (sel === '.cqueued') return n.classList.contains('cqueued');
+        if (sel === 'details.cthink' || sel === 'details.cfold' || sel === 'details.cfold[open] > summary' || sel === 'details.csteps') return false;
+        const turnM = sel.match(/^:scope > \[data-turn="(.+)"\]$/);
+        if (turnM) return n.parentNode === el && String(n.dataset.turn) === turnM[1];
+        const actsM = sel.match(/^\.cturnacts\[data-acts="(.+)"\]$/);
+        if (actsM) return n.classList.contains('cturnacts') && String(n.dataset.acts) === actsM[1];
+        const barM = sel.match(/^\.cturn\[data-for="(.+)"\]$/);
+        if (barM) return n.classList.contains('cturn') && String(n.dataset.for) === barM[1];
+        return false;
+      };
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (!c || typeof c !== 'object') continue;
+          if (match(c)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    },
+  };
+  el.append(...kids);
+  return el;
+}
+
+function loadChatBatchEnv(chatMarkdown) {
+  const drawStart = chatSrc.indexOf('function drawChatBatch(');
+  const drawEnd = chatSrc.indexOf('const chatShown =', drawStart);
+  const msgStart = chatSrc.indexOf('function chatMsg(');
+  const msgEnd = chatSrc.indexOf('\nfunction ', msgStart + 10);
+  const syncStart = chatSrc.indexOf('function syncMsgClass(');
+  const syncEnd = chatSrc.indexOf('function chatFile(', 0) > syncStart
+    ? chatSrc.indexOf('function chatFile(', syncStart)
+    : chatSrc.indexOf('function chatBlock(', syncStart);
+  const blockStart = chatSrc.indexOf('function chatBlock(');
+  const blockEnd = chatSrc.indexOf('function askDone(', blockStart);
+  const evStart = chatSrc.indexOf('function renderLiveProse(');
+  const evEnd = chatSrc.indexOf('function stampTime(', evStart);
+
+  const box = makeNode('div', { class: 'chatlog' });
+  box._root = true;
+  box.scrollHeight = 0;
+  box.scrollTop = 0;
+  box.clientHeight = 500;
+
+  let mdCalls = 0;
+  const wrappedMd = (t, opts) => { mdCalls++; return chatMarkdown(t, opts); };
+
+  const chatView = {
+    name: 'desk/s1', box, status: makeNode('div'), stepsEl: makeNode('div'),
+    msgs: new Map(), tools: new Map(), outs: new Map(), turn: 0, working: true,
+  };
+  const ctx = {
+    h: makeNode,
+    $: () => null,
+    prefs: {},
+    chatView,
+    chatMarkdown: wrappedMd,
+    chatShown: () => chatView,
+    chatToEnd: () => {},
+    foldOldSteps: () => {},
+    refreshBars: () => {},
+    turnBar: () => {},
+    deckContextBlock: () => {},
+    renderLiveSteps: () => {},
+    clearChatFailure: () => {},
+    syncChatFailure: () => {},
+    userBubble: (t) => makeNode('div', { class: 'cmsg user' }, makeNode('span', {}, t)),
+    debugBlock: () => makeNode('div'),
+    AGENT_FROM: /^agent\//,
+    hostOf: () => 'desk',
+    sentTo: () => null,
+    notesChange: () => false,
+    toolArg: () => '',
+    toolBody: () => [],
+    setToolOut: () => {},
+    thinkBlock: (t) => makeNode('div', { class: 'cthink' }, t),
+    chatFile: () => makeNode('div', { class: 'cfile' }),
+    stepsWidget: () => makeNode('details', { class: 'csteps' }),
+    saveTurn: () => {},
+    foldTurn: () => {},
+    chatBatch: false,
+    liveDirty: null,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    [
+      chatSrc.slice(drawStart, drawEnd),
+      chatSrc.slice(msgStart, msgEnd),
+      chatSrc.slice(syncStart, syncEnd),
+      chatSrc.slice(blockStart, blockEnd),
+      chatSrc.slice(evStart, evEnd),
+      'this.drawChatBatch = drawChatBatch; this.chatEvent = chatEvent;',
+    ].join('\n'),
+    ctx
+  );
+  return { ...ctx, box, getMdCalls: () => mdCalls };
+}
+
+test('streaming text deltas render Markdown immediately without waiting for msg', () => {
+  const md = loadMarkdown();
+  const { drawChatBatch, chatView, box, getMdCalls } = loadChatBatchEnv(md);
+
+  drawChatBatch(JSON.stringify([
+    { t: 'user', text: 'hi' },
+    { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '## Hello\n\nThis is **bold** and ' },
+    { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '`code`.\n\n- item one' },
+  ]), true);
+
+  assert.equal(getMdCalls(), 1, 'multiple deltas in one batch render Markdown once');
+  const msg = chatView.msgs.get('m1');
+  const blk = msg.children[0];
+  assert.equal(blk.className, 'cprose live');
+  assert.match(blk.innerHTML, /<span class="chd chd-2">Hello<\/span>/);
+  assert.match(blk.innerHTML, /<b>bold<\/b>/);
+  assert.match(blk.innerHTML, /<code>code<\/code>/);
+  assert.match(blk.innerHTML, /<span class="cli">/);
+
+  const acts = box.querySelector('.cturnacts[data-acts="1"]');
+  assert.equal(acts.hidden, false, 'turn controls unhide on first streaming text delta');
+
+  // A subsequent delta appends to raw text and re-renders Markdown
+  drawChatBatch(JSON.stringify([
+    { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '\n- item two' },
+  ]), true);
+  assert.match(blk.innerHTML, /item two/);
+  assert.equal(getMdCalls(), 2);
+});
+
+test('streaming think deltas stay plain text and msg replaces live blocks without extra live render', () => {
+  const md = loadMarkdown();
+  const { drawChatBatch, chatView, getMdCalls } = loadChatBatchEnv(md);
+
+  drawChatBatch(JSON.stringify([
+    { t: 'delta', m: 'm2', i: 0, kind: 'think', d: '**not bold**' },
+  ]), true);
+  assert.equal(getMdCalls(), 0);
+  const thinkBlk = chatView.msgs.get('m2').children[0];
+  assert.equal(thinkBlk.className, 'cthink live');
+  assert.equal(thinkBlk.textContent, '**not bold**');
+  assert.equal(thinkBlk.innerHTML, '');
+
+  // Delta followed by final msg in the same batch skips redundant live render
+  drawChatBatch(JSON.stringify([
+    { t: 'delta', m: 'm3', i: 0, kind: 'text', d: '**done**' },
+    { t: 'msg', m: 'm3', blocks: [{ kind: 'text', text: '**done**' }] },
+  ]), true);
+  assert.equal(getMdCalls(), 1);
+  assert.match(chatView.msgs.get('m3').children[0].innerHTML, /<b>done<\/b>/);
+});
+
+test('live Markdown mode avoids premature Mermaid and unclosed LaTeX rendering while streaming', () => {
+  const md = loadMarkdown({ withKatex: true });
+
+  const mmdLive = md('```mermaid\ngraph TD\nA-->B\n```', { live: true });
+  assert.doesNotMatch(mmdLive, /cmermaid|data-mmd="pending"/);
+  assert.match(mmdLive, /<div class="ccode">/);
+
+  const mmdFinal = md('```mermaid\ngraph TD\nA-->B\n```');
+  assert.match(mmdFinal, /class="ccode cmermaid" data-mmd="pending"/);
+
+  const unclosedLatex = md('```math\n\\frac{1}{', { live: true });
+  assert.doesNotMatch(unclosedLatex, /clatexview/);
+  assert.match(unclosedLatex, /<pre><code>/);
+
+  const closedLatex = md('```math\nx^2\n```', { live: true });
+  assert.match(closedLatex, /clatexview/);
+  assert.match(closedLatex, /<span class="katex">x\^2<\/span>/);
+});

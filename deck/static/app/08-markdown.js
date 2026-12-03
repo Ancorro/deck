@@ -81,9 +81,9 @@ function stepFence(line, fence) {
   }
   return /^`{3,}[ \t]*$/.test(line) && line.trimEnd().length >= fence ? { fence: 0, closed: true } : { fence };
 }
-function chatMarkdown(text) {
+function chatMarkdown(text, opts) {
   const lines = String(text ?? "").replace(/[\u0000\u0001\u0002]/g, "").replace(/\r\n?/g, "\n").split("\n"), out = [];
-  const flush = (a, b) => { if (b > a) out.push(mdBlocks(lines.slice(a, b).join("\n").replace(/^\n+|\n+$/g, ""))); };
+  const flush = (a, b) => { if (b > a) out.push(mdBlocks(lines.slice(a, b).join("\n").replace(/^\n+|\n+$/g, ""), opts)); };
   let from = 0, fence = 0;
   for (let i = 0; i < lines.length; i++) {
     fence = stepFence(lines[i], fence).fence;
@@ -100,7 +100,7 @@ function chatMarkdown(text) {
     if (j === lines.length) continue;
     flush(from, i);
     out.push(`<details class="cfold"><summary>${withMath(head.summary, mdInline)}</summary><div>${
-      chatMarkdown(lines.slice(head.next, j).join("\n").replace(/^\n+|\n+$/g, ""))}</div></details>`);
+      chatMarkdown(lines.slice(head.next, j).join("\n").replace(/^\n+|\n+$/g, ""), opts)}</div></details>`);
     from = j + 1;
     i = j;
   }
@@ -121,16 +121,16 @@ function stripMathFences(raw) {
   if (s.startsWith("\\[") && s.endsWith("\\]") && s.length > 4) return s.slice(2, -2).trim();
   return s;
 }
-function mdCode(langText, code) {
+function mdCode(langText, code, opts) {
   const lang = langText.trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_+#.-]/g, "");
   const low = lang.toLowerCase();
   const raw = code.replace(/\n$/, "");
-  if (low === "mermaid") {
+  if (low === "mermaid" && !opts?.live) {
     scheduleMermaid();
     return `<div class="ccode cmermaid" data-mmd="pending"><div class="ccodebar"><span class="ccodelang">mermaid</span><span class="ccodeacts"><button type="button" class="csrcbtn">Source</button><button type="button" class="ccopy">Copy</button></span></div><div class="cmmdview" hidden></div><pre><code>${mdEsc(raw)}</code></pre></div>`;
   }
   const isLatexBlock = low === "math" || ((low === "latex" || low === "tex") && !/\\(?:documentclass|usepackage|begin\{document\})/.test(raw));
-  if (isLatexBlock && typeof window !== "undefined" && window.katex) {
+  if (isLatexBlock && !(opts?.live && opts?.unclosed) && typeof window !== "undefined" && window.katex) {
     try {
       const rendered = window.katex.renderToString(stripMathFences(raw), { displayMode: true, throwOnError: false });
       return `<div class="ccode clatex"><div class="ccodebar"><span class="ccodelang">${mdEsc(lang || "latex")}</span><span class="ccodeacts"><button type="button" class="csrcbtn">Source</button><button type="button" class="ccopy">Copy</button></span></div><div class="clatexview">${rendered}</div><pre hidden><code>${mdEsc(raw)}</code></pre></div>`;
@@ -138,7 +138,7 @@ function mdCode(langText, code) {
   }
   return `<div class="ccode"><div class="ccodebar"><span class="ccodelang">${mdEsc(lang || "text")}</span><button type="button" class="ccopy">Copy</button></div><pre><code>${mdEsc(raw)}</code></pre></div>`;
 }
-function mdBlocks(text) {
+function mdBlocks(text, opts) {
   const lines = text.split("\n"), out = [];
   const prose = (ls) => { const s = ls.join("\n").replace(/^\n+|\n+$/g, ""); return s ? withMath(s, (t) => mdTables(t, mdInline)) : ""; };
   let para = [], fence = 0, lang = "", code = [];
@@ -146,10 +146,10 @@ function mdBlocks(text) {
   for (const l of lines) {
     const st = stepFence(l, fence);
     if (!fence && st.fence) { flushPara(); fence = st.fence; lang = st.lang; code = []; continue; }
-    if (fence && st.closed) { out.push(mdCode(lang, code.join("\n"))); fence = 0; lang = ""; code = []; continue; }
+    if (fence && st.closed) { out.push(mdCode(lang, code.join("\n"), opts)); fence = 0; lang = ""; code = []; continue; }
     if (fence) code.push(l); else para.push(l);
   }
-  if (fence) out.push(mdCode(lang, code.join("\n")));
+  if (fence) out.push(mdCode(lang, code.join("\n"), { ...opts, unclosed: true }));
   else flushPara();
   return out.join("");
 }

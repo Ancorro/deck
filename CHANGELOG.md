@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Streaming agent replies now render Markdown live as chunks arrive instead of waiting for the full message to finish (deferring async Mermaid diagrams and unclosed LaTeX fences until finalized to avoid flicker).
 - Fixed Claude chats getting stuck showing **Working…** after a turn, local slash command, `/clear`, API error, or answered prompt finishes (synced `busy` with bridge state, cleared working on fresh local command replies, session switches, API error records, and `idle_prompt` notifications, and avoided re-arming working on late `end_turn` replies).
 - Quieter chats: a long turn no longer shows every checklist update as its own open card (only the chat's newest checklist stays open, until its steps are done; the others are one line that opens on a click, and an open card is no wider than 560 px); the bar above the message box is a plain line until its list is opened; and on a PC only the newest reply shows **Hide reply**, **Save turn** and **Save messages**, while an older reply's show when the pointer is on that reply.
 - A chat at its last message stays there when its pane changes size (a view opened beside it, the message box growing, a phone's keyboard) instead of leaving the last lines under the message box.

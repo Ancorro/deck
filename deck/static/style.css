@@ -966,14 +966,16 @@ div.cfile.err { color: var(--danger); }
   #say .msgbar #harnessbtn::after { content: "⋯"; font: 600 16px/1 var(--ui); letter-spacing: 0; }
   #say .msgbar #statusring { width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: 7px; color: var(--c-text-2); }
   #say .msgbar #statusring[hidden] { display: none; }
-  .sring { display: block; transform: rotate(-90deg); }
-  .sring-bg { fill: none; stroke: var(--wash-2); stroke-width: 2.2; }
-  .sring-fg { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 47.12; stroke-dashoffset: 42; transition: stroke-dashoffset .25s ease, stroke .2s ease; }
-  #statusring.warn .sring-fg { stroke: #d9822b; }
-  #statusring.danger .sring-fg { stroke: var(--danger); }
   .msgmenu { bottom: calc(100% + 6px); }
   #app.review .msgbar { flex-wrap: wrap; row-gap: 4px; }
 }
+#statusring { display: inline-flex; align-items: center; justify-content: center; }
+#statusring[hidden] { display: none; }
+.sring { display: block; transform: rotate(-90deg); }
+.sring-bg { fill: none; stroke: var(--wash-2); stroke-width: 2.2; }
+.sring-fg { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 47.12; stroke-dashoffset: 42; transition: stroke-dashoffset .25s ease, stroke .2s ease; }
+#statusring.warn .sring-fg { stroke: #d9822b; }
+#statusring.danger .sring-fg { stroke: var(--danger); }
 .keybar .msgmenu { bottom: calc(100% + 4px); }
 
 /* ---- Auxiliary right workspace panes (PC): Review, Code, Web, Screen, and Board sit beside Chat with one shared divider ---- */

@@ -161,6 +161,9 @@ async def peer_proxy(request):
             status = r.status
             extra_headers = {k: r.headers[k] for k in ("Content-Disposition", "X-Content-Type-Options",
                                                        "Content-Security-Policy", "Cache-Control") if k in r.headers}
+            xfo = r.headers.get("X-Frame-Options", "")
+            if xfo.upper() in ("SAMEORIGIN", "DENY"):
+                extra_headers["X-Frame-Options"] = xfo
     except (TimeoutError, aiohttp.ClientError, OSError):
         return web.json_response({"error": f"{request.match_info['host']} is offline"}, status=502)
     if request.method != "GET":

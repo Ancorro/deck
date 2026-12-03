@@ -1,6 +1,6 @@
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, api, boardOn, codeOn, fit, h, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
+  $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
@@ -21,6 +21,8 @@ const PROXIED_METHODS = new Set([
 ]);
 
 let pluginList = [];
+let knownPluginHosts = [];
+let loadSeq = 0;
 let activePluginId = "";
 let activeServer = "";
 let activeToolResult = null;
@@ -29,10 +31,13 @@ let activeIframeFor = "";
 let activeOpenSeq = 0;
 
 const activePlugin = () => activePluginId;
+const pluginKey = (p) => (p.builtin ? p.id : (p.host && p.host !== HOME_HOST ? `${p.host}/${p.id}` : p.id));
+const pluginApiBase = (p) => hostBase(p?.host || HOME_HOST);
+const findPlugin = (key) => (key ? (pluginList.find((x) => x.key === key) || pluginList.find((x) => x.id === key) || null) : null);
 
 function pluginLogo(p, cls = "pluginlogo") {
   if (p.hasLogo) {
-    return h("img", { class: cls, src: `/api/plugins/${encodeURIComponent(p.id)}/logo`, alt: "", loading: "lazy" });
+    return h("img", { class: cls, src: `${pluginApiBase(p)}/api/plugins/${encodeURIComponent(p.id)}/logo`, alt: "", loading: "lazy" });
   }
   const ch = (p.displayName || p.name || p.id || "P").trim()[0]?.toUpperCase() || "P";
   return h("span", { class: `${cls} pluginfallback`, "aria-hidden": "true" }, ch);
@@ -151,20 +156,21 @@ window.addEventListener("message", async (ev) => {
     return;
   }
   if (method && PROXIED_METHODS.has(method)) {
-    const pid = activePluginId;
+    const p = findPlugin(activePluginId);
     const srv = activeServer;
-    if (!pid || pid === "shelf") { fail(-32000, "No active MCP plugin"); return; }
+    if (!p || p.builtin) { fail(-32000, "No active MCP plugin"); return; }
+    const pkey = p.key;
     try {
-      const res = await api("POST", `/api/plugins/${encodeURIComponent(pid)}/rpc`, {
+      const res = await api("POST", `${pluginApiBase(p)}/api/plugins/${encodeURIComponent(p.id)}/rpc`, {
         method,
         params: params && typeof params === "object" ? params : {},
         ...(srv ? { server: srv } : {}),
       });
-      if (pid !== activePluginId) return;
+      if (pkey !== activePluginId) return;
       if (res?.error) fail(res.error.code ?? -32000, res.error.message || "Plugin error");
       else reply(res?.result ?? {});
     } catch (err) {
-      if (pid === activePluginId) fail(-32000, err.message || "RPC failed");
+      if (pkey === activePluginId) fail(-32000, err.message || "RPC failed");
     }
     return;
   }
@@ -185,7 +191,7 @@ function extUiPlugins() {
 
 function syncPluginTabs() {
   const ext = extUiPlugins();
-  const activeExt = pluginsOn && view === "term" ? ext.find((p) => p.id === activePluginId) : null;
+  const activeExt = pluginsOn && view === "term" ? ext.find((p) => p.key === activePluginId) : null;
   const drop = $("#plugindropbtn");
   if (drop) {
     drop.classList.toggle("on", !!activeExt);
@@ -199,15 +205,16 @@ function openPluginsMenu(btn) {
   if (!ext.length) return;
   const r = btn.getBoundingClientRect();
   popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
-    const isOn = pluginsOn && view === "term" && activePluginId === p.id;
+    const isOn = pluginsOn && view === "term" && activePluginId === p.key;
     const el = item("", () => {
-      setPlugins(true, p.id);
+      setPlugins(true, p.key);
       show("term");
     });
     el.className = `pluginmenuitem${isOn ? " on" : ""}`;
     el.replaceChildren(
       pluginLogo(p, "plugintabicon"),
       h("span", { class: "pluginmenuname" }, p.displayName),
+      p.host && p.host !== HOME_HOST ? h("span", { class: "pluginmenuhost" }, p.host) : "",
       isOn ? h("span", { class: "pluginmenucheck", "aria-hidden": "true" }, "✓") : "");
     return el;
   }), btn);
@@ -225,9 +232,9 @@ function renderPluginViewTabs() {
   for (const p of nativePlugins) {
     const btn = h("button", {
       type: "button",
-      "data-view": `plugin:${p.id}`,
-      "data-plugin": p.id,
-      class: `plugintabbtn${pluginsOn && view === "term" && activePluginId === p.id ? " on" : ""}`,
+      "data-view": `plugin:${p.key}`,
+      "data-plugin": p.key,
+      class: `plugintabbtn${pluginsOn && view === "term" && activePluginId === p.key ? " on" : ""}`,
       title: p.description || p.displayName,
     }, h("span", { class: "tl" }, p.displayName));
     nav.insertBefore(btn, codeAnchor || null);
@@ -251,9 +258,11 @@ function renderPluginViewTabs() {
 function setPlugins(on, pid = "") {
   if (on) {
     const enabledUi = pluginList.filter((p) => p.enabled && p.hasUi);
-    const chosen = (pid && enabledUi.some((p) => p.id === pid)) ? pid
-      : (activePluginId && enabledUi.some((p) => p.id === activePluginId)) ? activePluginId
-        : (enabledUi[0]?.id || "");
+    const req = pid ? findPlugin(pid) : null;
+    const cur = activePluginId ? findPlugin(activePluginId) : null;
+    const chosen = (req && req.enabled && req.hasUi) ? req.key
+      : (cur && cur.enabled && cur.hasUi) ? cur.key
+        : (enabledUi[0]?.key || "");
     if (!chosen) {
       setPluginsOn(false);
       setReviewPane(false);
@@ -309,29 +318,35 @@ function pluginBadges(p) {
 }
 
 async function mountPluginApp(pid, { forceReload = false } = {}) {
-  const p = pluginList.find((x) => x.id === pid);
+  const p = findPlugin(pid);
   if (!p || !p.enabled) {
     setPlugins(false);
     show("term");
     return;
   }
+  const base = pluginApiBase(p);
   const seq = ++activeOpenSeq;
-  activePluginId = pid;
+  activePluginId = p.key;
   activeToolResult = null;
   activeIframe = null;
   activeIframeFor = "";
   savePluginState();
   const titleEl = $("#plugintitle");
-  if (titleEl) titleEl.replaceChildren(pluginLogo(p, "plugintabicon"), h("span", {}, p.displayName));
+  if (titleEl) {
+    titleEl.replaceChildren(
+      pluginLogo(p, "plugintabicon"),
+      h("span", {}, p.displayName),
+      p.host && p.host !== HOME_HOST ? h("span", { class: "pluginver" }, p.host) : "");
+  }
   $("#pluginreload").hidden = false;
   $("#pluginstop").hidden = false;
   const body = $("#pluginbody");
   body.replaceChildren(h("div", { class: "pluginloading" }, `Starting ${p.displayName}…`));
   try {
     if (forceReload) {
-      await api("POST", `/api/plugins/${encodeURIComponent(pid)}/stop`).catch(() => {});
+      await api("POST", `${base}/api/plugins/${encodeURIComponent(p.id)}/stop`).catch(() => {});
     }
-    const res = await api("POST", `/api/plugins/${encodeURIComponent(pid)}/open`, {});
+    const res = await api("POST", `${base}/api/plugins/${encodeURIComponent(p.id)}/open`, {});
     if (seq !== activeOpenSeq) return;
     activeServer = res.server || "";
     activeToolResult = res.toolResult || null;
@@ -342,28 +357,28 @@ async function mountPluginApp(pid, { forceReload = false } = {}) {
     const iframe = h("iframe", {
       class: "pluginframe",
       title: p.displayName,
-      src: `/api/plugins/${encodeURIComponent(pid)}/ui?${qs.toString()}`,
+      src: `${base}/api/plugins/${encodeURIComponent(p.id)}/ui?${qs.toString()}`,
       sandbox: "allow-scripts allow-forms allow-downloads allow-popups",
     });
     activeIframe = iframe;
-    activeIframeFor = pid;
+    activeIframeFor = p.key;
     body.replaceChildren(iframe);
   } catch (err) {
     if (seq !== activeOpenSeq) return;
     body.replaceChildren(h("div", { class: "pluginerr" },
       h("p", {}, `Could not open ${p.displayName}: ${err.message}`),
-      h("button", { type: "button", class: "ghost small", onclick: () => mountPluginApp(pid, { forceReload: true }) }, "Retry")));
+      h("button", { type: "button", class: "ghost small", onclick: () => mountPluginApp(p.key, { forceReload: true }) }, "Retry")));
   }
 }
 
 async function openPluginApp(pid, { forceReload = false } = {}) {
-  const p = pluginList.find((x) => x.id === pid);
+  const p = findPlugin(pid);
   if (!p || !p.enabled) {
     setPlugins(false);
     show("term");
     return;
   }
-  if (pid === "shelf") {
+  if (p.key === "shelf") {
     setPlugins(true, "shelf");
     show("term");
     return;
@@ -372,16 +387,18 @@ async function openPluginApp(pid, { forceReload = false } = {}) {
     activeIframeFor = "";
     activeIframe = null;
   }
-  const already = pluginsOn && activePluginId === pid;
-  setPlugins(true, pid);
+  const already = pluginsOn && activePluginId === p.key;
+  setPlugins(true, p.key);
   show("term");
-  if (already && forceReload) mountPluginApp(pid, { forceReload: true });
+  if (already && forceReload) mountPluginApp(p.key, { forceReload: true });
 }
 
 async function togglePlugin(pid, enabled) {
+  const p = findPlugin(pid);
+  if (!p) return;
   try {
-    await api("POST", `/api/plugins/${encodeURIComponent(pid)}/toggle`, { enabled });
-    if (!enabled && activePluginId === pid) {
+    await api("POST", `${pluginApiBase(p)}/api/plugins/${encodeURIComponent(p.id)}/toggle`, { enabled });
+    if (!enabled && activePluginId === p.key) {
       activePluginId = "";
       activeServer = "";
       activeToolResult = null;
@@ -405,30 +422,49 @@ function renderSettingsPlugins() {
   }
   box.replaceChildren(...pluginList.map((p) => {
     const chk = h("input", { type: "checkbox", ...(p.enabled ? { checked: "" } : {}) });
-    chk.onchange = () => togglePlugin(p.id, chk.checked);
+    chk.onchange = () => togglePlugin(p.key, chk.checked);
     return h("div", { class: "setplugin" },
       pluginLogo(p, "pluginlogo small"),
       h("div", { class: "setplugininfo" },
         h("div", { class: "setpluginhead" },
           h("b", {}, p.displayName),
-          p.version ? h("span", { class: "pluginver" }, `v${p.version}`) : ""),
+          p.version ? h("span", { class: "pluginver" }, `v${p.version}`) : "",
+          p.host && p.host !== HOME_HOST ? h("span", { class: "pluginver" }, p.host) : ""),
         h("small", { class: "sethint" }, p.description || pluginBadges(p).join(" · "))),
       p.enabled && p.hasUi ? h("button", {
         type: "button",
         class: "ghost small",
-        onclick: () => { $("#settings")?.close(); openPluginApp(p.id); },
+        onclick: () => { $("#settings")?.close(); openPluginApp(p.key); },
       }, "Open") : "",
       h("label", { class: "setplugintog", title: p.enabled ? "Disable plugin" : "Enable plugin" }, chk));
   }));
 }
 
-async function loadPlugins() {
-  try {
-    const res = await api("GET", "/api/plugins");
-    pluginList = Array.isArray(res?.plugins) ? res.plugins : [];
-  } catch {
-    pluginList = [];
+async function loadPlugins(hostNames = null) {
+  if (Array.isArray(hostNames)) knownPluginHosts = hostNames.filter(Boolean);
+  const peers = [...new Set([
+    ...knownPluginHosts,
+    ...(hostsSeen || []).map((x) => x.name),
+  ])].filter((name) => name && name !== HOME_HOST);
+  const hosts = [HOME_HOST, ...peers];
+  const seq = ++loadSeq;
+  const settled = await Promise.allSettled(hosts.map(async (host) => {
+    const res = await api("GET", `${hostBase(host)}/api/plugins`);
+    return { host, plugins: Array.isArray(res?.plugins) ? res.plugins : [] };
+  }));
+  if (seq !== loadSeq) return pluginList;
+  const merged = [];
+  for (const r of settled) {
+    if (r.status !== "fulfilled") continue;
+    const { host, plugins } = r.value;
+    for (const p of plugins) {
+      if (host !== HOME_HOST && p.builtin) continue;
+      const item = { ...p, host };
+      item.key = pluginKey(item);
+      merged.push(item);
+    }
   }
+  pluginList = merged;
   renderPluginViewTabs();
   renderSettingsPlugins();
   return pluginList;
@@ -439,8 +475,8 @@ $("#pluginreload")?.addEventListener("click", () => {
 });
 $("#pluginstop")?.addEventListener("click", async () => {
   if (!activePluginId || activePluginId === "shelf") return;
-  const pid = activePluginId;
-  await api("POST", `/api/plugins/${encodeURIComponent(pid)}/stop`).catch(() => {});
+  const p = findPlugin(activePluginId);
+  if (p) await api("POST", `${pluginApiBase(p)}/api/plugins/${encodeURIComponent(p.id)}/stop`).catch(() => {});
   activePluginId = "";
   activeServer = "";
   activeToolResult = null;

@@ -58,3 +58,15 @@ test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Sourc
   assert.match(mdJs, /\\\\begin\\\{\(\?:equation\|align\|gather\|multline\)/);
   assert.match(prefsJs, /rethemeMermaid\(\)/);
 });
+
+test("Plugins dropdown discovers and proxies UI plugins across peer hosts", () => {
+  const plugJs = fs.readFileSync(path.join(root, "deck/static/app/13-plugins.js"), "utf8");
+  const setJs = fs.readFileSync(path.join(root, "deck/static/app/13-settings.js"), "utf8");
+  const peersPy = fs.readFileSync(path.join(root, "deck/api/site_peers.py"), "utf8");
+  assert.match(plugJs, /hostBase\(host\)\}\/api\/plugins/);
+  assert.match(plugJs, /const base = pluginApiBase\(p\)/);
+  assert.match(plugJs, /\$\{base\}\/api\/plugins\/\$\{encodeURIComponent\(p\.id\)\}\/ui/);
+  assert.match(plugJs, /id: "plugindropbtn"/);
+  assert.match(setJs, /loadPlugins\(hostList\.map\(\(x\) => x\.name\)\)/);
+  assert.match(peersPy, /extra_headers\["X-Frame-Options"\] = xfo/);
+});

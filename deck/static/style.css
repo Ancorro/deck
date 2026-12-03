@@ -1464,6 +1464,7 @@ a.boardh { color: var(--link); } a.boardh::after { content: " ↗"; font-weight:
 .pluginmenuitem { display: flex !important; align-items: center; gap: 8px; min-width: 170px; }
 .pluginmenuitem.on { color: var(--accent); font-weight: 600; }
 .pluginmenuname { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pluginmenuhost { font: 500 var(--fs-sm) var(--mono); color: var(--frame-text-3); flex: none; }
 .pluginmenucheck { margin-left: auto; font-size: var(--fs-sm); color: var(--accent); }
 #plugintabs { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .plugintab { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-s);

@@ -26,7 +26,7 @@ async function loadHosts() {
     const { current, hosts } = info;
     const before = hostList.map((x) => x.name).join();
     hostList = hosts; hostCurrent = current; deckName = info.alias || ""; palette = info.palette || [];
-    if (hostList.map((x) => x.name).join() !== before) loadTabTrash();
+    if (hostList.map((x) => x.name).join() !== before) { loadTabTrash(); loadPlugins(hostList.map((x) => x.name)); }
     loadSite();
     setPadOrder(info.pad || []); renderPad();
     if (info.led) setLed(info.led);

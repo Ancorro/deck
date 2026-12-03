@@ -75,7 +75,7 @@ carryDeck();
 
 // ---- boot: the host's data, then the saved session ----
 loadButtons();
-loadHosts();
+const hostsReady = loadHosts();
 loadPlugins();
 preloadModels();
 const prefsReady = loadPrefs();
@@ -108,7 +108,7 @@ try {
   else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
   else if (plug?.on || (was && wide.matches)) {
     const pid = plug?.on ? (plug.id || "") : "shelf";
-    loadPlugins().then(() => {
+    hostsReady.then(() => loadPlugins()).then(() => {
       setPlugins(true, pid);
       if (pid === "shelf" && was && was !== "1" && wide.matches) openDoc(was);
       show("term");

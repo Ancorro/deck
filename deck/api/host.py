@@ -399,7 +399,9 @@ async def transcribe_ws(request):
     url = _with_stt_model(url, request.query.get("model", ""))
     import aiohttp
     try:
-        upstream = await request.app["peer_http"].ws_connect(url, timeout=aiohttp.ClientTimeout(sock_connect=3))
+        upstream = await request.app["peer_http"].ws_connect(
+            url, timeout=aiohttp.ClientWSTimeout(ws_close=5.0), heartbeat=30.0
+        )
     except (TimeoutError, OSError, aiohttp.ClientError) as e:
         return web.json_response({"error": f"streaming speech-to-text not reachable ({e.__class__.__name__})"}, status=502)
     ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024)

@@ -613,7 +613,7 @@ function renderMenuOptions(pop, req, title, options) {
       if (req.liveId) {
         ws.send(JSON.stringify({ t: "answer", id: req.liveId, value: o }));
       } else {
-        pendingMenuPicks.set(req.rid, { value: o, at: Date.now() });
+        pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, at: Date.now() });
       }
       closeMenu();
     } }, o.trim())),
@@ -651,6 +651,7 @@ function fillMenu(ev) {
   const pending = pendingMenuPicks.get(ev.rid);
   if (pending) {
     pendingMenuPicks.delete(ev.rid);
+    if (pending.cacheKey && ev.options?.length) saveCachedMenu(pending.cacheKey, ev.title || "", ev.options);
     if (ev.id && ev.options?.length && ws?.readyState === 1) {
       const exact = ev.options.find((o) => o === pending.value) || ev.options.find((o) => o.trim() === pending.value.trim());
       if (exact) ws.send(JSON.stringify({ t: "answer", id: ev.id, value: exact }));
@@ -954,6 +955,7 @@ const syncHasText = () => $("#say")?.classList.toggle("has-text", Boolean($("#ms
 $("#msg")?.addEventListener("input", syncHasText);
 let stopDictation = () => {};
 function submitMsg({ forceSendNow = null } = {}) {
+  closeSlash();
   stopDictation(true);
   if (chatView && attachedItems.some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
   const msg = $("#msg"), typed = withAttached(msg.value);
@@ -1031,10 +1033,12 @@ if (Dictation) {
 } else if (Speech || navigator.mediaDevices?.getUserMedia) {
   const mic = $("#mic"), msg = $("#msg");
   let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
-  let sttWs = null, sttCtx = null, sttProc = null, sttStream = null;
+  let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null;
   const closeStreamAudio = () => {
     try { sttProc?.disconnect(); } catch { /* ok */ }
     sttProc = null;
+    try { sttGain?.disconnect(); } catch { /* ok */ }
+    sttGain = null;
     try { sttCtx?.close(); } catch { /* ok */ }
     sttCtx = null;
     if (sttStream) { sttStream.getTracks().forEach((t) => t.stop()); sttStream = null; }
@@ -1072,15 +1076,19 @@ if (Dictation) {
       opened = true;
       const AC = window.AudioContext || window.webkitAudioContext;
       sttCtx = new AC();
+      if (sttCtx.state === "suspended") sttCtx.resume().catch(() => {});
       const src = sttCtx.createMediaStreamSource(stream);
       sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
+      sttGain = sttCtx.createGain();
+      sttGain.gain.value = 0;
       sttProc.onaudioprocess = (ev) => {
         if (!listening || sock.readyState !== 1) return;
         const pcm = downsample16k(ev.inputBuffer.getChannelData(0), sttCtx.sampleRate);
         sock.send(pcm.buffer);
       };
       src.connect(sttProc);
-      sttProc.connect(sttCtx.destination);
+      sttProc.connect(sttGain);
+      sttGain.connect(sttCtx.destination);
     };
     sock.onmessage = (ev) => {
       if (tok !== whisperSeq || draftFor !== targetSession) return;
@@ -1091,6 +1099,7 @@ if (Dictation) {
       if (!txt) return;
       msg.value = committed + txt;
       fitMsg(msg);
+      syncHasText();
       if (d.final) committed = sepBase(msg.value);
     };
     sock.onerror = () => {
@@ -1128,6 +1137,7 @@ if (Dictation) {
         if (text && tok === whisperSeq && draftFor === targetSession) {
           msg.value = sepBase(msg.value.startsWith(base) ? msg.value : base) + text;
           fitMsg(msg);
+          syncHasText();
         }
       } catch (e) { toast(`Whisper: ${e.message}`); }
       finally { if (tok === whisperSeq) mic.disabled = false; }
@@ -1164,6 +1174,7 @@ if (Dictation) {
       if (!listening || draftFor !== targetSession) return;
       msg.value = base + ev.results[ev.results.length - 1][0].transcript.trim();
       fitMsg(msg);
+      syncHasText();
     };
     rec.onerror = (ev) => {
       if (ev.error === "no-speech" || ev.error === "aborted") return;

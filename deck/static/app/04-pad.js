@@ -292,6 +292,11 @@ async function openAsk(target) {
   ask.showModal();
   $("#askprompt").focus();
   if (build || arg) return;
+  if (target.wsl) {
+    $("#askcwd").placeholder = target.cwd || "~/projects/rv-tasks/<task>";
+    pickFolder(target.cwd || "");
+    return;
+  }
   try {
     const f = await api("GET", "/api/folders");
     const list = [...new Set([target.cwd, f.default, ...f.recent, ...f.projects].filter(Boolean))].slice(0, 10);
@@ -369,7 +374,13 @@ for (const r of form.querySelectorAll("input[name=type]")) r.onchange = syncLabe
 $("#editcancel").onclick = () => dlg.close();
 form.onsubmit = async (ev) => {
   ev.preventDefault();
-  try { await api("POST", "/api/buttons", Object.fromEntries(new FormData(form))); dlg.close(); loadButtons(); }
+  const data = Object.fromEntries(new FormData(form));
+  if (editing && data.type !== "shell") {
+    if (editing.clean) data.clean = true;
+    if (editing.wsl) data.wsl = true;
+    if (editing.bin && data.type === editing.type) data.bin = editing.bin;
+  }
+  try { await api("POST", "/api/buttons", data); dlg.close(); loadButtons(); }
   catch (e) { $("#editerr").textContent = e.message; }
 };
 $("#del").onclick = async () => {

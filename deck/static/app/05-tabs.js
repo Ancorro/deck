@@ -92,7 +92,7 @@ function renderChips() {
     }
   }
   const arranging = box.classList.contains("arranging");
-  box.replaceChildren(h("button", { class: `chip newchip${hostsHere.length > 1 ? " multi" : ""}`, "aria-label": arranging ? "Done arranging" : "New session",
+  box.replaceChildren(h("button", { class: `chip newchip${hostsHere.length > 1 ? " multi" : ""}`, "aria-label": arranging ? "Done arranging" : "New session", title: arranging ? "Done arranging" : "New session",
     ...newPress("", () => box.classList.contains("arranging")) }, arranging ? "Done" : "+"), ...items);
   if (added) box.scrollTop = box.scrollHeight;
   if (!window.matchMedia("(pointer: coarse)").matches) return;
@@ -151,7 +151,7 @@ function arrangeTabs(on) {
   const box = $("#chips");
   box.classList.toggle("arranging", on);
   const done = box.querySelector(".newchip");
-  if (done) { done.textContent = on ? "Done" : "+"; done.setAttribute("aria-label", on ? "Done arranging" : "New session"); }
+  if (done) { done.textContent = on ? "Done" : "+"; done.setAttribute("aria-label", on ? "Done arranging" : "New session"); done.title = on ? "Done arranging" : "New session"; }
 }
 
 // Drag a tab via shared pointer-drag helper; preserves collapsed/offline hosts' tabOrder entries.

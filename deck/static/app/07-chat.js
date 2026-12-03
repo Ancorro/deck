@@ -89,12 +89,17 @@ function renderStatusBar(ev) {
   const info = ev ? classifyStatus(ev) : null;
   lastStatusInfo = info;
   bar.dataset.model = info?.model || "";
-  const effortIdx = info ? info.other.findIndex((p) => /^(?:off|minimal|low|medium|high|xhigh|max)$/i.test(p)) : -1;
-  const effortVal = effortIdx >= 0 ? info.other[effortIdx] : "";
+  const EFFORT = /^(?:off|minimal|low|medium|high|xhigh|max)$/i;
+  const effortIdx = info ? info.other.findIndex((p) => EFFORT.test(p)) : -1;
+  // Claude's bar names the effort as the model label's last word ("Opus 5.5 xhigh", deck/bridge/claude.py redraw)
+  const modelWords = (info?.model || "").trim().split(/\s+/);
+  const isClaude = sessions.find((x) => x.name === attached)?.type === "claude";
+  const inModel = isClaude && effortIdx < 0 && modelWords.length > 1 && EFFORT.test(modelWords.at(-1)) ? modelWords.at(-1) : "";
+  const effortVal = effortIdx >= 0 ? info.other[effortIdx] : inModel;
   const mBtn = $('.msgbar button[data-cmd="/model"]');
   if (mBtn) {
     mBtn.dataset.raw = info?.model || "";
-    mBtn.textContent = prettyModelLabel(info?.model || "");
+    mBtn.textContent = prettyModelLabel(inModel ? modelWords.slice(0, -1).join(" ") : info?.model || "");
     mBtn.title = info?.model ? `Model: ${info.model}` : "Choose model";
   }
   const EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
@@ -102,6 +107,7 @@ function renderStatusBar(ev) {
   if (eBtn) {
     eBtn.dataset.raw = effortVal || "";
     eBtn.textContent = EFFORT_LABELS[effortVal.toLowerCase()] || (effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort");
+    eBtn.title = effortVal ? `Effort: ${eBtn.textContent}` : "Choose effort";
   }
   const modeBtn = $('.msgbar button[data-cmd="/mode"]');
   if (modeBtn) modeBtn.textContent = info?.mode || "Mode";

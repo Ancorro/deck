@@ -42,11 +42,14 @@ function runFor(b) {
 let padOrder = [], padBusy = false;
 let padOpen = false;
 try { padOpen = localStorage.getItem("deck-padcol") === "open"; } catch { /* default: shut */ }
+const padTip = () => { $("#padhead").title = padOpen ? "Hide the session column" : "Show the session column"; };
 $("#padcol").classList.toggle("shut", !padOpen);
+padTip();
 $("#padhead").onclick = () => {
   padOpen = !padOpen;
   try { localStorage.setItem("deck-padcol", padOpen ? "open" : "shut"); } catch { /* this visit only */ }
   $("#padcol").classList.toggle("shut", !padOpen);
+  padTip();
 };
 $("#padcol").addEventListener("click", (e) => {
   if (wide.matches) return;

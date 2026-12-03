@@ -457,7 +457,7 @@ function openStatusPopover(btn) {
   const pct = parseContextPct(info.context);
   const rows = [];
   if (info.context.length || pct != null) {
-    const label = info.context.join(" · ") || `${pct}% used`;
+    const label = info.context.map((c) => c.replace(/^(?:ctx|context)\s*/i, "")).join(" · ") || `${pct}% used`;
     rows.push(h("div", { class: "sthead" },
       h("span", { class: "stlabel" }, "Context"),
       h("span", { class: "stval" }, label)));
@@ -990,6 +990,7 @@ function editInBox(text) {
   msg.setSelectionRange(msg.value.length, msg.value.length);
 }
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+$("#mic").title ||= "Dictate";
 const Dictation = window.Capacitor?.Plugins?.Dictation;
 const sepBase = (s) => s ? (/\s$/.test(s) ? s : `${s} `) : "";
 if (Dictation) {

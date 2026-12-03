@@ -487,6 +487,7 @@ function renderBoard() {
     .sort((a, b) => ((KIND_ORDER[a.kind || "note"] ?? 4) - (KIND_ORDER[b.kind || "note"] ?? 4)) || ((b.at || 0) - (a.at || 0)));
   $("#boardempty").hidden = shown.length > 0;
   $("#boardcards").replaceChildren(...shown.map(boardCard));
+  for (const t of document.querySelectorAll("#boardcards .boardtext")) t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2); // more than fits: a click reads it all
 }
 for (const b of $("#boardfilters").children) {
   b.dataset.label = b.textContent.trim();
@@ -512,7 +513,8 @@ function boardSessionName(f) {
   return s ? `${s.title || s.label || realName(f)} · ${hostOf(f)}` : f;
 }
 function boardCard(c) {
-  const from = cardFrom(c), live = sessions.some((x) => x.name === from);
+  const from = cardFrom(c), fromS = sessions.find((x) => x.name === from), live = !!fromS;
+  const fromLabel = fromS?.title || fromS?.label || realName(from);
   const kind = c.kind || "note";
   const md = (t) => { const d = h("div", { class: "cprose boardtext" }); d.innerHTML = chatMarkdown(t); return d; };
   let body;
@@ -549,7 +551,7 @@ function boardCard(c) {
     remove);
   const foot = from ? h("div", { class: "boardfoot" },
     h("button", { type: "button", class: "boardfrom", disabled: live ? null : "", title: `${boardSessionName(from)}${live ? ": open session" : " (ended)"}`,
-      onclick: () => { openSession(from); if (!wide.matches) show("term"); } }, realName(from))) : null;
+      onclick: () => { openSession(from); if (!wide.matches) show("term"); } }, fromLabel)) : null;
   const card = h("article", { class: `boardcard k-${kind}`, "data-id": c.id }, top, ...body, foot);
   return card;
 }

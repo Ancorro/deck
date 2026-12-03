@@ -173,7 +173,9 @@ function mdInline(t) {
       return '<hr class="chr">';
     }
   );
-  return back(lines(style(mdEsc(t)
+  // a heading or a rule has its own margins: the blank line before it would add a second gap
+  const blocks = (s) => s.replace(/\n{2,}(?=#{1,6} +\S|(?:---+|\*\*\*+|___+)[ \t]*(?:\n|$))/g, "\n");
+  return back(lines(style(blocks(mdEsc(t))
     .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`))
     .replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*)\)/g,
       (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">${style(label)}</a>`)))

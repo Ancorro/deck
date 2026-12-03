@@ -26,9 +26,9 @@ test("a phone's open shelf is as wide as the open tab column, so the chat shows 
   assert.match(css, /#shelfrow \{[^}]*flex-wrap: wrap;/);
 });
 
-// Mobile navigation redesign: bottom tab bar and slide-out drawer (no 14px sliver on phones).
-test("phones use a bottom navigation bar and slide-out drawer instead of 14px side strips", () => {
-  assert.match(css, /#app > \.tabbar \{/);
+// Mobile navigation redesign: top segmented view bar and slide-out drawer (no 14px sliver on phones).
+test("phones use a top view bar and slide-out drawer instead of 14px side strips", () => {
+  assert.match(css, /\.top > \.tabbar \{/);
   assert.match(css, /#mobmenubtn \{/);
   assert.match(css, /#padcol\.shut \{ width: 0;/);
   assert.match(css, /#app:not\(\.plugging\) #shelf\.shut \{ display: none; \}/);

@@ -425,16 +425,16 @@ function placeHarness() {
   if (wide.matches && $("#term").classList.contains("chat")) append($("#term"), $("#agentbar"));
   else if (wide.matches) before($("#term"), $("#agentbar"));
   else before($("#view-term .termwrap"), $("#agentbar"));
-  // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat, Board is full-screen, and the view tabs live in a bottom nav bar.
+  // Screen and Board sit beside Chat on PC (in .termwrap, sharing #docgrip with Review/Code/Web); on phones Screen is above Chat, Board is full-screen, and the view tabs sit as a full-width top strip inside .top.
   const tabbar = $(".tabbar");
   if (wide.matches) {
     if (tabbar) after($("#hostbtn"), tabbar);
     after($("#codepane"), $("#view-screen"));
     after($("#view-screen"), $("#view-board"));
   } else {
+    if (tabbar) append($(".top"), tabbar);
     before($("#screengrip"), $("#view-screen"));
-    if (tabbar) append($("#app"), $("#view-board"), tabbar);
-    else append($("#app"), $("#view-board"));
+    append($("#app"), $("#view-board"));
   }
   ensureNavIcons();
   syncMobTitle();
@@ -458,17 +458,6 @@ function placeHarness() {
   if (menuReq && menuSession !== attached) closeMenu();
 }
 wide.addEventListener("change", placeHarness);
-{
-  let typingTimer = 0;
-  $("#msg")?.addEventListener("focus", () => {
-    clearTimeout(typingTimer);
-    if (!wide.matches) $("#app").classList.add("typing");
-  });
-  $("#msg")?.addEventListener("blur", () => {
-    clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => $("#app").classList.remove("typing"), 120);
-  });
-}
 
 export {
   applyLayout, applyPrefs, computerScreen, ensureNavIcons, holdPrefs, loadPrefs,

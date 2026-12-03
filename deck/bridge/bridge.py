@@ -111,8 +111,13 @@ class Bridge:
         except (OSError, ValueError):
             prev = {}
         # A chat's first start (or restored fresh from trash) reads every queued command from byte 0.
+        # A mid-swap start resumes from the recorded byte offset so messages typed during the swap are delivered.
         first = not self.state_path.exists() or bool(isinstance(prev, dict) and prev.get("fresh"))
-        self.command_pos = self.in_path.stat().st_size if self.in_path.exists() and not first else 0
+        in_size = self.in_path.stat().st_size if self.in_path.exists() else 0
+        if isinstance(prev, dict) and isinstance(prev.get("command_pos"), int) and not first:
+            self.command_pos = max(0, min(prev["command_pos"], in_size))
+        else:
+            self.command_pos = in_size if not first else 0
         self.command_seen = self.command_pos  # how far commands() has read (stop_asked)
         self.media = d / f"{session}.media"  # made when a reply first carries a file; kept across starts (a cache)
         self.out = open(self.out_path, "w", encoding="utf-8")  # a new log each start; the page sees "clear" first

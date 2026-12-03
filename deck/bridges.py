@@ -183,11 +183,12 @@ def stop(name: str, wait: float = 5.0) -> None:
     if not alive(name):
         return
     from .sessions import chat_command  # the bridge reads its .in.jsonl
-    chat_command(name, {"t": "quit"})
+    pid = int(meta(name).get("pid") or 0)
+    chat_command(name, {"t": "quit", **({"pid": pid} if pid else {})})
     end = time.time() + wait
     while time.time() < end and alive(name):
         time.sleep(0.1)
-    pid = int(meta(name).get("pid") or 0)
+    pid = int(meta(name).get("pid") or pid or 0)
     if alive(name) and pid:  # the lock is held, so this pid is still the bridge's
         if config.WINDOWS:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, **config.OWN_CONSOLE)
@@ -210,6 +211,8 @@ def stop(name: str, wait: float = 5.0) -> None:
 def starting(name: str) -> bool:
     """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
     m = meta(name)
+    if m.get("swapping"):
+        return True
     started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
     return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
 

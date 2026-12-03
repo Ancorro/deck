@@ -73,7 +73,7 @@ Contents, top to bottom:
 
 1. **Scripts bar**: the Scripts fold toggle (`scriptshut`) and `+` (new script). Shown when Settings → General → Advanced → Scripts is on or any script exists.
 2. **Script keys**: one row each (icon, name, run clock while running). See [Scripts](#scripts).
-3. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and starts Default agent (`agent`), falling back to the picker on a host where that agent is not set up. Holding `+` (or right-clicking it on a PC) always opens the picker.
+3. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. Holding `+` (or right-clicking it on a PC) always opens the picker.
 4. **Session tabs**, oldest first. With more than one host, tabs are grouped under each host's name (this host first, "offline" when unreachable), each group with its own `+`.
 5. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
 
@@ -184,7 +184,7 @@ Every new agent session (Claude, Codex, OpenCode, Pi, agy) starts as a chat. Age
 
 A chat shows:
 
-- Message bubbles and streamed replies (Claude's replies arrive a block at a time).
+- Message bubbles and streamed replies (Claude's replies arrive a block at a time). Messages typed while a new or swapped chat is still connecting buffer locally and flush as soon as the socket opens.
 - Tool calls that wrap; tap one for arguments and output. Settings → Appearance → Tool calls in chats off shows only messages (`chattools`).
 - Thinking, folded unless Settings → Appearance → Thinking expanded (`thinkopen`). Edits to the machine notes repository are shown opened when Settings → Appearance → Infra changes expanded is on (`notesopen`).
 - A status bar with model, effort and mode.

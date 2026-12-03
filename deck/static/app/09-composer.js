@@ -1,13 +1,16 @@
 // ---- the message box and its tools: slash keys and menus, Harness, Move host, Send, dictation,
 // drafts, and the shelf items attached to the next message ----
 import {
-  $, AGENT_TYPES, api, attached, chatView, codeOn, copyText, h, hostBase, hostOf, hostRow,
-  menuReq, poll, prefs, realName, renderList, reviewOn, sessions, setMenuReq, setMenuSession,
-  toast, uiZoom, view, wide, ws, wsPath,
+  $, AGENTS, AGENT_NAME, AGENT_TYPES, api, attached, chatView, clearSessionPatch, codeOn, copyText,
+  getDraft, h, hostBase, hostOf, hostRow, isDraft, menuReq, patchSession, poll, prefs, realName,
+  renderList, reviewOn, sessions, setMenuReq, setMenuSession, toast, uiZoom, upsertSession, view, wide, ws, wsPath,
 } from "./01-core.js";
-import { loadTabTrash } from "./05-tabs.js";
-import { say } from "./06-terminal.js";
-import { chatShell, parseContextPct, sendWaitingNow, setSendNowNext, statusInfo } from "./07-chat.js";
+import { loadTabTrash, materializeDraft } from "./05-tabs.js";
+import { VIA, say } from "./06-terminal.js";
+import {
+  chatShell, parseContextPct, queueChatPayload, renderDraftStatus, renderStatusBar,
+  sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
+} from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
@@ -202,8 +205,17 @@ async function openModelPicker(btn) {
   const rail = h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" });
   const list = h("div", { class: "mplist" });
   const foot = h("div", { class: "mpfoot", hidden: "" });
-  const pickModel = async (prov, modelId) => {
+  const pickModel = (prov, modelId) => {
     closeMenu();
+    const target = attached;
+    if (isDraft(target)) {
+      const d = getDraft(target);
+      const baseLabel = AGENT_NAME[prov.id] || prov.name;
+      const label = d?.computer ? (prov.id === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
+      patchSession(target, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
+      renderDraftStatus(target);
+      return;
+    }
     if (prov.id === curType) {
       if (modelId) {
         if (!say(`/model ${modelId}`)) toast("Chat not connected yet");
@@ -212,13 +224,29 @@ async function openModelPicker(btn) {
       }
       return;
     }
-    try {
-      toast(`Switching to ${prov.name}${modelId ? ` (${modelId})` : ""}…`);
-      await api("POST", `${at}/api/sessions/${encodeURIComponent(realName(attached))}/swap`, { agent: prov.id, model: modelId || "" });
-      poll();
-    } catch (err) {
-      toast(err.message || "Could not switch agent");
+    const prevStatus = chatView?.lastStatus || null;
+    const newLabel = AGENT_NAME[prov.id] || prov.name;
+    patchSession(target, { type: prov.id, label: newLabel, state: "your_turn" });
+    if (chatView && chatView.name === target) {
+      setOptimisticWorking(chatView, false);
+      const optStatus = { t: "status", parts: [modelId || newLabel] };
+      chatView.lastStatus = optStatus;
+      renderStatusBar(optStatus);
     }
+    api("POST", `${at}/api/sessions/${encodeURIComponent(realName(target))}/swap`, { agent: prov.id, model: modelId || "" })
+      .then((res) => {
+        clearSessionPatch(target);
+        if (res?.row) upsertSession(res.row, hostOf(target));
+      })
+      .catch((err) => {
+        clearSessionPatch(target);
+        if (chatView && chatView.name === target && prevStatus) {
+          chatView.lastStatus = prevStatus;
+          renderStatusBar(prevStatus);
+        }
+        toast(err.message || "Could not switch agent");
+        poll();
+      });
   };
   const isCurrentEntry = (prov, entry) => {
     if (prov.id !== curType || !curModelRaw) return false;
@@ -609,9 +637,8 @@ function renderMenuOptions(pop, req, title, options) {
   pop.replaceChildren(
     ...(title ? [h("div", { class: "mmtitle" }, title)] : []),
     ...options.map((o) => h("button", { type: "button", onclick: () => {
-      if (ws?.readyState !== 1) return toast("Chat not connected yet");
       if (req.liveId) {
-        ws.send(JSON.stringify({ t: "answer", id: req.liveId, value: o }));
+        if (!queueChatPayload(chatView, { t: "answer", id: req.liveId, value: o })) return toast("Chat not connected yet");
       } else {
         pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, at: Date.now() });
       }
@@ -622,8 +649,38 @@ function renderMenuOptions(pop, req, title, options) {
 }
 function openMenu(btn) {
   closeMenu();
-  if (ws?.readyState !== 1) { toast("Chat not connected yet"); return; }
+  if (isDraft(attached)) {
+    const cmd = btn?.dataset?.cmd || "";
+    if (cmd === "/model") { openModelPicker(btn); return; }
+    const d = getDraft(attached);
+    const pop = $("#msgmenu");
+    const req = { rid: `dm${Date.now()}`, btn, cacheKey: "", liveId: null, answered: true };
+    setMenuReq(req); setMenuSession(attached);
+    btn.setAttribute("aria-expanded", "true");
+    pop.dataset.sig = "";
+    if (cmd === "/effort" || cmd === "/thinking") {
+      const levels = AGENTS.find((a) => a.id === d?.type)?.effort || [];
+      if (levels.length) {
+        pop.replaceChildren(
+          h("div", { class: "mmtitle" }, "Effort"),
+          ...levels.map((lvl) => h("button", { type: "button", onclick: () => {
+            patchSession(attached, { effort: lvl });
+            renderDraftStatus(attached);
+            closeMenu();
+          } }, lvl)),
+        );
+      } else {
+        pop.replaceChildren(h("div", { class: "mmnote" }, "No effort options for this agent"));
+      }
+    } else {
+      pop.replaceChildren(h("div", { class: "mmnote" }, "Send a first message to use this menu"));
+    }
+    pop.hidden = false;
+    placeMenu();
+    return;
+  }
   const rid = `m${Date.now()}`, pop = $("#msgmenu");
+  if (!queueChatPayload(chatView, { t: "menu", text: btn.dataset.cmd, rid })) { toast("Chat not connected yet"); return; }
   const cacheKey = menuCacheKey(btn);
   const req = { rid, btn, cacheKey, liveId: null, answered: false };
   setMenuReq(req); setMenuSession(attached);
@@ -638,7 +695,6 @@ function openMenu(btn) {
     pop.hidden = false;
     placeMenu();
   }
-  ws.send(JSON.stringify({ t: "menu", text: btn.dataset.cmd, rid }));
   setTimeout(() => {
     if (pendingMenuPicks.has(rid)) pendingMenuPicks.delete(rid);
     if (menuReq?.rid === rid && !menuReq.answered && !pop.querySelector("button")) {
@@ -734,9 +790,15 @@ $("#projectbtn").onclick = () => {
   $("#projdlg").showModal();
 };
 async function saveProject(value) {
+  const target = $("#projdlg").dataset.name;
   const v = value.trim(), body = /^([~/]|[A-Za-z]:[\\/])/.test(v) ? { folder: v } : { project: v };
+  if (isDraft(target)) {
+    patchSession(target, body.folder ? { cwd: body.folder, folder: body.folder } : { project: body.project });
+    $("#projdlg").close();
+    return;
+  }
   try {
-    await api("PUT", `/api/sessions/${encodeURIComponent($("#projdlg").dataset.name)}/project`, body);
+    await api("PUT", `/api/sessions/${encodeURIComponent(target)}/project`, body);
   } catch (err) { $("#projerr").textContent = err.message; return; }
   $("#projdlg").close();
   poll();
@@ -749,12 +811,14 @@ $("#projclose").onclick = () => $("#projdlg").close();
 $("#restartagent").onclick = async () => {
   showHarness(false);
   if (!attached) return toast("No session open");
+  if (isDraft(attached)) return toast("Send a message first to start this chat");
   try { await api("POST", `/api/sessions/${encodeURIComponent(attached)}/restart`); toast("Restarting…"); }
   catch (e) { toast(e.message); }
 };
 $("#copytext").onclick = async () => {
   showHarness(false);
   if (!attached) return toast("No session open");
+  if (isDraft(attached)) return toast("Nothing in this chat yet");
   try {
     const { text } = await api("GET", `/api/sessions/${encodeURIComponent(attached)}/text`);
     const body = $("#copybody");
@@ -766,6 +830,7 @@ $("#copytext").onclick = async () => {
 $("#movesess").onclick = async () => {
   showHarness(false);
   const s = sessions.find((x) => x.name === attached);
+  if (s?.draft) return toast("Send a first message before moving hosts");
   if (!s || !s.chat || !AGENT_TYPES.includes(s.type) || s.type === "agy") return toast("Move host works in agent chats (except Gemini)");
   await loadHosts();
   const others = hostList.filter((x) => x.name !== s.host);
@@ -963,6 +1028,26 @@ function submitMsg({ forceSendNow = null } = {}) {
   const target = attached;
   const text = withReader(typed);
   const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
+  if (chatView && isDraft(target)) {
+    const rawMsg = msg.value;
+    msg.value = ""; fitMsg(msg);
+    attachedItems = [];
+    if (draftFor) sessionAttaches.delete(draftFor);
+    keepDraft();
+    renderAttached();
+    syncHasText();
+    const d = getDraft(target);
+    if (d?.committing) {
+      queueChatPayload(chatView, { t: "say", d: text, via: VIA, now: sendNow });
+    } else {
+      materializeDraft(target, { text }).then((real) => {
+        if (!real && attached === target && !msg.value) {
+          msg.value = rawMsg; fitMsg(msg); syncHasText();
+        }
+      });
+    }
+    return true;
+  }
   if (!say(text, chatView ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
   if (chatView && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
   msg.value = ""; fitMsg(msg);
@@ -1247,6 +1332,19 @@ function keepDraft() {
 const sessionAttaches = new Map();
 let attachedItems = [];
 const hasAnyAttachments = () => attachedItems.length > 0 || [...sessionAttaches.values()].some((a) => a.length > 0);
+function migrateComposerKey(oldName, newName) {
+  if (!oldName || !newName || oldName === newName) return;
+  if (drafts[oldName]) {
+    drafts[newName] = drafts[oldName];
+    delete drafts[oldName];
+    try { localStorage.setItem("deck-drafts", JSON.stringify(drafts)); } catch { /* this visit only */ }
+  }
+  if (sessionAttaches.has(oldName)) {
+    sessionAttaches.set(newName, sessionAttaches.get(oldName));
+    sessionAttaches.delete(oldName);
+  }
+  if (draftFor === oldName) draftFor = newName;
+}
 function useDraft(name) {
   if (name === draftFor) return;
   stopDictation(true);
@@ -1291,8 +1389,13 @@ function attachFromShelf(id) {
   renderAttached();
 }
 async function uploadToChat(files) {
-  const name = attached;
+  let name = attached;
   if (!name || !chatView) return toast("Open a chat first");
+  if (isDraft(name)) {
+    const real = await materializeDraft(name, { text: "" });
+    if (!real) return;
+    name = real;
+  }
   for (const f of files) {
     if (f.size > 30 * 1024 * 1024) { toast(`${f.name}: too big (30 MB at most)`); continue; }
     const row = { id: `up-${Date.now()}-${Math.random()}`, kind: "upload", open: false, title: `${f.name} (uploading…)`, text: "", fixed: true };
@@ -1379,4 +1482,7 @@ function attachQuote(item) {
   renderAttached();
 }
 
-export { attachFromShelf, attachQuote, closeMenu, editInBox, fillMenu, fitMsg, hasAnyAttachments, preloadModels, renderAttached, sessionAttaches, useDraft };
+export {
+  attachFromShelf, attachQuote, closeMenu, editInBox, fillMenu, fitMsg, hasAnyAttachments,
+  migrateComposerKey, preloadModels, renderAttached, sessionAttaches, useDraft,
+};

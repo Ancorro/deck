@@ -1,13 +1,13 @@
 // ---- chat sessions: agents run under the bridge (deck/bridge/); the page shows its events as a chat ----
 import {
-  $, HOME_HOST, api, attached, chatView, h, hostBase, hostOf, hostsSeen,
-  menuReq, prefs, reconnectTimer, route, sessions, setChatNames, setChatView, setReconnectTimer,
-  setWs, term, toast, uiZoom, view, wide, ws, wsPath,
+  $, AGENT_NAME, HOME_HOST, api, attached, chatView, dropDraft, getDraft, h, hostBase, hostOf, hostsSeen,
+  isDraft, menuReq, prefs, reconnectTimer, route, sessions, setAttached, setChatNames, setChatView,
+  setReconnectTimer, setWs, term, toast, uiZoom, upsertSession, view, wide, ws, wsPath,
 } from "./01-core.js";
-import { placeHarness } from "./02-prefs.js";
+import { placeHarness, saveState, sessionKey } from "./02-prefs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
-import { editInBox, fillMenu, renderAttached, sessionAttaches } from "./09-composer.js";
+import { editInBox, fillMenu, migrateComposerKey, renderAttached, sessionAttaches } from "./09-composer.js";
 import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
 import { hostLabel } from "./13-settings.js";
@@ -260,7 +260,8 @@ function chatViewFor(name) {
         v.socket.send(JSON.stringify({ t: "abort" }));
       } }, "Stop"));
     const stepsEl = h("div", { class: "chatsteps", hidden: "" });
-    v = { name, box, status, stepsEl, steps: [], stepsShut: true, stepsExpanded: false, orchestrator: false, msgs: new Map(), tools: new Map(), socket: null, scroll: 0, atEnd: true };
+    v = { name, box, status, stepsEl, steps: [], stepsShut: true, stepsExpanded: false, orchestrator: false,
+      msgs: new Map(), tools: new Map(), outbox: [], pendingStart: null, socket: null, scroll: 0, atEnd: true };
     deckContextBlock(v);
   }
   chatCache.delete(name); chatCache.set(name, v);
@@ -364,9 +365,78 @@ async function pruneChatCopies() {
   for (const k of await chatStore.keys()) if (answered.has(hostOf(k)) && !live.has(k)) chatStore.del(k);
 }
 
+function renderDraftStatus(name) {
+  const d = getDraft(name);
+  if (!d) return;
+  const v = chatCache.get(name);
+  const label = d.model || AGENT_NAME[d.type] || d.type;
+  const ev = { t: "status", parts: [label, ...(d.effort ? [d.effort] : [])] };
+  if (v) v.lastStatus = ev;
+  if (chatView && chatView.name === name) renderStatusBar(ev);
+}
+function showOptimisticSending(v, text) {
+  if (!v || !text || text.trim().startsWith("/")) return null;
+  const el = h("div", { class: "cmsg user cqueued csending", "data-local": "1", "data-raw": text },
+    h("span", {}, splitAttached(text)[0]), attachedFold(splitAttached(text)[1]),
+    h("div", { class: "qacts" }, h("span", { class: "qnote" }, "Sending…")));
+  v.box.append(el);
+  if (chatView === v) chatToEnd(v.box);
+  return el;
+}
+function setOptimisticWorking(v, on) {
+  if (!v) return;
+  v.working = !!on;
+  v.status.hidden = !v.working;
+  if (v === chatShown()) {
+    $("#say")?.classList.toggle("working", v.working);
+    const sb = $("#stopbtn"); if (sb) sb.hidden = !v.working;
+  }
+}
+function flushChatOutbox(v) {
+  if (!v?.outbox?.length || v.socket?.readyState !== 1) return;
+  while (v.outbox.length && v.socket?.readyState === 1) {
+    v.socket.send(JSON.stringify(v.outbox.shift()));
+  }
+}
+function queueChatPayload(v, payload) {
+  if (!v) return false;
+  if (v.socket?.readyState === 1) {
+    v.socket.send(JSON.stringify(payload));
+    return true;
+  }
+  const s = sessions.find((x) => x.name === v.name);
+  if (s?.offline) return false;
+  (v.outbox ||= []).push(payload);
+  if (payload.t === "say" && payload.d) showOptimisticSending(v, payload.d);
+  if (!isDraft(v.name)) connectChat(v.name);
+  return true;
+}
+function migrateDraftChat(draftName, realFull, row) {
+  const v = chatCache.get(draftName);
+  if (v) {
+    chatCache.delete(draftName);
+    v.name = realFull;
+    v.restored = true;
+    chatCache.set(realFull, v);
+  }
+  migrateComposerKey(draftName, realFull);
+  dropDraft(draftName);
+  if (row) upsertSession(row, hostOf(realFull));
+  if (attached === draftName) {
+    setAttached(realFull);
+    saveState({ [sessionKey()]: realFull });
+    connectChat(realFull);
+  }
+  return v;
+}
 function connectChat(name) {
   const v = chatCache.get(name);
   if (!v || v.restoring || (v.socket && v.socket.readyState < 2)) return;
+  if (isDraft(name)) {
+    v.restored = true;
+    renderDraftStatus(name);
+    return;
+  }
   if (!v.restored) {
     v.restored = true;
     v.restoring = true;
@@ -382,6 +452,10 @@ function connectChat(name) {
   const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}?mode=chat${more}`);
   v.socket = socket;
   if (chatView === v) setWs(socket);
+  socket.onopen = () => {
+    if (v.socket !== socket) return;
+    flushChatOutbox(v);
+  };
   socket.onmessage = (e) => {
     if (v.socket !== socket) return;
     const shown = chatView;
@@ -686,12 +760,16 @@ function renderLiveProse(blk) {
 }
 function chatEvent(ev) {
   const v = chatView, box = v.box;
-  if (ev.t === "clear") { box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v); }
+  if (ev.t === "clear") {
+    box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
+    if (v.pendingStart) showOptimisticSending(v, v.pendingStart);
+  }
   else if (ev.t === "steps") { v.steps = Array.isArray(ev.items) ? ev.items : []; if (!v.steps.length) v.stepsExpanded = false; renderLiveSteps(v); }
   else if (ev.t === "hidden") box.append(debugBlock(ev.why, ev.text));
   else if (ev.t === "user") {
     clearChatFailure(v);
     const flat = (s) => s.replace(/\s+/g, " ").trim(), said = flat(ev.text);
+    if (v.pendingStart && said.includes(flat(v.pendingStart))) v.pendingStart = null;
     for (const q of box.querySelectorAll(".csending")) if (said.includes(flat(q.dataset.raw ?? q.firstChild.textContent))) q.remove();
     box.append(userBubble(ev.text, ev.ts, AGENT_FROM.test(ev.from || "") ? ev.from : ""));
     if (ev.raw) box.append(debugBlock("as the agent got it", ev.raw, true));
@@ -801,6 +879,8 @@ function chatEvent(ev) {
         editInBox([...texts, $("#msg").value].filter(Boolean).join("\n"));
       })]];
     if (!acts.length) { acts.push(h("span", { class: "qnote" }, "Sending…")); if (!ev.from && sendNowNext?.name === v.name) sendNowNext = null; }
+    const flatQ = (s) => String(s || "").replace(/\s+/g, " ").trim(), qtxt = flatQ(ev.text);
+    for (const q of box.querySelectorAll('.csending[data-local="1"]')) if (flatQ(q.dataset.raw) === qtxt) q.remove();
     box.append(h("div", { class: `cmsg user cqueued csending${ev.from ? " cpeer" : ""}`, "data-id": ev.id,
       "data-raw": ev.text, ...(ev.from ? { "data-from": ev.from } : {}) },
       h("span", {}, splitAttached(ev.text)[0]), attachedFold(splitAttached(ev.text)[1]), ev.from ? peerLine("From", ev.from) : "",
@@ -966,7 +1046,8 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, chatCache, chatShell, chatShown, connectChat, evictChat, noteChats,
-  parkChat, parseContextPct, pruneChatCopies, refreshBars, refreshStatusBar, sendNowNext, sendWaitingNow,
-  setChatShell, setSendNowNext, statusInfo, thinkBlock, toolArg,
+  attachChat, chatCache, chatShell, chatShown, connectChat, evictChat, flushChatOutbox, migrateDraftChat, noteChats,
+  parkChat, parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus,
+  renderStatusBar, sendNowNext, sendWaitingNow, setChatShell, setOptimisticWorking, setSendNowNext,
+  showOptimisticSending, statusInfo, thinkBlock, toolArg,
 };

@@ -1,14 +1,15 @@
 // ---- the tab column: every host's sessions as tabs (folders, drag to arrange, rename, menus), + for a new
 // session, the trash of closed chats ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, HOME_HOST, ICON, agentsOn, api, attached, confirmTwice,
-  fullName, h, hostBase, hostOf, hostRow, hostsSeen, icon, poll, popMenu, prefs, sessions,
-  setAttached, startPointerDrag, tint, toast, trashIcon, wide,
+  $, AGENT_NAME, AGENT_TYPES, HOME_HOST, ICON, agentsOn, api, attached, clearPendingDelete,
+  clearSessionPatch, confirmTwice, createDraft, dropDraft, fullName, getDraft, h, hostBase,
+  hostOf, hostRow, hostsSeen, icon, isDraft, markPendingDelete, patchSession, poll, popMenu,
+  prefs, sessions, setAttached, startPointerDrag, tint, toast, trashIcon, upsertSession, wide,
 } from "./01-core.js";
 import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
-import { evictChat } from "./07-chat.js";
+import { chatCache, evictChat, migrateDraftChat, setOptimisticWorking, showOptimisticSending } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { hostLabel, hostList } from "./13-settings.js";
 
@@ -250,16 +251,19 @@ function tabMenu(chip, x, y) {
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   popMenu(x, y, (item) => [
     item("Rename", () => renameTab(chip)),
-    s.chat && AGENT_TYPES.includes(s.type) && s.type !== "agy" ? item("Move host", () => {
+    s.chat && !s.draft && AGENT_TYPES.includes(s.type) && s.type !== "agy" ? item("Move host", () => {
       if (s.name !== attached) openSession(s.name);
       $("#movesess").click();
     }) : null,
     coarse ? item("Arrange", () => arrangeTabs(true)) : null,
-    item("Close", async () => {
+    item("Close", () => {
       if (s.name === attached) return killCurrent();
-      await api("DELETE", `/api/sessions/${encodeURIComponent(s.name)}`).catch((e) => toast(e.message));
+      if (isDraft(s.name)) { dropDraft(s.name); evictChat(s.name); return; }
+      markPendingDelete(s.name);
       evictChat(s.name);
-      await poll(); loadTabTrash();
+      api("DELETE", `/api/sessions/${encodeURIComponent(s.name)}`)
+        .then(() => { clearPendingDelete(s.name); loadTabTrash(); })
+        .catch((e) => { clearPendingDelete(s.name); toast(e.message); poll(); });
     })]);
 }
 
@@ -290,15 +294,25 @@ function renameTab(chip) {
   input.focus();
   input.select();
   let done = false;
-  const finish = async (save) => {
+  const finish = (save) => {
     if (done) return;
     done = true;
-    if (save && input.value.trim() !== (s.title || s.label)) {
-      await api("POST", `/api/sessions/${encodeURIComponent(s.name)}/rename`, { title: input.value }).catch((e) => toast(e.message));
-    }
+    const nextTitle = input.value.trim();
+    const changed = save && nextTitle !== (s.title || s.label);
     renaming = false;
     $("#chips").dataset.key = "";
-    await poll();
+    if (changed) {
+      if (isDraft(s.name)) {
+        patchSession(s.name, { title: nextTitle || "New chat", customTitle: Boolean(nextTitle) });
+      } else {
+        patchSession(s.name, { title: nextTitle });
+        api("POST", `/api/sessions/${encodeURIComponent(s.name)}/rename`, { title: input.value })
+          .then(() => clearSessionPatch(s.name))
+          .catch((e) => { clearSessionPatch(s.name); toast(e.message); poll(); });
+      }
+    } else {
+      renderChips();
+    }
   };
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
@@ -311,17 +325,50 @@ function renameTab(chip) {
 
 // "+" chip: pass host explicitly into startOn / startAgent / newShell to avoid race across async awaits.
 let newSessionRequest = 0;
+const HOST_SETTINGS_KEY = "deck-host-settings";
+const hostSettingsCache = new Map();
+function readStoredHostSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HOST_SETTINGS_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
+}
+function getCachedHostSettings(host) {
+  if (!host) return null;
+  if (hostSettingsCache.has(host)) return hostSettingsCache.get(host);
+  const stored = readStoredHostSettings()[host];
+  if (stored && Array.isArray(stored.agents)) {
+    hostSettingsCache.set(host, stored);
+    return stored;
+  }
+  return null;
+}
+function saveCachedHostSettings(host, data) {
+  if (!host || !data || !Array.isArray(data.agents)) return;
+  const slim = { agents: [...data.agents], computer: Boolean(data.computer), at: Date.now() };
+  hostSettingsCache.set(host, slim);
+  try {
+    const all = readStoredHostSettings();
+    all[host] = slim;
+    localStorage.setItem(HOST_SETTINGS_KEY, JSON.stringify(all));
+  } catch { /* private mode / quota */ }
+}
+function warmHostSettings(hosts) {
+  for (const x of hosts || []) {
+    if (!x?.name || x.current || x.name === HOME_HOST) continue;
+    api("GET", `${hostBase(x.name)}/api/settings`).then((d) => saveCachedHostSettings(x.name, d)).catch(() => {});
+  }
+}
 async function startOn(path, body, host = "") {
-  if (!host || host === HOME_HOST) return (await api("POST", path, body)).session;
-  return `${host}/${(await api("POST", `${hostBase(host)}${path}`, body)).session}`;
+  const res = !host || host === HOME_HOST ? await api("POST", path, body) : await api("POST", `${hostBase(host)}${path}`, body);
+  const full = !host || host === HOME_HOST ? res.session : `${host}/${res.session}`;
+  return { session: full, row: res.row || null };
 }
 async function startAgent(type, computer = false, host = "", worktree = false) {
-  try {
-    const body = { agent: type, ...(computer ? { computer: true } : {}), ...(worktree ? { worktree: true } : {}) };
-    const session = await startOn("/api/agent", body, host);
-    await poll(); openSession(session);
-  }
-  catch (e) { toast(e.message); }
+  const draft = createDraft({ host, type, computer, worktree });
+  openSession(draft.name);
+  if (typeof wide !== "undefined" && wide?.matches) $("#msg")?.focus();
+  return draft.name;
 }
 function newPress(host, arranging = () => false) {
   let timer = 0, held = false, target = null;
@@ -348,46 +395,121 @@ async function openNew(host = "", pick = false) {
   if (straight && !remote && agentsOn(prefs).includes(prefs.agent)) return startAgent(prefs.agent, false, host);
   dlg.querySelector("h2").textContent = host ? `New session on ${host}` : "New session";
   if ($("#newwt")) $("#newwt").checked = false;
+  const renderChoices = (available) => {
+    const agents = agentsOn(available);
+    if (straight && agents.includes(prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(prefs.agent, false, host); }
+    if (!dlg.open) dlg.showModal();
+    const row = (glyph, title, run, keepOpen = false) => hostRow({ glyph, title, onclick: () => { if (!keepOpen) dlg.close(); return run(); } });
+    const wantWt = () => Boolean($("#newwt")?.checked);
+    const showMain = () => {
+      dlg.querySelector("h2").textContent = host ? `New session on ${host}` : "New session";
+      $("#newlist").replaceChildren(row("$", "Terminal", () => newShell(host)),
+        ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, false, host, wantWt()))),
+        ...(available.computer && agents.length ? [row(ICON.computer, "Computer", () => {
+          if (agents.length === 1) { dlg.close(); return startAgent(agents[0], true, host, wantWt()); }
+          dlg.querySelector("h2").textContent = host ? `Computer on ${host}` : "Computer session";
+          $("#newlist").replaceChildren(
+            ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, true, host, wantWt()))),
+            row("←", "Back", showMain, true));
+        }, agents.length > 1)] : []),
+        ...(agents.length ? [] : [h("p", {}, "No agents are set up on this host yet. Install Claude Code, Codex, OpenCode, Pi or Gemini (agy), then reopen.")]));
+    };
+    showMain();
+  };
+  if (!remote) return renderChoices(prefs);
+  const cached = getCachedHostSettings(host);
+  if (cached) {
+    const out = renderChoices(cached);
+    api("GET", `${hostBase(host)}/api/settings`).then((fresh) => {
+      saveCachedHostSettings(host, fresh);
+      const prevSig = `${agentsOn(cached).join(",")}|${Boolean(cached.computer)}`;
+      const nextSig = `${agentsOn(fresh).join(",")}|${Boolean(fresh.computer)}`;
+      if (request === newSessionRequest && dlg.open && prevSig !== nextSig) renderChoices(fresh);
+    }).catch(() => {});
+    return out;
+  }
   $("#newlist").replaceChildren(h("p", {}, "Loading agents…"));
   if (!straight) dlg.showModal();
-  let available = prefs;
-  if (remote) {
-    try { available = await api("GET", `${hostBase(host)}/api/settings`); }
-    catch (e) {
-      if (request !== newSessionRequest) return;
-      if (straight) return toast(e.message);
-      if (dlg.open) $("#newlist").replaceChildren(h("p", {}, e.message));
-      return;
-    }
+  let available;
+  try {
+    available = await api("GET", `${hostBase(host)}/api/settings`);
+    saveCachedHostSettings(host, available);
+  } catch (e) {
+    if (request !== newSessionRequest) return;
+    if (straight) return toast(e.message);
+    if (dlg.open) $("#newlist").replaceChildren(h("p", {}, e.message));
+    return;
   }
   if (request !== newSessionRequest || (!straight && !dlg.open)) return;
-  const agents = agentsOn(available);
-  if (straight && agents.includes(prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(prefs.agent, false, host); }
-  if (!dlg.open) dlg.showModal();
-  const row = (glyph, title, run, keepOpen = false) => hostRow({ glyph, title, onclick: () => { if (!keepOpen) dlg.close(); return run(); } });
-  const wantWt = () => Boolean($("#newwt")?.checked);
-  const showMain = () => {
-    dlg.querySelector("h2").textContent = host ? `New session on ${host}` : "New session";
-    $("#newlist").replaceChildren(row("$", "Terminal", () => newShell(host)),
-      ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, false, host, wantWt()))),
-      ...(available.computer && agents.length ? [row(ICON.computer, "Computer", () => {
-        if (agents.length === 1) { dlg.close(); return startAgent(agents[0], true, host, wantWt()); }
-        dlg.querySelector("h2").textContent = host ? `Computer on ${host}` : "Computer session";
-        $("#newlist").replaceChildren(
-          ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, true, host, wantWt()))),
-          row("←", "Back", showMain, true));
-      }, agents.length > 1)] : []),
-      ...(agents.length ? [] : [h("p", {}, "No agents are set up on this host yet. Install Claude Code, Codex, OpenCode, Pi or Gemini (agy), then reopen.")]));
-  };
-  showMain();
+  return renderChoices(available);
 }
 $("#newclose").onclick = () => $("#newsess").close();
 
+async function materializeDraft(draftName, { text = "" } = {}) {
+  const draft = getDraft(draftName);
+  if (!draft) return fullName(draftName);
+  if (draft.commitPromise) return draft.commitPromise;
+  const v = chatCache.get(draft.name);
+  const prevTitle = draft.title;
+  const cleanText = String(text || "").trim();
+  draft.committing = true;
+  if (cleanText) {
+    if (v) {
+      v.pendingStart = text;
+      showOptimisticSending(v, text);
+      setOptimisticWorking(v, true);
+    }
+    patchSession(draft.name, {
+      state: "working",
+      ...(!draft.customTitle ? { title: cleanText.replace(/\s+/g, " ").slice(0, 48) || draft.title } : {}),
+    });
+  }
+  const body = {
+    agent: draft.type,
+    ...(cleanText ? { text } : {}),
+    ...(draft.computer ? { computer: true } : {}),
+    ...(draft.worktree ? { worktree: true } : {}),
+    ...(draft.model ? { model: draft.model } : {}),
+    ...(draft.effort ? { effort: draft.effort } : {}),
+    ...(draft.cwd ? { cwd: draft.cwd } : {}),
+  };
+  const promise = (async () => {
+    try {
+      const { session: realFull, row } = await startOn("/api/agent", body, draft.host);
+      const fallback = {
+        name: realFull, host: draft.host, label: draft.label, title: draft.title, type: draft.type,
+        computer: draft.computer, chat: true, deck: true, running: true,
+        created: draft.created, activity: Math.floor(Date.now() / 1000),
+        state: cleanText ? "working" : "your_turn", preview: "", snippet: "", status: [], options: [],
+      };
+      migrateDraftChat(draft.name, realFull, row || fallback);
+      if (draft.customTitle) {
+        api("POST", `/api/sessions/${encodeURIComponent(realFull)}/rename`, { title: draft.title }).catch(() => {});
+      }
+      return realFull;
+    } catch (e) {
+      draft.committing = false;
+      draft.commitPromise = null;
+      if (v) {
+        v.pendingStart = null;
+        for (const q of v.box.querySelectorAll('.csending[data-local="1"]')) q.remove();
+        setOptimisticWorking(v, false);
+      }
+      patchSession(draft.name, { state: "your_turn", title: prevTitle });
+      toast(e.message);
+      return null;
+    }
+  })();
+  draft.commitPromise = promise;
+  return promise;
+}
+
 async function newShell(host = "") {
   try {
-    const session = await startOn("/api/shell", { new: true }, host);
-    await poll();
+    const { session, row } = await startOn("/api/shell", { new: true }, host);
+    if (row) upsertSession(row, host || HOME_HOST);
     openSession(session);
+    poll();
   } catch (e) { toast(e.message); }
 }
 
@@ -397,17 +519,20 @@ async function killCurrent() {
   const tabs = [...document.querySelectorAll("#chips .chip[data-name]")].map((c) => c.dataset.name);
   const i = tabs.indexOf(name), next = tabs[i + 1] ?? tabs[i - 1];
   detach(); setAttached(null); saveState({ [sessionKey()]: "" });
-  try {
-    await api("DELETE", `/api/sessions/${encodeURIComponent(name)}`);
+  if (isDraft(name)) {
+    dropDraft(name);
     evictChat(name);
-  } catch (e) {
-    toast(e.message);
+    if (next && sessions.some((s) => s.name === next && s.running)) openSession(next);
+    else attachNewest();
+    return;
   }
-  await poll();
-  if (attached) return;
+  markPendingDelete(name);
+  evictChat(name);
   if (next && sessions.some((s) => s.name === next && s.running)) openSession(next);
   else attachNewest();
-  loadTabTrash();
+  api("DELETE", `/api/sessions/${encodeURIComponent(name)}`)
+    .then(() => { clearPendingDelete(name); loadTabTrash(); })
+    .catch((e) => { clearPendingDelete(name); toast(e.message); poll(); });
 }
 
 let trashItems = [], trashHost = "", trashQuery = "";
@@ -530,4 +655,4 @@ async function loadTabTrash() {
 
 const setTabOrder = (v) => { tabOrder = v; };
 
-export { loadTabTrash, renaming, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder };
+export { loadTabTrash, materializeDraft, renaming, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder, warmHostSettings };

@@ -222,3 +222,60 @@ def test_the_trash_is_this_hosts_own(tmp_path, monkeypatch):
     kept = session_trash.keep(name)
     assert kept["host"] == "here"
     assert [x["id"] for x in session_trash.load()] == [kept["id"]]
+
+
+def test_background_swap_returns_immediately_and_preserves_mid_swap_messages(tmp_path, monkeypatch):
+    """Non-blocking swap updates state/type immediately, keeps the row running while swapping, and preserves
+    commands written to .in.jsonl during the swap."""
+    import threading
+
+    from deck.bridge.bridge import Bridge
+
+    name = "deck-swap-bg"
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    bridges.store.write_json(bridges._path(name, ".json"), {
+        "name": name, "type": "claude", "cwd": str(tmp_path), "yolo": True, "pid": 1111,
+    }, indent=None)
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    (config.CHAT_DIR / f"{name}.state").write_text(json.dumps({"state": "working", "resume": "old-conv"}))
+    in_path = config.CHAT_DIR / f"{name}.in.jsonl"
+    in_path.write_text(json.dumps({"t": "say", "text": "before swap"}) + "\n", encoding="utf-8")
+
+    stop_entered = threading.Event()
+    release_stop = threading.Event()
+    done_ev = threading.Event()
+    spawned = []
+
+    def fake_stop(_n):
+        stop_entered.set()
+        release_stop.wait(5)
+
+    monkeypatch.setattr(bridges, "stop", fake_stop)
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append((n, argv, cwd)) or 2222)
+    monkeypatch.setattr(bridges, "alive", lambda _n: False)
+
+    res = sessions.swap_agent(name, "codex", background=True, on_done=done_ev.set)
+    assert res == {"ok": True, "type": "codex", "model": ""}
+    assert stop_entered.wait(2), "swap worker should start stopping the old bridge in the background"
+    assert not spawned, "swap_agent should return before the slow stop/spawn completes"
+
+    # Session row stays running and already reflects the new agent while the swap finishes.
+    row = sessions.bridge_row(name)
+    assert row["running"] and row["type"] == "codex" and row["state"] == "your_turn"
+
+    # A message typed mid-swap is appended after command_pos and picked up by the replacement Bridge.
+    sessions.chat_command(name, {"t": "say", "text": "during swap"})
+    release_stop.set()
+    assert done_ev.wait(5)
+    assert len(spawned) == 1 and bridges.meta(name)["pid"] == 2222 and not bridges.meta(name).get("swapping")
+
+    b = Bridge(str(config.CHAT_DIR), name)
+    try:
+        cmds = []
+        with open(in_path, "rb") as f:
+            f.seek(b.command_pos)
+            for line in f.read().splitlines():
+                cmds.append(json.loads(line))
+        assert [c["text"] for c in cmds if c.get("t") == "say"] == ["during swap"]
+    finally:
+        b.out.close()

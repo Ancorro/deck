@@ -1,12 +1,12 @@
 // ---- the terminal: the open session on screen (xterm.js over a WebSocket to its host), touch scrolling ----
 import {
-  $, KEYS, attached, chatNames, chatView, fit, fullName, h, led, listSessions, poll, prefs,
+  $, KEYS, attached, chatNames, chatView, fit, fullName, h, isDraft, led, listSessions, poll, prefs,
   reconnectTimer, sessions, setAttached, setFit, setReconnectTimer, setTerm, setWs,
   shownTheme, term, termFont, toast, view, wide, ws, wsPath,
 } from "./01-core.js";
 import { placeHarness, saveState, sessionKey, show } from "./02-prefs.js";
 import { renderChips } from "./05-tabs.js";
-import { attachChat, chatShown, noteChats, parkChat, refreshBars, setChatShell, chatShell } from "./07-chat.js";
+import { attachChat, chatShown, noteChats, parkChat, queueChatPayload, refreshBars, setChatShell, chatShell } from "./07-chat.js";
 import { useDraft } from "./09-composer.js";
 import { projBar } from "./10-shelf.js";
 import { openLink } from "./11-review.js";
@@ -43,7 +43,7 @@ function termTheme() {
 
 function attach(name) {
   name = fullName(name);
-  if (prefs[sessionKey()] !== name) saveState({ [sessionKey()]: name });
+  if (!isDraft(name) && prefs[sessionKey()] !== name) saveState({ [sessionKey()]: name });
   if (chatNames.has(name)) { attachChat(name); renderChips(); return; }
   if (chatView) detach();
   if (term) { connectTerminal(name); return; }
@@ -131,7 +131,7 @@ function connectTerminal(name) {
 }
 
 async function restoreTerminal() {
-  if (view !== "term" || !attached) return;
+  if (view !== "term" || !attached || isDraft(attached)) return;
   const name = attached;
   try {
     const live = await listSessions();
@@ -179,7 +179,12 @@ function detach() {
 // ---- input to the session ----
 function send(d) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "in", d })); return true; }
 const VIA = window.Capacitor ? "phone app" : matchMedia("(pointer: coarse)").matches && !wide.matches ? "phone browser" : "PC browser";
-function say(d, extra = null) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "say", d, via: VIA, ...(extra || {}) })); return true; }
+function say(d, extra = null) {
+  const payload = { t: "say", d, via: VIA, ...(extra || {}) };
+  if (ws?.readyState === 1) { ws.send(JSON.stringify(payload)); return true; }
+  if (chatView && !isDraft(chatView.name)) return queueChatPayload(chatView, payload);
+  return false;
+}
 if (wide.matches) {
   history.pushState({ deckBack: true }, "");
   window.addEventListener("popstate", () => {

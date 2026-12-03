@@ -344,8 +344,91 @@ function startPointerDrag(box, opts) {
 }
 
 // ---- the column: pushed over one socket (deck/api/sessions.py), polled as a fallback ----
+const draftSessions = new Map();
+const pendingDeletes = new Map();
+const pendingPatches = new Map();
+let serverSessions = [], draftSeq = 0;
+function isDraft(name) { return Boolean(name && draftSessions.has(fullName(name))); }
+function getDraft(name) { return name ? (draftSessions.get(fullName(name)) || null) : null; }
+function composeSessions(list) {
+  const now = Date.now();
+  for (const [k, exp] of pendingDeletes) if (exp <= now) pendingDeletes.delete(k);
+  for (const [k, entry] of pendingPatches) if (entry.until <= now) pendingPatches.delete(k);
+  const out = [];
+  for (const s of list) {
+    if (pendingDeletes.has(s.name)) continue;
+    const p = pendingPatches.get(s.name);
+    out.push(p ? { ...s, ...p.patch } : s);
+  }
+  for (const d of draftSessions.values()) out.push(d);
+  return out;
+}
+function syncLocalSessions() {
+  sessions = composeSessions(serverSessions);
+  coreHooks.onSessions?.(sessions, syncSeen);
+  render();
+}
+function createDraft({ host = "", type = "claude", computer = false, worktree = false, cwd = "" } = {}) {
+  const targetHost = host || (prefs.hosting === false ? coreHooks.remoteHost?.() : HOME_HOST) || HOME_HOST;
+  const name = `${targetHost}/draft-${Date.now().toString(36)}-${++draftSeq}`;
+  const baseLabel = AGENT_NAME[type] || type;
+  const label = computer ? (type === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
+  const draft = {
+    name, host: targetHost, label, title: "New chat", type, model: "", effort: "",
+    computer: !!computer, worktree: !!worktree, cwd: cwd || "",
+    chat: true, deck: true, running: true, created: Math.floor(Date.now() / 1000),
+    activity: Math.floor(Date.now() / 1000), state: "your_turn", preview: "", snippet: "",
+    status: [], options: [], draft: true, customTitle: false, committing: false,
+  };
+  draftSessions.set(name, draft);
+  syncLocalSessions();
+  return draft;
+}
+function dropDraft(name) {
+  const key = fullName(name);
+  if (!draftSessions.delete(key)) return false;
+  syncLocalSessions();
+  return true;
+}
+function markPendingDelete(name, ttlMs = 8000) {
+  const key = fullName(name);
+  pendingDeletes.set(key, Date.now() + ttlMs);
+  serverSessions = serverSessions.filter((s) => s.name !== key);
+  syncLocalSessions();
+}
+function clearPendingDelete(name) {
+  pendingDeletes.delete(fullName(name));
+}
+function patchSession(name, patch, ttlMs = 8000) {
+  const key = fullName(name);
+  const draft = draftSessions.get(key);
+  if (draft) {
+    Object.assign(draft, patch);
+    syncLocalSessions();
+    return;
+  }
+  const prev = pendingPatches.get(key)?.patch || {};
+  pendingPatches.set(key, { patch: { ...prev, ...patch }, until: Date.now() + ttlMs });
+  syncLocalSessions();
+}
+function clearSessionPatch(name) {
+  const key = fullName(name);
+  if (pendingPatches.delete(key)) syncLocalSessions();
+}
+function upsertSession(row, host = HOME_HOST) {
+  if (!row || !row.name) return;
+  const targetHost = row.host || host || HOME_HOST;
+  const name = row.name.includes("/") ? row.name : `${targetHost}/${row.name}`;
+  const item = { ...row, name, host: targetHost, deck: row.deck !== false, offline: false };
+  pendingDeletes.delete(name);
+  const idx = serverSessions.findIndex((s) => s.name === name);
+  if (idx >= 0) serverSessions = [...serverSessions.slice(0, idx), item, ...serverSessions.slice(idx + 1)];
+  else serverSessions = [...serverSessions, item];
+  syncLocalSessions();
+}
 function shown(list) {
-  sessions = list;
+  serverSessions = list;
+  sessions = composeSessions(list);
   coreHooks.onSessions?.(sessions, syncSeen);
   render();
 }
@@ -420,4 +503,6 @@ export {
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render, registerCoreHooks,
+  isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
+  patchSession, clearSessionPatch, upsertSession,
 };

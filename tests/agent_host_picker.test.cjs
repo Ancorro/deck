@@ -17,11 +17,20 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
   const heading = {};
   const dialog = { open: false, shown: 0, querySelector: () => heading,
     showModal() { this.open = true; this.shown++; }, close() { this.open = false; } };
+  const store = new Map();
+  let seq = 0;
   const ctx = {
     HOME_HOST: 'cloud', prefs, ICON: { computer: '▭' },
-    $: (selector) => selector === '#newsess' ? dialog : list,
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    $: (selector) => selector === '#newsess' ? dialog : (selector === '#newlist' ? list : null),
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children }), icon: (type) => type,
     hostRow: ({ glyph, title, onclick }) => ({ children: [{ children: [glyph] }, { children: [title] }], onclick }),
+    createDraft: (opts) => {
+      const target = opts.host || 'cloud';
+      const draft = { ...opts, host: target, name: `${target}/draft-${++seq}` };
+      calls.push({ draft });
+      return draft;
+    },
     api: async (method, url, body) => {
       calls.push({ method, url, body });
       return method === 'GET' ? await remote() : { session: 'deck-agy-test' };
@@ -35,7 +44,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
   return { ctx, calls, list, dialog };
 }
 
-test('cloud page offers agy installed on the selected PC and starts it there', async () => {
+test('cloud page offers agy installed on the selected PC and opens a local draft for it immediately', async () => {
   const { ctx, calls, list } = picker(async () => ({ agents: ['claude', 'codex', 'opencode', 'agy'] }));
   await ctx.openNew('desk');
   assert.equal(calls[0].url, '/peer/desk/api/settings');
@@ -43,9 +52,29 @@ test('cloud page offers agy installed on the selected PC and starts it there', a
   assert.ok(agy);
   assert.ok(!list.children.some((row) => row.children[1].children[0] === 'Pi'));
   await agy.onclick();
-  assert.equal(calls[1].url, '/peer/desk/api/agent');
-  assert.equal(calls[1].body.agent, 'agy');
-  assert.equal(calls[2].opened, 'desk/deck-agy-test');
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+  assert.deepEqual({ ...calls[1].draft }, { host: 'desk', type: 'agy', computer: false, worktree: false, name: 'desk/draft-1' });
+  assert.equal(calls[2].opened, 'desk/draft-1');
+});
+
+test('remote host picker renders immediately from cache on repeat opens while refreshing in background', async () => {
+  let fetches = 0;
+  let releaseSecond;
+  const { ctx, list, dialog } = picker(() => {
+    fetches++;
+    if (fetches === 1) return Promise.resolve({ agents: ['claude', 'agy'] });
+    return new Promise((resolve) => { releaseSecond = resolve; });
+  });
+  await ctx.openNew('desk');
+  dialog.close();
+  // Second open must populate immediately without waiting for the second network call.
+  const second = ctx.openNew('desk');
+  assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Gemini']);
+  assert.equal(fetches, 2);
+  releaseSecond({ agents: ['claude', 'codex'] });
+  await second;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Codex']);
 });
 
 test('home picker uses home capabilities without a peer request', async () => {
@@ -83,8 +112,8 @@ test('choose-each-time off starts the default agent without the picker', async (
   const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
   await ctx.openNew();
   assert.equal(dialog.open, false);
-  assert.equal(calls[0].url, '/api/agent');
-  assert.equal(calls[0].body.agent, 'codex');
+  assert.equal(calls[0].draft.type, 'codex');
+  assert.equal(calls[1].opened, 'cloud/draft-1');
 });
 
 test('choose-each-time off falls back to the picker when the default agent is not set up', async () => {
@@ -99,8 +128,8 @@ test('choose-each-time off starts the default agent on another host when it is s
   const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
   await ctx.openNew('desk');
   assert.equal(dialog.open, false);
-  assert.equal(calls[1].url, '/peer/desk/api/agent');
-  assert.equal(calls[1].body.agent, 'codex');
+  assert.equal(calls[1].draft.host, 'desk');
+  assert.equal(calls[1].draft.type, 'codex');
 });
 
 test('holding + opens the picker even with choose-each-time off', async () => {
@@ -115,7 +144,8 @@ test('choose-each-time off never flashes the picker while another host answers (
   const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
   await ctx.openNew('desk');
   assert.equal(dialog.shown, 0);
-  assert.equal(calls[1].url, '/peer/desk/api/agent');
+  assert.equal(calls[1].draft.host, 'desk');
+  assert.equal(calls[1].draft.type, 'codex');
 });
 
 test('choose-each-time off opens the picker on another host only when the default agent is not set up there', async () => {
@@ -143,8 +173,7 @@ test('Computer mode is offered for all installed agents and lets the user pick w
   const gem = list.children.find((r) => r.children[1].children[0] === 'Gemini');
   await gem.onclick();
   assert.equal(dialog.open, false);
-  assert.equal(calls[0].url, '/api/agent');
-  assert.deepEqual({ ...calls[0].body }, { agent: 'agy', computer: true });
+  assert.deepEqual({ ...calls[0].draft }, { host: 'cloud', type: 'agy', computer: true, worktree: false, name: 'cloud/draft-1' });
 });
 
 test('Computer mode starts immediately when only one non-Claude agent is installed', async () => {
@@ -153,5 +182,5 @@ test('Computer mode starts immediately when only one non-Claude agent is install
   const comp = list.children.find((r) => r.children[1].children[0] === 'Computer');
   await comp.onclick();
   assert.equal(dialog.open, false);
-  assert.deepEqual({ ...calls[0].body }, { agent: 'agy', computer: true });
+  assert.deepEqual({ ...calls[0].draft }, { host: 'cloud', type: 'agy', computer: true, worktree: false, name: 'cloud/draft-1' });
 });

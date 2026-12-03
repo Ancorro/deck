@@ -221,7 +221,19 @@ async def new_agent(request):
                                      bin_name=str(body.get("bin", "")).strip())
         if body.get("label"):
             b["label"] = str(body["label"]).strip()[:60] or b["label"]
-        out = {"session": await asyncio.to_thread(sessions.start_run, b)}
+        model = str(body.get("model") or "").strip()
+        if model:
+            if not settings.valid_model(agent, model):
+                return bad_request(f"invalid model for {agent}: {model}")
+            b["model"] = model
+        effort = str(body.get("effort") or "").strip()
+        if effort and effort in agents.EFFORTS.get(agent, ()):
+            b["effort"] = effort
+        name = await asyncio.to_thread(sessions.start_run, b)
+        poke(request.app)
+        out = {"session": name}
+        if await asyncio.to_thread(sessions.bridges.exists, name):
+            out["row"] = await asyncio.to_thread(sessions.bridge_row, name)
         if worktree_info:
             out["worktree"] = worktree_info
         return web.json_response(out)
@@ -260,6 +272,7 @@ async def del_session(request):
     name = request.match_info["name"]
     await asyncio.to_thread(session_trash.keep, name)
     await asyncio.to_thread(sessions.kill_session, name)
+    poke(request.app)
     return web.json_response({"ok": True})
 
 
@@ -333,11 +346,21 @@ async def swap_session_agent(request):
     model = str(body.get("model") or "").strip()
     if not agent:
         return bad_request("agent is required")
+    loop = asyncio.get_running_loop()
     try:
-        res = await asyncio.to_thread(sessions.swap_agent, name, agent, model)
+        res = await asyncio.to_thread(
+            sessions.swap_agent,
+            name,
+            agent,
+            model,
+            background=True,
+            on_done=lambda: loop.call_soon_threadsafe(poke, request.app),
+        )
     except (ValueError, RuntimeError) as e:
         return bad_request(e)
-    return web.json_response(res)
+    poke(request.app)
+    row = await asyncio.to_thread(sessions.bridge_row, name) if await asyncio.to_thread(sessions.bridges.exists, name) else None
+    return web.json_response({**res, **({"row": row} if row else {})})
 
 
 async def shell_session(request):
@@ -386,6 +409,7 @@ async def rename_session(request):
         raise web.HTTPNotFound()
     body = await read_json_obj(request)
     await asyncio.to_thread(sessions.rename_session, name, str(body.get("title", "")))
+    poke(request.app)
     return web.json_response({"ok": True})
 
 

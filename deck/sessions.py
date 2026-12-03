@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -164,8 +165,19 @@ def restart_agent(name: str) -> None:
                    spawned=int(time.time()))
 
 
-def swap_agent(name: str, agent: str, model: str = "") -> dict:
-    """Swap the agent (and optionally model) running in an existing chat session, keeping its folder and chat log."""
+_swap_locks_guard = threading.Lock()
+_swap_locks: dict[str, threading.Lock] = {}
+
+
+def _swap_lock(name: str) -> threading.Lock:
+    with _swap_locks_guard:
+        return _swap_locks.setdefault(name, threading.Lock())
+
+
+def swap_agent(name: str, agent: str, model: str = "", *, background: bool = False, on_done=None) -> dict:
+    """Swap the agent (and optionally model) running in an existing chat session, keeping its folder and chat log.
+    When background=True, updates state/metadata immediately and stops/respawns the bridge in a worker thread so the
+    HTTP response returns at once while any newly typed messages wait safely in .in.jsonl."""
     if not bridges.exists(name):
         raise ValueError("not an agent session")
     if agent not in AGENTS:
@@ -176,7 +188,12 @@ def swap_agent(name: str, agent: str, model: str = "") -> dict:
     old_type = m.get("type", "")
     if old_type not in AGENTS:
         raise ValueError("not an agent session")
-    bridges.stop(name)
+    swap_gen = time.time_ns()
+    in_path = config.CHAT_DIR / f"{name}.in.jsonl"
+    try:
+        in_pos = in_path.stat().st_size
+    except OSError:
+        in_pos = 0
     # Reset resume/session id when switching to a different agent CLI; keep chat log intact.
     st = chat_state(name)
     if agent != old_type:
@@ -186,21 +203,49 @@ def swap_agent(name: str, agent: str, model: str = "") -> dict:
         st["model"] = model
     elif agent != old_type:
         st.pop("model", None)
+    st["state"] = "your_turn"
+    st["command_pos"] = in_pos
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     store.write_json(config.CHAT_DIR / f"{name}.state", st, indent=None, trailing_newline=False)
     label = AGENT_LABELS.get(agent, agent)
     note_text = f"Switched agent to {label}" + (f" ({model})" if model else "")
-    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     with (config.CHAT_DIR / f"{name}.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"t": "note", "text": note_text, "ts": int(time.time())}) + "\n")
+    bridges.update(name, type=agent, swapping=swap_gen)
     b = {"type": agent, "text": "", "resume": agent == old_type, "yolo": bool(m.get("yolo")), "chat": True,
          "session": name, "computer": bool(m.get("computer")),
          **({"clean": True} if m.get("clean") else {}),
          **({"wsl": True, "wsl_cwd": m.get("wsl_cwd") or m.get("cwd") or "~"} if m.get("wsl") else {}),
          **({"bin": m["bin"]} if m.get("bin") and agent == old_type else {}),
          **({"model": model} if model else {})}
-    argv = build_argv(b)
-    pid = bridges.spawn(name, argv, m.get("cwd") or str(config.HOME))
-    bridges.update(name, type=agent, argv=argv, pid=pid, spawned=int(time.time()))
+    cwd = m.get("cwd") or str(config.HOME)
+
+    def finish() -> None:
+        with _swap_lock(name):
+            if not bridges.exists(name) or bridges.meta(name).get("swapping") != swap_gen:
+                return
+            bridges.stop(name)
+            if not bridges.exists(name) or bridges.meta(name).get("swapping") != swap_gen:
+                return
+            argv = build_argv(b)
+            try:
+                pid = bridges.spawn(name, argv, cwd)
+            except OSError:
+                bridges.update(name, swapping=None)
+                if not background:
+                    raise
+                return
+            bridges.update(name, type=agent, argv=argv, pid=pid, spawned=int(time.time()), swapping=None)
+        if on_done is not None:
+            try:
+                on_done()
+            except Exception:
+                pass
+
+    if background:
+        threading.Thread(target=finish, daemon=True).start()
+    else:
+        finish()
     return {"ok": True, "type": agent, "model": model}
 
 
@@ -320,7 +365,7 @@ def bridge_row(name: str) -> dict:
     except OSError:
         activity = created
     code = None if running else bridges.exit_code(name)
-    if not running and code is None and time.time() - created < 15 and not cs:  # still starting (~1 s): not failed
+    if not running and (bool(m.get("swapping")) or (code is None and time.time() - created < 15 and not cs)):
         running = True
     if running:
         state = cs.get("state") if cs.get("state") in ("needs_you", "your_turn", "working") else "your_turn"

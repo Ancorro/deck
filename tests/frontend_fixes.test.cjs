@@ -73,6 +73,8 @@ test('09-composer.js saveProject encodes session names in /project PUT URL', asy
   const dlg = { dataset: { name: 'desk/repo name#1' }, close() { dlg.closed = true; } };
   const ctx = {
     $: (s) => s === '#projdlg' ? dlg : {},
+    isDraft: () => false,
+    patchSession: () => {},
     api: async (m, u, b) => { calls.push({ m, u, b }); },
     poll: () => {},
   };

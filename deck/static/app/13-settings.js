@@ -5,7 +5,7 @@ import {
 } from "./01-core.js";
 import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
 import { renderPad, setPadOrder } from "./04-pad.js";
-import { loadTabTrash, renderChips } from "./05-tabs.js";
+import { loadTabTrash, renderChips, warmHostSettings } from "./05-tabs.js";
 import { openSession, termTheme } from "./06-terminal.js";
 import { refreshStatusBar, thinkBlock } from "./07-chat.js";
 import { loadShelf, shelfLive } from "./10-shelf.js";
@@ -26,7 +26,7 @@ async function loadHosts() {
     const { current, hosts } = info;
     const before = hostList.map((x) => x.name).join();
     hostList = hosts; hostCurrent = current; deckName = info.alias || ""; palette = info.palette || [];
-    if (hostList.map((x) => x.name).join() !== before) { loadTabTrash(); loadPlugins(hostList.map((x) => x.name)); }
+    if (hostList.map((x) => x.name).join() !== before) { loadTabTrash(); loadPlugins(hostList.map((x) => x.name)); warmHostSettings(hostList); }
     loadSite();
     setPadOrder(info.pad || []); renderPad();
     if (info.led) setLed(info.led);

@@ -328,3 +328,34 @@ async def test_shelf_file_csp_for_pdf_vs_docx_and_skill_shelf_stat(client, tmp_p
         assert r_skill.status == 200
         sk_stat = await r_skill.json()
         assert sk_stat["mtime"] > 0 and sk_stat["size"] > 0
+
+
+async def test_new_agent_accepts_model_effort_and_returns_row_and_swap_returns_row(client, tmp_path, monkeypatch):
+    from deck import bridges, sessions
+
+    started = []
+
+    def fake_start_run(b):
+        started.append(dict(b))
+        name = "deck-claude-instant"
+        bridges.folder().mkdir(parents=True, exist_ok=True)
+        bridges.store.write_json(bridges._path(name, ".json"), {
+            "name": name, "type": b["type"], "label": b["label"], "cwd": str(tmp_path), "created": 1,
+        }, indent=None)
+        return name
+
+    monkeypatch.setattr(sessions, "start_run", fake_start_run)
+    monkeypatch.setattr(bridges, "alive", lambda _n: True)
+    r = await client.post("/api/agent", json={"agent": "claude", "text": "hi", "model": "sonnet", "effort": "high"})
+    assert r.status == 200
+    data = await r.json()
+    assert data["session"] == "deck-claude-instant"
+    assert data["row"]["name"] == "deck-claude-instant" and data["row"]["type"] == "claude"
+    assert started[0]["model"] == "sonnet" and started[0]["effort"] == "high" and started[0]["text"] == "hi"
+
+    monkeypatch.setattr(bridges, "stop", lambda _n: None)
+    monkeypatch.setattr(bridges, "spawn", lambda _n, _a, _c: 9999)
+    r2 = await client.post("/api/sessions/deck-claude-instant/swap", json={"agent": "codex"})
+    assert r2.status == 200
+    swapped = await r2.json()
+    assert swapped["ok"] and swapped["type"] == "codex" and swapped["row"]["type"] == "codex"

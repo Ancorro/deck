@@ -134,7 +134,10 @@ def main(argv: list[str]) -> int:
     def pump():
         for c in b.commands():
             if c.get("t") == "quit":  # deck/bridges.py stop: Kill, Restart, Move host
-                end()
+                target_pid = c.get("pid")
+                if target_pid is None or int(target_pid) == os.getpid():
+                    end()
+                continue
             try:
                 with cur_lock:
                     adapter = cur[-1]

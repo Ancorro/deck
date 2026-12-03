@@ -146,7 +146,7 @@ The tab column, the terminal and, in chats, the shelf sit side by side and fill 
 
 ### Code view (PC)
 
-Puts the chat on the left, a code editor in the middle and, in the shelf's place, a file tree of the folder the open session works in: the folder its agent last reported (`PUT /api/sessions/<name>/project {folder}`, which Deck's agent note asks agents to call when they move to a repo), else the one it started in. The tree is on that session's host, through `/peer/<host>` for another host's. The path box at its top shows the folder; type another folder and press Enter to show it instead (it stays until ⌂ goes back to the session's folder), ↑ goes up one folder, ↻ reads it again. Build and cache folders (`.git`, `node_modules`, `.venv`, `__pycache__` and the like) are listed dimmed and start shut.
+Puts the chat on the left, a code editor in the middle and, in the shelf's place, a file tree of the folder the open session works in: the folder its agent last reported (`PUT /api/sessions/<name>/project {folder}`, which Deck's agent note asks agents to call when they move to a repo), else the one it started in. The tree is on that session's host, through `/peer/<host>` for another host's. The path box at its top shows the folder (a long path shows its end); type another folder and press Enter to show it instead (it stays until ⌂ goes back to the session's folder), ↑ goes up one folder, ↻ reads it again. Build and cache folders (`.git`, `node_modules`, `.venv`, `__pycache__` and the like) are listed dimmed and start shut.
 
 A file opens as a tab in the editor (CodeMirror 6, loaded from jsDelivr the first time, every module pinned by hash): syntax colours for about 40 languages, line numbers, folding, search (Ctrl+F), multiple cursors and bracket matching. **Ctrl+S** or **Save** writes the file on its host, keeping its line ends (CRLF stays CRLF) and byte-order mark; a tab with unsaved edits shows ● and asks for a second × before it closes, and Deck's reload after an update waits for it. Each save names the version it started from: when an agent changed the file meanwhile, the host refuses the save and a bar offers **Reload theirs** or **Overwrite with mine**. The open file is checked every 2 s: an agent's edit shows by itself when the tab has no unsaved edits, and the bar appears when it has. Files over 2 MB and binary files open as a note, not in the editor. Selecting code puts it with your next message as a quote naming the file and lines; **Tell agent** (`readernote`, shared with Review) names the open files, by full path, in your next message. **Wrap** wraps long lines (per browser).
 
@@ -188,6 +188,8 @@ A chat shows:
 - Tool calls that wrap; tap one for arguments and output. Settings → Appearance → Tool calls in chats off shows only messages (`chattools`).
 - Thinking, folded unless Settings → Appearance → Thinking expanded (`thinkopen`). Edits to the machine notes repository are shown opened when Settings → Appearance → Infra changes expanded is on (`notesopen`).
 - A status bar with model, effort and mode.
+- An agent's step checklist (Claude's TodoWrite, agy's update_steps): a card in the reply with the full list, and a one-line bar above the message box while it works (count, current step, progress); click the bar to open its list.
+- A chat at its last message stays there when its pane changes size (a view opened beside it, the message box growing, a phone's keyboard).
 - A thin scroll bar at the chat's right edge.
 - A Stop button while the agent works; Esc and ^C also stop it. On a PC, **Working…** shows in the row under the message box (left, after `+`, the microphone and `⋯`) and Stop is inside the message box; on a phone both are in the header.
 - A round **↓** button over the end of the chat once you scroll more than a few lines up: it goes back to the newest message.
@@ -420,9 +422,9 @@ Deck's first view on a browser's first visit; after that Deck opens on the last 
 | Header filters | Switch between **All**, **Alerts**, **Status**, and **Notes** (notes, lists, links) |
 | **+ Card** | Adds your own card: pick Note, Link or List; each asks only for what it needs |
 | A card's **×** (top right; on a PC it shows on hover) | Moves it to **Trash** (kept 30 days; tap **Trash** in the header to restore) |
-| Tap a note's text | Opens the full Markdown text in a dialog |
+| Tap a note's text | Opens the full Markdown text in a dialog; a card whose text is cut fades at its end |
 | Tap a list item's box | Ticks it (`{tick: line}`) |
-| A card's session line | Opens that session in Chat beside the Board on a PC (or switches to Chat on a phone; dimmed once ended) |
+| A card's session line (the session's title; its id once ended) | Opens that session in Chat beside the Board on a PC (or switches to Chat on a phone; dimmed once ended) |
 
 The header tab shows a count of cards posted since you last looked.
 

@@ -205,6 +205,7 @@ function parkChat() {
   const v = chatView;
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
   v.scroll = v.box.scrollTop;
+  v.box._atEnd = v.atEnd;
   v.box.classList.add("parked"); v.status.remove(); v.stepsEl.remove();
   setChatView(null);
 }
@@ -228,6 +229,7 @@ function chatViewFor(name) {
     for (const ev of ["wheel", "touchstart"]) box.addEventListener(ev, () => cancelChatScroll(box), { passive: true });
     box._atEnd = true; box._w = box._h = 0;
     box.addEventListener("scroll", () => {
+      if (box.classList.contains("parked")) return; // a hidden chat's position is not the reader's
       // a size change moves the scroll position before the observer below hears of it: that is not the reader leaving the end
       if (box.clientWidth === box._w && box.clientHeight === box._h) box._atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       if (chatView?.box === box) syncToLatest();

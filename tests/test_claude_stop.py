@@ -242,3 +242,98 @@ def test_stop_without_turn_duration_ends_the_turn_after_a_wait(tmp_path, monkeyp
     c.run("hi")  # its start says "working" again; the wait over, the turn ends
     assert not c.busy
     assert states(b)[-3:] == [("msg", None), ("state", "working"), ("state", "your_turn")]
+
+
+def test_initial_prompt_sets_busy_so_stop_and_turn_duration_clear_working(tmp_path, monkeypatch):
+    b, c, _ = claude(tmp_path, monkeypatch)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("", encoding="utf-8")
+    monkeypatch.setattr(c, "redraw", lambda *a: None)
+    monkeypatch.setattr(c, "pump", lambda: None)
+    monkeypatch.setattr(claude_adapter, "Term", lambda *a: type("Term", (), {"wait": lambda self: 0})())
+    assert c.run("hello") == 0
+    assert c.busy and b.status["state"] == "working"
+    # Even without UserPromptSubmit, Stop + turn_duration (even with an earlier timestamp) ends the turn.
+    c.hook({"hook_event_name": "SessionStart", "transcript_path": str(transcript), "session_id": "s"})
+    c.hook({"hook_event_name": "Stop"})
+    assert c.stopping is not None
+    with open(transcript, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"timestamp": "2000-01-01T00:00:00Z", **DONE}) + "\n")
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+    b.out.close()
+
+
+def test_answering_permission_and_question_syncs_busy(tmp_path, monkeypatch):
+    b, c, transcript = transcript_turn(tmp_path, monkeypatch)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    c.busy = False
+    c.asks["perm-1"] = {"Allow": "1", "Deny": "\x1b"}
+    c.command({"t": "answer", "id": "perm-1", "value": "Allow"})
+    assert c.busy and b.status["state"] == "working"
+    add(transcript, REPLY, DONE)
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+
+    # Answering an AskUserQuestion card transitions from needs_you back to working with busy=True.
+    c.working(True)
+    c.hook({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "q1",
+            "tool_input": {"questions": [{"question": "Continue?", "options": [{"label": "Yes"}, {"label": "No"}]}]}})
+    assert b.status["state"] == "needs_you"
+    c.command({"t": "answer", "id": "q1#0", "value": "Yes"})
+    assert c.busy and b.status["state"] == "working"
+    add(transcript, DONE)
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+    b.out.close()
+
+
+def test_local_slash_command_clears_working_when_fresh(tmp_path, monkeypatch):
+    b, c, transcript = transcript_turn(tmp_path, monkeypatch)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    c.working(False)
+    c.command({"t": "say", "text": "/cost"})
+    assert c.busy and b.status["state"] == "working"
+    # Historical local-command output does not clear the active command.
+    with open(transcript, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"timestamp": "2000-01-01T00:00:00Z", "type": "user",
+                            "message": {"content": "<local-command-stdout>old</local-command-stdout>"}}) + "\n")
+    c.read_transcript()
+    assert c.busy
+    # Fresh local-command output finishes the command and clears working.
+    add(transcript, {"type": "user", "message": {"content": "<local-command-stdout>Total cost: $0.01</local-command-stdout>"}})
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+    b.out.close()
+
+
+def test_session_switch_and_idle_prompt_and_api_error_clear_working(tmp_path, monkeypatch):
+    b, c, transcript = transcript_turn(tmp_path, monkeypatch)
+    # /clear switches transcript_path via SessionStart.
+    other = tmp_path / "t2.jsonl"
+    other.write_text("", encoding="utf-8")
+    c.hook({"hook_event_name": "SessionStart", "transcript_path": str(other), "session_id": "s2"})
+    assert not c.busy and b.status["state"] == "your_turn"
+
+    # idle_prompt notification clears working when Stop or turn_duration was missed.
+    c.working(True)
+    add(other, REPLY)
+    c.hook({"hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"})
+    assert not c.busy and b.status["state"] == "your_turn"
+
+    # API error transcript record clears working even if StopFailure never arrived.
+    c.working(True)
+    add(other, {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+                "message": {"content": [{"type": "text", "text": "Rate limited"}]}})
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+    b.out.close()
+
+
+def test_late_end_turn_assistant_record_does_not_rearm_working(tmp_path, monkeypatch):
+    b, c, transcript = transcript_turn(tmp_path, monkeypatch)
+    c.working(False)
+    add(transcript, REPLY)
+    c.read_transcript()
+    assert not c.busy and b.status["state"] == "your_turn"
+    b.out.close()

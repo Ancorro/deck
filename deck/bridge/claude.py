@@ -467,7 +467,7 @@ class Claude(Adapter):
                 keys = ask.get(c.get("value"))
                 keys = keys if isinstance(keys, list) else [keys] if keys else []
                 self.keys(keys)
-                self.b.state("working")
+                self.working(True)
 
     def switch(self, resume_id: str) -> None:
         self.type(f"/resume {resume_id}" if resume_id else "/clear")
@@ -538,6 +538,13 @@ class Claude(Adapter):
             self.retry_tail, self.retry_reported = "", False
         if not on:
             self.quiet = time.time()
+        if on == self.busy:
+            # Keep bridge state in sync when a question card set needs_you (busy stayed True) or state drifted.
+            want = "working" if on else "your_turn"
+            cur = self.b.status.get("state")
+            if cur != want and (on or cur == "working"):
+                self.b.state(want)
+            return
         super().working(on)
 
     def fresh(self, ev: dict) -> bool:
@@ -553,6 +560,7 @@ class Claude(Adapter):
             is_switch = self.path is not None
             if is_switch:  # /clear, /resume: another conversation
                 self.b.emit({"t": "clear"})
+                self.working(False)
             with self._state_lock:
                 self.path, self.pos, self.blocks, self.open_q, self.qstep = (
                     Path(h["transcript_path"]),
@@ -578,7 +586,7 @@ class Claude(Adapter):
             # here, "your turn" came before the reply. The turn ends on its turn_duration record (written after Stop),
             # or STOP_WAIT seconds after Stop if none comes
             self.read_transcript()
-            if self.busy and self.stopping is None:
+            if (self.busy or self.b.status.get("state") == "working") and self.stopping is None:
                 self.stopping = time.monotonic()
         elif e == "PreToolUse" and h.get("tool_name") == "AskUserQuestion" and h.get("tool_use_id"):
             # Hooks are read before the transcript. Show its preceding explanation before the question card;
@@ -587,6 +595,9 @@ class Claude(Adapter):
             with self._state_lock:
                 self.open_q[h["tool_use_id"]] = h.get("tool_input") or {}
                 self.ask_open()
+        elif e == "Notification" and h.get("notification_type") == "idle_prompt":
+            self.read_transcript()
+            self.working(False)
         elif e == "Notification" and h.get("notification_type") == "permission_prompt":
             with self._state_lock:
                 has_open_q = bool(self.open_q)
@@ -666,10 +677,12 @@ class Claude(Adapter):
             msg = ev.get("message") or {}
             if ev.get("isApiErrorMessage"):
                 self.b.note(util.text_of(msg.get("content")) or str(ev.get("error") or "The model request failed"), err=True)
+                if (self.busy or self.b.status.get("state") == "working") and self.fresh(ev):
+                    self.working(False)
                 return
             if msg.get("model") and not msg["model"].startswith("<"):
                 self.model = msg["model"]
-            if not self.busy and self.fresh(ev):  # a turn no prompt started (a background task's report, say)
+            if not self.busy and self.fresh(ev) and msg.get("stop_reason") != "end_turn":
                 self.working(True)
             new = claude_blocks(msg.get("content"))
             mid = msg.get("id")
@@ -697,7 +710,7 @@ class Claude(Adapter):
                                                                  if c.get("type") == "text"]
             for x in map(unpaste, texts):  # wrappers (system reminders, slash commands, hook output) the chat leaves out
                 if x.strip().startswith("<local-command-"):  # Claude Code 2.1.322 writes a slash command's reply here
-                    self.local_reply(x.strip())
+                    self.local_reply(x.strip(), fresh=self.fresh(ev))
                 elif x.strip().startswith("<"):
                     self.b.hidden("added for the agent", x)
             for text in self.typed(ev):
@@ -719,9 +732,9 @@ class Claude(Adapter):
             if text and not text.startswith("<"):
                 self.b.user(text)
         elif t == "system" and ev.get("subtype") == "local_command":  # before 2.1.322, a slash command's reply
-            self.local_reply(str(ev.get("content", "")))
+            self.local_reply(str(ev.get("content", "")), fresh=self.fresh(ev))
         elif t == "system" and ev.get("subtype") == "turn_duration":
-            if self.busy and self.fresh(ev):  # the turn's last record: over, Stop hook or not
+            if (self.busy or self.b.status.get("state") == "working") and (self.stopping is not None or self.fresh(ev)):
                 self.working(False)
         elif t == "system" and ev.get("subtype") == "compact_boundary":
             self.b.note("Conversation compacted")
@@ -730,7 +743,7 @@ class Claude(Adapter):
         elif t in ("custom-title", "ai-title"):
             self.b.name(ev.get("customTitle") or ev.get("aiTitle") or "")
 
-    def local_reply(self, content: str) -> None:
+    def local_reply(self, content: str, fresh: bool = False) -> None:
         """A slash command's reply, "<local-command-stdout>Set model to …</local-command-stdout>", as a note. /model and
         /effort say "saved as your default for new sessions": for a Deck chat it is this session's pick only, so the host's
         defaults go back (restore_defaults); either reply also lets the next line be typed (wait_ready)."""
@@ -746,6 +759,8 @@ class Claude(Adapter):
             reply = reply.replace(" and saved as your default for new sessions", " for this session")
             reply = reply.replace(" (saved as your default for new sessions)", " (this session)")
         self.b.note(reply, err=m.group(1) == "stderr")
+        if fresh and (self.busy or self.b.status.get("state") == "working"):
+            self.working(False)
 
     def ask_open(self) -> None:
         """AskUserQuestion: a card per question, in turn, as its dialog goes from one to the next."""
@@ -808,7 +823,7 @@ class Claude(Adapter):
             self.keys(nav)
             time.sleep(1)
             self.type(str(v["other"]).strip())
-            self.b.state("working")
+            self.working(True)
             return
         if isinstance(v, dict) and str(v.get("other", "")).strip():
             pos = len(labels) + 1
@@ -839,7 +854,7 @@ class Claude(Adapter):
             self.write(k)
             time.sleep(0.4)  # one at a time: a burst is a paste; and each screen draws before the next key
         if last:
-            self.b.state("working")
+            self.working(True)
         else:
             with self._state_lock:
                 if qid in self.open_q:
@@ -893,7 +908,11 @@ class Claude(Adapter):
         # % and ^: a multi-line first message (the bug button's report) arrived as its first line. Typed instead.
         typed = stamped if stamped and via_cmd(self.argv) else ""
         self.p = Term([*self.argv, *([stamped] if stamped and not typed else [])], self.cwd, env)
-        self.b.state("working" if first else "your_turn")
+        if first:
+            self.busy = True
+            self.b.state("working")
+        else:
+            self.b.state("your_turn")
         out = threading.Thread(target=self.pump, daemon=True)
         out.start()
         if typed:

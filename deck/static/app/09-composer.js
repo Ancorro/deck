@@ -797,8 +797,137 @@ $("#copyall").onclick = async () => {
 document.addEventListener("pointerdown", (ev) => {
   if (!$("#harness").hidden && !ev.target.closest("#harness, #harnessbtn")) showHarness(false);
   if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd], #upbtn, #statusring")) closeMenu();
+  if (!$("#slashmenu")?.hidden && !ev.target.closest("#slashmenu, #msg")) closeSlash();
 });
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && menuReq) closeMenu(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && !$("#slashmenu")?.hidden) closeSlash();
+  if (ev.key === "Escape" && menuReq) closeMenu();
+});
+
+// ---- / slash commands & skills palette ----
+const SLASH_SKILLS_KEY = "deck-slash-skills";
+const SLASH_COMMANDS = [
+  { name: "model", desc: "Switch model or agent", menu: true },
+  { name: "effort", desc: "Set reasoning effort", agents: ["claude", "codex", "agy", "opencode"], menu: true },
+  { name: "thinking", desc: "Set thinking level", agents: ["pi"], menu: true },
+  { name: "mode", desc: "Switch permission or interaction mode", agents: ["agy", "acp"], menu: true },
+  { name: "compact", desc: "Compact conversation context" },
+  { name: "resume", desc: "Resume an earlier conversation", menu: true },
+  { name: "new", desc: "Start a fresh conversation in this tab" },
+  { name: "clear", desc: "Clear conversation and start fresh", agents: ["claude"] },
+  { name: "plan", desc: "Step-by-step planning mode", agents: ["agy", "claude", "opencode"] },
+  { name: "goal", desc: "Autonomous long-running goal mode", agents: ["agy", "codex"] },
+  { name: "grill-me", desc: "Interactive design interview to align on a plan", agents: ["agy"] },
+  { name: "boost", desc: "Deep thinking, multiple perspectives, and rigorous verification", agents: ["agy"] },
+  { name: "learn", desc: "Persist a correction or setup behavior for future tasks", agents: ["agy"] },
+  { name: "schedule", desc: "Set a one-time timer or recurring cron schedule", agents: ["agy"] },
+  { name: "browser", desc: "Web browsing and interactive web app tasks", agents: ["agy"] },
+  { name: "teamwork", desc: "Coordinate a team of autonomous agents", agents: ["agy"] },
+  { name: "planner", desc: "Choose Orchestrator planner model", agents: ["agy"], menu: true },
+  { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
+  { name: "orchestrator", desc: "Inspect or toggle Orchestrator mode", agents: ["agy"] },
+];
+let slashSkills = [], slashLoadedAt = 0, slashItems = [], slashIdx = 0, slashInflight = null;
+try {
+  const cached = JSON.parse(localStorage.getItem(SLASH_SKILLS_KEY) || "null");
+  if (Array.isArray(cached)) slashSkills = cached;
+} catch { /* defaults */ }
+function refreshSlashSkills() {
+  if (slashInflight || Date.now() - slashLoadedAt < 60e3) return slashInflight;
+  slashInflight = api("GET", "/api/skills?all=1").then((res) => {
+    if (Array.isArray(res?.skills)) {
+      slashSkills = res.skills;
+      slashLoadedAt = Date.now();
+      try { localStorage.setItem(SLASH_SKILLS_KEY, JSON.stringify(slashSkills)); } catch { /* private mode */ }
+      if (!$("#slashmenu")?.hidden) updateSlash();
+    }
+  }).catch(() => {}).finally(() => { slashInflight = null; });
+  return slashInflight;
+}
+function closeSlash() {
+  const pop = $("#slashmenu");
+  if (pop) pop.hidden = true;
+  slashItems = [];
+  slashIdx = 0;
+}
+function applySlashItem(item, { openPop = false } = {}) {
+  const box = $("#msg");
+  closeSlash();
+  if (!item || !box) return;
+  if (openPop && item.menu && chatShell) {
+    const btn = document.querySelector(`.msgbar button[data-cmd="/${item.name}"]`);
+    if (btn && !btn.hidden) {
+      box.value = "";
+      fitMsg(box);
+      syncHasText();
+      btn.click();
+      return;
+    }
+  }
+  const rest = box.value.replace(/^\/[^\s]*/, "");
+  box.value = `/${item.name}${rest.startsWith(" ") ? rest : ` ${rest.trimStart()}`}`;
+  box.focus();
+  const pos = item.name.length + 2;
+  box.setSelectionRange(pos, pos);
+  fitMsg(box);
+  syncHasText();
+}
+function renderSlash(cmds, skills) {
+  const pop = $("#slashmenu");
+  if (!pop) return;
+  slashItems = [...cmds, ...skills];
+  if (!slashItems.length) { closeSlash(); return; }
+  if (slashIdx >= slashItems.length) slashIdx = 0;
+  const nodes = [];
+  let flatIdx = 0;
+  const addGroup = (label, list) => {
+    if (!list.length) return;
+    nodes.push(h("div", { class: "slashsec" }, label));
+    for (const item of list) {
+      const idx = flatIdx++;
+      nodes.push(h("button", {
+        type: "button",
+        role: "option",
+        class: `slashrow${idx === slashIdx ? " on" : ""}`,
+        "aria-selected": String(idx === slashIdx),
+        onmousedown: (e) => e.preventDefault(),
+        onclick: () => applySlashItem(item, { openPop: true }),
+      },
+        h("span", { class: "slashcmd" }, `/${item.name}`),
+        h("span", { class: "slashdesc" }, item.desc || item.description || ""),
+        item.source ? h("span", { class: "slashsrc" }, item.source) : ""));
+    }
+  };
+  addGroup("Commands", cmds);
+  addGroup("Skills", skills);
+  pop.replaceChildren(...nodes);
+  pop.hidden = false;
+  pop.querySelector(".slashrow.on")?.scrollIntoView({ block: "nearest" });
+}
+function updateSlash() {
+  const box = $("#msg");
+  if (!box || !chatView) { closeSlash(); return; }
+  const val = box.value;
+  const caret = box.selectionStart ?? val.length;
+  const head = val.slice(0, caret);
+  const m = /^\/([a-z0-9_-]*)$/i.exec(head);
+  if (!m) { closeSlash(); return; }
+  refreshSlashSkills();
+  const q = m[1].toLowerCase();
+  const curType = sessions.find((x) => x.name === attached)?.type || "";
+  const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
+  const rank = (it) => (it.name.toLowerCase().startsWith(q) ? 0 : 1);
+  const cmds = SLASH_COMMANDS
+    .filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const skills = slashSkills
+    .filter((s) => !cmds.some((c) => c.name === s.name) && match(s))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .slice(0, 24);
+  slashIdx = 0;
+  renderSlash(cmds, skills);
+}
+$("#msg")?.addEventListener("input", updateSlash);
 
 // ---- Send ----
 let touchSentAt = 0;
@@ -1054,6 +1183,26 @@ if (Dictation) {
   sendBtn.addEventListener("pointerup", () => stop(true));
 }
 $("#msg").addEventListener("keydown", (ev) => {
+  if (!$("#slashmenu")?.hidden && slashItems.length) {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      slashIdx = (slashIdx + (ev.key === "ArrowDown" ? 1 : slashItems.length - 1)) % slashItems.length;
+      const rows = [...$("#slashmenu").querySelectorAll(".slashrow")];
+      rows.forEach((r, i) => { r.classList.toggle("on", i === slashIdx); r.setAttribute("aria-selected", String(i === slashIdx)); });
+      rows[slashIdx]?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey)) {
+      ev.preventDefault();
+      applySlashItem(slashItems[slashIdx], { openPop: ev.key === "Enter" });
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeSlash();
+      return;
+    }
+  }
   if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
   if (chatView && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();

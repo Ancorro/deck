@@ -194,7 +194,9 @@ async def rename_shelf(request):
     return web.json_response({"ok": True})
 
 
-async def get_skills(_):
+async def get_skills(request):
+    if request.query.get("all") == "1":
+        return web.json_response({"skills": await asyncio.to_thread(skills.slash_skills)})
     return web.json_response(await asyncio.to_thread(skills.listing))
 
 

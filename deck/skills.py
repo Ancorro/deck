@@ -153,6 +153,38 @@ def listing(src: Path | None = None) -> dict:
                                           "files": _text_files(src / n)} for n in skill_names(src)]}
 
 
+def slash_skills(src: Path | None = None) -> list[dict]:
+    """Skills for Chat's / palette: DECK_SKILLS plus skills shipped by enabled plugins, deduplicated by name."""
+    src = Path(src or config.SKILLS)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for n in skill_names(src):
+        seen.add(n)
+        out.append({"name": n, "description": _description(src / n / "SKILL.md"), "source": ""})
+    try:
+        from . import plugins
+        for p in plugins.discover():
+            if not p.get("enabled") or p.get("builtin"):
+                continue
+            pdir = Path(p.get("dir", ""))
+            sdir = pdir / "skills"
+            if not sdir.is_dir():
+                continue
+            if (sdir / "SKILL.md").is_file() and p["id"] not in seen:
+                seen.add(p["id"])
+                out.append({"name": p["id"], "description": _description(sdir / "SKILL.md"),
+                            "source": p.get("displayName") or p["id"]})
+            for child in sorted(sdir.iterdir()):
+                if child.is_dir() and (child / "SKILL.md").is_file() and child.name not in seen:
+                    seen.add(child.name)
+                    out.append({"name": child.name, "description": _description(child / "SKILL.md"),
+                                "source": p.get("displayName") or p["id"]})
+    except OSError:
+        pass
+    out.sort(key=lambda x: x["name"].lower())
+    return out
+
+
 def resolve(rel: str, src: Path | None = None) -> Path:
     src = Path(src or config.SKILLS)
     name, _, rest = str(rel).replace("\\", "/").partition("/")

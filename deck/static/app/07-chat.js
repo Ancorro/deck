@@ -234,6 +234,18 @@ function chatViewFor(name) {
       if (box.clientWidth === box._w && box.clientHeight === box._h) box._atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       if (chatView?.box === box) syncToLatest();
     }, { passive: true });
+    // the pointer on a reply shows that reply's controls (style.css .cturnacts.hot); the gap between two parts changes nothing
+    const cool = () => { box._hot = ""; box.querySelector(":scope > .cturnacts.hot")?.classList.remove("hot"); };
+    box.addEventListener("pointerover", (e) => {
+      const part = e.target.closest?.(".chatlog > *");
+      if (!part) return;
+      const n = part.dataset.turn || part.dataset.acts || part.dataset.for || "";
+      if (n === box._hot) return;
+      cool();
+      box._hot = n;
+      if (n) box.querySelector(`:scope > .cturnacts[data-acts="${n}"]`)?.classList.add("hot");
+    });
+    box.addEventListener("pointerleave", cool);
     // the pane changed size (a view opened beside the chat, the message box grew, a phone's keyboard): a chat at its end stays there
     if (typeof ResizeObserver === "function") {
       new ResizeObserver(() => {
@@ -397,6 +409,7 @@ function drawChatBatch(data, shown) {
   try {
     evs.forEach((ev, i) => chatEvent(ev.t === "msg" && last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev));
   } finally { chatBatch = false; }
+  foldOldSteps(b);
   if (!shown) return;
   if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars();
   else if (v.turn) turnBar(v.turn);
@@ -528,7 +541,7 @@ function stepsWidget(items, { open = true } = {}) {
   const info = stepsCounts(items);
   const pct = info.total ? Math.round((100 * info.finished) / info.total) : 0;
   return h("details", { class: `csteps${info.allDone ? " alldone" : ""}`, ...(open ? { open: "" } : {}) },
-    h("summary", {},
+    h("summary", { onclick: (e) => { e.currentTarget.parentNode._user = true; } }, // opened or shut by hand: foldOldSteps leaves it
       h("span", { class: "cstepshd" }, info.label),
       info.active ? h("span", { class: "cstepsnow" }, info.active) : "",
       h("span", { class: "cstepsbar", "aria-hidden": "true" }, h("i", { style: `width:${pct}%` }))),
@@ -567,6 +580,12 @@ function renderLiveSteps(v) {
   for (const s of items.slice(start, end)) rows.push(stepRow(s));
   if (end < items.length) rows.push(h("li", { class: "cstepmore" }, h("button", { type: "button", onclick: () => { v.stepsExpanded = true; renderLiveSteps(v); } }, `⋮ ${items.length - end} more`)));
   v.stepsEl.replaceChildren(head, h("ol", { class: "cstepslist" }, ...rows));
+}
+// Only the chat's newest checklist stays open, and only until its steps are all done: the others fold to their
+// one-line summary (a click opens one again).
+function foldOldSteps(box) {
+  const cards = [...box.querySelectorAll("details.csteps")];
+  cards.forEach((c, i) => { if (!c._user && (i < cards.length - 1 || c.classList.contains("alldone"))) c.open = false; });
 }
 function syncMsgClass(el) {
   const hasProse = !!el.querySelector(".cprose");
@@ -687,6 +706,7 @@ function chatEvent(ev) {
       el.querySelectorAll("details.cfold").forEach((d) => { if (openFolds.has(d.querySelector("summary")?.textContent)) d.open = true; });
       syncMsgClass(el);
       el.blocks = ev.blocks;
+      if (!chatBatch) foldOldSteps(box);
     }
   } else if (ev.t === "tool_end") {
     const el = v.tools.get(ev.id);

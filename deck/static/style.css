@@ -543,6 +543,13 @@ div.cfile.err { color: var(--danger); }
 .csteps > summary::-webkit-details-marker { display: none; }
 .csteps > summary::before { content: "▾"; font-size: 1em; color: var(--pane-text-3); transition: transform var(--quick); }
 .csteps:not([open]) > summary::before { transform: rotate(-90deg); }
+/* a folded checklist is one quiet line, like a tool call; only the open one is a card, and no wider than its text needs */
+.csteps[open] { align-self: flex-start; width: min(100%, 560px); }
+.csteps:not([open]) { margin: 0; border-color: transparent; background: none; }
+.csteps:not([open]) > summary { gap: 6px; padding: 1px 4px; color: var(--pane-text-3); }
+.csteps:not([open]) .cstepshd { font-weight: 500; color: var(--pane-text-2); }
+.csteps:not([open]) .cstepsnow { color: var(--pane-text-3); }
+.csteps:not([open]) .cstepsbar { display: none; }
 .cstepshd { flex: none; font-weight: 600; color: var(--pane-text); font-variant-numeric: tabular-nums; }
 .cstepsnow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pane-text-2); }
 .cstepsbar { flex: none; width: 48px; height: 3px; border-radius: var(--r-pill); background: var(--pane-line); overflow: hidden; margin-left: auto; }
@@ -563,7 +570,8 @@ div.cfile.err { color: var(--danger); }
 .cstepmore { padding-left: 1.6em; }
 .cstepmore button { padding: 0; font: 400 1em var(--ui); color: var(--pane-text-3); }
 .cstepmore button:hover { color: var(--pane-text); }
-.chatsteps { flex: none; margin: 2px var(--gutter) 4px; border: 1px solid var(--pane-line); border-radius: var(--r-s); background: var(--pane-2); font-family: var(--ui); font-size: var(--fs-chat-sm); overflow: hidden; }
+.chatsteps:has(> .cstepslist) { border-color: var(--pane-line); background: var(--pane-2); }
+.chatsteps { flex: none; margin: 2px var(--gutter) 4px; border: 1px solid transparent; border-radius: var(--r-s); font-family: var(--ui); font-size: var(--fs-chat-sm); overflow: hidden; }
 .chatstepshd { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; text-align: left; color: var(--pane-text-2); }
 .chatstepshd:hover { background: var(--wash); }
 .cstepschev { flex: none; color: var(--pane-text-3); }
@@ -607,16 +615,22 @@ div.cfile.err { color: var(--danger); }
 .cask > .cdone { font: 500 var(--fs-chat-sm) var(--ui); opacity: .65; }
 /* each reply's fold bar under the message it answers, and Hide / Save under the reply */
 .cturn { align-self: flex-end; margin: -2px 0 0; padding: 1px 6px; border: none; border-radius: var(--r-xs); background: none; color: var(--pane-text-3);
-  font: 400 var(--fs-chat-sm)/1.3 var(--ui); text-align: right; transition: color var(--quick), background var(--quick); }
-.cturn:hover, .cturn.shut { color: var(--pane-text); background: var(--wash); }
+  font: 400 var(--fs-chat-sm)/1.3 var(--ui); text-align: right; opacity: .5; transition: opacity var(--quick), color var(--quick), background var(--quick); }
+.cturn:hover, .cturn:focus-visible, .cturn.shut { color: var(--pane-text); background: var(--wash); opacity: 1; }
 .chatlog .folded { display: none !important; }
-.cturnacts { display: flex; flex-wrap: wrap; gap: 0 12px; align-self: flex-start; margin: -3px 0 0; }
+.cturnacts { display: flex; flex-wrap: wrap; gap: 0 12px; align-self: flex-start; margin: -3px 0 0; opacity: .45; transition: opacity var(--quick); }
+.cturnacts:hover, .cturnacts:focus-within, .cturnacts.hot { opacity: 1; }
+/* with a pointer: only the newest reply shows its controls; an older reply's show while the pointer is on that reply (07-chat.js) */
+@media (hover: hover) {
+  .cturnacts { opacity: 0; }
+  .cturnacts:not(:has(~ .cturnacts:not([hidden], .folded))) { opacity: 1; }
+}
 .cturnacts button { white-space: nowrap; padding: 0; color: var(--pane-text-3); font: 400 var(--fs-chat-sm)/1.3 var(--ui); transition: color var(--quick); }
 .cturnacts button:hover { color: var(--pane-text); }
 .cts { font: 500 var(--fs-chat-sm)/1.4 var(--mono); font-variant-numeric: tabular-nums; opacity: .7; white-space: nowrap; }
 .cturnacts .cts { align-self: center; padding: 0; font: 400 var(--fs-chat-sm)/1.4 var(--ui); font-variant-numeric: tabular-nums; color: var(--pane-text-3); opacity: 1; }
 .cmsg.user:has(> .cts) { margin-bottom: 2px; }
-.cmsg.user > .cts { position: static; display: block; margin: 4px 0 0; text-align: right; font: 400 var(--fs-chat-sm)/1 var(--ui); font-variant-numeric: tabular-nums; color: var(--pane-text-3); }
+.cmsg.user > .cts { position: static; display: block; margin: 4px 0 0; text-align: right; font: 400 var(--fs-chat-sm)/1 var(--ui); font-variant-numeric: tabular-nums; color: var(--pane-text-3); opacity: .6; }
 .cmsg.user > details.cattached { margin-top: 6px; white-space: normal; }
 .cattached > summary { cursor: pointer; opacity: .85; font-size: var(--fs-chat-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cattached > .cprose { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--pane-line); }

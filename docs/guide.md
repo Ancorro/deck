@@ -188,7 +188,8 @@ A chat shows:
 - Tool calls that wrap; tap one for arguments and output. Settings → Appearance → Tool calls in chats off shows only messages (`chattools`).
 - Thinking, folded unless Settings → Appearance → Thinking expanded (`thinkopen`). Edits to the machine notes repository are shown opened when Settings → Appearance → Infra changes expanded is on (`notesopen`).
 - A status bar with model, effort and mode.
-- An agent's step checklist (Claude's TodoWrite, agy's update_steps): a card in the reply with the full list, and a one-line bar above the message box while it works (count, current step, progress); click the bar to open its list.
+- An agent's step checklist (Claude's TodoWrite, agy's update_steps): a card in the reply with the full list, and a one-line bar above the message box while it works (count, current step, progress); click the bar to open its list. Only the chat's newest checklist card stays open, until its steps are done; the others fold to one line that opens on a click.
+- Under each reply: **Hide reply**, **Save turn**, **Save messages** and its time. On a PC the newest reply shows them and an older reply's show while the pointer is on that reply; on a phone they are dimmed.
 - A chat at its last message stays there when its pane changes size (a view opened beside it, the message box growing, a phone's keyboard).
 - A thin scroll bar at the chat's right edge.
 - A Stop button while the agent works; Esc and ^C also stop it. On a PC, **Working…** shows in the row under the message box (left, after `+`, the microphone and `⋯`) and Stop is inside the message box; on a phone both are in the header.

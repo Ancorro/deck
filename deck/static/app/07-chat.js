@@ -226,7 +226,20 @@ function chatViewFor(name) {
   if (!v) {
     const box = h("div", { class: "chatlog" });
     for (const ev of ["wheel", "touchstart"]) box.addEventListener(ev, () => cancelChatScroll(box), { passive: true });
-    box.addEventListener("scroll", () => { if (chatView?.box === box) syncToLatest(); }, { passive: true });
+    box._atEnd = true; box._w = box._h = 0;
+    box.addEventListener("scroll", () => {
+      // a size change moves the scroll position before the observer below hears of it: that is not the reader leaving the end
+      if (box.clientWidth === box._w && box.clientHeight === box._h) box._atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      if (chatView?.box === box) syncToLatest();
+    }, { passive: true });
+    // the pane changed size (a view opened beside the chat, the message box grew, a phone's keyboard): a chat at its end stays there
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        const first = !box._w; // the opening report is not a change
+        box._w = box.clientWidth; box._h = box.clientHeight;
+        if (!first && box._atEnd && chatView?.box === box && !box.classList.contains("parked")) chatToEnd(box);
+      }).observe(box);
+    }
     const status = h("div", { class: "chatstatus", hidden: "" }, h("span", { class: "chatspin" }, h("i", { class: "dot", "aria-hidden": "true" }), h("span", { class: "spintext" }, "Working…")),
       h("button", { type: "button", onclick: () => {
         if (v.socket?.readyState !== 1) return toast("Chat not connected yet");

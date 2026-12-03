@@ -1093,8 +1093,8 @@ div.cfile.err { color: var(--danger); }
 .gitcplbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #newwtwrap { margin: 10px 0 6px; }
 #codetreepath { flex: 1; min-width: 0; padding: 5px 8px; border: none; border-radius: var(--r-s); background: var(--frame-2); color: var(--frame-text);
-  box-shadow: inset 0 0 0 1px var(--frame-line); font: 500 var(--fs-sm)/1.3 var(--mono); direction: rtl; unicode-bidi: plaintext; text-align: left; } /* a long path shows its end; plaintext keeps its slashes in place */
-#codetreepath:focus { direction: ltr; outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
+  box-shadow: inset 0 0 0 1px var(--frame-line); font: 500 var(--fs-sm)/1.3 var(--mono); } /* a long path shows its end: 12-code.js scrolls it there */
+#codetreepath:focus { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
 #codetreelist { flex: 1; min-height: 0; overflow: auto; padding: 6px 4px 12px; font: 400 var(--fs-sm)/1.45 var(--mono); scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--frame-text) 20%, transparent) transparent; }
 .coderow { display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 8px 3px calc(8px + var(--depth, 0) * 14px); border-radius: var(--r-xs);

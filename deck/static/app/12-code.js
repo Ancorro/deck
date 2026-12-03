@@ -83,6 +83,7 @@ async function renderCodeTree(fresh = false) {
   const { host, root } = codeRoot, rootKey = `${host}|${root}`;
   head.value = host === HOME_HOST ? root : `${host}: ${root}`;
   head.title = head.value;
+  requestAnimationFrame(() => { if (document.activeElement !== head) head.scrollLeft = head.scrollWidth; }); // a long path shows its end
   if (!codeOpen.has(rootKey)) codeOpen.set(rootKey, new Set([""]));
   const open = codeOpen.get(rootKey);
   if (fresh) for (const k of [...codeFolders.keys()]) if (k.startsWith(`${rootKey}|`)) codeFolders.delete(k);
@@ -128,6 +129,7 @@ $("#codetreeform").onsubmit = (e) => {
   saveCode();
   renderCodeTree(true);
 };
+$("#codetreepath").addEventListener("blur", (e) => { e.target.scrollLeft = e.target.scrollWidth; });
 $("#codetreereload").onclick = () => { renderCodeTree(true); refreshGit(true); };
 $("#codetreesession").onclick = () => { codePinned = false; codeFollow(true); };
 $("#codetreeup").onclick = () => {

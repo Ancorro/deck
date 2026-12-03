@@ -410,6 +410,11 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
 .chatlog { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px var(--gutter) 12px; display: flex; flex-direction: column;
   gap: 10px; }
 .chatlog { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--pane-text) 20%, transparent) transparent; }
+/* scrolled up: a round button over the chat's end that goes back to the newest message (07-chat.js syncToLatest) */
+.tolatest { grid-area: 1 / 1; align-self: end; justify-self: center; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px; margin-bottom: 10px;
+  border-radius: 50%; background: var(--pane-2); color: var(--pane-text-2); box-shadow: var(--pop-shadow); font: 500 var(--fs-lg)/1 var(--ui);
+  transition: color var(--quick), background var(--quick); animation: popin var(--quick) ease-out; }
+.tolatest:hover { color: var(--pane-text); background: var(--pane-3); }
 .chatlog:not(:has(> :not(.cdebug)))::before { content: "New chat: type a message below"; margin: auto; font: 500 var(--fs-chat-sm)/1.4 var(--ui); color: var(--pane-text-3); }
 .cmsg { max-width: 94%; min-width: 0; overflow-wrap: anywhere; }
 .cmsg.user { position: relative; align-self: flex-end; max-width: 82%; margin-top: 6px; padding: 8px 13px; border-radius: var(--r-l) var(--r-l) var(--r-xs) var(--r-l);
@@ -632,20 +637,15 @@ div.cfile.err { color: var(--danger); }
 .projbar .projname { flex: none; }
 .projbar a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pane-text); text-align: center; }
 .projbar button { flex: none; padding: 0 4px; color: inherit; font: inherit; }
-/* Working… and Stop (chatstatus): in a chat on a PC, floating just above the message box; in the key row on a phone's
-   terminal; in the header on a phone's chat (above) */
+/* Working… and Stop (chatstatus): in a chat on a PC, in the row under the message box (02-prefs.js placeHarness); in the
+   key row on a phone's terminal; in the header on a phone's chat (above) */
 .chatstatus { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 6px var(--gutter); border-top: 1px solid var(--pane-line);
   color: var(--pane-text-2); font: var(--fs-chat-sm) var(--mono); }
 .chatstatus button { padding: 4px 10px; border-radius: var(--r-s); background: var(--wash-2); color: var(--pane-text); font: 500 var(--fs-chat-sm) var(--ui); }
 @media (min-width: 1100px) {
-  .chatlog + .chatstatus { height: 0; padding: 0; overflow: visible; position: relative; z-index: 2; justify-content: center; align-items: flex-end; gap: 8px;
-    border: none; font: 500 var(--fs-chat-sm) var(--ui); }
-  .chatlog + .chatstatus > * { transform: translateY(-8px); backdrop-filter: blur(8px); }
-  .chatlog + .chatstatus .chatspin { padding: 4px 11px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 1px var(--pane-line); }
-  .chatlog + .chatstatus button { padding: 4px 11px; border-radius: var(--r-pill); border: 1px solid var(--pane-line); background: transparent; color: var(--pane-text-2); font: 500 var(--fs-chat-sm) var(--ui); }
-  .chatlog + .chatstatus button:hover { border-color: var(--pane-text-3); color: var(--pane-text); }
-  .chatlog + .chatstatus :is(.chatspin, button) { background: color-mix(in srgb, var(--pane) 90%, transparent); border-radius: var(--r-pill); font: 500 var(--fs-chat-sm) var(--ui); }
-  .chatlog:has(+ .chatstatus:not([hidden])) { padding-bottom: 24px; }
+  #say .msgbar .chatstatus { flex: 0 1 auto; min-width: 0; padding: 0 8px; border: none; color: var(--c-text-2); font: 400 var(--fs)/1 var(--ui); white-space: nowrap; }
+  #say .msgbar .chatstatus button { display: none; } /* Stop lives inside the reply pill on PC */
+  .chatlog + .chatstatus { justify-content: center; padding: 2px var(--gutter) 4px; border: none; font: 400 var(--fs)/1 var(--ui); } /* no message box to sit under */
 }
 .keys .chatstatus { flex: none; align-self: stretch; align-items: stretch; margin-left: auto; gap: 10px; padding: 0 0 0 10px; border: none; position: sticky; right: 0; background: var(--c-bg); }
 .keys .chatstatus .chatspin { align-self: center; }

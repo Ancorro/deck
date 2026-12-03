@@ -187,6 +187,14 @@ function chatToEnd(box, frames = 3) {
 }
 let stackEl = null;
 const chatStack = () => stackEl ||= h("div", { id: "chatstack" });
+// Scrolled well above a chat's end: a button over the end that goes back to the newest message.
+let latestEl = null;
+const toLatest = () => latestEl ||= h("button", { type: "button", class: "tolatest", hidden: "", "aria-label": "Go to the newest message",
+  title: "Go to the newest message", onclick: () => { if (chatView) chatToEnd(chatView.box); } }, "↓");
+function syncToLatest() {
+  const b = chatView?.box;
+  toLatest().hidden = !b || b.scrollHeight - b.scrollTop - b.clientHeight < 120;
+}
 function parkChat() {
   const v = chatView;
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
@@ -212,6 +220,7 @@ function chatViewFor(name) {
   if (!v) {
     const box = h("div", { class: "chatlog" });
     for (const ev of ["wheel", "touchstart"]) box.addEventListener(ev, () => cancelChatScroll(box), { passive: true });
+    box.addEventListener("scroll", () => { if (chatView?.box === box) syncToLatest(); }, { passive: true });
     const status = h("div", { class: "chatstatus", hidden: "" }, h("span", { class: "chatspin" }, h("i", { class: "dot", "aria-hidden": "true" }), h("span", { class: "spintext" }, "Working…")),
       h("button", { type: "button", onclick: () => {
         if (v.socket?.readyState !== 1) return toast("Chat not connected yet");
@@ -244,7 +253,8 @@ function attachChat(name) {
     if (stack.parentNode !== t || t.firstElementChild !== stack) t.prepend(stack);
     for (const el of [...t.children]) if (![stack, v.status, v.stepsEl, $(".keybar"), $("#say"), $("#agentbar"), projBar].includes(el)) el.remove();
     if (projBar.parentNode !== t) t.append(projBar);
-    for (const el of [...stack.children]) if (!keep.has(el)) el.remove();
+    for (const el of [...stack.children]) if (!keep.has(el) && el !== latestEl) el.remove();
+    if (toLatest().parentNode !== stack) stack.append(toLatest());
     for (const box of keep) if (box.parentNode !== stack) stack.append(box);
     if (v.status.previousElementSibling !== stack) stack.after(v.status);
     if (v.stepsEl.previousElementSibling !== v.status) v.status.after(v.stepsEl);
@@ -263,6 +273,7 @@ function attachChat(name) {
     refreshBars(false);
     const restore = () => { if (v.atEnd && prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
     restore();
+    syncToLatest();
     requestAnimationFrame(() => { if (chatView === v) restore(); });
   }
   connectChat(name);

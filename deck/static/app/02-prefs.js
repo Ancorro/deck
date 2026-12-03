@@ -400,7 +400,8 @@ function placeHarness() {
   $("#screengrip").hidden = !screenOn || wide.matches;
   syncSplit();
   if (chatView && $("#term").classList.contains("chat")) {
-    if (wide.matches) after(chatView.box, chatView.status);
+    if (wide.matches && !$("#say").hidden) after($("#say .mbl"), chatView.status);
+    else if (wide.matches) after(chatView.box, chatView.status);
     else append($(".top .brand"), chatView.status);
   }
   if ($("#say").hidden) append($(".keys .kright"), $("#upbtn"));

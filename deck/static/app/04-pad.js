@@ -53,14 +53,15 @@ $("#padhead").onclick = () => {
 };
 $("#padcol").addEventListener("click", (e) => {
   if (wide.matches) return;
-  if ([$("#padcol"), $("#padslot"), $("#pad"), $("#chips")].includes(e.target)) $("#padhead").click();
+  if ([$("#padcol"), $("#chips")].includes(e.target)) $("#padhead").click();
 });
 
 $("#padadd").onclick = () => openEdit(null);
 function applyScriptShut() {
-  $("#padcol").classList.toggle("scriptshut", !!prefs.scriptshut);
-  $("#padfold").setAttribute("aria-expanded", String(!prefs.scriptshut));
-  $("#padcol").classList.toggle("noscripts", !prefs.scripts && !buttons.length);
+  const host = $("#boardscripts") || $("#padcol");
+  host?.classList.toggle("scriptshut", !!prefs.scriptshut);
+  $("#padfold")?.setAttribute("aria-expanded", String(!prefs.scriptshut));
+  host?.classList.toggle("noscripts", !prefs.scripts && !buttons.length);
 }
 $("#padfold").onclick = () => { saveState({ scriptshut: !prefs.scriptshut }); applyScriptShut(); };
 

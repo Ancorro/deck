@@ -24,32 +24,19 @@ if (deckHost) {
   const dlgObs = new MutationObserver(later);
   for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
 }
-function syncScreenModeUI() {
-  $("#view-screen")?.classList.toggle("webmode", webOn);
-  $("#webpane").hidden = !webOn;
-  $("#screenmode-web")?.classList.toggle("on", webOn);
-  $("#screenmode-web")?.setAttribute("aria-selected", String(webOn));
-  $("#screenmode-vnc")?.classList.toggle("on", !webOn);
-  $("#screenmode-vnc")?.setAttribute("aria-selected", String(!webOn));
-}
-function setWeb(on, { keepMode = false } = {}) {
+function setWeb(on) {
   webOn = on;
-  if (on && !screenOn) setScreen(true, { forWeb: true });
-  syncScreenModeUI();
-  if (!keepMode && screenOn) {
-    try { localStorage.setItem("deck-screen-mode", on ? "web" : "vnc"); } catch { /* fine */ }
-  }
+  if (on && reviewOn) setReview(false);
+  if (on && codeOn) setCode(false);
+  if (on && pluginsOn) setPlugins(false);
+  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
+  if (on && boardOn) setBoard(false);
+  $("#webpane").hidden = !on;
   try { localStorage.setItem("deck-web", on ? webUrl || "1" : ""); } catch { /* fine */ }
-  if (screenOn) window.deckScreen?.onShow(on ? "term" : "screen");
   syncSplit();
   fit?.fit();
   syncHost();
 }
-$("#screenmode-vnc")?.addEventListener("click", () => setWeb(false));
-$("#screenmode-web")?.addEventListener("click", () => {
-  setWeb(true);
-  if (webUrl) openWeb(webUrl);
-});
 async function openWeb(url) {
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
   try { new URL(url); } catch {
@@ -59,7 +46,7 @@ async function openWeb(url) {
   webUrl = url;
   $("#webaddr").value = url;
   $("#webout").href = url;
-  if (!webOn || !screenOn || view !== "term") { setWeb(true); show("term"); } else setWeb(true);
+  if (!webOn || view !== "term") { setWeb(true); show("term"); } else setWeb(true);
   const body = $("#webbody");
   if (deckHost) { body.replaceChildren(); requestAnimationFrame(() => syncHost(url)); return; }
   body.replaceChildren(h("iframe", { src: url, title: url, referrerpolicy: "no-referrer",

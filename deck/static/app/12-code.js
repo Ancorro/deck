@@ -33,6 +33,7 @@ window.addEventListener("beforeunload", (e) => { if (codeDirty()) { e.preventDef
 
 function setCode(on) {
   setCodeOn(on);
+  if (on && webOn) setWeb(false);
   if (on && reviewOn) setReview(false);
   if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }

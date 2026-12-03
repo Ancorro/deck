@@ -167,7 +167,7 @@ test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts p
   });
   assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
   assert.match(shelf, /const boardVisible = \(\) => view === "board" \|\| \(view === "term" && boardOn && wide\.matches\)/);
-  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
 });
 
 test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back to cache on 5xx', async () => {

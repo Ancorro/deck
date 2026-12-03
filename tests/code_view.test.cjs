@@ -19,25 +19,26 @@ function importMap() {
   return JSON.parse(m[1]);
 }
 
-test('Code is a view tab between Chat and Screen, with an editor pane and a tree in the shelf column', () => {
-  assert.match(html, /data-view="term"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?data-view="screen"/);
+test('Code, Web, and Stream are separate view tabs between Chat and Board, with Scripts in Board', () => {
+  assert.match(html, /data-view="term"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?<button data-view="web" id="webtab">[\s\S]*?<button data-view="screen" id="screentab"/);
   assert.doesNotMatch(html, /data-view="review"/);
-  assert.doesNotMatch(html, /data-view="web"/);
   assert.match(html, /<section id="codepane" hidden>[\s\S]*?<div id="codetabs"><\/div>[\s\S]*?<div id="codebody">/);
+  assert.match(html, /<section id="webpane" hidden>[\s\S]*?<form class="dochead" id="webform">/);
+  assert.match(html, /<section id="view-board"[\s\S]*?<section id="boardscripts"[\s\S]*?<div id="padbar">[\s\S]*?<div id="pad"><\/div>[\s\S]*?<div id="boardcards"/);
   assert.match(html, /<aside id="shelf"[\s\S]*?<\/aside>\s*<!-- Code view: the session's folder as a file tree[\s\S]*?<aside id="codetree" hidden>/);
   // the shelf makes way while Code is on; the tree stands in its column
   assert.match(css, /#app\.coding #shelf \{ display: none; \}/);
   assert.match(css, /#app\.coding #codetree:not\(\[hidden\]\) \{ display: flex; order: 3; \}/);
 });
 
-test('every view switch knows Code: the tab, show(), Screen, Board, and Plugins clear it', () => {
-  assert.match(prefs, /\["term", "code", "screen", "board"\]\.includes\(v\)/);
-  assert.match(prefs, /setCode\(v === "code"\)/);
-  assert.match(prefs, /codeOn \? "code" : "term"/);
+test('every view switch knows Code and Web: the tab, show(), Web, Stream, Board, and Plugins clear it', () => {
+  assert.match(prefs, /\["term", "code", "web", "screen", "board"\]\.includes\(v\)/);
+  assert.match(prefs, /setWeb\(v === "web"\); setCode\(v === "code"\)/);
+  assert.match(prefs, /webOn \? "web" : codeOn \? "code" : "term"/);
   assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // Screen & Board
   const plugins = read('deck/static/app/13-plugins.js');
-  assert.match(plugins, /if \(on && codeOn\) setCode\(false\);/); // setPlugins
-  assert.match(code, /if \(on && reviewOn\) setReview\(false\);\s*if \(on && pluginsOn\) setPlugins\(false\);/);
+  assert.match(plugins, /if \(on && webOn\) setWeb\(false\);\s*if \(on && codeOn\) setCode\(false\);/); // setPlugins
+  assert.match(code, /if \(on && webOn\) setWeb\(false\);\s*if \(on && reviewOn\) setReview\(false\);\s*if \(on && pluginsOn\) setPlugins\(false\);/);
 });
 
 test('Shelf and Review are one native plugin, external plugins use a dropdown, and models cache in localStorage', () => {

@@ -241,7 +241,7 @@ function renderPluginViewTabs() {
   }
 
   if (extPlugins.length) {
-    const dropAnchor = $("#screentab") || nav.querySelector('button[data-view="board"]');
+    const dropAnchor = $("#webtab") || $("#screentab") || nav.querySelector('button[data-view="board"]');
     const drop = h("button", {
       type: "button",
       id: "plugindropbtn",
@@ -277,6 +277,7 @@ function setPlugins(on, pid = "") {
     activePluginId = chosen;
   }
   setPluginsOn(on);
+  if (on && webOn) setWeb(false);
   if (on && codeOn) setCode(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);

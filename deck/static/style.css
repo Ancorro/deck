@@ -203,7 +203,7 @@ a { color: var(--link); }
   .agentbar .fpart { flex: none; padding: 0; border: none; overflow: visible; text-overflow: clip; }
   .agentbar .fpart.model { color: var(--frame-text); }
   #app.plugging .agentbar { display: none; }
-  #padcol.shut #padbar, #padcol.shut #tabtrash, #padcol.shut .cidle { display: none; }
+  #padcol.shut #tabtrash, #padcol.shut .cidle { display: none; }
   #padcol.shut .chip .cicon { width: 12px; font-size: 10px; }
   #padcol.shut .chip .cicon .logo { width: 10px; height: 10px; }
 }
@@ -225,41 +225,35 @@ a { color: var(--link); }
 .colhead:hover { color: var(--pane-text); }
 .colhead .chev { transition: transform var(--ease); }
 #padcol:not(.shut) #padhead .chev { transform: rotate(180deg); }
-#padcol.shut #padslot { visibility: hidden; } /* keeps its room, so the trash stays put */
 /* open: a phone's lies over the screen's edge; the shut strip's room stays, so the chat's text doesn't reflow */
 #padcol:not(.shut) { position: absolute; top: 0; left: 0; bottom: 0; z-index: 6; width: min(48%, 210px); margin: 0; border-radius: 0;
   box-shadow: inset -1px 0 0 var(--frame-line), 16px 0 40px #0006; cursor: default; }
 .termwrap:has(#padcol:not(.shut)) { padding-left: 19px; }
-#padcol.scriptshut #padslot, #padslot:not(:has(.cell)), #padcol.noscripts :is(#padbar, #padslot) { display: none; }
-#app.review #padslot, #app.review #padbar { display: none; } /* Review keeps the tabs, not the scripts */
-/* the Scripts bar: fold, name, + (not another host: a row with a play mark) */
-#padbar { flex: none; display: flex; align-items: center; gap: 7px; height: 32px; box-sizing: border-box; margin: 4px 8px 2px; padding: 0 10px; border-radius: var(--r-s);
-  background: none; color: var(--frame-text-3); font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
-#padbar .chled { flex: none; width: 0; height: 0; border-left: 7px solid var(--frame-text-3); border-top: 4.5px solid transparent; border-bottom: 4.5px solid transparent; }
+/* Scripts live in Board (#boardscripts), above the cards: collapsible header + responsive key row */
+.boardscripts { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid var(--pane-line); }
+.boardscripts.scriptshut #padslot, #padslot:not(:has(.cell)), .boardscripts.noscripts { display: none; }
+#padbar { flex: none; display: flex; align-items: center; gap: 7px; height: 28px; box-sizing: border-box; margin: 0 0 6px; padding: 0 2px; border-radius: var(--r-s);
+  background: none; color: var(--pane-text-3); font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
+#padbar .chled { flex: none; width: 0; height: 0; border-left: 7px solid var(--pane-text-3); border-top: 4.5px solid transparent; border-bottom: 4.5px solid transparent; }
 .chfold { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
 .chfold .fchev { flex: none; opacity: .6; transform: rotate(90deg); transition: transform var(--quick); }
-#padcol.scriptshut #padbar .fchev, .chiphost.shut .fchev { transform: none; }
+.boardscripts.scriptshut #padbar .fchev, .chiphost.shut .fchev { transform: none; }
 .chnew { margin-left: auto; flex: none; min-width: 20px; height: 20px; padding: 0 4px; border-radius: var(--r-s); color: inherit;
   font: 500 var(--fs)/1 var(--ui); letter-spacing: 0; text-transform: none; opacity: .55; box-shadow: none; }
 .chnew:hover { opacity: 1; background: var(--wash); }
-#padcol.shut #padbar { justify-content: center; margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; background: none; }
-#padcol.shut #padbar :is(.chname, .fchev, .chnew) { display: none; }
-/* the split: tabs fill the column down to the scripts, which take what they need up to half of it */
-#padslot { flex: 0 1 auto; max-height: 50%; min-height: 0; overflow-y: auto; scrollbar-width: none; margin: 0 8px; padding: 0 0 6px; border-radius: 0;
-  background: none; }
-#padslot::-webkit-scrollbar { display: none; }
-#pad { display: flex; flex-direction: column; gap: 4px; }
+#padslot { margin: 0; padding: 0; background: none; }
+#pad { display: flex; flex-wrap: wrap; gap: 8px; }
 .cell { display: block; min-width: 0; }
 .cell .key { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .cell.lifted { position: relative; z-index: 2; transform: scale(1.04); opacity: .92; }
 .cell.lifted .key { box-shadow: 0 0 0 2px var(--accent), 0 14px 24px #0006; }
-/* scripts are not conversations: slim rows, mono labels, a small square icon in the key's colour */
-.key { --kc: var(--pane-text-3); --ki: var(--pane); width: 100%; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 10px; gap: 8px; border-radius: var(--r-s); background: none;
-  box-shadow: none; font: 400 var(--fs-sm)/1.2 var(--mono); letter-spacing: 0; touch-action: manipulation; transition: transform .07s, background var(--quick); }
-.key:hover { background: var(--wash); }
+/* script keys in Board: compact tactile buttons matching Board's card surface */
+.key { --kc: var(--pane-text-3); --ki: var(--pane); width: auto; max-width: 260px; height: 32px; min-height: 32px; box-sizing: border-box; padding: 0 11px; gap: 8px; border-radius: var(--r-s); background: var(--pane-2); color: var(--pane-text);
+  box-shadow: inset 0 0 0 1px var(--pane-line); font: 400 var(--fs-sm)/1.2 var(--mono); letter-spacing: 0; touch-action: manipulation; transition: transform .07s, background var(--quick), box-shadow var(--quick); }
+.key:hover { background: var(--wash); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-text-3) 45%, var(--pane-line)); }
 .key.pressed, .key:active { transform: translateY(1px); }
 .key.lit { box-shadow: inset 0 0 0 1px var(--kc); }
-.key .kicon { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 3px; background: var(--kc); color: var(--ki); font: 600 var(--fs-sm)/1 var(--mono); }
+.key .kicon { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border-radius: var(--r-xs); background: var(--kc); color: var(--ki); font: 600 var(--fs-sm)/1 var(--mono); }
 .key .kicon .logo { width: 10px; height: 10px; }
 .t-claude { --kc: #ff4f12; --ki: #fff6f0; } .t-codex { --kc: var(--pane-text); --ki: var(--pane); } .t-opencode { --kc: #4c8fb0; --ki: #fff; } .t-pi { --kc: #8f7fd8; --ki: #fff; }
 .t-agy { --kc: #2fb8a0; --ki: #fff; }
@@ -269,14 +263,11 @@ a { color: var(--link); }
 .key.lit .kstate { color: var(--pane-text); }
 .key.needs .kstate { color: var(--warn); }
 .key.needs { animation: nudge 2.4s ease-in-out infinite; }
-#padcol.shut .key { justify-content: center; padding: 0; }
-#padcol.shut .key :is(.klabel, .kstate) { display: none; }
 .logo { width: 1em; height: 1em; vertical-align: -.14em; flex: none; }
 /* the tabs */
 #chips { flex: 1 1 0; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 8px; min-height: 0; overflow-y: auto; scrollbar-width: none; }
 #chips::-webkit-scrollbar { display: none; }
 #padcol.shut #chips { padding-left: 0; padding-right: 0; }
-#padbar + #padslot:not(:has(.cell)) + #chips, #padslot + #chips { border-top: 1px solid var(--frame-line); padding-top: 6px; }
 #chips .chip, #chips .chip * { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .chip { position: relative; flex: none; display: flex; align-items: center; gap: 8px; height: 34px; min-height: 34px; box-sizing: border-box; padding: 0 10px; border-radius: var(--r-s);
   text-align: left; white-space: nowrap; overflow: hidden; font: 400 var(--fs)/1.25 var(--ui); color: var(--frame-text-2); background: transparent;
@@ -1009,11 +1000,11 @@ div.cfile.err { color: var(--danger); }
 #statusring.danger .sring-fg { stroke: var(--danger); }
 .keybar .msgmenu { bottom: calc(100% + 4px); }
 
-/* ---- Auxiliary right workspace panes (PC): Review, Code, Web, Screen, and Board sit beside Chat with one shared divider ---- */
-#docpane, #docgrip, #codepane, #codetree, .tabbar button[data-view=code] { display: none; }
+/* ---- Auxiliary right workspace panes (PC): Review, Code, Web, Stream, and Board sit beside Chat with one shared divider ---- */
+#docpane, #docgrip, #codepane, #webpane, #codetree, .tabbar button[data-view=code], .tabbar button[data-view=web] { display: none; }
 @media (min-width: 1100px) {
-  .tabbar button[data-view=code] { display: flex; }
-  #app.review :is(#docpane, #codepane, #pluginpane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
+  .tabbar button[data-view=code], .tabbar button[data-view=web] { display: flex; }
+  #app.review :is(#docpane, #codepane, #webpane, #pluginpane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
     background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
   /* Code: the file tree takes the shelf's place; Shelf & Review plugin: #docpane (order 2) + #shelf (order 3) */
   #app.coding #shelf { display: none; }
@@ -1022,16 +1013,10 @@ div.cfile.err { color: var(--danger); }
   #app.review #shelf { order: 3; }
   #app.review #docgrip { display: block; order: 1; flex: none; width: 6px; cursor: col-resize; touch-action: none; background: var(--frame); transition: background var(--quick); }
   #app.review #docgrip:hover, #docgrip.drag { background: linear-gradient(90deg, transparent 2px, var(--accent) 2px 4px, transparent 4px); }
-  /* Screen solo (Chat toggled off on PC): expand the Screen pane to fill the workspace */
+  /* Stream solo (Chat toggled off on PC): expand the Stream pane to fill the workspace */
   #app.screening.scrsolo #screencol, #app.screening.scrsolo #docgrip { display: none; }
   #app.screening.scrsolo #view-screen:not([hidden]) { flex: 1 1 0; }
 }
-.screenmode { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-s); background: var(--frame-2); box-shadow: inset 0 0 0 1px var(--frame-line); }
-.screenmode button { padding: 2px 8px; border-radius: var(--r-xs); font: 500 var(--fs-sm)/1.2 var(--ui); color: var(--frame-text-2); background: transparent; border: 0; cursor: pointer; }
-.screenmode button:hover { color: var(--frame-text); }
-.screenmode button.on { background: var(--pane); color: var(--frame-text); font-weight: 600; box-shadow: var(--seg-shadow); }
-#view-screen.webmode :is(.scrvnc, #screen, #screenkeys) { display: none !important; }
-#view-screen.webmode #webpane { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; background: var(--pane); color: var(--pane-text); }
 #webaddr { flex: 1 1 auto; min-width: 0; padding: 6px 11px; border: none; border-radius: var(--r-s); font: 400 var(--fs-sm)/1.25 var(--mono); background: var(--frame-2); color: var(--frame-text); box-shadow: inset 0 0 0 1px var(--frame-line); }
 #webaddr:focus { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
 #webout { text-decoration: none; }

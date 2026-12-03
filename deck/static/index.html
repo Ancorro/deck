@@ -240,7 +240,8 @@
         <button data-view="term"><span class="tl">Chat</span></button>
         <!-- Code (PC): the chat, a code editor, and the session's folder as a file tree in the shelf's place (12-code.js) -->
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
-        <button data-view="screen" id="screentab"><span class="tl">Stream</span></button>
+        <button data-view="web" id="webtab"><span class="tl">Web</span></button>
+        <button data-view="screen" id="screentab" hidden><span class="tl">Stream</span></button>
         <!-- Board last (user 2026-11-02: "make the board last view tab") -->
         <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
       </nav>
@@ -260,12 +261,7 @@
       <!-- The left column: the session tabs, then the Pad's keys. Shut, a strip of tab icons; open, their names and the
            keys (beside the screen on a PC, over its edge on a phone) -->
       <aside id="padcol" class="shut">
-        <button type="button" id="padhead" class="colhead" aria-label="Show or hide the tabs and the Pad"><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
-        <!-- The Scripts header (fold, +) over its scripts, as a host's header over its tabs, then the session tabs
-             (user: scripts above the hosts); style.css: the split -->
-        <div id="padbar"><button type="button" id="padfold" class="chfold" aria-label="Hide or show the scripts"><span class="chled"></span><span class="chname">Scripts</span><span class="fchev">›</span></button>
-          <button type="button" id="padadd" class="chnew" title="New script" aria-label="New script">+</button></div>
-        <div id="padslot"><div id="pad"></div></div>
+        <button type="button" id="padhead" class="colhead" aria-label="Show or hide the session column"><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
         <div id="chips" hidden></div>
         <!-- Closed agent chats (05-tabs.js loadTabTrash): opens the Trash modal -->
         <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Trash" title="Closed chats trash"></button></div>
@@ -296,6 +292,15 @@
         <div id="codebody"><p class="codehint">Pick a file in the tree on the right.</p></div>
         <div id="codefoot"><span id="codestatus"></span></div>
       </section>
+      <!-- Web view (PC): a web page beside the chat; while it's open, links clicked in Deck open here (11-review.js) -->
+      <section id="webpane" hidden>
+        <form class="dochead" id="webform">
+          <input id="webaddr" placeholder="Address, or click a link in the chat" autocomplete="off" spellcheck="false" aria-label="Address">
+          <button type="button" id="webreload" class="ghost small" aria-label="Reload" title="Reload">↻</button>
+          <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
+        </form>
+        <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
+      </section>
       <!-- Plugins view: Antigravity-compatible plugins and MCP App panes (13-plugins.js) -->
       <section id="pluginpane" hidden>
         <div class="dochead pluginhead">
@@ -308,38 +313,27 @@
       <!-- The screen column: the chat status bar, the screen (terminal or chat), then the key row and the message
            box under it (a chat takes them inside itself: 07-chat.js attachChat) -->
       <div id="screencol">
-      <!-- Screen: host desktop over VNC (screen.js) or embedded native browser (11-review.js), beside chat on PC or above on phone -->
+      <!-- Stream: host desktop over VNC (screen.js), beside chat on PC (02-prefs.js placeHarness) or above on phone -->
       <section id="view-screen" class="console" hidden>
         <div class="screenbar">
           <span class="screenhead">
-            <span class="screendot scrvnc" aria-hidden="true"></span>
-            <span class="screenmode" role="tablist" aria-label="Stream mode">
-              <button type="button" id="screenmode-vnc" role="tab" class="on" aria-selected="true">Desktop</button>
-              <button type="button" id="screenmode-web" role="tab" aria-selected="false">Browser</button>
-            </span>
-            <select id="screenhost" class="lcd scrvnc" aria-label="Host whose desktop is shown" hidden></select>
-            <span id="screenstatus" class="lcd scrvnc">OFF</span>
+            <span class="screendot" aria-hidden="true"></span>
+            <span class="screentitle">Stream</span>
+            <select id="screenhost" class="lcd" aria-label="Host whose desktop is shown" hidden></select>
+            <span id="screenstatus" class="lcd">OFF</span>
           </span>
           <span class="screenacts">
-            <button type="button" id="screentoggle" class="primary scrvnc">Stream</button>
-            <button type="button" id="screenzoom" class="ghost scrvnc">Zoom</button>
-            <label class="screenctl scrvnc"><input type="checkbox" id="screencontrol"> Control</label>
-            <label class="screenctl scrvnc" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
-            <button type="button" id="screenwins" class="ghost scrvnc" hidden>Windows</button>
+            <button type="button" id="screentoggle" class="primary">Stream</button>
+            <button type="button" id="screenzoom" class="ghost">Zoom</button>
+            <label class="screenctl"><input type="checkbox" id="screencontrol"> Control</label>
+            <label class="screenctl" id="screenphonectl" hidden><input type="checkbox" id="screenphone"> Phone</label>
+            <button type="button" id="screenwins" class="ghost" hidden>Windows</button>
             <button type="button" id="screenchat" class="ghost" aria-pressed="true" title="Show or hide the chat beside the screen">Chat</button>
           </span>
         </div>
         <div id="screen"><div id="screenvnc"></div></div>
         <div id="screenkeys" class="keys">
           <button type="button" data-sk="esc">Esc</button><button type="button" data-sk="tab">Tab</button><button type="button" data-sk="backspace">⌫</button><button type="button" data-sk="enter">⏎</button>
-        </div>
-        <div id="webpane" hidden>
-          <form class="dochead" id="webform">
-            <input id="webaddr" placeholder="Address, or click a link in the chat" autocomplete="off" spellcheck="false" aria-label="Address">
-            <button type="button" id="webreload" class="ghost small" aria-label="Reload" title="Reload">↻</button>
-            <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
-          </form>
-          <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
         </div>
       </section>
       <div id="screengrip" role="separator" aria-orientation="horizontal" aria-label="Resize screen and chat" hidden></div>
@@ -453,6 +447,11 @@
       </div>
     </div>
     <div id="boardbody" class="boardbody">
+      <section id="boardscripts" class="boardscripts" aria-label="Scripts">
+        <div id="padbar"><button type="button" id="padfold" class="chfold" aria-label="Hide or show the scripts"><span class="chled"></span><span class="chname">Scripts</span><span class="fchev">›</span></button>
+          <button type="button" id="padadd" class="chnew" title="New script" aria-label="New script">+</button></div>
+        <div id="padslot"><div id="pad"></div></div>
+      </section>
       <div id="boardcards" class="boardcards"></div>
       <p id="boardempty" class="boardempty" hidden>Nothing here yet. Agents post cards with <code>POST /api/board</code>, or add one with + Card.</p>
     </div>
@@ -589,7 +588,7 @@
     <summary class="setgroup">Advanced</summary>
     <label class="setrow"><input type="checkbox" name="hosting"> Host sessions on this PC <small class="sethint">off: client only, new sessions start on another PC</small></label>
     <label class="setrow"><input type="checkbox" name="sessionagents"> Agents can see sessions <small class="sethint">list, read and message your other sessions, on every host</small></label>
-    <label class="setrow"><input type="checkbox" name="scripts"> Scripts <small class="sethint">the Scripts bar in the tab column; it also shows while any script exists</small></label>
+    <label class="setrow"><input type="checkbox" name="scripts"> Scripts <small class="sethint">the Scripts section in Board; it also shows while any script exists</small></label>
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
     <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
     <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -738,7 +737,7 @@
       <span class="garrow">→</span>
       <div class="gframe"><span class="gkey lit">›_</span><small>Disk</small></div>
     </div>
-    <p>Turn on Settings → General → Advanced → Scripts, then tap + on the Scripts bar at the top of the tab column. Describe the key and let an agent write and test the script, or pick Shell and type the command yourself. Tap the new key to run it; its time shows underneath while it runs.</p>
+    <p>Turn on Settings → General → Advanced → Scripts, then open Board and tap + on the Scripts bar. Describe the key and let an agent write and test the script, or pick Shell and type the command yourself. Tap the new key to run it; its time shows underneath while it runs.</p>
   </section>
   <section class="gstep">
     <h3>Edit and move keys</h3>

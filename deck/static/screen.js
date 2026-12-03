@@ -35,13 +35,9 @@ async function init() {
   sel.replaceChildren(...screens.map((x) => new Option(x.aka || x.name || "this host", x.via, false, x.via === via)));
   sel.hidden = screens.length < 2 && !via;
   sel.disabled = screens.length < 2;
-  const vncBtn = $("#screenmode-vnc");
-  if (vncBtn) vncBtn.hidden = !cfg.enabled;
-  if (!cfg.enabled) {
-    $("#view-screen")?.classList.add("webmode");
-    $("#screenmode-web")?.click();
-    return;
-  }
+  const tab = $("#screentab");
+  if (tab) tab.hidden = !cfg.enabled;
+  if (!cfg.enabled) return;
   try { phone = await (await fetch(at("/api/screen/phone"))).json(); } catch { phone = null; }
   $("#screenphonectl").hidden = !phone;
   try { wantPhone = localStorage.getItem("deck.screenphone") === "1"; } catch { wantPhone = !!phone?.on; }

@@ -129,16 +129,26 @@ a { color: var(--link); }
   box-shadow: 0 1px 2px #0000002e, inset 0 0 0 1px var(--frame-line); }
 .tabbar .tl { display: inline-block; padding-bottom: 0; border-bottom: none; }
 @media (max-width: 1099px) {
-  .brand .tabbar { flex: 1 1 auto; min-width: 0; gap: 2px; margin-left: 4px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
+  .top { padding-left: 8px; padding-right: 8px; }
+  .brand { gap: 4px; }
+  .brand .tabbar { flex: 1 1 auto; min-width: 0; gap: 1px; margin-left: 2px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
   .brand .tabbar::-webkit-scrollbar { display: none; }
-  .brand .tabbar button { padding: 2px 8px; font-size: var(--fs-sm); }
-  .hostbtn { gap: 5px; padding: 2px 5px; }
+  .brand .tabbar button { padding: 3px 6px; font-size: var(--fs-sm); }
+  .hostbtn { gap: 5px; padding: 2px 4px; margin-left: 0; max-width: 24vw; }
+  .hostbtn .word { display: none; }
+  #plugindropbtn .tl { max-width: 76px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  .bugbtn { width: 22px; height: 22px; }
+  .brand:has(.chatstatus:not([hidden])) .bugbtn { display: none; }
+  .brand:has(.chatstatus:not([hidden])) .hostbtn .deckname { display: none; }
+  .brand .chatstatus { gap: 4px; }
+  .brand .chatstatus button { padding: 2px 7px; }
 }
 @media (max-width: 420px) {
-  .top { padding-left: 8px; padding-right: 8px; }
-  .brand { gap: 5px; }
-  .brand .tabbar { gap: 2px; margin-left: 2px; }
-  .hostbtn { max-width: 42vw; }
+  .top { padding-left: 6px; padding-right: 6px; }
+  .brand { gap: 3px; }
+  .brand .tabbar { gap: 1px; margin-left: 0; }
+  .brand .tabbar button { padding: 3px 5px; }
+  .hostbtn { max-width: 22vw; }
 }
 .bugbtn { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-left: auto; border-radius: var(--r-s); color: var(--frame-text-3); transition: background var(--quick), color var(--quick); }
 .bugbtn:hover { background: var(--wash); color: var(--frame-text); }
@@ -185,9 +195,15 @@ a { color: var(--link); }
 .fpart.model { color: var(--pane-text); font-weight: 500; }
 .fpart.mode { color: var(--warn); }
 @media (max-width: 1099px) {
-  .agentbar { justify-content: space-evenly; gap: 6px; height: auto; margin: 0 8px 2px; background: none; color: var(--frame-text-2); }
-  .agentbar .fpart { flex: 0 1 auto; padding: 0; border: none; }
+  .agentbar { justify-content: flex-start; gap: 10px; height: auto; margin: 0; padding: 4px 10px; border-bottom: 1px solid var(--frame-line); overflow-x: auto; scrollbar-width: none; background: var(--frame); color: var(--frame-text-2); }
+  .agentbar::-webkit-scrollbar { display: none; }
+  .agentbar .fpart { flex: none; padding: 0; border: none; overflow: visible; text-overflow: clip; }
   .agentbar .fpart.model { color: var(--frame-text); }
+  #app.plugging .agentbar { display: none; }
+  #padcol.shut #padbar, #padcol.shut #tabtrash, #padcol.shut .cidle { display: none; }
+  #padcol.shut .chip .cicon { width: 12px; font-size: 10px; }
+  #padcol.shut .chip .cicon .logo { width: 10px; height: 10px; }
+  #padcol:not(.shut) .chip.c-working { padding-right: 22px; }
 }
 @media (min-width: 1100px) {
   #term.chat { --gutter: max(24px, calc(50% - 410px)); }

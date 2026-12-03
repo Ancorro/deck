@@ -268,7 +268,10 @@ async def revalidate(request, handler):
     elif request.path.startswith("/api/"):
         resp.headers["X-Deck-Assets"] = host.assets_version()
     ctype = mimetypes.guess_type(request.path)[0] if isinstance(resp, web.FileResponse) else resp.content_type
-    if not resp.prepared and resp.status == 200 and COMPRESS.match(ctype or "") \
+    cond_file = isinstance(resp, web.FileResponse) and (
+        "If-None-Match" in request.headers or "If-Modified-Since" in request.headers
+    )
+    if not resp.prepared and resp.status == 200 and not cond_file and COMPRESS.match(ctype or "") \
             and "gzip" in request.headers.get("Accept-Encoding", "") and "Range" not in request.headers:
         resp.enable_compression(web.ContentCoding.gzip)
     return resp

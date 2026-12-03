@@ -442,31 +442,37 @@ function renderSettingsPlugins() {
 
 async function loadPlugins(hostNames = null) {
   if (Array.isArray(hostNames)) knownPluginHosts = hostNames.filter(Boolean);
+  const offline = new Set((hostsSeen || []).filter((x) => x.online === false).map((x) => x.name));
   const peers = [...new Set([
     ...knownPluginHosts,
     ...(hostsSeen || []).map((x) => x.name),
-  ])].filter((name) => name && name !== HOME_HOST);
+  ])].filter((name) => name && name !== HOME_HOST && !offline.has(name));
   const hosts = [HOME_HOST, ...peers];
   const seq = ++loadSeq;
-  const settled = await Promise.allSettled(hosts.map(async (host) => {
-    const res = await api("GET", `${hostBase(host)}/api/plugins`);
-    return { host, plugins: Array.isArray(res?.plugins) ? res.plugins : [] };
-  }));
-  if (seq !== loadSeq) return pluginList;
-  const merged = [];
-  for (const r of settled) {
-    if (r.status !== "fulfilled") continue;
-    const { host, plugins } = r.value;
-    for (const p of plugins) {
-      if (host !== HOME_HOST && p.builtin) continue;
-      const item = { ...p, host };
-      item.key = pluginKey(item);
-      merged.push(item);
+  const byHost = new Map();
+  const commit = () => {
+    if (seq !== loadSeq) return;
+    const merged = [];
+    for (const host of hosts) {
+      const list = byHost.get(host);
+      if (!list) continue;
+      for (const p of list) {
+        if (host !== HOME_HOST && p.builtin) continue;
+        const item = { ...p, host };
+        item.key = pluginKey(item);
+        merged.push(item);
+      }
     }
-  }
-  pluginList = merged;
-  renderPluginViewTabs();
-  renderSettingsPlugins();
+    pluginList = merged;
+    renderPluginViewTabs();
+    renderSettingsPlugins();
+  };
+  await Promise.allSettled(hosts.map(async (host) => {
+    const res = await api("GET", `${hostBase(host)}/api/plugins`);
+    if (seq !== loadSeq) return;
+    byHost.set(host, Array.isArray(res?.plugins) ? res.plugins : []);
+    commit();
+  }));
   return pluginList;
 }
 

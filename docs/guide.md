@@ -189,7 +189,8 @@ A chat shows:
 - Thinking, folded unless Settings → Appearance → Thinking expanded (`thinkopen`). Edits to the machine notes repository are shown opened when Settings → Appearance → Infra changes expanded is on (`notesopen`).
 - A status bar with model, effort and mode.
 - A thin scroll bar at the chat's right edge.
-- A Stop button while the agent works; Esc and ^C also stop it.
+- A Stop button while the agent works; Esc and ^C also stop it. On a PC, **Working…** shows in the row under the message box (left, after `+`, the microphone and `⋯`) and Stop is inside the message box; on a phone both are in the header.
+- A round **↓** button over the end of the chat once you scroll more than a few lines up: it goes back to the newest message.
 - Permission prompts and agent questions as cards, one at a time: options as buttons (multi-select: toggles, then Submit), a Type something box (the message box answers too) and Skip (declines). Question sources: Claude's AskUserQuestion, Codex's request_user_input in Plan mode, OpenCode's question tool, Pi extensions' select, confirm and input, agy's ACP elicitation.
 - Error cards for failed agent requests, with details and **Try again** (asks the agent to continue; you can also change the model). Claude's automatic retries show here too; Stop cancels a retry and clears the working indicator even when Claude sends no completion event.
 - Messages typed while the agent works, marked as waiting until it takes them in. **Edit** takes them back into the message box (Claude, and Pi through its `clear_queue`); **Send now** makes Claude take them in at once. Codex, OpenCode and agy take them in on their own, so these show *Sending…*.

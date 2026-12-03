@@ -30,10 +30,17 @@ case "$cmd" in
     rm -rf "$base"
     mkdir -p "$base/home/.config/deck" "$base/data" "$base/tm"
     echo test > "$base/home/.config/deck/app-version"  # skips the Windows app's first-run setup
+    # Windows: the tmux kit, from this checkout or else the installed server's (as tests/run.sh live does); every
+    # DECK_* is dropped below, so it is handed over by name
+    msys=()
+    if [ "${OS:-}" = Windows_NT ] && [ ! -d msys ]; then
+      kit=${DECK_MSYS:-${LOCALAPPDATA:-}/Deck/server/msys}
+      if [ -d "$kit" ]; then msys=(DECK_MSYS="$kit"); fi
+    fi
     # DECK_INVENTORY: a lone node (the real host list would make it a follower of the real hosts, refusing writes)
     # An agent inside a real Deck inherits its DECK_* (tunnel port, supervisor, session): none may reach the test one
     run=(env -u TMUX -u TMUX_PANE $(env | sed -n 's/^\(DECK_[A-Z_]*\)=.*/-u \1/p') DECK_PORT="$port" HOME="$base/home" USERPROFILE="$base/home" DECK_DATA="$base/data"
-         DECK_INVENTORY="$base/inventory.toml"
+         DECK_INVENTORY="$base/inventory.toml" ${msys[@]+"${msys[@]}"}
          LOCALAPPDATA="$base/tm" TMUX_TMPDIR="$base/tm" "$py" -m deck.server)
     if command -v setsid >/dev/null; then setsid "${run[@]}" >"$base/log" 2>&1 </dev/null &
     else "${run[@]}" >"$base/log" 2>&1 </dev/null & fi

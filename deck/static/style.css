@@ -564,7 +564,7 @@ div.cfile.err { color: var(--danger); }
 .cstepmore button { padding: 0; font: 400 1em var(--ui); color: var(--pane-text-3); }
 .cstepmore button:hover { color: var(--pane-text); }
 .chatsteps { flex: none; margin: 2px var(--gutter) 4px; border: 1px solid var(--pane-line); border-radius: var(--r-s); background: var(--pane-2); font-family: var(--ui); font-size: var(--fs-chat-sm); overflow: hidden; }
-.chatstepshd { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 10px; text-align: left; color: var(--pane-text-2); }
+.chatstepshd { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; text-align: left; color: var(--pane-text-2); }
 .chatstepshd:hover { background: var(--wash); }
 .cstepschev { flex: none; color: var(--pane-text-3); }
 .chatsteps .cstepslist { max-height: 160px; overflow-y: auto; }
@@ -583,13 +583,21 @@ div.cfile.err { color: var(--danger); }
   border: 1px solid var(--pane-line); }
 .cask > .cprose { margin: 0 0 9px; }
 .cask > div:not(.cprose) { display: flex; flex-wrap: wrap; gap: 6px; }
-.cask button { max-width: 100%; padding: 6px 12px; border-radius: var(--r-s); background: var(--ink); color: var(--paper);
-  font: 500 var(--fs-chat-sm) var(--ui); text-align: left; white-space: normal; overflow-wrap: anywhere; transition: background var(--quick); }
-.cask button:hover:not(:disabled) { filter: brightness(1.06); }
+/* an option is one of several equal choices: a neutral button. Submit / Send is the one primary; Skip is quiet text. */
+.cask button { max-width: 100%; padding: 7px 12px; border-radius: var(--r-s); background: var(--wash-2); color: var(--pane-text);
+  box-shadow: inset 0 0 0 1px var(--pane-line); font: 500 var(--fs-chat-sm)/1.35 var(--ui); text-align: left; white-space: normal; overflow-wrap: anywhere;
+  transition: background var(--quick), color var(--quick), box-shadow var(--quick); }
+.cask button:hover:not(:disabled) { background: color-mix(in srgb, var(--pane-text) 17%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pane-text-3) 60%, var(--pane-line)); }
 .cask button:disabled { opacity: .4; }
-.cask button[aria-pressed=false] { background: var(--pane); color: inherit; box-shadow: inset 0 0 0 1px var(--pane-line); }
+.cask.stack > div:not(.cprose) { max-width: 560px; }
+.cask.stack > div:not(.cprose) > button:not(.csubmit, .cskip) { flex: 1 1 100%; }
+/* multi-select: unpressed is an empty outline, pressed is filled */
+.cask button[aria-pressed=false] { background: var(--pane); }
 .cask button[aria-pressed=false]:hover:not(:disabled) { background: var(--wash-2); }
-.cask button.cskip { background: transparent; color: inherit; opacity: .75; box-shadow: inset 0 0 0 1px var(--pane-line); }
+.cask button[aria-pressed=true], .cask button.csubmit { background: var(--ink); color: var(--paper); box-shadow: none; }
+.cask button:is([aria-pressed=true], .csubmit):hover:not(:disabled) { background: var(--pane-text-2); box-shadow: none; }
+.cask button.cskip { background: none; color: var(--pane-text-3); box-shadow: none; }
+.cask button.cskip:hover:not(:disabled) { background: var(--wash); color: var(--pane-text); box-shadow: none; }
 .cask .cother { flex: 1 1 160px; min-width: 0; padding: 6px 10px; border-radius: var(--r-s); border: 1px solid var(--pane-line); background: var(--pane);
   color: inherit; font: var(--fs-chat-sm) var(--ui); }
 .cask > .cdone { font: 500 var(--fs-chat-sm) var(--ui); opacity: .65; }

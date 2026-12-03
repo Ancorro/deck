@@ -227,7 +227,7 @@ function chatViewFor(name) {
         v.socket.send(JSON.stringify({ t: "abort" }));
       } }, "Stop"));
     const stepsEl = h("div", { class: "chatsteps", hidden: "" });
-    v = { name, box, status, stepsEl, steps: [], stepsShut: false, stepsExpanded: false, orchestrator: false, msgs: new Map(), tools: new Map(), socket: null, scroll: 0, atEnd: true };
+    v = { name, box, status, stepsEl, steps: [], stepsShut: true, stepsExpanded: false, orchestrator: false, msgs: new Map(), tools: new Map(), socket: null, scroll: 0, atEnd: true };
     deckContextBlock(v);
   }
   chatCache.delete(name); chatCache.set(name, v);
@@ -522,7 +522,8 @@ function renderLiveSteps(v) {
   if (info.allDone && !v.working) { v.stepsEl.hidden = true; return; }
   v.stepsEl.hidden = false;
   const pct = Math.round((100 * info.finished) / info.total);
-  const head = h("button", { type: "button", class: "chatstepshd", "aria-expanded": String(!v.stepsShut), onclick: () => {
+  const head = h("button", { type: "button", class: "chatstepshd", "aria-expanded": String(!v.stepsShut),
+    title: v.stepsShut ? "Show the steps" : "Hide the steps", onclick: () => {
     v.stepsShut = !v.stepsShut;
     renderLiveSteps(v);
   } },
@@ -723,7 +724,8 @@ function chatEvent(ev) {
     const sendOwn = !opts.length && own && h("button", { type: "button", class: "csubmit",
       onclick: () => { if (own.value.trim()) answer({ other: own.value.trim() }, own.value); } }, "Send");
     const skip = ev.skip && h("button", { type: "button", class: "cskip", onclick: () => answer(null, "Skipped") }, "Skip");
-    const card = h("div", { class: "cask", "data-id": ev.id }, title,
+    const stacked = options.length > 4 || options.some((o) => String(o).length > 28); // long choices read better one per row
+    const card = h("div", { class: `cask${stacked ? " stack" : ""}`, "data-id": ev.id }, title,
       h("div", {}, ...opts, ...[submit, own, sendOwn, skip].filter(Boolean)));
     box.append(card);
   } else if (ev.t === "answered") {

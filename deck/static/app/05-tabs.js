@@ -251,6 +251,10 @@ function tabMenu(chip, x, y) {
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   popMenu(x, y, (item) => [
     item("Rename", () => renameTab(chip)),
+    s.chat && !s.draft && AGENT_TYPES.includes(s.type) ? item("Restart", async () => {
+      try { await api("POST", `/api/sessions/${encodeURIComponent(s.name)}/restart`); toast("Restarting…"); }
+      catch (e) { toast(e.message); }
+    }) : null,
     s.chat && !s.draft && AGENT_TYPES.includes(s.type) && s.type !== "agy" ? item("Move host", () => {
       if (s.name !== attached) openSession(s.name);
       $("#movesess").click();
@@ -475,7 +479,8 @@ async function materializeDraft(draftName, { text = "" } = {}) {
   };
   const promise = (async () => {
     try {
-      const { session: realFull, row } = await startOn("/api/agent", body, draft.host);
+      const { session: rawSession, row } = await startOn("/api/agent", body, draft.host);
+      const realFull = fullName(rawSession);
       const fallback = {
         name: realFull, host: draft.host, label: draft.label, title: draft.title, type: draft.type,
         computer: draft.computer, chat: true, deck: true, running: true,

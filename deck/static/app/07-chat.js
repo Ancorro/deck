@@ -419,14 +419,15 @@ function migrateDraftChat(draftName, realFull, row) {
     v.restored = true;
     chatCache.set(realFull, v);
   }
+  const wasAttached = attached === draftName;
+  if (wasAttached) {
+    setAttached(realFull);
+    saveState({ [sessionKey()]: realFull });
+  }
   migrateComposerKey(draftName, realFull);
   dropDraft(draftName);
   if (row) upsertSession(row, hostOf(realFull));
-  if (attached === draftName) {
-    setAttached(realFull);
-    saveState({ [sessionKey()]: realFull });
-    connectChat(realFull);
-  }
+  if (wasAttached || v?.outbox?.length) connectChat(realFull);
   return v;
 }
 function connectChat(name) {

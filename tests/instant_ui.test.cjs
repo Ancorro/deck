@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const coreSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
 const chatSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/07-chat.js'), 'utf8');
 const tabsSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/05-tabs.js'), 'utf8');
+const composerSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/09-composer.js'), 'utf8');
 
 function loadCoreHelpers() {
   const start = coreSrc.indexOf('const draftSessions = new Map();');
@@ -147,4 +148,143 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
   assert.equal(migrated.length, 1);
   assert.equal(migrated[0].from, 'desk/draft-1');
   assert.equal(migrated[0].to, 'desk/deck-claude-99');
+});
+
+test('sendDraftCommand and openMenu run slash commands and bridge menus on draft chats', async () => {
+  const sendStart = composerSrc.indexOf('function sendDraftCommand(');
+  const sendEnd = composerSrc.indexOf('for (const k of document.querySelectorAll', sendStart);
+  const sendBlock = composerSrc.slice(sendStart, sendEnd);
+
+  const menuStart = composerSrc.indexOf('function openMenu(');
+  const menuEnd = composerSrc.indexOf('function fillMenu(', menuStart);
+  const menuBlock = composerSrc.slice(menuStart, menuEnd);
+
+  const migrateStart = composerSrc.indexOf('function migrateComposerKey(');
+  const migrateEnd = composerSrc.indexOf('function useDraft(', migrateStart);
+  const migrateBlock = composerSrc.slice(migrateStart, migrateEnd);
+
+  const materializeCalls = [];
+  const patches = [];
+  let failMat = false;
+  let attached = 'cloud/draft-1';
+  let menuReq = null;
+  let menuSession = null;
+  const draft = { name: 'cloud/draft-1', type: 'claude', committing: false };
+  const fakeView = { name: 'cloud/draft-1', outbox: [] };
+  const pop = { hidden: true, dataset: {}, children: [], replaceChildren(...xs) { this.children = xs; } };
+  const btn = { dataset: { cmd: '/resume' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const ctx = {
+    $: (sel) => (sel === '#msgmenu' ? pop : null),
+    AGENTS: [{ id: 'claude', effort: ['low', 'medium', 'high'] }],
+    VIA: 'PC browser',
+    get attached() { return attached; },
+    chatView: fakeView,
+    get menuReq() { return menuReq; },
+    get menuSession() { return menuSession; },
+    setMenuReq: (v) => { menuReq = v; },
+    setMenuSession: (v) => { menuSession = v; },
+    isDraft: (n) => n === draft.name,
+    getDraft: (n) => (n === draft.name ? draft : null),
+    patchSession: (n, p) => patches.push({ n, p }),
+    renderDraftStatus: () => {},
+    showHarness: () => {},
+    closeSlash: () => {},
+    closeMenu: () => { pop.hidden = true; menuReq = null; },
+    openModelPicker: () => {},
+    menuCacheKey: () => '',
+    getCachedMenu: () => null,
+    renderMenuOptions: () => {},
+    placeMenu: () => {},
+    pendingMenuPicks: new Map(),
+    queueChatPayload: (v, payload) => { v.outbox.push(payload); return true; },
+    materializeDraft: async (name, opts) => {
+      materializeCalls.push({ name, opts });
+      return failMat ? null : 'cloud/deck-claude-1';
+    },
+    toast: () => {},
+    h: (tag, attrs, ...kids) => ({ tag, attrs, kids }),
+    drafts: {},
+    sessionAttaches: new Map(),
+    draftFor: null,
+    localStorage: { setItem: () => {} },
+    setTimeout: () => 0,
+    Date, JSON,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${sendBlock}\n${menuBlock}\n${migrateBlock}\nthis.out = { sendDraftCommand, openMenu, migrateComposerKey };`,
+    ctx,
+  );
+
+  // 1. Slash command on a draft chat queues {t:"say"} and materializes with empty text.
+  let failed = false;
+  assert.equal(ctx.out.sendDraftCommand('cloud/draft-1', '/plan fix it', { onFail: () => { failed = true; } }), true);
+  await Promise.resolve();
+  assert.equal(failed, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(materializeCalls)), [{ name: 'cloud/draft-1', opts: { text: '' } }]);
+  assert.equal(fakeView.outbox.length, 1);
+  assert.equal(fakeView.outbox[0].t, 'say');
+  assert.equal(fakeView.outbox[0].d, '/plan fix it');
+
+  // 2. Materialization failure rolls back the queued command and invokes onFail.
+  fakeView.outbox.length = 0;
+  materializeCalls.length = 0;
+  failMat = true;
+  ctx.out.sendDraftCommand('cloud/draft-1', '/resume', { onFail: () => { failed = true; } });
+  await Promise.resolve();
+  assert.equal(failed, true);
+  assert.equal(fakeView.outbox.length, 0);
+
+  // 3. Effort menu on a draft stays local without materializing.
+  failMat = false;
+  materializeCalls.length = 0;
+  const effBtn = { dataset: { cmd: '/effort' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  ctx.out.openMenu(effBtn);
+  assert.equal(materializeCalls.length, 0);
+  assert.equal(pop.hidden, false);
+
+  // 4. Bridge menu (/resume) on a draft queues {t:"menu"}, materializes with empty text, and migrates menuSession.
+  ctx.out.openMenu(btn);
+  assert.equal(fakeView.outbox.length, 1);
+  assert.equal(fakeView.outbox[0].t, 'menu');
+  assert.equal(fakeView.outbox[0].text, '/resume');
+  assert.equal(menuSession, 'cloud/draft-1');
+  ctx.out.migrateComposerKey('cloud/draft-1', 'cloud/deck-claude-1');
+  assert.equal(menuSession, 'cloud/deck-claude-1');
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(materializeCalls)), [{ name: 'cloud/draft-1', opts: { text: '' } }]);
+});
+
+test('migrateDraftChat connects and flushes outbox even if user switched tabs during materialization', () => {
+  const start = chatSrc.indexOf('function migrateDraftChat(');
+  const end = chatSrc.indexOf('function connectChat(', start);
+  const block = chatSrc.slice(start, end);
+  const connected = [];
+  const fakeView = { name: 'cloud/draft-1', outbox: [{ t: 'say', d: '/resume' }], restored: false };
+  const chatCache = new Map([['cloud/draft-1', fakeView]]);
+  const ctx = {
+    chatCache,
+    attached: 'cloud/other-tab',
+    migrateComposerKey: () => {},
+    dropDraft: () => {},
+    upsertSession: () => {},
+    hostOf: () => 'cloud',
+    setAttached: () => {},
+    saveState: () => {},
+    sessionKey: () => 'deck-session',
+    connectChat: (n) => connected.push(n),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${block}\nthis.migrateDraftChat = migrateDraftChat;`, ctx);
+
+  ctx.migrateDraftChat('cloud/draft-1', 'cloud/deck-claude-2', { name: 'deck-claude-2' });
+  assert.equal(chatCache.get('cloud/deck-claude-2'), fakeView);
+  assert.deepEqual(connected, ['cloud/deck-claude-2']);
+});
+
+test('chat menus are mutually exclusive, right-aligned menus clamp left overflow, and tabMenu includes Restart', () => {
+  assert.match(composerSrc, /function showHarness\(on\) \{\s*if \(on\) \{ closeMenu\(\); closeSlash\(\); \}/);
+  assert.match(composerSrc, /function openMenu\(btn\) \{\s*showHarness\(false\);\s*closeSlash\(\);\s*closeMenu\(\);/);
+  assert.match(composerSrc, /const overL = \(o\.left - pop\.getBoundingClientRect\(\)\.left\) \/ uiZoom\(\);/);
+  assert.match(tabsSrc, /s\.chat && !s\.draft && AGENT_TYPES\.includes\(s\.type\) \? item\("Restart"/);
 });

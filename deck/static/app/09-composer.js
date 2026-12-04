@@ -2,7 +2,7 @@
 // drafts, and the shelf items attached to the next message ----
 import {
   $, AGENTS, AGENT_NAME, AGENT_TYPES, api, attached, chatView, clearSessionPatch, codeOn, copyText,
-  getDraft, h, hostBase, hostOf, hostRow, isDraft, menuReq, patchSession, poll, prefs, realName,
+  getDraft, h, hostBase, hostOf, hostRow, isDraft, menuReq, menuSession, patchSession, poll, prefs, realName,
   renderList, reviewOn, sessions, setMenuReq, setMenuSession, toast, uiZoom, upsertSession, view, wide, ws, wsPath,
 } from "./01-core.js";
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
@@ -16,12 +16,34 @@ import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
 import { hostList, loadHosts } from "./13-settings.js";
 
+function sendDraftCommand(target, text, { sendNow = false, onFail = null } = {}) {
+  const v = chatView;
+  if (!v || v.name !== target) return false;
+  const payload = { t: "say", d: text, via: VIA, now: sendNow };
+  if (!queueChatPayload(v, payload)) return false;
+  const d = getDraft(target);
+  if (!d?.committing) {
+    materializeDraft(target, { text: "" }).then((real) => {
+      if (!real) {
+        const i = v.outbox?.indexOf(payload) ?? -1;
+        if (i >= 0) v.outbox.splice(i, 1);
+        onFail?.();
+      }
+    });
+  }
+  return true;
+}
+
 for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar button[data-cmd]")) k.onclick = () => {
   showHarness(false);
   if (k.closest(".msgbar") && chatShell) {
     if (menuReq?.btn === k) { closeMenu(); return; }
     if (k.dataset.cmd === "/model") { openModelPicker(k); return; }
     openMenu(k);
+    return;
+  }
+  if (chatView && isDraft(attached)) {
+    if (!sendDraftCommand(attached, k.dataset.cmd)) toast("Chat not connected yet");
     return;
   }
   if (!say(k.dataset.cmd)) toast("Terminal not connected yet");
@@ -145,6 +167,8 @@ function cleanModelTitle(name) {
   return name.includes("/") ? name.split("/").slice(1).join("/") : name;
 }
 async function openModelPicker(btn) {
+  showHarness(false);
+  closeSlash();
   closeMenu();
   if (!attached) { toast("No session open"); return; }
   const rid = `mp${Date.now()}`, pop = $("#msgmenu");
@@ -475,6 +499,8 @@ async function openModelPicker(btn) {
 }
 function openStatusPopover(btn) {
   if (menuReq?.btn === btn) { closeMenu(); return; }
+  showHarness(false);
+  closeSlash();
   closeMenu();
   const info = statusInfo();
   if (!info) return;
@@ -514,7 +540,14 @@ function openStatusPopover(btn) {
     h("button", {
       type: "button",
       class: "stbtn",
-      onclick: () => { closeMenu(); if (!say("/compact")) toast("Chat not connected yet"); },
+      onclick: () => {
+        closeMenu();
+        if (chatView && isDraft(attached)) {
+          if (!sendDraftCommand(attached, "/compact")) toast("Chat not connected yet");
+          return;
+        }
+        if (!say("/compact")) toast("Chat not connected yet");
+      },
     }, "Compact")));
   pop.replaceChildren(...rows);
   pop.hidden = false;
@@ -523,6 +556,8 @@ function openStatusPopover(btn) {
 $("#statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget));
 async function openAttachPicker(btn) {
   if (menuReq?.btn === btn) { closeMenu(); return; }
+  showHarness(false);
+  closeSlash();
   closeMenu();
   const rid = `ap${Date.now()}`, pop = $("#msgmenu");
   setMenuReq({ rid, btn }); setMenuSession(attached);
@@ -648,17 +683,19 @@ function renderMenuOptions(pop, req, title, options) {
   placeMenu();
 }
 function openMenu(btn) {
+  showHarness(false);
+  closeSlash();
   closeMenu();
+  const cmd = btn?.dataset?.cmd || "";
   if (isDraft(attached)) {
-    const cmd = btn?.dataset?.cmd || "";
     if (cmd === "/model") { openModelPicker(btn); return; }
-    const d = getDraft(attached);
-    const pop = $("#msgmenu");
-    const req = { rid: `dm${Date.now()}`, btn, cacheKey: "", liveId: null, answered: true };
-    setMenuReq(req); setMenuSession(attached);
-    btn.setAttribute("aria-expanded", "true");
-    pop.dataset.sig = "";
     if (cmd === "/effort" || cmd === "/thinking") {
+      const d = getDraft(attached);
+      const pop = $("#msgmenu");
+      const req = { rid: `dm${Date.now()}`, btn, cacheKey: "", liveId: null, answered: true };
+      setMenuReq(req); setMenuSession(attached);
+      btn.setAttribute("aria-expanded", "true");
+      pop.dataset.sig = "";
       const levels = AGENTS.find((a) => a.id === d?.type)?.effort || [];
       if (levels.length) {
         pop.replaceChildren(
@@ -672,18 +709,19 @@ function openMenu(btn) {
       } else {
         pop.replaceChildren(h("div", { class: "mmnote" }, "No effort options for this agent"));
       }
-    } else {
-      pop.replaceChildren(h("div", { class: "mmnote" }, "Send a first message to use this menu"));
+      pop.hidden = false;
+      placeMenu();
+      return;
     }
-    pop.hidden = false;
-    placeMenu();
-    return;
   }
+  const target = attached;
   const rid = `m${Date.now()}`, pop = $("#msgmenu");
-  if (!queueChatPayload(chatView, { t: "menu", text: btn.dataset.cmd, rid })) { toast("Chat not connected yet"); return; }
+  const payload = { t: "menu", text: cmd, rid };
+  const v = chatView;
+  if (!queueChatPayload(v, payload)) { toast("Chat not connected yet"); return; }
   const cacheKey = menuCacheKey(btn);
   const req = { rid, btn, cacheKey, liveId: null, answered: false };
-  setMenuReq(req); setMenuSession(attached);
+  setMenuReq(req); setMenuSession(target);
   btn.setAttribute("aria-expanded", "true");
   pop.dataset.sig = "";
   const cached = getCachedMenu(cacheKey);
@@ -694,6 +732,15 @@ function openMenu(btn) {
     pop.replaceChildren(h("div", { class: "mmnote" }, "…"));
     pop.hidden = false;
     placeMenu();
+  }
+  if (isDraft(target)) {
+    materializeDraft(target, { text: "" }).then((real) => {
+      if (!real) {
+        const i = v?.outbox?.indexOf(payload) ?? -1;
+        if (i >= 0) v.outbox.splice(i, 1);
+        if (menuReq?.rid === rid) closeMenu();
+      }
+    });
   }
   setTimeout(() => {
     if (pendingMenuPicks.has(rid)) pendingMenuPicks.delete(rid);
@@ -733,8 +780,13 @@ function placeMenu() {
   const right = !!btn.closest(".mbr") && wide.matches, l = (b.left - o.left) / uiZoom(), r = (o.right - b.right) / uiZoom();
   pop.style.left = right ? "auto" : `${l}px`;
   pop.style.right = right ? `${Math.max(0, r)}px` : "auto";
-  const over = (pop.getBoundingClientRect().right - o.right) / uiZoom();
-  if (!right && over > 0) pop.style.left = `${Math.max(0, l - over)}px`;
+  if (right) {
+    const overL = (o.left - pop.getBoundingClientRect().left) / uiZoom();
+    if (overL > 0) pop.style.right = `${Math.max(0, r - overL)}px`;
+  } else {
+    const over = (pop.getBoundingClientRect().right - o.right) / uiZoom();
+    if (over > 0) pop.style.left = `${Math.max(0, l - over)}px`;
+  }
 }
 function closeMenu() {
   const pop = $("#msgmenu");
@@ -744,6 +796,7 @@ function closeMenu() {
   setMenuReq(null);
 }
 function showHarness(on) {
+  if (on) { closeMenu(); closeSlash(); }
   const cur = sessions.find((x) => x.name === attached);
   const isAgy = cur?.type === "agy";
   const isOrch = isAgy && !!chatView?.orchestrator;
@@ -967,6 +1020,8 @@ function renderSlash(cmds, skills) {
   addGroup("Commands", cmds);
   addGroup("Skills", skills);
   pop.replaceChildren(...nodes);
+  showHarness(false);
+  closeMenu();
   pop.hidden = false;
   pop.querySelector(".slashrow.on")?.scrollIntoView({ block: "nearest" });
 }
@@ -1036,15 +1091,16 @@ function submitMsg({ forceSendNow = null } = {}) {
     keepDraft();
     renderAttached();
     syncHasText();
+    const restore = () => {
+      if (attached === target && !msg.value) {
+        msg.value = rawMsg; fitMsg(msg); syncHasText();
+      }
+    };
     const d = getDraft(target);
-    if (d?.committing) {
-      queueChatPayload(chatView, { t: "say", d: text, via: VIA, now: sendNow });
+    if (d?.committing || typed.trim().startsWith("/")) {
+      sendDraftCommand(target, text, { sendNow, onFail: restore });
     } else {
-      materializeDraft(target, { text }).then((real) => {
-        if (!real && attached === target && !msg.value) {
-          msg.value = rawMsg; fitMsg(msg); syncHasText();
-        }
-      });
+      materializeDraft(target, { text }).then((real) => { if (!real) restore(); });
     }
     return true;
   }
@@ -1344,6 +1400,7 @@ function migrateComposerKey(oldName, newName) {
     sessionAttaches.delete(oldName);
   }
   if (draftFor === oldName) draftFor = newName;
+  if (menuSession === oldName) setMenuSession(newName);
 }
 function useDraft(name) {
   if (name === draftFor) return;

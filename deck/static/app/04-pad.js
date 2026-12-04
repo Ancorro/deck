@@ -400,7 +400,7 @@ const bug = $("#bug");
 $("#bugbtn").onclick = () => {
   $("#bugtext").value = ""; $("#bugerr").textContent = "";
   const who = AGENT_NAME[prefs.agent] || "your Default agent";
-  $("#bughint").textContent = `Starts ${who} (Default agent) in Deck's checkout to fix the bug, then pushes and deploys it to every host.`;
+  $("#bughint").textContent = `Starts ${who} (Default agent) in Deck's checkout to fix the bug and commit the fix locally. It pushes and deploys later.`;
   bug.showModal(); $("#bugtext").focus();
 };
 $("#bugcancel").onclick = () => bug.close();

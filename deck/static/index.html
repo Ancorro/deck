@@ -216,6 +216,7 @@
     // System: the OS's choice, set here too (the sheet's default is dark: a light OS would flash dark before the script)
     document.documentElement.dataset.theme = t === "light" ? "light" : t === "dark" ? "dark"
       : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    if (prefs.palette && prefs.palette !== "default") document.documentElement.dataset.palette = prefs.palette;
   } catch { /* defaults */ }
   // UI size (the Layouts menu) before the first paint too, phones and PCs apart (01-core.js uiKey)
   const ui = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcui" : "ui"];
@@ -536,6 +537,11 @@
       <label><input type="radio" name="theme" value="system"><span>System</span></label>
       <label><input type="radio" name="theme" value="light"><span>Light</span></label>
       <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+    </div></div>
+    <div class="setrow stack">Palette <small class="sethint">colour scheme for both Light and Dark</small>
+    <div class="agentpick" role="radiogroup" aria-label="Palette">
+      <label><input type="radio" name="palette" value="default"><span>Default</span></label>
+      <label><input type="radio" name="palette" value="elkrock"><span>Elk Rock</span></label>
     </div></div>
     <label class="setrow stack">Text size <output id="setfontval"></output> <small class="sethint">terminals and chats</small>
       <input type="range" name="font" min="10" max="36" step="1"></label>

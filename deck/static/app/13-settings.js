@@ -226,6 +226,7 @@ function openSettings() {
   $("#seterr").textContent = "";
   const f = $("#setform").elements;
   f.theme.value = prefs.theme || "system";
+  if (f.palette) f.palette.value = prefs.palette || "default";
   f.shelfnew.value = prefs.shelfnew || "bottom";
   if (f.sendmode) f.sendmode.value = prefs.sendmode || "queue";
   f.folder.value = prefs.folder || ""; f.yolo.checked = !!prefs.yolo;

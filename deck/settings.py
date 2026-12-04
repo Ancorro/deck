@@ -40,7 +40,8 @@ SAMPLING_AGENTS = ("plan", "build")
 
 # Settings sheet choices and their defaults (a missing key means the default).
 CHOICES = {"agent": AGENTS,
-           "theme": ("system", "light", "dark"), "shelfnew": ("bottom", "top"),
+           "theme": ("system", "light", "dark"), "palette": ("default", "elkrock"),
+           "shelfnew": ("bottom", "top"),
            "sendmode": ("queue", "now")}
 # The PC's margins beside the session pane are gone (user 2026-11-21: "make the side columns always at the edge, no
 # more adjsut margin"): their keys (padcw, feedcw, termw, b* for Minimize, full) are dropped, saved ones too.
@@ -50,7 +51,7 @@ QUICK_KEYS = ("harness", "esc", "tab", "stab", "ctrlc", "up", "down", "left", "r
 STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder", "host")
 STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
 DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
-            "theme": "system", "font": 13, "pcfont": 13, "ui": 100,
+            "theme": "system", "palette": "default", "font": 13, "pcfont": 13, "ui": 100,
             "pcui": 100, "uitext": 100, "pcuitext": 100,
             "composer": True,
             "statusbar": True, "statusitems": list(STATUS_DEFAULTS), "statusfmt": "",

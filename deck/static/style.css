@@ -45,6 +45,32 @@
   --seg-shadow: 0 1px 2px #0f172a17, inset 0 0 0 1px var(--frame-line);
   color-scheme: light;
 }
+:root[data-palette=elkrock] {
+  --bg: #1d1c1b; --frame: #232221; --frame-2: #2c2b29; --frame-3: #383633;
+  --frame-text: #f4f0e8; --frame-text-2: #b5afa7; --frame-text-3: #7f7a73; --frame-line: #f4f0e818;
+  --pane: #201f1e; --pane-2: #2a2826; --pane-3: #181716;
+  --pane-text: #f4f0e8; --pane-text-2: #b5afa7; --pane-text-3: #807b74; --pane-line: #f4f0e81a;
+  --accent: #e2583f !important; --on-accent: #ffffff !important;
+  --ok: #46c98b; --warn: #eab349; --danger: #f06558; --link: #f0826d;
+  --diff-add: #b4f0be; --diff-del: #ffc2b8; --diff-hunk: #f3b58e;
+  --pop-shadow: 0 0 0 1px var(--frame-line), 0 12px 32px #00000075;
+  --dialog-shadow: 0 0 0 1px var(--frame-line), 0 28px 68px #00000099;
+  --card-shadow: 0 1px 2px #00000033, 0 4px 14px #00000024;
+  --seg-shadow: 0 1px 2px #00000030, inset 0 0 0 1px var(--frame-line);
+}
+:root[data-palette=elkrock][data-theme=light] {
+  --bg: #f6f6f5; --frame: #f7f7f6; --frame-2: #efefed; --frame-3: #e3e3e0;
+  --frame-text: #1c1b1a; --frame-text-2: #555d66; --frame-text-3: #838a92; --frame-line: #1c1b1a17;
+  --pane: #ffffff; --pane-2: #f4f6f8; --pane-3: #ebeef2;
+  --pane-text: #1c1b1a; --pane-text-2: #555d66; --pane-text-3: #838a92; --pane-line: #1c1b1a17;
+  --accent: #c8402a !important; --on-accent: #ffffff !important;
+  --ok: #168a53; --warn: #b4690e; --danger: #c8402a; --link: #c8402a;
+  --diff-add: #116329; --diff-del: #a40e26; --diff-hunk: #9e2d1a;
+  --pop-shadow: 0 0 0 1px var(--frame-line), 0 10px 28px #1c1b1a18;
+  --dialog-shadow: 0 0 0 1px var(--frame-line), 0 24px 60px #1c1b1a24;
+  --card-shadow: 0 1px 2px #1c1b1a0e, 0 4px 14px #1c1b1a0b;
+  --seg-shadow: 0 1px 2px #1c1b1a16, inset 0 0 0 1px var(--frame-line);
+}
 /* the frame's colours, unless inside a pane */
 :root { --c-bg: var(--frame); --c-bg-2: var(--frame-2); --c-bg-3: var(--frame-3);
   --c-text: var(--frame-text); --c-text-2: var(--frame-text-2); --c-text-3: var(--frame-text-3); --c-line: var(--frame-line); }

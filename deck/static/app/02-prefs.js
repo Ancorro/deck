@@ -28,6 +28,8 @@ function applyPrefs() {
   $("#app").classList.toggle("debug", !!prefs.debug);
   $("#app").classList.toggle("padfullshut", !!prefs.padfullshut);
   document.documentElement.dataset.theme = shownTheme();
+  if (prefs.palette && prefs.palette !== "default") document.documentElement.dataset.palette = prefs.palette;
+  else delete document.documentElement.dataset.palette;
   themeColor();
   if (term) term.options.theme = termTheme();
   codeRetheme();

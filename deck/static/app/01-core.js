@@ -82,7 +82,7 @@ let chatNames = new Set(), chatView = null; // chat sessions by name; chatView: 
 let menuReq = null; // the tool row's open menu (openMenu): {rid, btn}
 let menuSession = null; // the session that menu was opened in (placeHarness closes it when another is opened)
 let led = "#ff4f12"; // the host's LED colour from /api/hosts; also the terminal cursor
-let prefs = { agent: "claude", folder: "", yolo: false, theme: "system", font: 13, pcfont: 13 };
+let prefs = { agent: "claude", folder: "", yolo: false, theme: "system", palette: "default", font: 13, pcfont: 13 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem("deck-prefs") || "{}")); } catch { /* defaults */ }
 const wide = window.matchMedia("(min-width: 1100px)");
 const sysDark = window.matchMedia("(prefers-color-scheme: dark)");

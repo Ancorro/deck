@@ -68,8 +68,8 @@ GOAL_SET = re.compile(r'A session-scoped Stop hook is now active with condition:
 STAMP = re.compile(r"\[(\w{3} \d{4}-\d\d-\d\d \d\d:\d\d [+-]\d{4})(?: · ([^\]]*))?\] ?")
 
 
-# The stamp's source when another session's agent sent the message (api/agents.py agent_session_send): the page labels it,
-# and the pane and Copy text mark it, so no one takes it for the user's (4-chat.js and sessions.chat_text match it too)
+# The stamp's source when another session's agent sent the message (api/sessions.py agent_session_send): the page labels it,
+# and the pane and Copy text mark it, so no one takes it for the user's (07-chat.js and sessions.chat_text match it too)
 AGENT_FROM = re.compile(r"agent in .+|another agent")
 
 

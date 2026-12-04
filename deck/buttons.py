@@ -137,7 +137,8 @@ unclear, ask one short question first. Reply at the end in a few lines: what was
 
 
 def bug_button(report: str, agent: str | None = None) -> dict:
-    """The header's bug button: a session on the Default agent in this checkout that fixes the report and deploys."""
+    """The header's bug button: a session on the Default agent in this checkout that fixes the report and
+    commits it locally (BUG_PROMPT: a push and deploy only after several commits, a large update, or when asked)."""
     report = report.strip()
     if not report:
         raise ValueError("describe the bug")

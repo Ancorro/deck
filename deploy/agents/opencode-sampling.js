@@ -1,4 +1,4 @@
-// OpenCode plugin (Deck's OpenCode config loads it, core.env_prefix): Harness → Sampling. Each request of
+// OpenCode plugin (Deck's OpenCode config loads it, agents.env_prefix): Harness → Sampling. Each request of
 // the plan or build agent gets that agent's temperature, top_p and top_k, read fresh from Deck's settings, so a change
 // applies without a restart. Skipped where OpenCode's model list says the model takes no temperature (reasoning
 // models), and for models in the skip list: the chat bridge adds a model there when it rejects them anyway.

@@ -56,7 +56,7 @@ async def watch(_app) -> None:
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
         while True:
             try:
-                live = list(_app["livestate"]["sessions"])  # as api/live.py last listed them
+                live = list(_app["livestate"]["sessions"])  # as api/sessions.py last listed them
                 hosts = await loop.run_in_executor(None, settings.hosts)
                 me = next((h for h in hosts["hosts"] if h["current"]), {})
                 for s in changes(seen, live, time.time()):

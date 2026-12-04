@@ -1,4 +1,4 @@
-"""The Code view's file routes (deck/code.py, deck/api/code.py): a folder listed one level at a time, text files read
+"""The Code view's file routes (deck/code.py, deck/api/shelf_board.py): a folder listed one level at a time, text files read
 as JSON (never served raw), saves that refuse to overwrite an agent's newer edit, and no way out of the folder asked for."""
 import pytest
 

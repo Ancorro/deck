@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the MSYS2 kit the Windows PC app uses (msys/ in the server folder, a Deck checkout; git ignores it): tmux, bash
-# and a few everyday tools, with only the DLLs they load. Deck runs every session in this tmux (deck/core.py), so
+# and a few everyday tools, with only the DLLs they load. Deck runs every session in this tmux (deck/sessions.py), so
 # Windows needs no WSL.
 # Run in an MSYS2 shell (CI: windows-latest has MSYS2 at C:\msys64):  bash desktop/msys-kit.sh [out dir]
 set -euo pipefail

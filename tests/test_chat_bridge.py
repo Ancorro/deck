@@ -115,7 +115,7 @@ def test_claude_model_pick_does_not_change_the_hosts_default(tmp_path, monkeypat
 def test_claude_effort_pick_and_2_1_322_replies_leave_the_hosts_defaults(tmp_path, monkeypatch):
     """Claude Code 2.1.322 writes a slash command's reply as a "user" record (not system/local_command) and saves an
     /effort pick per model under modelSettings: both still go back to the host's own defaults, and the note says the
-    pick is this session's (user 2026-11-11: cloud's Claude defaults had been changed by a chat's picks)."""
+    pick is this session's (user 2026-11-11: a host's Claude defaults had been changed by a chat's picks)."""
     from deck import chat_bridge
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     settings = tmp_path / ".claude" / "settings.json"
@@ -145,8 +145,8 @@ def test_claude_effort_pick_and_2_1_322_replies_leave_the_hosts_defaults(tmp_pat
 
 def test_claude_typing_waits_for_its_input_box(tmp_path, monkeypatch):
     """Keys typed before Claude draws its input box are kept and taken in as one input: "/model opus", "/effort medium"
-    and a message typed during a slow start reached it as one /model ("model=opus/effort medium[...] is market report
-    ok", user 2026-11-11). type() holds them until the box shows; a Stop gives way at once."""
+    and a message typed during a slow start reached it as one /model ("model=opus/effort medium[...]",
+    user 2026-11-11). type() holds them until the box shows; a Stop gives way at once."""
     import threading
 
     from deck import chat_bridge

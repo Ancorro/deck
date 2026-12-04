@@ -896,7 +896,7 @@ class Claude(Adapter):
     def run(self, first: str) -> int:
         self.prompt_lines = first.count("\n") + 1
         # The model it starts on: the session's pick, else the --model it is given (Deck's Default model), else the
-        # host's own. The settings file's alone showed a host default it was not running (cloud: "fable" for opus)
+        # host's own. The settings file's alone showed a host default it was not running (one host: "fable" for opus)
         flag = self.argv[self.argv.index("--model") + 1] if "--model" in self.argv[:-1] else ""
         self.redraw(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude",
                     self.b.prefs.get("mode") or ("bypassPermissions" if self.yolo else "default"))

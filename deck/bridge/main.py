@@ -107,7 +107,7 @@ def main(argv: list[str]) -> int:
         for k in [k for k in os.environ if k.startswith("DECK_")]:
             os.environ.pop(k, None)
     b.save(agent=agent, folder=os.getcwd(), host=host)  # a takeover from the state copy when this node is down (deck/site.py)
-    b.emit({"t": "clear", "log": time.time_ns()})  # this log's id: a page reconnecting to it carries on (api/chat.py)
+    b.emit({"t": "clear", "log": time.time_ns()})  # this log's id: a page reconnecting to it carries on (api/terminal.py)
     cur = []  # the running adapter (replaced by /resume and /new)
     cur_lock = threading.RLock()
     try:

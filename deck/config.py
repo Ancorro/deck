@@ -29,7 +29,7 @@ _load_env_file()
 WORK = os.environ.get("DECK_WORK", str(HOME / "work"))  # default folder for agent keys
 KEYS_DIR = os.path.join(WORK, "deck-keys")  # where the key-builder agent writes scripts
 HOST_NAME = os.environ.get("DECK_HOST_NAME") or platform.node()
-# Machine notes: a git repo every Deck host keeps a full copy of and syncs with its peers (deck/notes.py).
+# Machine notes: a git repo every Deck host keeps a full copy of and syncs with its peers (deploy/deck-notes).
 NOTES = Path(os.path.expanduser(os.environ.get("DECK_NOTES", str(HOME / "deck-notes"))))
 INVENTORY = os.environ.get("DECK_INVENTORY", str(NOTES / "inventory.toml"))
 # One skills folder for every agent CLI (deck/skills.py links each skill into each agent's own folder)

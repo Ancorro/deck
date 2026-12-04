@@ -105,7 +105,7 @@ def graph(url: str, out: dict) -> None:
 
 
 def main() -> int:
-    pages = [STATIC / "index.html", *sorted((STATIC / "app").glob("*.js"))]  # app.js is served joined from app/
+    pages = [STATIC / "index.html", *sorted((STATIC / "app").glob("*.js"))]  # the page and its modules (app/)
     names = sorted({u for f in pages for u in CLASSIC.findall(f.read_text(encoding="utf-8"))}
                    - set(MODULES))
     print("Classic files (integrity=... crossorigin=\"anonymous\"):")

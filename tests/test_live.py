@@ -1,4 +1,4 @@
-"""The column pushed, not polled (deck/api/live.py): one listing of this host's sessions for every page, a socket
+"""The column pushed, not polled (deck/api/sessions.py): one listing of this host's sessions for every page, a socket
 that sends the whole column when any of it changes, and other hosts' lists pushed in with the host key."""
 import asyncio
 import json

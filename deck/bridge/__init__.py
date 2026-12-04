@@ -4,7 +4,7 @@ Claude on Windows (the server's Python has it); started by agents.build_argv as
 
     python chat_bridge.py <agent> <chat dir> <session> <resume 0|1> <first message> -- <agent args...>
 
-Files in <chat dir> (the server tails and appends them, see server.terminal_chat):
+Files in <chat dir> (the server tails and appends them, see api/terminal.py terminal_chat):
     <session>.jsonl     events for the page, rewritten at each start: {"t": "clear"} then the history, then live ones
     <session>.in.jsonl  commands from the page: {"t": "say", "text"}, {"t": "abort"}, {"t": "quit"} (end the bridge),
                         {"t": "answer", "id", "value"},

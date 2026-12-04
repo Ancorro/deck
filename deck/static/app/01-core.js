@@ -71,7 +71,7 @@ let view = "deck"; // the view on screen: "term" (Terminal, with Review, Code, W
 let buttons = []; // the Pad's script keys (/api/buttons)
 let sessions = []; // every host's sessions (/api/sessions/all), named host/name
 let hostsSeen = []; // each host's last answer: online true, false (its last list kept), or null
-let syncSeen = ""; // the site journal's position at the last poll
+let syncSeen = ""; // the shared state's revision (sync.rev) at the last poll
 let term, fit, ws, attached = null; // the xterm.js terminal, its fit addon, the open socket; attached = open session
 let reconnectTimer;
 let reviewOn = false; // Review: the Chat view with a document beside the chat (PC)

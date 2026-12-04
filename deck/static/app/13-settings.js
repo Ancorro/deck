@@ -249,21 +249,26 @@ function openSettings() {
   if (f.git_checkpoints) f.git_checkpoints.checked = !!prefs.git_checkpoints;
   if (f.acp_command) f.acp_command.value = prefs.acp_command || "";
   if (f.stt_model) {
-    f.stt_model.value = prefs.stt_model || "auto";
+    const curStt = prefs.stt_model || "auto";
+    if (![...f.stt_model.options].some((o) => o.value === curStt)) f.stt_model.append(h("option", { value: curStt }, curStt));
+    f.stt_model.value = curStt;
     if (prefs.transcribe) {
       api("GET", "/api/transcribe/models").then((res) => {
         const list = $("#sttmodels");
         if (!list || !Array.isArray(res?.models) || !res.models.length) return;
+        const cur = prefs.stt_model || "auto";
         const seen = new Set();
         const opts = [];
-        for (const m of [{ id: "auto", label: "Auto" }, ...res.models]) {
+        for (const m of [...res.models, { id: "auto", label: "Auto" }]) {
           const id = typeof m === "string" ? m : m?.id;
           if (!id || seen.has(id)) continue;
           seen.add(id);
           const label = typeof m === "object" && m?.label ? m.label : id;
-          opts.push(h("option", { value: id, label }, label));
+          opts.push(h("option", { value: id }, label));
         }
+        if (!seen.has(cur)) opts.push(h("option", { value: cur }, cur));
         list.replaceChildren(...opts);
+        list.value = cur;
       }).catch(() => {});
     }
   }

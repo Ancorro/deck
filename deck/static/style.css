@@ -238,7 +238,7 @@ a { color: var(--link); }
   /* a chat's status line at its foot, under the message box, one quiet row */
   #term.chat > .agentbar { min-height: 0; margin: 2px 0 4px; padding: 0 var(--gutter); border-radius: 0; background: none; overflow: visible; }
   #term.chat > .agentbar .fpart { padding: 0; border: none; font-size: var(--fs-sm); line-height: 1.15; color: var(--pane-text-3); font-weight: 500; }
-  #term.chat > #say:has(~ .agentbar) { padding-bottom: 0; }
+  #term.chat > #say:has(~ .agentbar:not([hidden])) { padding-bottom: 0; }
   #view-term:has(#term.chat) { padding: 0; }
   #view-term:has(#term.chat) :is(#padcol, #shelf) { margin: 0; }
 }

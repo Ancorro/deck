@@ -20,23 +20,39 @@ function setPower(c) {
   root.setProperty("--on-accent", 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#121311" : "#fff6f0");
 }
 let hostList = [], hostCurrent = "", deckName = "", palette = [];
+let siteWriter = "";
+function applyHeaderHost() {
+  const active = (siteWriter && hostList.find((x) => x.name === siteWriter))
+    || hostList.find((x) => x.current);
+  const shown = hostList.length > 1
+    ? (active?.aka || active?.name || deckName || siteWriter || hostCurrent)
+    : (active?.aka || deckName || active?.name || hostCurrent);
+  if (!shown) return;
+  const activeLed = active?.led || led;
+  if (activeLed) {
+    setLed(activeLed);
+    setPower(activeLed);
+    if (term) term.options.theme = termTheme();
+  }
+  $("#hostname").textContent = shown;
+  document.title = `${shown} deck`;
+  try { localStorage.setItem("deck-name", JSON.stringify({ name: shown, led: activeLed })); } catch { /* fine */ }
+}
 async function loadHosts() {
   try {
-    const info = await api("GET", "/api/hosts");
+    const [info, site] = await Promise.all([
+      api("GET", "/api/hosts"),
+      api("GET", "/api/site").catch(() => null),
+    ]);
     const { current, hosts } = info;
     const before = hostList.map((x) => x.name).join();
     hostList = hosts; hostCurrent = current; deckName = info.alias || ""; palette = info.palette || [];
+    if (site) siteWriter = site.writer || "";
     if (hostList.map((x) => x.name).join() !== before) { loadTabTrash(); loadPlugins(hostList.map((x) => x.name)); warmHostSettings(hostList); }
-    loadSite();
     setPadOrder(info.pad || []); renderPad();
     if (info.led) setLed(info.led);
-    setPower(led);
-    if (term) term.options.theme = termTheme();
-    const me = hostList.find((x) => x.current);
-    const shown = me?.aka || deckName || current;
-    $("#hostname").textContent = shown;
-    document.title = `${shown} deck`;
-    try { localStorage.setItem("deck-name", JSON.stringify({ name: shown, led })); } catch { /* fine */ }
+    applyHeaderHost();
+    renderOrder();
     renderChips();
     refreshStatusBar();
   } catch { /* placeholder stays */ }
@@ -73,14 +89,16 @@ function renderOrder() {
     h("div", { class: "sethost" },
       h("button", { type: "button", class: "ghost small", title: "Move up", disabled: i === 0 ? "" : null, onclick: () => {
         const next = [...order]; [next[i - 1], next[i]] = [next[i], next[i - 1]];
-        saveSetting({ order: next }).then((ok) => { if (ok) { prefs.order = next; renderOrder(); } });
+        saveSetting({ order: next }).then((ok) => {
+          if (ok) { prefs.order = next; renderOrder(); loadSite(); setTimeout(loadSite, 2500); }
+        });
       } }, "▲"),
       h("div", { class: "sethostname" }, h("b", {}, `${i + 1}. ${hostLabel(name)}`),
         h("small", { class: "sethint" }, name + (name === siteWriter ? " · serves the site now" : "") + (name === hostCurrent ? " · this PC" : ""))))));
 }
-let siteWriter = "";
 async function loadSite() {
   try { const s = await api("GET", "/api/site"); siteWriter = s.writer || ""; } catch { siteWriter = ""; }
+  applyHeaderHost();
   renderOrder();
 }
 const STATUS_CHIPS = [

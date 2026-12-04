@@ -218,14 +218,17 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   const fullFn = js.slice(js.indexOf('function fullStatusPart('), js.indexOf('const STATUS_DEFAULTS'));
   const statusFns = js.slice(js.indexOf('const STATUS_DEFAULTS'), js.indexOf('const chatCache'));
   const bar = { hidden: false, dataset: {}, kids: [], replaceChildren(...c) { this.kids = c; } };
+  const term = { classList: { contains: (c) => c === 'chat' } };
+  const say = { hidden: false };
+  const ring = { hidden: true, title: '', classList: { toggle() {} }, querySelector: () => null };
   const ctx = {
-    $: (s) => s === '#agentbar' ? bar : null,
+    $: (s) => ({ '#agentbar': bar, '#term': term, '#say': say, '#statusring': ring })[s] || null,
     h: (tag, attrs, ...kids) => ({ tag, attrs, text: kids.join('') }),
     wide: { matches: true },
     attached: 'workstation/deck',
     sessions: [{ name: 'workstation/deck', host: 'workstation', project: '/home/u/projects/deck' }],
     hostLabel: (n) => n === 'workstation' ? 'desktop' : n,
-    prefs: { statusbar: true, statusitems: ['model', 'context', 'limits', 'folder'], statusfmt: '' },
+    prefs: { statusbar: true, statusitems: ['model', 'context', 'limits', 'folder', 'host'], statusfmt: '' },
     placeHarness: () => {},
     chatShown: () => null,
   };
@@ -234,18 +237,74 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', 'wk 30%', '$0.42'], mode: 'bypassPermissions' };
 
   ctx.renderStatusBar(ev);
-  assert.equal(bar.hidden, false);
+  assert.equal(bar.hidden, false, 'status line must remain visible on PC chats');
+  assert.equal(ring.hidden, false);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
-  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12%', 'Weekly 30%', 'deck']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12%', 'Weekly 30%', 'deck', 'desktop']);
 
   ctx.prefs.statusfmt = '[{host}] {folder} · {model} · {cost}';
   ctx.renderStatusBar(ev);
+  assert.equal(bar.hidden, false);
   assert.deepEqual(bar.kids.map((k) => k.text), ['[desktop] deck · opus 4.6 medium · $0.42']);
 
   ctx.prefs.statusbar = false;
   ctx.renderStatusBar(ev);
   assert.equal(bar.hidden, true);
+  assert.equal(ring.hidden, true);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
+});
+
+test('13-settings.js header shows the active site host instead of the follower serving the page', async () => {
+  const js = read('deck/static/app/13-settings.js');
+  const slice = js.slice(js.indexOf('let hostList ='), js.indexOf('try {\n  const seen ='));
+  const hostEl = { textContent: '' };
+  const storage = new Map();
+  let led = '';
+  let power = '';
+  const ctx = {
+    $: (s) => (s === '#hostname' ? hostEl : null),
+    api: async (_m, url) => {
+      if (url === '/api/hosts') {
+        return {
+          current: 'cloud-node',
+          alias: 'cloud',
+          led: '#558fec',
+          palette: ['#558fec', '#f1690e'],
+          pad: [],
+          hosts: [
+            { name: 'desk-node', aka: 'desktop', current: false, led: '#f1690e' },
+            { name: 'cloud-node', aka: 'cloud', current: true, led: '#558fec' },
+          ],
+        };
+      }
+      if (url === '/api/site') return { writer: 'desk-node', role: 'follower', order: ['desk-node', 'cloud-node'] };
+      return {};
+    },
+    get led() { return led; },
+    setLed: (c) => { led = c; },
+    setPower: (c) => { power = c; },
+    term: null,
+    termTheme: () => ({}),
+    document: { title: '' },
+    localStorage: { setItem: (k, v) => storage.set(k, v) },
+    loadTabTrash: () => {},
+    loadPlugins: () => {},
+    warmHostSettings: () => {},
+    setPadOrder: () => {},
+    renderPad: () => {},
+    renderOrder: () => {},
+    renderChips: () => {},
+    refreshStatusBar: () => {},
+    Promise,
+    JSON,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${slice}\nthis.loadHosts = loadHosts;`, ctx);
+  await ctx.loadHosts();
+  assert.equal(hostEl.textContent, 'desktop');
+  assert.equal(ctx.document.title, 'desktop deck');
+  assert.equal(power, '#f1690e');
+  assert.deepEqual(JSON.parse(storage.get('deck-name')), { name: 'desktop', led: '#f1690e' });
 });
 
 test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {

@@ -54,8 +54,8 @@ The Android app (`app/`, see [Phone app](install.md#phone-app)) is downloadable 
 
 | Element | Behaviour |
 |---|---|
-| Name | This host's alias (Settings → Hosts → Names and colours), else the Deck's name (Settings → General → Deck → Name), else the host name. Tap to open Settings |
-| Power LED (light-emitting diode) | This host's colour (see [Hosts](#hosts)) |
+| Name | The active site host's alias (Settings → Hosts → Names and colours; falls back to this host when single-host or no writer is known), else the Deck's name (Settings → General → Deck → Name), else the host name. Tap to open Settings |
+| Power LED (light-emitting diode) | The active site host's colour (see [Hosts](#hosts)) |
 | View tabs | Chat; Review (native built-in Review + Shelf plugin); Code (PC only); Plugins ▾ dropdown (enabled external UI plugins); Stream (Desktop VNC and embedded native Browser modes); Board |
 | Readout | `NO LINK` when the host is unreachable. Hidden otherwise |
 | PC buttons | Layouts (UI size 75–150%, UI text 75–150% and Text size, then save the current layout as a button: the columns plus those three sizes, all restored by its button; each saved one has Edit: Rename, Save current layout here, Delete. Right-clicking a layout's button opens the same menu), Keys and message box (hides both; not shown in chats) |

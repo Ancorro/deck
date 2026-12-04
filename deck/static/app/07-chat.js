@@ -114,7 +114,7 @@ function renderStatusBar(ev) {
   const ringBtn = $("#statusring");
   if (ringBtn) {
     const pct = parseContextPct(info?.context);
-    const hasDetails = Boolean(info && (info.context.length || info.limits.length || info.cost.length || info.folder || info.other.some((v) => v !== effortVal)));
+    const hasDetails = Boolean(info && (info.context.length || info.limits.length || info.cost.length || info.folder || info.host || info.other.some((v) => v !== effortVal)));
     ringBtn.hidden = !hasDetails || prefs.statusbar === false;
     if (!ringBtn.hidden) {
       const circ = 2 * Math.PI * 7.5;
@@ -131,11 +131,6 @@ function renderStatusBar(ev) {
     }
   }
   if (!info || prefs.statusbar === false) {
-    bar.hidden = true;
-    return placeHarness();
-  }
-  const inMsgBar = Boolean(wide.matches && $("#term")?.classList.contains("chat") && !$("#say")?.hidden);
-  if (inMsgBar) {
     bar.hidden = true;
     return placeHarness();
   }

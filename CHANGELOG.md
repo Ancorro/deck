@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Fixed the top-left Deck header name and LED showing the follower host's alias instead of the active site host (`GET /api/site` writer), and restored the chat status line (`#agentbar`) under the message box on PC browsers so `Show status line`, `Status line items`, and `Status line format` work on PC as well as phones.
 - Fixed Gemini (`agy`) sessions started with an initial prompt immediately flipping from `working` to `your_turn` on startup (`finish_ready()` now only emits `your_turn` when no turn is active).
 - Fixed slash commands and composer/Harness command menus (`/resume`, `/mode`, `/compact`, `/plan`, etc.) on brand-new local draft chats: typing a `/command`, clicking a Harness command, or opening a bridge-backed menu now starts the session cleanly and delivers the command through the bridge instead of showing `"Send a first message to use this menu"` / `"Terminal not connected yet"` or passing the slash command as an initial CLI prompt.
 - Fixed overlapping chat menus (`#harness`, `#msgmenu`, and `#slashmenu` are now mutually exclusive, `.hpop`/`.msgmenu` sit at `z-index: 25` above sidebars, right-aligned menus clamp left overflow in narrow split panes, and `.msgbar` wraps cleanly in all split views), and added **Restart** to the right-click session tab menu.

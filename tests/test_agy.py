@@ -546,3 +546,26 @@ def test_normalize_steps_and_claude_todowrite_blocks():
          "input": {"todos": [{"content": "Beta", "status": "completed"}]}},
     ])
     assert blocks == [{"kind": "steps", "items": [{"title": "Beta", "status": "done"}]}]
+
+
+def test_queued_initial_prompt_stays_working_until_turn_ends(agy):
+    a = agy
+    a.queue.append("Investigate the bug")
+    ready_session(a)
+    prompt_req = next(r for r in sent(a) if r.get("method") == "session/prompt")
+    assert a.busy and a.active_turns == 1
+    assert [e["s"] for e in events(a) if e["t"] == "state"] == ["working"]
+    assert a.b.status["state"] == "working"
+
+    a.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
+    assert not a.busy and a.active_turns == 0
+    assert [e["s"] for e in events(a) if e["t"] == "state"] == ["working", "your_turn"]
+    assert a.b.status["state"] == "your_turn"
+
+
+def test_idle_session_ready_without_initial_prompt_emits_your_turn(agy):
+    a = agy
+    ready_session(a)
+    assert not a.busy and a.active_turns == 0
+    assert [e["s"] for e in events(a) if e["t"] == "state"] == ["your_turn"]
+    assert a.b.status["state"] == "your_turn"

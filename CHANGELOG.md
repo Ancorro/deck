@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Fixed Gemini (`agy`) sessions started with an initial prompt immediately flipping from `working` to `your_turn` on startup (`finish_ready()` now only emits `your_turn` when no turn is active).
 - Fixed slash commands and composer/Harness command menus (`/resume`, `/mode`, `/compact`, `/plan`, etc.) on brand-new local draft chats: typing a `/command`, clicking a Harness command, or opening a bridge-backed menu now starts the session cleanly and delivers the command through the bridge instead of showing `"Send a first message to use this menu"` / `"Terminal not connected yet"` or passing the slash command as an initial CLI prompt.
 - Fixed overlapping chat menus (`#harness`, `#msgmenu`, and `#slashmenu` are now mutually exclusive, `.hpop`/`.msgmenu` sit at `z-index: 25` above sidebars, right-aligned menus clamp left overflow in narrow split panes, and `.msgbar` wraps cleanly in all split views), and added **Restart** to the right-click session tab menu.
 - Moved **Scripts** out of the left session column (where they hid whenever a right pane was open) into a collapsible **Scripts** section at the top of **Board**, and split **Stream** and **Web** back into two separate top-bar view tabs.

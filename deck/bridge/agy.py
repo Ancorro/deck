@@ -360,14 +360,16 @@ class Agy(JsonRpcAdapter):
             self.effort = want_effort
 
         def finish_ready():
+            self.bar()
+            self.usage()
             with self.qlock:
                 self.ready = True
                 queued, self.queue = self.queue, []
                 for text in queued:
                     self.command({"t": "say", "text": text})
-            self.bar()
-            self.usage()
-            self.b.state("your_turn")
+                idle = self.active_turns == 0 and not self.asks
+            if idle and not self.quiz:
+                self.b.state("your_turn")
 
         self._sync_session_prefs(finish_ready)
 
@@ -479,7 +481,9 @@ class Agy(JsonRpcAdapter):
                 self.b.answered(aid, value=val)
             with self.qlock:
                 active = self.active_turns
-            self.b.state("working" if active > 0 else "your_turn")
+                has_asks = bool(self.asks)
+            if not has_asks and not self.quiz:
+                self.b.state("working" if active > 0 else "your_turn")
 
     def conversations(self) -> list[tuple[str, str]]:
         """This folder's conversations from agy's own summary index, newest first."""

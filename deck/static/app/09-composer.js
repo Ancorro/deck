@@ -1297,7 +1297,7 @@ if (Dictation) {
       closeStreamAudio();
       if (keep && sock.readyState === 1) {
         try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
-        setTimeout(() => { try { sock.close(); } catch { /* ok */ } }, 1200);
+        setTimeout(() => { try { sock.close(); } catch { /* ok */ } }, 30000);
       } else {
         try { sock.close(); } catch { /* ok */ }
       }

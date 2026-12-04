@@ -254,8 +254,16 @@ function openSettings() {
       api("GET", "/api/transcribe/models").then((res) => {
         const list = $("#sttmodels");
         if (!list || !Array.isArray(res?.models) || !res.models.length) return;
-        const ids = [...new Set(["auto", ...res.models.map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean)])];
-        list.replaceChildren(...ids.map((id) => h("option", { value: id })));
+        const seen = new Set();
+        const opts = [];
+        for (const m of [{ id: "auto", label: "Auto" }, ...res.models]) {
+          const id = typeof m === "string" ? m : m?.id;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const label = typeof m === "object" && m?.label ? m.label : id;
+          opts.push(h("option", { value: id, label }, label));
+        }
+        list.replaceChildren(...opts);
       }).catch(() => {});
     }
   }

@@ -325,11 +325,20 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
 
   assert.match(html, /<section id="chat2pane" hidden>[\s\S]*?<select id="chat2pick"[\s\S]*?<button[^>]+id="chat2swap"[\s\S]*?<button[^>]+id="chat2close"[\s\S]*?<div id="chat2stack"[\s\S]*?<form id="chat2say"/);
   assert.match(html, /<aside id="chat2rail" class="chat2rail"[\s\S]*?<button[^>]+id="chat2head"/);
+  assert.match(css, /#term,\s*#docpane,\s*#codepane,\s*#webpane,\s*#pluginpane,\s*#chat2pane,/);
+  assert.match(css, /#term\.chat,\s*#chat2pane \{[^}]*font: var\(--fs-chat\)\/1\.62 var\(--prose\)/);
+  assert.match(css, /:is\(#term,\s*#chat2pane\)\.notools \.ctool/);
+  assert.match(css, /#msg,\s*#chat2msg \{[^}]*border: none;[^}]*resize: none;/);
+  assert.match(css, /#chat2pane > \.chat2say \.msgfield \{[^}]*background: transparent;[^}]*box-shadow: none;/);
+  assert.match(css, /#chat2pane > \.chat2say\.working:not\(\.has-text\) \.msgact button\[type=submit\] \{ display: none; \}/);
   assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none; width: 30px;/);
   assert.match(css, /#app\.review :is\([^)]*#chat2pane[^)]*\):not\(\[hidden\]\)/);
+  assert.match(prefs, /\$\("#chat2pane"\)\?\.classList\.toggle\("notools", prefs\.chattools === false\)/);
   assert.match(prefs, /chat2On \|\| \(\(screenOn \|\| boardOn\) && wide\.matches\)/);
   assert.match(prefs, /const pane = chat2On \? \$\("#chat2pane"\)/);
   assert.match(chat, /registerCoreHooks\(\{ setChat2, syncChat2Picker \}\)/);
+  assert.match(chat, /syncToLatest2\(\)/);
+  assert.match(chat, /syncChat2HasText\(\)/);
   assert.match(chat, /if \(old === chatView \|\| old === chat2View\) continue;/);
   assert.match(chat, /drawChatBatch\(e\.data, v === shown \|\| v === chat2View\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);

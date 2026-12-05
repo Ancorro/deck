@@ -196,12 +196,18 @@ function chatToEnd(box, frames = 3) {
 let stackEl = null;
 const chatStack = () => stackEl ||= h("div", { id: "chatstack" });
 // Scrolled well above a chat's end: a button over the end that goes back to the newest message.
-let latestEl = null;
+let latestEl = null, latestEl2 = null;
 const toLatest = () => latestEl ||= h("button", { type: "button", class: "tolatest", hidden: "", "aria-label": "Go to the newest message",
   title: "Go to the newest message", onclick: () => { if (chatView) chatToEnd(chatView.box); } }, "↓");
+const toLatest2 = () => latestEl2 ||= h("button", { type: "button", class: "tolatest", hidden: "", "aria-label": "Go to the newest message",
+  title: "Go to the newest message", onclick: () => { if (chat2View) chatToEnd(chat2View.box); } }, "↓");
 function syncToLatest() {
   const b = chatView?.box;
   toLatest().hidden = !b || b.scrollHeight - b.scrollTop - b.clientHeight < 120;
+}
+function syncToLatest2() {
+  const b = chat2View?.box;
+  toLatest2().hidden = !b || b.scrollHeight - b.scrollTop - b.clientHeight < 120;
 }
 function parkChat() {
   const v = chatView;
@@ -240,6 +246,7 @@ function chatViewFor(name) {
       // a size change moves the scroll position before the observer below hears of it: that is not the reader leaving the end
       if (box.clientWidth === box._w && box.clientHeight === box._h) box._atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       if (chatView?.box === box) syncToLatest();
+      if (chat2View?.box === box) syncToLatest2();
     }, { passive: true });
     // the pointer on a reply shows that reply's controls (style.css .cturnacts.hot); the gap between two parts changes nothing
     const cool = () => { box._hot = ""; box.querySelector(":scope > .cturnacts.hot")?.classList.remove("hot"); };
@@ -509,9 +516,10 @@ function drawChatBatch(data, shown) {
   } finally { chatBatch = false; liveDirty = null; }
   foldOldSteps(b);
   if (!shown) return;
-  if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars();
-  else if (v.turn) turnBar(v.turn);
+  if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars(true, v);
+  else if (v.turn) turnBar(v.turn, v);
   if (stick) chatToEnd(b);
+  if (typeof chat2View !== "undefined" && v === chat2View) syncToLatest2();
 }
 
 const chatShown = () => (chatShell && $("#term").contains(chatView?.box) && !chatView.box.classList.contains("parked") ? chatView : null);
@@ -905,7 +913,7 @@ function chatEvent(ev) {
         if (v === chat2View && $("#chat2msg")) {
           const inp = $("#chat2msg");
           inp.value = [...texts, inp.value].filter(Boolean).join("\n");
-          fitMsg(inp); inp.focus();
+          fitMsg(inp); syncChat2HasText(); inp.focus();
         } else {
           editInBox([...texts, $("#msg").value].filter(Boolean).join("\n"));
         }
@@ -946,7 +954,7 @@ function chatEvent(ev) {
         .some((el) => el.textContent.trim() || el.querySelector(".ctool") || [...el.querySelectorAll(".cprose.live")].some((b) => b._raw?.trim()));
       box.append(acts);
     }
-    if (!chatBatch) turnBar(v.turn);
+    if (!chatBatch) turnBar(v.turn, v);
   }
   for (const q of box.querySelectorAll(".cqueued")) if (q !== box.lastElementChild) box.append(q);
 }
@@ -994,7 +1002,7 @@ function userBubble(text, ts, from = "") {
     if (chat2View && chat2View.box.contains(el) && $("#chat2msg")) {
       const inp = $("#chat2msg");
       inp.value = quote;
-      fitMsg(inp); inp.focus();
+      fitMsg(inp); syncChat2HasText(); inp.focus();
     } else {
       editInBox(quote);
     }
@@ -1098,6 +1106,9 @@ function saveChat2State() {
 function chat2Candidates() {
   return sessions.filter((s) => s.chat && !s.draft);
 }
+function syncChat2HasText() {
+  $("#chat2say")?.classList.toggle("has-text", Boolean($("#chat2msg")?.value.trim()));
+}
 function syncChat2Working(v) {
   const working = Boolean(v?.working);
   const w = $("#chat2working"), stop = $("#chat2stop"), say = $("#chat2say");
@@ -1131,6 +1142,7 @@ function detachChat2() {
   v.stepsEl.remove();
   if (v !== chatView) chatStack().append(v.box);
   chat2View = null;
+  syncToLatest2();
   syncChat2Working(null);
   renderChat2Status(null);
 }
@@ -1156,17 +1168,20 @@ function attachChat2(name) {
     chat2View = v;
     chat2Name = name;
     v.box.classList.remove("parked");
-    stack.replaceChildren(v.box);
+    stack.replaceChildren(v.box, toLatest2());
     if (v.stepsEl.parentNode !== body) body.append(v.stepsEl);
     renderLiveSteps(v);
     syncChat2Working(v);
+    syncChat2HasText();
     renderChat2Status(v.lastStatus || null);
     if (empty) empty.hidden = true;
     if (say) say.hidden = false;
-    refreshBars(false, v);
+    if ($("#chat2msg")) fitMsg($("#chat2msg"));
+    refreshBars(true, v);
     const restore = () => { if (v.atEnd && prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
     restore();
-    requestAnimationFrame(() => { if (chat2View === v) restore(); });
+    syncToLatest2();
+    requestAnimationFrame(() => { if (chat2View === v) { restore(); syncToLatest2(); } });
   }
   connectChat(name);
   syncChat2Picker();
@@ -1250,7 +1265,7 @@ $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
   chat2View.socket.send(JSON.stringify({ t: "abort" }));
 });
-$("#chat2msg")?.addEventListener("input", (e) => fitMsg(e.target));
+$("#chat2msg")?.addEventListener("input", (e) => { fitMsg(e.target); syncChat2HasText(); });
 $("#chat2msg")?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
@@ -1282,6 +1297,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   setOptimisticWorking(v, true);
   inp.value = "";
   fitMsg(inp);
+  syncChat2HasText();
   inp.focus();
 });
 

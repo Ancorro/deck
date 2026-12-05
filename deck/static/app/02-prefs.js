@@ -25,6 +25,7 @@ function applyPrefs() {
     for (const el of document.querySelectorAll(`input[value=${a}]`)) el.closest("label").style.display = setUp.includes(a) ? "" : "none";
   $("#docsendon").checked = $("#codesendon").checked = prefs.readernote !== false;
   $("#term").classList.toggle("notools", prefs.chattools === false);
+  $("#chat2pane")?.classList.toggle("notools", prefs.chattools === false);
   $("#app").classList.toggle("debug", !!prefs.debug);
   $("#app").classList.toggle("padfullshut", !!prefs.padfullshut);
   document.documentElement.dataset.theme = shownTheme();

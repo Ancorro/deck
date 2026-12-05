@@ -74,7 +74,7 @@
 /* the frame's colours, unless inside a pane */
 :root { --c-bg: var(--frame); --c-bg-2: var(--frame-2); --c-bg-3: var(--frame-3);
   --c-text: var(--frame-text); --c-text-2: var(--frame-text-2); --c-text-3: var(--frame-text-3); --c-line: var(--frame-line); }
-#term, #docpane, #codepane, #webpane, #pluginpane, #screen, .fullread, #runtext, .lcd, .gframe .pane {
+#term, #docpane, #codepane, #webpane, #pluginpane, #chat2pane, #screen, .fullread, #runtext, .lcd, .gframe .pane {
   --c-bg: var(--pane); --c-bg-2: var(--pane-2); --c-bg-3: var(--pane-3);
   --c-text: var(--pane-text); --c-text-2: var(--pane-text-2); --c-text-3: var(--pane-text-3); --c-line: var(--pane-line); }
 /* washes: a little of the text colour over the surface (hover, a quiet fill) */
@@ -97,7 +97,7 @@ a { color: var(--link); }
 .label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 :focus:not(:focus-visible) { outline: none; }
-#msg:focus-visible, .tabname:focus-visible { outline: none; }
+#msg:focus-visible, #chat2msg:focus-visible, .tabname:focus-visible { outline: none; }
 .vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---- the app: one column on a phone; on a PC the header over the view, full width, so the tab column and the shelf
@@ -419,8 +419,8 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
 }
 
 /* ---- chats (07-chat.js): the agent's conversation on the screen ---- */
-#term.chat { flex-direction: column; padding: 0; touch-action: auto; font: var(--fs-chat)/1.62 var(--prose); --gutter: clamp(20px, 5%, 48px); }
-@media (min-width: 1100px) { #term.chat { --gutter: max(28px, calc(50% - 410px)); } }
+#term.chat, #chat2pane { flex-direction: column; padding: 0; touch-action: auto; font: var(--fs-chat)/1.62 var(--prose); --gutter: clamp(20px, 5%, 48px); }
+@media (min-width: 1100px) { #term.chat, #chat2pane { --gutter: max(28px, calc(50% - 410px)); } }
 #chatstack { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 #chatstack > .chatlog { grid-area: 1 / 1; min-height: 0; }
 .chatlog.parked { content-visibility: hidden; visibility: hidden; pointer-events: none; } /* a kept chat, hidden with its layout */
@@ -539,7 +539,7 @@ div.cfile.err { color: var(--danger); }
 .ctool.err[open] { border-left-color: color-mix(in srgb, var(--danger) 55%, transparent); }
 .ctool.err summary, .ctool.err summary b { color: var(--danger); }
 .ctool pre.cout:empty { display: none; }
-#term.notools .ctool, #term.notools .cmsg.agent:not(:has(> :not(.ctool))) { display: none; }
+:is(#term, #chat2pane).notools .ctool, :is(#term, #chat2pane).notools .cmsg.agent:not(:has(> :not(.ctool))) { display: none; }
 .cdesc { display: none; }
 .ctool[open] .carg.cmd { display: none; }
 .ctool[open] .cdesc { display: inline; font-family: var(--ui); color: var(--pane-text-2); }
@@ -963,10 +963,10 @@ div.cfile.err { color: var(--danger); }
 .stopbtn { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: var(--r-s); background: none; color: var(--c-text); transition: opacity var(--quick), background var(--quick); }
 .stopbtn:hover { background: var(--wash-2); }
 .stopbtn[hidden] { display: none; }
-.msgfield #msg { flex: 1 0 auto; }
-#msg { min-width: 0; padding: 5px 10px; border: none; outline: none; resize: none; background: transparent; color: var(--c-text); font: 400 var(--fs-chat)/1.36 var(--ui);
+.msgfield :is(#msg, #chat2msg) { flex: 1 0 auto; }
+#msg, #chat2msg { min-width: 0; padding: 5px 10px; border: none; outline: none; resize: none; background: transparent; color: var(--c-text); font: 400 var(--fs-chat)/1.36 var(--ui);
   min-height: calc(1.3em + 10px); }
-#msg::placeholder { color: var(--c-text-3); }
+#msg::placeholder, #chat2msg::placeholder { color: var(--c-text-3); }
 .msgbar { display: none; }
 /* shelf items attached to the next message, one line each above the text */
 #attach { flex: none; display: flex; flex-direction: column; gap: 4px; max-height: calc(40vh / var(--uizoom, 1)); overflow-y: auto; padding: 5px 5px 0; scrollbar-width: none; }
@@ -1038,33 +1038,35 @@ div.cfile.err { color: var(--danger); }
   #chat2rail #chat2head:hover { background: var(--wash); color: var(--frame-text); }
   #chat2rail .chat2label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
   #chat2rail.dropchat, #chat2pane.dropchat { box-shadow: inset 2px 0 0 var(--accent); }
-  /* Second chat pane (#chat2pane): header picker, live chat log, and composer */
-  #chat2pane { --gutter: max(18px, calc(50% - 360px)); }
-  .chat2head { flex: none; gap: 6px; padding: 6px 10px; }
+  /* Second chat pane (#chat2pane): header picker, live chat log, and composer (matches #term.chat and #say) */
+  .chat2head { flex: none; gap: 6px; padding: 5px 10px; font: 400 var(--fs)/1.4 var(--ui); background: var(--pane); }
   .chat2pick { flex: 1 1 auto; min-width: 0; height: 28px; padding: 2px 8px; border: none; border-radius: var(--r-s);
-    background: var(--frame-2); color: var(--frame-text); box-shadow: inset 0 0 0 1px var(--frame-line);
+    background: var(--pane-2); color: var(--pane-text); box-shadow: inset 0 0 0 1px var(--pane-line);
     font: 500 var(--fs-sm)/1.2 var(--ui); outline: none; cursor: pointer; }
-  .chat2pick:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
+  .chat2pick:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--pane-line)); }
   .chat2body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
-  .chat2stack { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
-  .chat2stack > .chatlog { padding: 14px var(--gutter) 16px; }
-  .chat2empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; pointer-events: none; }
+  .chat2stack { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); position: relative; overflow: hidden; }
+  .chat2stack > .chatlog { grid-area: 1 / 1; min-height: 0; padding: 12px var(--gutter) 12px; }
+  .chat2empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; pointer-events: none; font: 400 var(--fs)/1.5 var(--ui); }
   .chat2empty[hidden] { display: none; }
-  #chat2pane > .chat2say { flex: none; padding: 4px var(--gutter) 8px; background: var(--pane); }
+  #chat2pane > .chat2say { flex: none; padding: 2px var(--gutter) 8px; background: transparent; }
   #chat2pane > .chat2say:has(~ .chat2agentbar:not([hidden])) { padding-bottom: 0; }
-  #chat2pane > .chat2say .msgfield { flex: 1; min-width: 0; }
-  #chat2pane > .chat2say .msgpill { padding: 6px 8px 6px 14px; }
-  #chat2pane > .chat2say textarea { max-height: 140px; }
-  #chat2pane > .chat2say .msgact { display: flex; align-items: center; gap: 4px; }
-  #chat2pane > .chat2say button[type=submit] { width: 32px; height: 32px; border-radius: 50%; flex: none; display: grid; place-items: center;
-    background: var(--accent); color: var(--on-accent); transition: filter var(--quick), opacity var(--quick); }
-  #chat2pane > .chat2say button[type=submit]:hover { filter: brightness(1.08); }
-  #chat2pane > .chat2say .chat2foot { display: flex; align-items: center; gap: 10px; min-height: 20px; padding: 4px 4px 0;
-    font: 500 var(--fs-sm)/1.2 var(--ui); color: var(--pane-text-3); }
-  #chat2pane .chat2working { display: inline-flex; align-items: center; gap: 6px; color: var(--pane-text-2); }
+  #chat2pane > .chat2say .msgfield { position: relative; flex: 1; min-width: 0; gap: 6px; padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  #chat2pane > .chat2say .msgpill { padding: 9px 10px 9px 16px; border-radius: 16px; background: var(--pane-2); box-shadow: inset 0 0 0 1px var(--c-line); transition: box-shadow var(--quick), background var(--quick); }
+  #chat2pane > .chat2say .msgpill:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-text-3) 55%, var(--c-line)); }
+  #chat2pane > .chat2say #chat2msg, #chat2pane > .chat2say #chat2msg:focus { padding: 2px 0; min-height: 24px; max-height: 140px; line-height: 1.45; }
+  #chat2pane > .chat2say .msgact { display: flex; align-items: center; gap: 4px; padding-bottom: 1px; }
+  #chat2pane > .chat2say.working:not(.has-text) .msgact button[type=submit] { display: none; }
+  #chat2pane > .chat2say .msgact button[type=submit] { width: 26px; height: 26px; padding: 0; border-radius: var(--r-s); flex: none; display: grid; place-items: center;
+    background: var(--ink); color: var(--paper); box-shadow: none; transition: filter var(--quick), opacity var(--quick); }
+  #chat2pane > .chat2say .msgact button[type=submit]:hover { filter: brightness(1.08); }
+  #chat2pane > .chat2say .msgact button[type=submit] svg { width: 14px; height: 14px; }
+  #chat2pane > .chat2say .chat2foot { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px;
+    font: 400 var(--fs)/1 var(--ui); color: var(--c-text-2); }
+  #chat2pane .chat2working { display: inline-flex; align-items: center; gap: 6px; color: var(--c-text-2); }
   #chat2pane .chat2working[hidden] { display: none; }
   #chat2pane .chat2working .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-  #chat2pane .chat2meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chat2pane .chat2meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-3); }
   #chat2pane > .chat2agentbar { min-height: 0; margin: 2px 0 4px; padding: 0 var(--gutter); border-radius: 0; background: none; overflow: visible; }
   #chat2pane > .chat2agentbar .fpart { padding: 0; border: none; font-size: var(--fs-sm); line-height: 1.15; color: var(--pane-text-3); font-weight: 500; }
   .chip.on2 { box-shadow: inset -2px 0 0 var(--accent); }

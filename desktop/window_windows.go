@@ -20,6 +20,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
@@ -119,7 +120,10 @@ const pageScript = `(() => {
 
 func openWindow(url string) error {
 	// Per-monitor DPI aware: sharp text, and window pixels are the page's CSS px times devicePixelRatio
-	setDpiContext.Call(^uintptr(3))              // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
+	setDpiContext.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
+	if args := webviewCDPArgs(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"), os.Getenv("DECK_WEBVIEW_CDP_PORT")); args != "" {
+		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
+	}
 	data := filepath.Join(stateDir(), "webview") // Deck's page and the Web view's sites share it: logins persist
 	w := webview2.NewWithOptions(webview2.WebViewOptions{DataPath: data, AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{Title: "Deck", Width: 1500, Height: 950, Center: true, IconId: appIcon}})

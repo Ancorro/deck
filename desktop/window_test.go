@@ -23,3 +23,22 @@ func TestWebURL(t *testing.T) {
 		}
 	}
 }
+
+func TestWebViewCDPArgs(t *testing.T) {
+	cases := []struct {
+		existing, portEnv, want string
+	}{
+		{"", "", "--remote-debugging-port=9223"},
+		{"--lang=en-US", "", "--lang=en-US --remote-debugging-port=9223"},
+		{"", "9229", "--remote-debugging-port=9229"},
+		{"", "0", ""},
+		{"--lang=en-US", "off", "--lang=en-US"},
+		{"--remote-debugging-port=9222", "9229", "--remote-debugging-port=9222"},
+		{"", "not-a-port", "--remote-debugging-port=9223"},
+	}
+	for _, c := range cases {
+		if got := webviewCDPArgs(c.existing, c.portEnv); got != c.want {
+			t.Errorf("webviewCDPArgs(%q, %q) = %q, want %q", c.existing, c.portEnv, got, c.want)
+		}
+	}
+}

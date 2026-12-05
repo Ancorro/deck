@@ -1015,6 +1015,7 @@ div.cfile.err { color: var(--danger); }
 .composer button[type=submit]:active { filter: brightness(.9); }
 .composer #mic, .composer #upbtn { width: 26px; height: 26px; border-radius: var(--r-pill); background: none; color: var(--c-text-2); box-shadow: inset 0 0 0 1px var(--c-line); }
 .composer #mic.on { background: var(--accent); color: var(--on-accent); animation: mic 1.2s ease-in-out infinite; }
+.composer #mic.busy { opacity: .55; animation: mic 1.2s ease-in-out infinite; cursor: wait; }
 @keyframes mic { 50% { opacity: .65; } }
 .msgfield { flex: 1; min-width: 0; display: flex; flex-direction: column; border-radius: var(--r-l); background: var(--frame-2); box-shadow: inset 0 0 0 1px var(--c-line); transition: box-shadow var(--quick), background var(--quick); }
 #term.chat .msgfield { background: var(--pane-2); }
@@ -1073,6 +1074,7 @@ div.cfile.err { color: var(--danger); }
   #say .msgbar .mbr button[data-cmd="/mode"] { color: var(--c-text-2); font-weight: 400; }
   #say .msgbar :is(#mic, #upbtn) { width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: var(--r-s); background: transparent; color: var(--c-text-2); box-shadow: none; animation: none; }
   #say .msgbar #mic.on { background: var(--accent); color: var(--on-accent); }
+  #say .msgbar #mic.busy { opacity: .55; animation: mic 1.2s ease-in-out infinite; cursor: wait; }
   #say .msgbar #harnessbtn { font-size: 0; width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: var(--r-s); color: var(--c-text-2); }
   #say .msgbar #harnessbtn::after { content: "⋯"; font: 600 var(--fs-lg)/1 var(--ui); letter-spacing: 0; }
   #say .msgbar #statusring { width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: var(--r-s); color: var(--c-text-2); }
@@ -1470,6 +1472,7 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
 #settings .setrow:not(.stack) > input:not([type=checkbox], [type=color]) { width: 13em; padding: 6px 10px; border-radius: var(--r-s); background: var(--frame-2); border: 1px solid var(--frame-line); font-size: var(--fs); }
 #settings .setrow > input[type=number] { width: 6em; }
 #settings .setrow.stack > :not(.sethint, output) { grid-column: 1 / -1; grid-row: auto; justify-self: stretch; margin: 8px 0 0; }
+#settings .setrow.stack > select { width: 100%; max-width: none; }
 #settings .setrow.stack > :is(.agentpick, .folderchips) { margin-bottom: 2px; }
 #settings .setrow.stack > input:not([type=range]) { width: 100%; padding: 7px 10px; border-radius: var(--r-s); background: var(--frame-2); border: 1px solid var(--frame-line); }
 .setrow.link { cursor: pointer; }

@@ -1,0 +1,73 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '..');
+const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+
+test('09-composer.js connects directly to /ws/transcribe with ?model= and never passes /ws/transcribe to wsPath()', () => {
+  const js = read('deck/static/app/09-composer.js');
+  assert.doesNotMatch(js, /wsPath\(\s*["']\/ws\/transcribe/, 'wsPath is for session names, not raw /ws/transcribe');
+  assert.match(js, /new WebSocket\(`\$\{proto\}:\/\/\$\{location\.host\}\/ws\/transcribe\$\{sttModelQs\(\)\}`\)/);
+  assert.match(js, /fetch\(`\/api\/transcribe\$\{sttModelQs\(\)\}`/);
+  assert.match(js, /new AC\(\{ sampleRate: 16000 \}\)/);
+});
+
+test('13-settings.js applySttModelOptions defers replacement while select is focused and preserves current value', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const start = js.indexOf('let pendingSttOptions = null;');
+  const end = js.indexOf('let savedTimer;');
+  const listeners = {};
+  const list = {
+    value: 'parakeet-v2',
+    options: [
+      { value: 'auto', textContent: 'Auto' },
+      { value: 'parakeet-v2', textContent: 'Parakeet v2' },
+    ],
+    replaced: 0,
+    replaceChildren(...els) {
+      this.replaced += 1;
+      this.options = els;
+    },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+  };
+  const ctx = {
+    prefs: { stt_model: 'parakeet-v2' },
+    document: { activeElement: list },
+    $: (s) => (s === '#sttmodels' ? list : null),
+    h: (_tag, attrs, text) => ({ value: attrs.value, textContent: text }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${js.slice(start, end)}\nthis.applySttModelOptions = applySttModelOptions;`, ctx);
+
+  const items = [
+    { id: 'auto', label: 'Auto (parakeet-v2 on GPU)' },
+    { id: 'parakeet-v2', label: 'NVIDIA Parakeet TDT 0.6B v2' },
+    { id: 'whisper-turbo', label: 'Whisper Large v3 Turbo' },
+  ];
+
+  // Focused: must not clobber open dropdown
+  ctx.applySttModelOptions(list, items);
+  assert.equal(list.replaced, 0, 'must not replaceChildren while #sttmodels is focused');
+
+  // User changes selection before blur, then blurs -> updates options and keeps new value
+  ctx.prefs.stt_model = 'whisper-turbo';
+  ctx.document.activeElement = null;
+  listeners.blur();
+  assert.equal(list.replaced, 1);
+  assert.equal(list.value, 'whisper-turbo');
+
+  // Identical list: no-op replaceChildren
+  ctx.applySttModelOptions(list, items);
+  assert.equal(list.replaced, 1, 'identical options must not trigger replaceChildren');
+});
+
+test('13-settings.js saveSetting retries once on transient 503 retry response', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const fn = js.slice(js.indexOf('async function saveSetting('), js.indexOf('\n}\n', js.indexOf('async function saveSetting(')));
+  assert.match(fn, /if \(err\?\.retry \|\| err\?\.status === 503\)/);
+  const core = read('deck/static/app/01-core.js');
+  assert.match(core, /if \(data\.retry\) err\.retry = true;/);
+});

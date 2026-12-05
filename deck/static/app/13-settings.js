@@ -209,7 +209,9 @@ function renderAgentDefaults() {
 renderAgentDefaults();
 
 const MODEL_LIST = { computer: "claude" };
+let settingsOpenSeq = 0;
 async function loadModelDefaults(kind, sharedFetch = null) {
+  const seq = settingsOpenSeq;
   const select = $("#setform").elements[`model-${kind}`];
   if (!select) return;
   const blank = kind === "computer" ? "Claude's model" : "Agent default";
@@ -224,15 +226,19 @@ async function loadModelDefaults(kind, sharedFetch = null) {
   try {
     const list = MODEL_LIST[kind] || kind;
     const { data } = await (sharedFetch || api("GET", `/api/models/${list}`));
+    if (seq !== settingsOpenSeq) return;
     fill((data || []).filter((m) => m.model));
   } catch {
+    if (seq !== settingsOpenSeq) return;
     fill([]);
     const list = MODEL_LIST[kind] || kind;
     $("#seterr").textContent = `Could not load ${AGENT_NAME[list] || list} models on any host.`;
   }
-  select.disabled = false;
+  if (seq === settingsOpenSeq) select.disabled = false;
 }
 function openSettings() {
+  const seq = ++settingsOpenSeq;
+  pendingSttOptions = null;
   renderAgentDefaults();
   $("#setform details.setsec").open = wide.matches;
   let tab = "look";
@@ -270,23 +276,18 @@ function openSettings() {
     const curStt = prefs.stt_model || "auto";
     if (![...f.stt_model.options].some((o) => o.value === curStt)) f.stt_model.append(h("option", { value: curStt }, curStt));
     f.stt_model.value = curStt;
+    const hint = $("#stthint");
+    if (hint) hint.textContent = "speech-to-text backend (GPU offline or live streaming)";
     if (prefs.transcribe) {
       api("GET", "/api/transcribe/models").then((res) => {
+        if (seq !== settingsOpenSeq) return;
         const list = $("#sttmodels");
-        if (!list || !Array.isArray(res?.models) || !res.models.length) return;
-        const cur = prefs.stt_model || "auto";
-        const seen = new Set();
-        const opts = [];
-        for (const m of [...res.models, { id: "auto", label: "Auto" }]) {
-          const id = typeof m === "string" ? m : m?.id;
-          if (!id || seen.has(id)) continue;
-          seen.add(id);
-          const label = typeof m === "object" && m?.label ? m.label : id;
-          opts.push(h("option", { value: id }, label));
+        if (hint) {
+          if (res?.reachable === false) hint.textContent = "speech-to-text server offline on this host";
+          else if (res?.gpu) hint.textContent = `speech-to-text backend · GPU active (auto: ${res.auto || "gpu"})`;
+          else if (res?.reachable) hint.textContent = `speech-to-text backend · CPU (auto: ${res.auto || "cpu"})`;
         }
-        if (!seen.has(cur)) opts.push(h("option", { value: cur }, cur));
-        list.replaceChildren(...opts);
-        list.value = cur;
+        if (list && Array.isArray(res?.models) && res.models.length) applySttModelOptions(list, res.models);
       }).catch(() => {});
     }
   }
@@ -305,6 +306,38 @@ function openSettings() {
   $("#settings").showModal();
 }
 
+let pendingSttOptions = null;
+function applySttModelOptions(list, items) {
+  if (!list || !Array.isArray(items) || !items.length) return;
+  const cur = prefs.stt_model || "auto";
+  const seen = new Set();
+  const entries = [];
+  for (const m of [...items, { id: "auto", label: "Auto" }]) {
+    const id = typeof m === "string" ? m : m?.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof m === "object" && m?.label ? m.label : id;
+    entries.push([id, label]);
+  }
+  if (!seen.has(cur)) entries.push([cur, cur]);
+  const same = list.options.length === entries.length
+    && entries.every(([id, label], i) => list.options[i]?.value === id && list.options[i]?.textContent === label);
+  if (same) {
+    if (list.value !== cur) list.value = cur;
+    return;
+  }
+  if (document.activeElement === list) {
+    pendingSttOptions = items;
+    return;
+  }
+  pendingSttOptions = null;
+  list.replaceChildren(...entries.map(([id, label]) => h("option", { value: id }, label)));
+  list.value = cur;
+}
+$("#sttmodels")?.addEventListener("blur", () => {
+  if (pendingSttOptions) applySttModelOptions($("#sttmodels"), pendingSttOptions);
+});
+
 let savedTimer;
 function syncSettingControls(fields) {
   const f = $("#setform")?.elements;
@@ -319,6 +352,7 @@ function syncSettingControls(fields) {
     const el = f[k];
     if (!el || typeof v === "object") continue;
     if (el.type === "checkbox") el.checked = !!v;
+    else if (k === "stt_model") el.value = v || "auto";
     else el.value = v ?? "";
   }
   if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
@@ -342,7 +376,16 @@ async function saveSetting(fields) {
   applyPrefs();
   syncSettingControls(fields);
   try {
-    await api("PUT", "/api/settings", fields);
+    try {
+      await api("PUT", "/api/settings", fields);
+    } catch (err) {
+      if (err?.retry || err?.status === 503) {
+        await new Promise((r) => setTimeout(r, 700));
+        await api("PUT", "/api/settings", fields);
+      } else {
+        throw err;
+      }
+    }
   } catch (err) {
     done(false);
     for (const [k, v] of Object.entries(before)) { if (v === undefined) delete prefs[k]; else prefs[k] = v; }

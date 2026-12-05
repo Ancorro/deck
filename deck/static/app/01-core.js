@@ -181,6 +181,7 @@ function reloadWhenIdle() {
     if (document.visibilityState === "visible" && !$("#msg")?.value && !document.querySelector("dialog[open]")
       && !coreHooks.hasAnyAttachments?.()
       && !$("#mic")?.classList.contains("on")
+      && !$("#mic")?.classList.contains("busy")
       && !coreHooks.isRenaming?.()
       && !document.querySelector("#chips input, #layouts input")
       && !coreHooks.codeDirty?.()) location.reload();
@@ -212,7 +213,12 @@ async function api(method, path, body, headers = {}) {
   if (ASSETS && v && v !== ASSETS) reloadWhenIdle();
   const data = await r.json().catch(() => ({}));
   if (data.unpaired || data.pending) coreHooks.showPairGate?.(data.pending ? "wait" : "help");
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (!r.ok) {
+    const err = new Error(data.error || r.statusText);
+    err.status = r.status;
+    if (data.retry) err.retry = true;
+    throw err;
+  }
   if (at && typeof data.session === "string" && !data.session.includes("/")) data.session = `${at}/${data.session}`;
   return data;
 }

@@ -3,7 +3,7 @@
 import {
   $, AGENTS, AGENT_NAME, AGENT_TYPES, api, attached, chatView, clearSessionPatch, codeOn, copyText,
   getDraft, h, hostBase, hostOf, hostRow, isDraft, menuReq, menuSession, patchSession, poll, prefs, realName,
-  renderList, reviewOn, sessions, setMenuReq, setMenuSession, toast, uiZoom, upsertSession, view, wide, ws, wsPath,
+  renderList, reviewOn, sessions, setMenuReq, setMenuSession, toast, uiZoom, upsertSession, view, wide, ws,
 } from "./01-core.js";
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
 import { VIA, say } from "./06-terminal.js";
@@ -1199,7 +1199,17 @@ if (Dictation) {
 } else if (Speech || navigator.mediaDevices?.getUserMedia) {
   const mic = $("#mic"), msg = $("#msg");
   let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
-  let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null;
+  let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null, sttFlushTimer = 0;
+  const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+  const sttModelQs = () => {
+    const m = (prefs.stt_model || "").trim();
+    return m && m !== "auto" ? `?model=${encodeURIComponent(m)}` : "";
+  };
+  const setMicBusy = (busy) => {
+    mic.classList.toggle("busy", busy);
+    mic.disabled = busy;
+    mic.title = busy ? "Transcribing…" : "Dictate";
+  };
   const closeStreamAudio = () => {
     try { sttProc?.disconnect(); } catch { /* ok */ }
     sttProc = null;
@@ -1216,13 +1226,15 @@ if (Dictation) {
       for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
       return pcm;
     }
-    const ratio = fromRate / outRate, len = Math.max(1, Math.round(input.length / ratio));
+    const ratio = fromRate / outRate, len = Math.max(1, Math.floor(input.length / ratio));
     const pcm = new Int16Array(len);
     for (let i = 0; i < len; i++) {
-      const start = Math.floor(i * ratio), end = Math.min(input.length, Math.floor((i + 1) * ratio));
-      let acc = 0, n = 0;
-      for (let j = start; j < end; j++) { acc += input[j]; n++; }
-      const s = n ? acc / n : 0;
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = input[idx] || 0;
+      const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
+      const s = s0 + (s1 - s0) * frac;
       pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
     }
     return pcm;
@@ -1231,17 +1243,20 @@ if (Dictation) {
     const tok = ++whisperSeq, targetSession = draftFor;
     let committed = sepBase(msg.value);
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+    } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
     if (!listening || tok !== whisperSeq || draftFor !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
     sttStream = stream;
-    const sock = new WebSocket(wsPath("/ws/transcribe"));
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
     sttWs = sock;
     let opened = false;
     sock.onopen = () => {
       if (!listening || tok !== whisperSeq || draftFor !== targetSession) { sock.close(); closeStreamAudio(); return; }
       opened = true;
       const AC = window.AudioContext || window.webkitAudioContext;
-      sttCtx = new AC();
+      try { sttCtx = new AC({ sampleRate: 16000 }); } catch { sttCtx = new AC(); }
       if (sttCtx.state === "suspended") sttCtx.resume().catch(() => {});
       const src = sttCtx.createMediaStreamSource(stream);
       sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
@@ -1260,7 +1275,8 @@ if (Dictation) {
       if (tok !== whisperSeq || draftFor !== targetSession) return;
       let d;
       try { d = JSON.parse(ev.data); } catch { return; }
-      if (d.error) { toast(`STT: ${d.error}`); stop(); return; }
+      if (d.error) { setMicBusy(false); toast(`STT: ${d.error}`); stop(); return; }
+      if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
       const txt = (d.text || "").trim();
       if (!txt) return;
       msg.value = committed + txt;
@@ -1278,6 +1294,11 @@ if (Dictation) {
     };
     sock.onclose = () => {
       if (sttWs === sock) sttWs = null;
+      if (tok === whisperSeq) {
+        clearTimeout(sttFlushTimer);
+        sttFlushTimer = 0;
+        setMicBusy(false);
+      }
       closeStreamAudio();
     };
   };
@@ -1285,7 +1306,9 @@ if (Dictation) {
     const tok = ++whisperSeq, targetSession = draftFor;
     const base = sepBase(msg.value);
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+    } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
     if (!listening || tok !== whisperSeq || draftFor !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
     const chunks = [];
     media = new MediaRecorder(stream);
@@ -1294,9 +1317,9 @@ if (Dictation) {
       stream.getTracks().forEach((t) => t.stop());
       media = null;
       if (!keep || tok !== whisperSeq || draftFor !== targetSession) return;
-      mic.disabled = true;
+      setMicBusy(true);
       try {
-        const r = await fetch("/api/transcribe", { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
+        const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || r.statusText);
         const text = (data.text || "").trim();
@@ -1305,25 +1328,31 @@ if (Dictation) {
           fitMsg(msg);
           syncHasText();
         }
-      } catch (e) { toast(`Whisper: ${e.message}`); }
-      finally { if (tok === whisperSeq) mic.disabled = false; }
+      } catch (e) { toast(`Voice: ${e.message}`); }
+      finally { if (tok === whisperSeq) setMicBusy(false); }
     };
     media.start();
   };
   const stop = (send) => {
     listening = false; mic.classList.remove("on"); rec?.stop();
     keep = send !== true;
-    if (!keep) ++whisperSeq;
+    if (!keep) { ++whisperSeq; setMicBusy(false); }
     if (media?.state === "recording") media.stop();
     if (sttWs) {
       const sock = sttWs;
       sttWs = null;
       closeStreamAudio();
       if (keep && sock.readyState === 1) {
+        setMicBusy(true);
         try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
-        setTimeout(() => { try { sock.close(); } catch { /* ok */ } }, 30000);
+        clearTimeout(sttFlushTimer);
+        sttFlushTimer = setTimeout(() => {
+          try { sock.close(); } catch { /* ok */ }
+          setMicBusy(false);
+        }, 45000);
       } else {
         try { sock.close(); } catch { /* ok */ }
+        setMicBusy(false);
       }
     } else {
       closeStreamAudio();

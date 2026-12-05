@@ -379,16 +379,16 @@ def _with_stt_model(url: str, model: str = "") -> str:
 async def transcribe_models(request):
     """Query the configured modular STT service for its available models/backends."""
     if not config.TRANSCRIBE_URL:
-        return web.json_response({"models": [], "configured": False})
+        return web.json_response({"models": [], "configured": False, "reachable": False})
     import aiohttp
     url = re.sub(r"/transcribe/?$", "/models", config.TRANSCRIBE_URL)
     try:
         async with request.app["peer_http"].get(url, timeout=aiohttp.ClientTimeout(total=5, sock_connect=2)) as r:
             if r.status == 200:
-                return web.json_response({**(await r.json(content_type=None)), "configured": True})
+                return web.json_response({**(await r.json(content_type=None)), "configured": True, "reachable": True})
     except (TimeoutError, OSError, aiohttp.ClientError, ValueError):
         pass
-    return web.json_response({"models": [], "configured": True})
+    return web.json_response({"models": [], "configured": True, "reachable": False})
 
 
 async def transcribe_ws(request):

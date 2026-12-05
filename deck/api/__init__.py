@@ -56,7 +56,8 @@ async def ws_pipe(ws: web.WebSocketResponse, up) -> web.WebSocketResponse:
 
 from . import access, git, host, plugins, sessions, shelf_board, site_peers, terminal  # noqa: E402
 
-ROUTE_MODULES = (sessions, site_peers, shelf_board, git, terminal, plugins, access, host)
+# Register `host` before `terminal` so literal `/ws/transcribe` is never shadowed by `/ws/{name}` on aiohttp 3.8.x.
+ROUTE_MODULES = (sessions, site_peers, shelf_board, git, host, terminal, plugins, access)
 
 
 def make_app() -> web.Application:

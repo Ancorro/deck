@@ -83,6 +83,15 @@ test('index.html voice model options clearly display model size and streaming ty
   }
 });
 
+test('deck/api/__init__.py registers host before terminal so /ws/transcribe is not shadowed by /ws/{name}', () => {
+  const py = read('deck/api/__init__.py');
+  const m = py.match(/ROUTE_MODULES\s*=\s*\(([^)]+)\)/);
+  assert.ok(m, 'ROUTE_MODULES tuple found');
+  const mods = m[1].split(',').map((s) => s.trim());
+  assert.ok(mods.indexOf('host') >= 0 && mods.indexOf('terminal') >= 0);
+  assert.ok(mods.indexOf('host') < mods.indexOf('terminal'), 'host must precede terminal');
+});
+
 test('13-settings.js saveSetting retries once on transient 503 retry response', () => {
   const js = read('deck/static/app/13-settings.js');
   const fn = js.slice(js.indexOf('async function saveSetting('), js.indexOf('\n}\n', js.indexOf('async function saveSetting(')));

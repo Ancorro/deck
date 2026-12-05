@@ -6,6 +6,7 @@ import {
   wide, ws, wsPath,
 } from "./01-core.js";
 import { closeAuxPanes, placeHarness, saveState, sessionKey, syncSplit } from "./02-prefs.js";
+import { materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { editInBox, fillMenu, fitMsg, migrateComposerKey, renderAttached, sessionAttaches } from "./09-composer.js";
@@ -413,6 +414,7 @@ function renderDraftStatus(name) {
     ...(d.type && d.type !== "pi" ? { mode: prefs.yolo ? "yolo" : "ask" } : {}) };
   if (v) v.lastStatus = ev;
   if (chatView && chatView.name === name) renderStatusBar(ev);
+  if (chat2View && chat2View.name === name) renderChat2Status(ev);
 }
 function showOptimisticSending(v, text) {
   if (!v || !text || text.trim().startsWith("/")) return null;
@@ -461,14 +463,20 @@ function migrateDraftChat(draftName, realFull, row) {
     chatCache.set(realFull, v);
   }
   const wasAttached = attached === draftName;
+  const wasRight = chat2Name === draftName || (v && chat2View === v);
   if (wasAttached) {
     setAttached(realFull);
     saveState({ [sessionKey()]: realFull });
   }
+  if (wasRight) {
+    chat2Name = realFull;
+    saveChat2State();
+  }
   migrateComposerKey(draftName, realFull);
   dropDraft(draftName);
   if (row) upsertSession(row, hostOf(realFull));
-  if (wasAttached || v?.outbox?.length) connectChat(realFull);
+  if (wasAttached || wasRight || v?.outbox?.length) connectChat(realFull);
+  if (wasRight) syncChat2Picker();
   return v;
 }
 function connectChat(name) {
@@ -1115,11 +1123,11 @@ function setBars(list) {
 function saveChat2State() {
   try {
     localStorage.setItem(CHAT2_OPEN_KEY, chat2On ? "1" : "");
-    if (chat2Name) localStorage.setItem(CHAT2_SESS_KEY, chat2Name);
+    if (chat2Name && !isDraft(chat2Name)) localStorage.setItem(CHAT2_SESS_KEY, chat2Name);
   } catch { /* fine */ }
 }
 function chat2Candidates() {
-  return sessions.filter((s) => s.chat && !s.draft && !s.offline && (s.running || s.name === attached || s.name === chat2Name))
+  return sessions.filter((s) => s.chat && !s.offline && (s.running || s.draft || s.name === attached || s.name === chat2Name))
     .sort((a, b) => (a.host === HOME_HOST ? 0 : 1) - (b.host === HOME_HOST ? 0 : 1) || (b.created || 0) - (a.created || 0));
 }
 function syncChat2HasText() {
@@ -1165,7 +1173,7 @@ function detachChat2() {
 function attachChat2(name) {
   const pane = $("#chat2pane"), stack = $("#chat2stack"), body = $("#chat2body"), empty = $("#chat2empty"), say = $("#chat2say");
   if (!pane || !stack) return;
-  if (!name || !sessions.some((s) => s.name === name && s.chat && !s.draft)) {
+  if (!name || !sessions.some((s) => s.name === name && s.chat)) {
     detachChat2();
     chat2Name = "";
     if (empty) empty.hidden = false;
@@ -1285,25 +1293,29 @@ function swapChats() {
   } finally {
     swappingChats = false;
   }
-  if (!isDraft(left) && sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
+  if (sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
 }
 
 $("#chat2head")?.addEventListener("click", () => setChat2(true));
 $("#chat2close")?.addEventListener("click", () => setChat2(false));
 $("#chat2swap")?.addEventListener("click", () => swapChats());
+$("#chat2new")?.addEventListener("click", () => openNew("", false, { pane: "chat2" }));
+$("#chat2new")?.addEventListener("contextmenu", (e) => { e.preventDefault(); openNew("", true, { pane: "chat2" }); });
 $("#chat2titlebtn")?.addEventListener("click", (e) => {
   const list = chat2Candidates();
-  if (!list.length) return toast("No other chats open");
   const r = e.currentTarget.getBoundingClientRect();
   const multiHost = new Set(list.map((s) => s.host)).size > 1;
-  popMenu(r.left, r.bottom + 4, (item) => list.map((s) => {
-    const tag = s.name === chat2Name ? " ✓" : s.name === attached ? " (left)" : "";
-    const label = `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${tag}`;
-    return item(label, () => {
-      if (s.name === attached) swapChats();
-      else attachChat2(s.name);
-    });
-  }));
+  popMenu(r.left, r.bottom + 4, (item) => [
+    ...list.map((s) => {
+      const tag = s.name === chat2Name ? " ✓" : s.name === attached ? " (left)" : "";
+      const label = `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${tag}`;
+      return item(label, () => {
+        if (s.name === attached) swapChats();
+        else attachChat2(s.name);
+      });
+    }),
+    item("+ New chat", () => openNew("", false, { pane: "chat2" })),
+  ]);
 });
 $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
@@ -1330,6 +1342,38 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   if (s?.offline) return toast("That host is offline");
   const modeNow = prefs.sendmode === "now";
   const now = forceNow ? !modeNow : modeNow;
+  if (isDraft(v.name)) {
+    const d = getDraft(v.name);
+    const restore = () => {
+      if (chat2View === v && !inp.value) {
+        inp.value = text;
+        fitMsg(inp);
+        syncChat2HasText();
+      }
+    };
+    inp.value = "";
+    fitMsg(inp);
+    syncChat2HasText();
+    if (d?.committing || text.startsWith("/")) {
+      const payload = { t: "say", d: text, via: VIA, ...(now ? { now: true } : {}) };
+      if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
+      setOptimisticWorking(v, true);
+      if (!d?.committing) {
+        materializeDraft(v.name, { text: "" }).then((real) => {
+          if (!real) {
+            const i = v.outbox?.indexOf(payload) ?? -1;
+            if (i >= 0) v.outbox.splice(i, 1);
+            setOptimisticWorking(v, false);
+            restore();
+          }
+        });
+      }
+    } else {
+      materializeDraft(v.name, { text }).then((real) => { if (!real) restore(); });
+    }
+    inp.focus();
+    return;
+  }
   if (now && v.working) sendNowNext = { name: v.name, at: Date.now() };
   const payload = { t: "say", d: text, via: VIA, ...(now ? { now: true } : {}) };
   if (v.socket?.readyState === 1) {

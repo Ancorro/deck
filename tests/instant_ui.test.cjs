@@ -265,6 +265,10 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   const ctx = {
     chatCache,
     attached: 'cloud/other-tab',
+    chat2Name: '',
+    chat2View: null,
+    saveChat2State: () => {},
+    syncChat2Picker: () => {},
     migrateComposerKey: () => {},
     dropDraft: () => {},
     upsertSession: () => {},
@@ -280,6 +284,20 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   ctx.migrateDraftChat('cloud/draft-1', 'cloud/deck-claude-2', { name: 'deck-claude-2' });
   assert.equal(chatCache.get('cloud/deck-claude-2'), fakeView);
   assert.deepEqual(connected, ['cloud/deck-claude-2']);
+
+  // Also verify right-pane draft migration updates chat2Name, saves state, syncs picker, and connects.
+  const rightView = { name: 'cloud/draft-2', outbox: [], restored: false };
+  chatCache.set('cloud/draft-2', rightView);
+  ctx.chat2Name = 'cloud/draft-2';
+  ctx.chat2View = rightView;
+  let savedRight = 0, syncedRight = 0;
+  ctx.saveChat2State = () => { savedRight++; };
+  ctx.syncChat2Picker = () => { syncedRight++; };
+  ctx.migrateDraftChat('cloud/draft-2', 'cloud/deck-codex-3', { name: 'deck-codex-3' });
+  assert.equal(ctx.chat2Name, 'cloud/deck-codex-3');
+  assert.equal(savedRight, 1);
+  assert.equal(syncedRight, 1);
+  assert.deepEqual(connected, ['cloud/deck-claude-2', 'cloud/deck-codex-3']);
 });
 
 test('chat menus are mutually exclusive, right-aligned menus clamp left overflow, and tabMenu includes Restart', () => {

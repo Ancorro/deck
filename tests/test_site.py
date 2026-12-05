@@ -313,3 +313,38 @@ def test_restore_and_replay_tar_are_atomic_on_corrupt_or_oversized_archive(nodes
     with pytest.raises(ValueError):
         site.replay_tar(valid_bytes)
     assert json.loads((b / "settings.json").read_text())["alias"] == "Keep"
+
+
+def test_board_delete_and_restore_bump_site_rev_and_invalidate_snapshot(nodes):
+    from deck import board
+
+    nodes("a")
+    site.become_writer()
+    site.scan(True)
+    card = board.post({"kind": "note", "title": "Hello", "text": "World"})
+    rev_post = site.rev()
+    snap_before = site.snapshot()
+    assert snap_before
+
+    board.delete(card["id"])
+    rev_del = site.rev()
+    assert rev_del > rev_post, "board.delete must advance site rev via site.note_write"
+    snap_del = site.snapshot()
+
+    b = nodes("b")
+    site.become_follower("a")
+    site.restore(snap_del)
+    replicated = json.loads((b / "board.json").read_text(encoding="utf-8"))
+    assert replicated[0]["id"] == card["id"] and replicated[0].get("deleted")
+
+    nodes("a")
+    site.become_writer()
+    board.restore(card["id"])
+    rev_restore = site.rev()
+    assert rev_restore > rev_del, "board.restore must advance site rev via site.note_write"
+    snap_restore = site.snapshot()
+    nodes("b")
+    site.become_follower("a")
+    site.restore(snap_restore)
+    replicated_after = json.loads((b / "board.json").read_text(encoding="utf-8"))
+    assert replicated_after[0]["id"] == card["id"] and not replicated_after[0].get("deleted")

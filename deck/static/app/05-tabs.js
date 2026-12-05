@@ -171,7 +171,7 @@ startPointerDrag($("#chips"), {
     const c = e.target.closest(".chip[data-name]");
     if (!c) return null;
     const s = sessions.find((x) => x.name === c.dataset.name);
-    return { target: c, c, into: null, dropPane: null, isLiveChat: Boolean(s?.chat && !s.draft && !s.offline) };
+    return { target: c, c, into: null, dropPane: null, isLiveChat: Boolean(s?.chat && !s.offline) };
   },
   immediate: (_, e) => e.pointerType === "mouse" || $("#chips").classList.contains("arranging"),
   onHold(st) {
@@ -285,7 +285,7 @@ function tapChip(name, ev = null) {
   const s = sessions.find((x) => x.name === name);
   if (s?.offline) return toast(`${s.host} is offline: its chats wait there till it's back`);
   if (padOpen && !wide.matches) $("#padhead").click();
-  const isLiveChat = Boolean(s?.chat && !s.draft);
+  const isLiveChat = Boolean(s?.chat);
   if (wide.matches && ev?.shiftKey && isLiveChat) {
     if (name === attached && chat2On && chat2Name) return swapChats();
     if (name !== attached) { openChat2(name); return; }
@@ -298,7 +298,7 @@ function tabMenu(chip, x, y) {
   if (!s) return;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   popMenu(x, y, (item) => [
-    wide.matches && s.chat && !s.draft ? item("Open in right pane", () => openChat2(s.name)) : null,
+    wide.matches && s.chat ? item("Open in right pane", () => openChat2(s.name)) : null,
     item("Rename", () => renameTab(chip)),
     s.chat && !s.draft && AGENT_TYPES.includes(s.type) ? item("Restart", async () => {
       try { await api("POST", `/api/sessions/${encodeURIComponent(s.name)}/restart`); toast("Restarting…"); }
@@ -417,10 +417,15 @@ async function startOn(path, body, host = "") {
   const full = !host || host === HOME_HOST ? res.session : `${host}/${res.session}`;
   return { session: full, row: res.row || null };
 }
-async function startAgent(type, computer = false, host = "", worktree = false) {
+async function startAgent(type, computer = false, host = "", worktree = false, { pane = "" } = {}) {
   const draft = createDraft({ host, type, computer, worktree });
-  openSession(draft.name);
-  if (typeof wide !== "undefined" && wide?.matches) $("#msg")?.focus();
+  if (pane === "chat2") {
+    openChat2(draft.name);
+    if (typeof wide !== "undefined" && wide?.matches) $("#chat2msg")?.focus();
+  } else {
+    openSession(draft.name);
+    if (typeof wide !== "undefined" && wide?.matches) $("#msg")?.focus();
+  }
   return draft.name;
 }
 function newPress(host, arranging = () => false) {
@@ -440,25 +445,28 @@ function newPress(host, arranging = () => false) {
     onclick: () => { if (held) { held = false; return; } if (arranging()) arrangeTabs(false); else openNew(host); },
   };
 }
-async function openNew(host = "", pick = false) {
+async function openNew(host = "", pick = false, { pane = "" } = {}) {
   const request = ++newSessionRequest;
   const dlg = $("#newsess");
+  const inRight = pane === "chat2";
   const remote = host && host !== HOME_HOST;
   const straight = !pick && prefs.agentpick === false;
-  if (straight && !remote && agentsOn(prefs).includes(prefs.agent)) return startAgent(prefs.agent, false, host);
-  dlg.querySelector("h2").textContent = host ? `New session on ${host}` : "New session";
+  if (straight && !remote && agentsOn(prefs).includes(prefs.agent)) return startAgent(prefs.agent, false, host, false, { pane });
+  const heading = host ? (inRight ? `New chat on ${host}` : `New session on ${host}`) : (inRight ? "New chat" : "New session");
+  dlg.querySelector("h2").textContent = heading;
   if ($("#newwt")) $("#newwt").checked = false;
   const renderChoices = (available) => {
     const agents = agentsOn(available);
-    if (straight && agents.includes(prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(prefs.agent, false, host); }
+    if (straight && agents.includes(prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(prefs.agent, false, host, false, { pane }); }
     if (!dlg.open) dlg.showModal();
     const row = (glyph, title, run, keepOpen = false) => hostRow({ glyph, title, onclick: () => { if (!keepOpen) dlg.close(); return run(); } });
     const wantWt = () => Boolean($("#newwt")?.checked);
     const showMain = () => {
-      dlg.querySelector("h2").textContent = host ? `New session on ${host}` : "New session";
-      $("#newlist").replaceChildren(row("$", "Terminal", () => newShell(host)),
-        ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, false, host, wantWt()))),
-        ...(available.computer && agents.length ? [row(ICON.computer, "Computer", () => {
+      dlg.querySelector("h2").textContent = heading;
+      $("#newlist").replaceChildren(
+        ...(inRight ? [] : [row("$", "Terminal", () => newShell(host))]),
+        ...agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent(a, false, host, wantWt(), { pane }))),
+        ...(!inRight && available.computer && agents.length ? [row(ICON.computer, "Computer", () => {
           if (agents.length === 1) { dlg.close(); return startAgent(agents[0], true, host, wantWt()); }
           dlg.querySelector("h2").textContent = host ? `Computer on ${host}` : "Computer session";
           $("#newlist").replaceChildren(
@@ -709,4 +717,4 @@ async function loadTabTrash() {
 
 const setTabOrder = (v) => { tabOrder = v; };
 
-export { loadTabTrash, materializeDraft, renaming, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder, warmHostSettings };
+export { loadTabTrash, materializeDraft, openNew, renaming, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder, warmHostSettings };

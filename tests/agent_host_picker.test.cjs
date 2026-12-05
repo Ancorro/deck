@@ -36,6 +36,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
       return method === 'GET' ? await remote() : { session: 'deck-agy-test' };
     },
     poll: async () => {}, openSession: (name) => calls.push({ opened: name }),
+    openChat2: (name) => calls.push({ openedChat2: name }),
     newShell: () => {}, toast: (message) => calls.push({ error: message }),
     opened: [],
   };
@@ -183,4 +184,22 @@ test('Computer mode starts immediately when only one non-Claude agent is install
   await comp.onclick();
   assert.equal(dialog.open, false);
   assert.deepEqual({ ...calls[0].draft }, { host: 'cloud', type: 'agy', computer: true, worktree: false, name: 'cloud/draft-1' });
+});
+
+test('openNew with pane=chat2 offers chat agents only and opens the new draft in the right pane', async () => {
+  const { ctx, calls, list, dialog } = picker(null, { agents: ['claude', 'codex'], computer: true });
+  await ctx.openNew('', false, { pane: 'chat2' });
+  assert.equal(dialog.open, true);
+  assert.deepEqual(labels(list), ['Claude', 'Codex']);
+  await list.children[1].onclick();
+  assert.equal(dialog.open, false);
+  assert.deepEqual({ ...calls[0].draft }, { host: 'cloud', type: 'codex', computer: false, worktree: false, name: 'cloud/draft-1' });
+  assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
+});
+
+test('openNew with pane=chat2 and choose-each-time off opens default agent directly in the right pane', async () => {
+  const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+  await ctx.openNew('', false, { pane: 'chat2' });
+  assert.equal(dialog.shown, 0);
+  assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
 });

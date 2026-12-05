@@ -27,6 +27,7 @@ _deleted: set[str] = set()  # DIRS rels deleted while this node served as writer
 _sent: dict[str, int] = {}  # follower -> rev last pushed
 _push_backoff: dict[str, tuple[int, float]] = {}  # follower -> (fails, next_try_ts)
 _snap_cache: tuple[int, bytes] | None = None
+_wake_loop: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
 MAX_RESTORE_BYTES = 128 * 1024 * 1024
 
 
@@ -137,7 +138,14 @@ def note_write(rel: str) -> int:
             _seen[p_rel] = (st.st_size, st.st_mtime_ns)
         except OSError:
             pass
-        return bump(p_rel)
+        nxt = bump(p_rel)
+        wl = _wake_loop
+        if wl is not None:
+            try:
+                wl[0].call_soon_threadsafe(wl[1].set)
+            except RuntimeError:
+                pass
+        return nxt
 
 
 def _merge_settings(data: bytes, p: Path) -> bytes:
@@ -583,17 +591,28 @@ async def tick(http) -> None:
 
 
 async def loop(app) -> None:
+    global _wake_loop
     _state["rev"] = _load_rev()
     await asyncio.to_thread(scan, True)
     if not above() or not auth.host_key():
         become_writer()
-    await asyncio.sleep(3)
-    while True:
-        try:
-            if auth.host_key():
-                await tick(app["peer_http"])
-            else:
-                become_writer()
-        except Exception as e:
-            print(f"site: {e!r}", flush=True)
-        await asyncio.sleep(POLL)
+    ev = asyncio.Event()
+    _wake_loop = (asyncio.get_running_loop(), ev)
+    try:
+        await asyncio.sleep(3)
+        while True:
+            ev.clear()
+            try:
+                if auth.host_key():
+                    await tick(app["peer_http"])
+                else:
+                    become_writer()
+            except Exception as e:
+                print(f"site: {e!r}", flush=True)
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=POLL)
+            except TimeoutError:
+                pass
+    finally:
+        if _wake_loop is not None and _wake_loop[1] is ev:
+            _wake_loop = None

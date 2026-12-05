@@ -104,8 +104,14 @@ def move(card_id: str, raw: dict) -> None:
 
 def delete(card_id: str, forever: bool = False) -> None:
     """To the trash can (restorable for KEEP_DELETED), or gone."""
-    _store.delete(card_id, forever=forever)
+    with _store.lock:
+        _store.delete(card_id, forever=forever)
+        from . import site
+        site.note_write("board.json")
 
 
 def restore(card_id: str) -> None:
-    _store.restore(card_id)
+    with _store.lock:
+        _store.restore(card_id)
+        from . import site
+        site.note_write("board.json")

@@ -458,30 +458,65 @@ async function saveFile(blob, name) {
 }
 
 // ---- the board: structured responsive card dashboard (side split pane on PC, full view on phone) ----
-let boardCards = [], boardTick = 0, boardStamp = "", boardFilter = "all";
+let boardCards = [], boardTick = 0, boardStamp = "", boardFilter = "all", boardLoadSeq = 0;
+const boardPending = new Map(); // id -> { deleted: number, until: number }
+const BOARD_SETTLE_MS = 8000;
 const boardSeen = () => +(localStorage.getItem("deck-board-seen") || 0);
 const boardVisible = () => view === "board" || (view === "term" && boardOn && wide.matches);
 const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
 const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
 const matchesFilter = (c, f) => f === "all" || (f === "note" ? !["alert", "status"].includes(c.kind || "note") : c.kind === f);
+const boardCardsStamp = () => JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted ? 1 : 0, c.kind, c.title, c.text, c.url])]);
+function holdBoardDelete(id, deleted) {
+  const entry = { deleted, until: Infinity };
+  boardPending.set(id, entry);
+  return (ok) => {
+    if (boardPending.get(id) !== entry) return;
+    if (ok) entry.until = Date.now() + BOARD_SETTLE_MS;
+    else boardPending.delete(id);
+  };
+}
+function applyPendingBoard(cards) {
+  const now = Date.now();
+  for (const [id, p] of boardPending) {
+    if (p.until < now) { boardPending.delete(id); continue; }
+    const card = cards.find((c) => c.id === id);
+    if (!card) {
+      if (p.until < Infinity) boardPending.delete(id);
+      continue;
+    }
+    if (Boolean(card.deleted) === Boolean(p.deleted)) {
+      if (p.until < Infinity) boardPending.delete(id);
+      continue;
+    }
+    if (p.deleted) card.deleted = p.deleted;
+    else delete card.deleted;
+  }
+  return cards;
+}
 async function loadBoard(now = false) {
   const open = boardVisible();
   if (!now && !open && boardTick++ % 5) return;
-  try { boardCards = await api("GET", "/api/board"); } catch { return; }
+  const seq = ++boardLoadSeq;
+  let freshCards;
+  try { freshCards = await api("GET", "/api/board"); } catch { return; }
+  if (seq !== boardLoadSeq) return;
+  boardCards = applyPendingBoard(freshCards);
   if (open) {
     try { localStorage.setItem("deck-board-seen", String(Date.now() / 1000)); } catch { /* fine */ }
   }
   const fresh = boardCards.filter((c) => !c.deleted && c.at > boardSeen()).length;
   $("#boardnew").hidden = !fresh || open;
   $("#boardnew").textContent = fresh > 99 ? "99+" : String(fresh);
-  const stamp = JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted, c.kind, c.title, c.text, c.url])]);
-  if (open && (now || stamp !== boardStamp)) {
-    boardStamp = stamp;
+  const stamp = boardCardsStamp();
+  if (open && stamp !== boardStamp) {
     renderBoard();
+    if ($("#boardbin")?.open) renderBin();
   }
 }
 const cardFrom = (c) => c.meta?.host && c.session ? `${c.meta.host}/${c.session}` : c.session || "";
 function renderBoard() {
+  boardStamp = boardCardsStamp();
   const active = boardCards.filter((c) => !c.deleted);
   const binned = boardCards.length - active.length;
   $("#boardtrashn").hidden = !binned;
@@ -515,7 +550,22 @@ function renderBin() {
   renderList($("#boardbinlist"), gone.map((c) => h("div", { class: "boardbinrow" },
     h("span", {}, c.title || (c.text || c.url || "").split("\n")[0].slice(0, 80) || "Card"),
     h("button", { type: "button", class: "ghost", onclick: async () => {
-      await api("POST", `/api/board/${c.id}/restore`).catch((e) => toast(e.message)); await loadBoard(true); renderBin();
+      const done = holdBoardDelete(c.id, 0);
+      boardLoadSeq++;
+      const live = boardCards.find((x) => x.id === c.id);
+      if (live) delete live.deleted;
+      else delete c.deleted;
+      renderBoard();
+      renderBin();
+      try {
+        await api("POST", `/api/board/${c.id}/restore`);
+        done(true);
+      } catch (e) {
+        done(false);
+        toast(e.message);
+      }
+      await loadBoard(true);
+      renderBin();
     } }, "Restore"))), "Empty.");
 }
 $("#boardtrash").onclick = () => { renderBin(); $("#boardbin").showModal(); };
@@ -558,8 +608,20 @@ function boardCard(c) {
   const remove = h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from Trash for 30 days)",
     onclick: async (e) => {
       e.stopPropagation();
-      card.remove(); c.deleted = Date.now() / 1000;
-      await api("DELETE", `/api/board/${c.id}`).catch((err) => toast(err.message));
+      const now = Date.now() / 1000;
+      const done = holdBoardDelete(c.id, now);
+      boardLoadSeq++;
+      const live = boardCards.find((x) => x.id === c.id);
+      if (live) live.deleted = now;
+      else c.deleted = now;
+      renderBoard();
+      try {
+        await api("DELETE", `/api/board/${c.id}`);
+        done(true);
+      } catch (err) {
+        done(false);
+        toast(err.message);
+      }
       loadBoard(true);
     } }, "×");
   const top = h("div", { class: "boardtop" },

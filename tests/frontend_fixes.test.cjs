@@ -404,3 +404,84 @@ test('Mode button and /mode slash command are enabled for all permission-capable
   assert.match(chat, /"read-only": "Read-only"/);
   assert.match(chat, /default: "Ask"/);
 });
+
+test('single-pane PC chat view centers the chat column in the window instead of offsetting by the session column', () => {
+  const css = read('deck/static/style.css');
+
+  assert.match(css, /#app:not\(\.review\) \.termwrap \{ --padw: 54px; --railw: 30px; \}/);
+  assert.match(css, /#app:not\(\.review\)\.padfullshut \.termwrap:has\(> #padcol\.shut\) \{ --padw: 16px; \}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 252px; \}/);
+  assert.match(css, /#app:not\(\.review\) #term\.chat \{[\s\S]*--chatshift: calc\(\(var\(--padw\) - var\(--railw\)\) \/ 2\);[\s\S]*--gutter-l: clamp\(28px, calc\(50% - 410px - var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);[\s\S]*--gutter-r: clamp\(28px, calc\(50% - 410px \+ var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);/);
+  assert.match(css, /\.chatlog \{[^}]*padding: 12px var\(--gutter-r, var\(--gutter\)\) 12px var\(--gutter-l, var\(--gutter\)\);/);
+  assert.match(css, /\.tolatest \{[^}]*margin: 0 var\(--gutter-r, var\(--gutter\)\) 10px var\(--gutter-l, var\(--gutter\)\);/);
+  assert.match(css, /#say, #term\.chat #say \{ padding: 2px var\(--gutter-r, var\(--gutter\)\) 8px var\(--gutter-l, var\(--gutter\)\); \}/);
+  assert.match(css, /#term\.chat > \.agentbar \{[^}]*padding: 0 var\(--gutter-r, var\(--gutter\)\) 0 var\(--gutter-l, var\(--gutter\)\);/);
+  assert.match(css, /\.projbar \{[^}]*padding: 3px var\(--gutter-r, var\(--gutter\)\) 3px var\(--gutter-l, var\(--gutter\)\);/);
+  assert.match(css, /\.chatsteps \{[^}]*margin: 2px var\(--gutter-r, var\(--gutter\)\) 4px var\(--gutter-l, var\(--gutter\)\);/);
+});
+
+test('PC Two-chat view lets users start a new chat in an empty second pane and materializes right-pane drafts', () => {
+  const html = read('deck/static/index.html');
+  const css = read('deck/static/style.css');
+  const chat = read('deck/static/app/07-chat.js');
+
+  assert.match(html, /<div id="chat2empty" class="chat2empty" hidden>[\s\S]*?<button type="button" id="chat2new" class="primary">\+ New chat<\/button>/);
+  assert.doesNotMatch(css, /\.chat2empty \{[^}]*pointer-events: none/);
+  assert.match(chat, /\$\("#chat2new"\)\?\.addEventListener\("click", \(\) => openNew\("", false, \{ pane: "chat2" \}\)\);/);
+  assert.match(chat, /item\("\+ New chat", \(\) => openNew\("", false, \{ pane: "chat2" \}\)\)/);
+  assert.match(chat, /const wasRight = chat2Name === draftName \|\| \(v && chat2View === v\);/);
+  assert.match(chat, /if \(isDraft\(v\.name\)\) \{[\s\S]*materializeDraft\(v\.name, \{ text \}\)/);
+});
+
+test('Board deletion holds optimistic state across stale follower polls and skips redundant DOM rebuilds', () => {
+  const js = read('deck/static/app/10-shelf.js');
+  const start = js.indexOf('// ---- the board:');
+  const end = js.indexOf('let boardType =', start);
+  assert.ok(start > 0 && end > start);
+  const slice = js.slice(start, end);
+
+  assert.match(slice, /const boardPending = new Map\(\);/);
+  assert.match(slice, /const seq = \+\+boardLoadSeq;/);
+  assert.match(slice, /if \(seq !== boardLoadSeq\) return;/);
+  assert.match(slice, /if \(open && stamp !== boardStamp\)/);
+
+  // Behavioral check: holdBoardDelete + applyPendingBoard keep deleted cards hidden on stale follower responses
+  // and release once the server catches up or on failure.
+  const helperSlice = js.slice(
+    js.indexOf('const boardPending ='),
+    js.indexOf('async function loadBoard'),
+  );
+  const ctx = { Map, Date, Boolean, JSON, boardFilter: 'all', boardCards: [] };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${helperSlice}\nthis.holdBoardDelete = holdBoardDelete; this.applyPendingBoard = applyPendingBoard; this.boardPending = boardPending;`,
+    ctx,
+  );
+
+  const done = ctx.holdBoardDelete('c1', 1234.5);
+  // Stale response from follower before sync must keep c1 deleted
+  const stale = [{ id: 'c1', title: 'A' }, { id: 'c2', title: 'B' }];
+  ctx.applyPendingBoard(stale);
+  assert.equal(stale[0].deleted, 1234.5);
+  assert.equal(stale[1].deleted, undefined);
+
+  // Confirm delete succeeded; still held while follower catches up
+  done(true);
+  const stillStale = [{ id: 'c1', title: 'A' }];
+  ctx.applyPendingBoard(stillStale);
+  assert.equal(stillStale[0].deleted, 1234.5);
+  assert.equal(ctx.boardPending.has('c1'), true);
+
+  // Once server reflects deletion, pending entry clears automatically
+  const synced = [{ id: 'c1', title: 'A', deleted: 1235.0 }];
+  ctx.applyPendingBoard(synced);
+  assert.equal(synced[0].deleted, 1235.0);
+  assert.equal(ctx.boardPending.has('c1'), false);
+
+  // Failed delete clears immediately so card rolls back
+  const failDone = ctx.holdBoardDelete('c2', 2000);
+  failDone(false);
+  const afterFail = [{ id: 'c2', title: 'B' }];
+  ctx.applyPendingBoard(afterFail);
+  assert.equal(afterFail[0].deleted, undefined);
+});

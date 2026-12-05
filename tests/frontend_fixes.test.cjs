@@ -427,7 +427,7 @@ test('single-pane PC chat view centers the chat column in the window instead of 
 
   assert.match(css, /#app:not\(\.review\) \.termwrap \{ --padw: 54px; --railw: 30px; \}/);
   assert.match(css, /#app:not\(\.review\)\.padfullshut \.termwrap:has\(> #padcol\.shut\) \{ --padw: 16px; \}/);
-  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 252px; \}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 168px; \}/);
   assert.match(css, /#app:not\(\.review\) #term\.chat \{[\s\S]*--chatshift: calc\(\(var\(--padw\) - var\(--railw\)\) \/ 2\);[\s\S]*--gutter-l: clamp\(28px, calc\(50% - 410px - var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);[\s\S]*--gutter-r: clamp\(28px, calc\(50% - 410px \+ var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);/);
   assert.match(css, /\.chatlog \{[^}]*padding: 12px var\(--gutter-r, var\(--gutter\)\) 12px var\(--gutter-l, var\(--gutter\)\);/);
   assert.match(css, /\.tolatest \{[^}]*margin: 0 var\(--gutter-r, var\(--gutter\)\) 10px var\(--gutter-l, var\(--gutter\)\);/);
@@ -501,4 +501,12 @@ test('Board deletion holds optimistic state across stale follower polls and skip
   const afterFail = [{ id: 'c2', title: 'B' }];
   ctx.applyPendingBoard(afterFail);
   assert.equal(afterFail[0].deleted, undefined);
+});
+
+test('expanded PC session column is 168px wide (~66% of 252px) with matching narrow breakpoint and chat centering --padw', () => {
+  const css = read('deck/static/style.css');
+  assert.match(css, /#padcol:not\(\.shut\) \{ position: relative; inset: auto; width: 168px; margin: 0; box-shadow: inset -1px 0 0 var\(--frame-line\); \}/);
+  assert.match(css, /@media \(max-width: 820px\) \{\s*#padcol:not\(\.shut\) \{ width: min\(168px, 34vw\); \}\s*\}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 168px; \}/);
+  assert.match(css, /@media \(max-width: 820px\) \{[\s\S]*?#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: min\(168px, 34vw\); \}/);
 });

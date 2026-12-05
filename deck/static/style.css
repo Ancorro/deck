@@ -417,7 +417,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   #app.padfullshut #padcol.shut { width: 16px; cursor: pointer; }
   #app.padfullshut #padcol.shut > :not(#padhead) { display: none; }
   #app.padfullshut #padcol.shut #padhead { flex: 1; height: auto; }
-  #padcol:not(.shut) { position: relative; inset: auto; width: 252px; margin: 0; box-shadow: inset -1px 0 0 var(--frame-line); }
+  #padcol:not(.shut) { position: relative; inset: auto; width: 168px; margin: 0; box-shadow: inset -1px 0 0 var(--frame-line); }
   .termwrap:has(#padcol:not(.shut)) { padding-left: 0; }
   #padcol .chip { height: 36px; min-height: 36px; padding: 0 10px; gap: 9px; font-size: var(--fs); }
   #padcol .chip.newchip { height: 30px; min-height: 30px; }
@@ -431,7 +431,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   #padscripts, #tabtrash { font-size: var(--fs-sm); }
   #padcol .key { font-size: var(--fs-sm); }
   @media (max-width: 820px) {
-    #padcol:not(.shut) { width: min(210px, 34vw); }
+    #padcol:not(.shut) { width: min(168px, 34vw); }
   }
 }
 
@@ -442,7 +442,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   /* Single-pane PC chat: center the chat column in the window instead of offsetting it by #padcol (left) vs #chat2rail (30px right). */
   #app:not(.review) .termwrap { --padw: 54px; --railw: 30px; }
   #app:not(.review).padfullshut .termwrap:has(> #padcol.shut) { --padw: 16px; }
-  #app:not(.review) .termwrap:has(> #padcol:not(.shut)) { --padw: 252px; }
+  #app:not(.review) .termwrap:has(> #padcol:not(.shut)) { --padw: 168px; }
   #app:not(.review) #term.chat {
     --chatshift: calc((var(--padw) - var(--railw)) / 2);
     --gutter-l: clamp(28px, calc(50% - 410px - var(--chatshift)), max(28px, calc(100% - 848px)));
@@ -450,7 +450,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   }
   @media (max-width: 820px) {
     #term.chat, #chat2pane { --gutter: max(16px, calc(50% - 410px)); }
-    #app:not(.review) .termwrap:has(> #padcol:not(.shut)) { --padw: min(210px, 34vw); }
+    #app:not(.review) .termwrap:has(> #padcol:not(.shut)) { --padw: min(168px, 34vw); }
     #app:not(.review) #term.chat {
       --gutter-l: clamp(16px, calc(50% - 410px - var(--chatshift)), max(16px, calc(100% - 848px)));
       --gutter-r: clamp(16px, calc(50% - 410px + var(--chatshift)), max(16px, calc(100% - 848px)));

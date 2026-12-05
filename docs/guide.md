@@ -160,9 +160,9 @@ The right-hand Code sidebar also has a **Git** tab (`deck/git.py`, `deck/api/git
 
 ### Web view (PC)
 
-Shows a web page beside the chat inside an iframe (or in the Deck app window `deck-app.exe`, a browser laid over the pane with the window's own logins). While it is open, links clicked anywhere in Deck open there (Ctrl, Cmd or Shift-click still opens a browser tab).
+Shows a compact tabbed web viewer beside the chat inside mounted iframes (or in the Deck app window `deck-app.exe`, a browser laid over the pane with the window's own logins). Opening Web view with no tabs open (or clicking **+**) opens embedded Google (`webhp?igu=1` in regular browsers so it loads directly without proxying, or `google.com` in `deck-app.exe`); the address bar doubles as a Google search omnibox, **G** jumps to Google, **⤢** expands the viewer across the workspace (hiding the chat pane while toggled), and middle-click or **×** closes tabs. While Web view is open, links clicked anywhere in Deck open in a Web tab (Ctrl, Cmd or Shift-click still opens a browser tab).
 
-In a regular browser, external sites that block cross-origin framing (`X-Frame-Options` or CSP `frame-ancestors`) are detected via `/api/web/probe` and rendered through Deck's authenticated `/api/web/proxy` inside an opaque `sandbox` iframe (with link clicks and `GET` forms navigating back through Web view, and **Open tab ↗** available when a site needs your browser's own cookies or logins). Local, private, and tailnet addresses always load directly without proxying.
+In a regular browser, external sites that block cross-origin framing (`X-Frame-Options` or CSP `frame-ancestors`) are detected via `/api/web/probe` and rendered through Deck's authenticated `/api/web/proxy` inside an opaque `sandbox` iframe (with link clicks and `GET` forms navigating back through the active Web tab, a dismissible slim notice bar, and **Open tab ↗** available when a site needs your browser's own cookies or logins). Local, private, tailnet, and embeddable Google (`igu=1`) addresses load directly without proxying.
 
 ## Sessions
 

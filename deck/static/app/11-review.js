@@ -1,4 +1,4 @@
-// ---- Web (PC): a web page beside the chat, in the reader's place ----
+// ---- Web (PC): tabbed web viewer beside the chat, with embedded Google and expand mode ----
 import { $, HOME_HOST, api, boardOn, chat2On, codeOn, confirmTwice, coreHooks, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { chatMarkdown } from "./08-markdown.js";
@@ -7,8 +7,18 @@ import { DOCX, addDoc, downloadItem, fullItem, loadShelf, shelfLive, shelfOpen }
 import { setCode } from "./12-code.js";
 import { setPlugins } from "./13-plugins.js";
 
-let webOn = false, webUrl = "", webReq = 0, webFrame = null, pendingHostUrl = "";
+const WEB_TABS_KEY = "deck-web-tabs";
+const WEB_ACTIVE_KEY = "deck-web-active";
+const WEB_WIDE_KEY = "deck-web-wide";
+const GOOGLE_URL = "https://www.google.com/";
+const GOOGLE_EMBED_URL = "https://www.google.com/webhp?igu=1";
 const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
+const googleHomeUrl = () => (deckHost ? GOOGLE_URL : GOOGLE_EMBED_URL);
+
+let webOn = false, webUrl = "", webFrame = null, pendingHostUrl = "";
+let webTabs = [], webActiveId = "", webTabSeq = 0, webWide = false;
+try { webWide = localStorage.getItem(WEB_WIDE_KEY) === "1"; } catch { /* fine */ }
+
 const isLocalWebUrl = (raw) => {
   try {
     const u = new URL(raw);
@@ -24,6 +34,102 @@ const isLocalWebUrl = (raw) => {
   } catch { /* invalid */ }
   return false;
 };
+const isGoogleHost = (host) => host === "google.com" || host === "www.google.com";
+const isEmbeddableGoogleUrl = (raw) => {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    return isGoogleHost(host) && (u.pathname === "/webhp" || u.pathname === "/search") && u.searchParams.get("igu") === "1";
+  } catch { return false; }
+};
+const looksLikeAddress = (raw) => {
+  if (/\s/.test(raw)) return false;
+  if (/^localhost(?::\d+)?(\/|$)/i.test(raw)) return true;
+  if (/^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(\/|$)/.test(raw)) return true;
+  if (/^\[[0-9a-f:]+\](?::\d+)?(\/|$)/i.test(raw)) return true;
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(\/|$)/i.test(raw);
+};
+function normalizeWebUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  let url = s;
+  if (!/^https?:\/\//i.test(url)) {
+    if (looksLikeAddress(url)) {
+      const localScheme = /^(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[::1\])/i.test(url);
+      url = `${localScheme ? "http" : "https"}://${url}`;
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+      return "";
+    } else {
+      url = deckHost
+        ? `https://www.google.com/search?q=${encodeURIComponent(s)}`
+        : `https://www.google.com/search?igu=1&q=${encodeURIComponent(s)}`;
+    }
+  }
+  let u;
+  try { u = new URL(url); } catch { return ""; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+  if (!deckHost && isGoogleHost(u.hostname.toLowerCase())) {
+    if (u.pathname === "/" || u.pathname === "/webhp") {
+      u.hostname = "www.google.com";
+      u.pathname = "/webhp";
+      u.searchParams.set("igu", "1");
+    } else if (u.pathname === "/search") {
+      u.hostname = "www.google.com";
+      u.searchParams.set("igu", "1");
+    }
+  }
+  return u.href;
+}
+function webTabLabel(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./i, "");
+    if (isGoogleHost(u.hostname.toLowerCase())) {
+      const q = (u.searchParams.get("q") || "").trim();
+      return q ? `Google: ${q.slice(0, 26)}` : "Google";
+    }
+    const seg = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "").slice(0, 22) : "";
+    return `${host}${u.port ? `:${u.port}` : ""}${seg}` || url;
+  } catch {
+    return url || "New tab";
+  }
+}
+function saveWebTabs() {
+  try {
+    localStorage.setItem("deck-web", webOn ? webUrl || "1" : "");
+    localStorage.setItem(WEB_TABS_KEY, JSON.stringify(webTabs.slice(0, 20).map((t) => ({ id: t.id, url: t.url }))));
+    localStorage.setItem(WEB_ACTIVE_KEY, webActiveId || "");
+    localStorage.setItem(WEB_WIDE_KEY, webWide ? "1" : "");
+  } catch { /* fine */ }
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(WEB_TABS_KEY) || "[]");
+  if (Array.isArray(saved)) {
+    for (const item of saved.slice(0, 20)) {
+      const norm = normalizeWebUrl(item?.url || "");
+      if (!norm) continue;
+      const id = typeof item.id === "string" && item.id ? item.id : `w${++webTabSeq}`;
+      const num = parseInt(id.replace(/^w/, ""), 10);
+      if (num > webTabSeq) webTabSeq = num;
+      webTabs.push({ id, url: norm, title: webTabLabel(norm), slot: null, frame: null, loaded: false, req: 0 });
+    }
+  }
+  const savedActive = localStorage.getItem(WEB_ACTIVE_KEY) || "";
+  if (webTabs.some((t) => t.id === savedActive)) webActiveId = savedActive;
+  else if (webTabs.length) webActiveId = webTabs[0].id;
+} catch { /* none */ }
+
+function activeWebTab() {
+  return webTabs.find((t) => t.id === webActiveId) || webTabs[0] || null;
+}
+function syncWebWide() {
+  $("#app")?.classList.toggle("webwide", Boolean(webOn && webWide));
+  const btn = $("#webwide");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(Boolean(webWide)));
+    btn.title = webWide ? "Show chat beside viewer" : "Expand viewer (hide chat)";
+  }
+}
 function syncHost(url = "") {
   if (!deckHost) return;
   const r = $("#webbody").getBoundingClientRect(), d = devicePixelRatio;
@@ -48,62 +154,94 @@ if (deckHost) {
   for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
   new MutationObserver(later).observe(document.body, { childList: true });
 }
-function setWeb(on, { sync = true } = {}) {
-  webOn = on;
-  if (on && reviewOn) setReview(false);
-  if (on && codeOn) setCode(false);
-  if (on && pluginsOn) setPlugins(false);
-  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false);
-  $("#webpane").hidden = !on;
-  try { localStorage.setItem("deck-web", on ? webUrl || "1" : ""); } catch { /* fine */ }
-  syncSplit();
-  fit?.fit();
-  if (sync || !on) syncHost();
+function renderWebTabs() {
+  const strip = $("#webtabs");
+  if (!strip) return;
+  strip.replaceChildren(...webTabs.map((t) => {
+    const on = t.id === webActiveId;
+    return h("div", { class: `doctab webtab${on ? " on" : ""}`, role: "tab", "aria-selected": String(on), title: t.url,
+      onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); closeWebTab(t.id); } } },
+      h("button", { type: "button", class: "doctabname", onclick: () => activateWebTab(t.id) }, t.title || webTabLabel(t.url)),
+      h("button", { type: "button", class: "doctabx", "aria-label": "Close tab", onclick: (e) => { e.stopPropagation(); closeWebTab(t.id); } }, "×"));
+  }));
+}
+function showWebEmpty() {
+  webUrl = "";
+  webFrame = null;
+  $("#webaddr").value = "";
+  $("#webout").removeAttribute("href");
+  $("#webbody").replaceChildren(
+    h("div", { class: "hint" },
+      h("p", {}, "Click a link in the chat, search above, or open Google."),
+      h("button", { type: "button", class: "ghost small", onclick: () => openWeb(googleHomeUrl(), { newTab: true, fresh: true }) }, "Open Google")));
+  syncHost();
+}
+function syncWebSlots() {
+  if (deckHost) return;
+  const body = $("#webbody");
+  if (!webTabs.length) return showWebEmpty();
+  for (const el of [...body.children]) if (!el.classList.contains("webtabbody")) el.remove();
+  for (const t of webTabs) {
+    if (t.slot) t.slot.hidden = t.id !== webActiveId;
+  }
 }
 function directWebFrame(url) {
   return h("iframe", { src: url, title: url, referrerpolicy: "no-referrer",
     sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
     allow: "clipboard-write; fullscreen" });
 }
-async function openWeb(url, { showTerm = true } = {}) {
-  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-  try { new URL(url); } catch {
-    webUrl = "";
-    webFrame = null;
-    $("#webbody").replaceChildren(h("p", { class: "hint" }, "Invalid address."));
-    syncHost();
-    return;
+async function loadWebTab(tab, url) {
+  tab.url = url;
+  tab.title = webTabLabel(url);
+  tab.loaded = true;
+  if (tab.id === webActiveId) {
+    webUrl = url;
+    $("#webaddr").value = url;
+    $("#webout").href = url;
   }
-  webUrl = url;
-  $("#webaddr").value = url;
-  $("#webout").href = url;
-  if (!webOn || (showTerm && view !== "term")) { setWeb(true, { sync: false }); if (showTerm) show("term"); }
-  else setWeb(true, { sync: false });
+  renderWebTabs();
+  saveWebTabs();
   const body = $("#webbody");
-  if (deckHost) { webFrame = null; body.replaceChildren(); requestAnimationFrame(() => syncHost(url)); return; }
-  if (isLocalWebUrl(url)) {
-    webReq++;
-    const frame = directWebFrame(url);
-    webFrame = frame;
-    body.replaceChildren(frame);
+  if (deckHost) {
+    webFrame = null;
+    body.replaceChildren();
+    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url));
     return;
   }
-  const seq = ++webReq;
-  webFrame = null;
-  body.replaceChildren(h("p", { class: "hint" }, "Loading…"));
+  if (!tab.slot) {
+    tab.slot = h("div", { class: "webtabbody" });
+    body.append(tab.slot);
+  }
+  syncWebSlots();
+  if (isLocalWebUrl(url) || isEmbeddableGoogleUrl(url)) {
+    tab.req++;
+    const frame = directWebFrame(url);
+    tab.frame = frame;
+    if (tab.id === webActiveId) webFrame = frame;
+    tab.slot.replaceChildren(frame);
+    return;
+  }
+  const seq = ++tab.req;
+  tab.frame = null;
+  if (tab.id === webActiveId) webFrame = null;
+  tab.slot.replaceChildren(h("p", { class: "hint" }, "Loading…"));
   const probe = await api("GET", `/api/web/probe?url=${encodeURIComponent(url)}`).catch((e) => ({ frameable: false, error: e.message }));
-  if (seq !== webReq || !webOn) return;
+  if (seq !== tab.req || !webTabs.includes(tab)) return;
   const finalUrl = probe?.url || url;
-  webUrl = finalUrl;
-  $("#webaddr").value = finalUrl;
-  $("#webout").href = finalUrl;
-  try { localStorage.setItem("deck-web", webUrl || "1"); } catch { /* fine */ }
+  tab.url = finalUrl;
+  tab.title = webTabLabel(finalUrl);
+  if (tab.id === webActiveId) {
+    webUrl = finalUrl;
+    $("#webaddr").value = finalUrl;
+    $("#webout").href = finalUrl;
+  }
+  renderWebTabs();
+  saveWebTabs();
   if (probe?.frameable) {
     const frame = directWebFrame(finalUrl);
-    webFrame = frame;
-    body.replaceChildren(frame);
+    tab.frame = frame;
+    if (tab.id === webActiveId) webFrame = frame;
+    tab.slot.replaceChildren(frame);
     return;
   }
   const frame = h("iframe", {
@@ -112,11 +250,121 @@ async function openWeb(url, { showTerm = true } = {}) {
     referrerpolicy: "no-referrer",
     sandbox: "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox",
   });
-  webFrame = frame;
+  tab.frame = frame;
+  if (tab.id === webActiveId) webFrame = frame;
   const notice = h("div", { class: "webnotice" },
-    h("span", {}, "Proxied view (this site blocks direct framing)"),
-    h("a", { href: finalUrl, target: "_blank", rel: "noopener noreferrer" }, "Open tab ↗"));
-  body.replaceChildren(notice, frame);
+    h("span", {}, "Proxied view (site blocks framing)"),
+    h("span", { class: "webnotice-acts" },
+      h("a", { href: finalUrl, target: "_blank", rel: "noopener noreferrer" }, "Open tab ↗"),
+      h("button", { type: "button", class: "webnotice-x", "aria-label": "Dismiss notice", onclick: () => notice.remove() }, "×")));
+  tab.slot.replaceChildren(notice, frame);
+}
+function activateWebTab(id, { reload = false } = {}) {
+  const tab = webTabs.find((t) => t.id === id);
+  if (!tab) return;
+  webActiveId = tab.id;
+  webUrl = tab.url;
+  webFrame = tab.frame;
+  $("#webaddr").value = tab.url;
+  $("#webout").href = tab.url;
+  renderWebTabs();
+  saveWebTabs();
+  if (deckHost) {
+    $("#webbody").replaceChildren();
+    requestAnimationFrame(() => syncHost(tab.url));
+    return;
+  }
+  if (!tab.loaded || reload || !tab.slot) loadWebTab(tab, tab.url);
+  else syncWebSlots();
+}
+function closeWebTab(id) {
+  const idx = webTabs.findIndex((t) => t.id === id);
+  if (idx < 0) return;
+  const [gone] = webTabs.splice(idx, 1);
+  gone.slot?.remove();
+  if (webActiveId === id) {
+    const next = webTabs[idx] || webTabs[idx - 1] || null;
+    if (next) {
+      activateWebTab(next.id);
+      return;
+    }
+    webActiveId = "";
+    renderWebTabs();
+    showWebEmpty();
+    saveWebTabs();
+    return;
+  }
+  renderWebTabs();
+  saveWebTabs();
+}
+function setWeb(on, { sync = true } = {}) {
+  webOn = on;
+  if (on && reviewOn) setReview(false);
+  if (on && codeOn) setCode(false);
+  if (on && pluginsOn) setPlugins(false);
+  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
+  if (on && boardOn) setBoard(false);
+  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
+  $("#webpane").hidden = !on;
+  syncWebWide();
+  if (on) {
+    if (!webTabs.length) {
+      const url = googleHomeUrl();
+      const tab = { id: `w${++webTabSeq}`, url, title: webTabLabel(url), slot: null, frame: null, loaded: false, req: 0 };
+      webTabs.push(tab);
+      webActiveId = tab.id;
+      webUrl = url;
+    }
+    const cur = activeWebTab();
+    if (cur) {
+      webActiveId = cur.id;
+      webUrl = cur.url;
+      $("#webaddr").value = cur.url;
+      $("#webout").href = cur.url;
+      renderWebTabs();
+      if (!deckHost && !cur.loaded) loadWebTab(cur, cur.url);
+      else syncWebSlots();
+    }
+  }
+  saveWebTabs();
+  syncSplit();
+  fit?.fit();
+  if (sync || !on) syncHost(on && deckHost ? webUrl : "");
+}
+async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, tabId = "" } = {}) {
+  const url = normalizeWebUrl(raw);
+  if (!url) {
+    const cur = activeWebTab();
+    webUrl = "";
+    webFrame = null;
+    if (cur?.slot && !deckHost) cur.slot.replaceChildren(h("p", { class: "hint" }, "Invalid address."));
+    else $("#webbody").replaceChildren(h("p", { class: "hint" }, "Invalid address."));
+    syncHost();
+    return;
+  }
+  let tab = tabId ? webTabs.find((t) => t.id === tabId) : null;
+  if (!tab && newTab && !fresh) tab = webTabs.find((t) => t.url === url) || null;
+  if (!tab && newTab) {
+    tab = { id: `w${++webTabSeq}`, url, title: webTabLabel(url), slot: null, frame: null, loaded: false, req: 0 };
+    webTabs.push(tab);
+  }
+  if (!tab) tab = activeWebTab();
+  if (!tab) {
+    tab = { id: `w${++webTabSeq}`, url, title: webTabLabel(url), slot: null, frame: null, loaded: false, req: 0 };
+    webTabs.push(tab);
+  }
+  webActiveId = tab.id;
+  webUrl = url;
+  $("#webaddr").value = url;
+  $("#webout").href = url;
+  const reuseLoaded = newTab && !fresh && tab.loaded && tab.url === url && tab.slot;
+  if (!webOn || (showTerm && view !== "term")) { setWeb(true, { sync: false }); if (showTerm) show("term"); }
+  else setWeb(true, { sync: false });
+  if (reuseLoaded && !deckHost) {
+    activateWebTab(tab.id);
+    return;
+  }
+  await loadWebTab(tab, url);
 }
 window.addEventListener("message", (e) => {
   if (!webFrame || e.source !== webFrame.contentWindow) return;
@@ -127,16 +375,25 @@ window.addEventListener("message", (e) => {
   } catch { /* ignore */ }
 });
 $("#webform").onsubmit = (e) => { e.preventDefault(); if ($("#webaddr").value.trim()) openWeb($("#webaddr").value.trim()); };
+$("#webnew")?.addEventListener("click", () => openWeb(googleHomeUrl(), { newTab: true, fresh: true }));
+$("#webgoogle")?.addEventListener("click", (e) => openWeb(googleHomeUrl(), { newTab: e.ctrlKey || e.metaKey, fresh: e.ctrlKey || e.metaKey }));
+$("#webwide")?.addEventListener("click", () => {
+  webWide = !webWide;
+  syncWebWide();
+  saveWebTabs();
+  fit?.fit();
+  syncHost();
+});
 $("#docreload").onclick = () => { if (reviewDoc) openDoc(reviewDoc, true); };
-$("#webreload").onclick = () => { if (webUrl) openWeb(webUrl); };
+$("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); };
 document.addEventListener("click", (e) => {
   const a = webOn && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
   if (!a || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;
   try { if (new URL(a.href).origin === location.origin) return; } catch { return; }
   e.preventDefault(); e.stopPropagation();
-  openWeb(a.href);
+  openWeb(a.href, { newTab: true });
 }, true);
-const openLink = (url) => webOn ? openWeb(url) : window.open(url, "_blank", "noopener");
+const openLink = (url) => webOn ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener");
 
 // ---- Review (PC): read-only document view beside the chat ----
 let reviewDoc = "", docBodyDoc = "", docRender = 0, docTabs = [], reviewCur = null, docEditing = false, docDirty = false;
@@ -173,7 +430,7 @@ function openSkillReview(path) {
   if (pluginsOn) setPlugins(false);
   if (screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (boardOn) setBoard(false);
-  if (chat2On) coreHooks.setChat2?.(false);
+  if (chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
   setReviewPane(true);
   syncSplit();
   fit?.fit();
@@ -246,6 +503,7 @@ function closeDoc(id, btn = null) {
     if (!pluginsOn && reviewOn) {
       saveReview();
       setReview(false);
+      coreHooks.restoreChat2?.();
       return;
     }
   }

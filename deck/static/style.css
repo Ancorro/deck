@@ -1217,16 +1217,35 @@ div.cfile.err { color: var(--danger); }
   /* Stream solo (Chat toggled off on PC): expand the Stream pane to fill the workspace */
   #app.screening.scrsolo #screencol, #app.screening.scrsolo #docgrip { display: none; }
   #app.screening.scrsolo #view-screen:not([hidden]) { flex: 1 1 0; }
+  /* Web expand toggle (PC): expand Web viewer to fill the workspace when requested */
+  #app.review.webwide #screencol, #app.review.webwide #docgrip { display: none; }
+  #app.review.webwide #webpane:not([hidden]) { flex: 1 1 0; }
 }
-#webaddr { flex: 1 1 auto; min-width: 0; padding: 6px 11px; border: none; border-radius: var(--r-s); font: 400 var(--fs-sm)/1.25 var(--mono); background: var(--frame-2); color: var(--frame-text); box-shadow: inset 0 0 0 1px var(--frame-line); }
+.webtabbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 3px 6px 2px; min-height: 26px; background: var(--frame); }
+#webtabs { flex: 1 1 0; min-width: 0; display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; gap: 2px; }
+.webtab { flex: 0 1 168px; min-width: 64px; height: 22px; padding: 0 4px 0 8px; }
+.webtab .doctabname { font-size: var(--fs-sm); }
+.webtab .doctabx { width: 18px; height: 18px; font-size: var(--fs-sm); }
+#webnew { flex: none; min-width: 22px; height: 22px; padding: 0 6px; font-size: var(--fs); line-height: 1; }
+#webform { flex-wrap: nowrap; gap: 4px; padding: 2px 6px 4px; min-height: 28px; }
+#webform > :is(button, a) { flex: none; height: 24px; padding: 0 7px; display: inline-flex; align-items: center; justify-content: center; }
+#webgoogle { font-weight: 600; min-width: 24px; }
+#webwide[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--frame-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, var(--frame-line)); }
+#webaddr { flex: 1 1 auto; min-width: 0; height: 24px; padding: 2px 8px; border: none; border-radius: var(--r-s); font: 400 var(--fs-sm)/1.25 var(--mono); background: var(--frame-2); color: var(--frame-text); box-shadow: inset 0 0 0 1px var(--frame-line); }
 #webaddr:focus { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
 #webout { text-decoration: none; }
 #webbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.webtabbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.webtabbody[hidden] { display: none; }
 #webbody iframe { flex: 1; min-height: 0; width: 100%; border: none; background: #fff; }
 #webbody .hint { margin: auto; padding: 0 24px; text-align: center; }
-.webnotice { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 12px; border-bottom: 1px solid var(--frame-line); background: var(--frame-2); color: var(--frame-text-2); font: 400 var(--fs-sm)/1.3 var(--ui); }
+.webnotice { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 10px; border-bottom: 1px solid var(--frame-line); background: var(--frame-2); color: var(--frame-text-2); font: 400 11px/1.3 var(--ui); }
+.webnotice-acts { display: inline-flex; align-items: center; gap: 8px; flex: none; }
 .webnotice a { color: var(--accent); text-decoration: none; font-weight: 500; white-space: nowrap; }
 .webnotice a:hover { text-decoration: underline; }
+.webnotice-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; opacity: .7; }
+.webnotice-x:hover { opacity: 1; }
 /* ---- Code (PC, 12-code.js): open files as tabs over a CodeMirror editor; the file tree in the shelf's column ---- */
 #codetabs { flex: 1 1 120px; min-width: 120px; display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 0 6px; gap: 2px; }
 .codetab.dirty .doctabname { font-style: italic; }

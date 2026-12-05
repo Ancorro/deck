@@ -150,7 +150,7 @@ function setBoard(on) {
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
-  if (on && chat2On) coreHooks.setChat2?.(false);
+  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (wide.matches) $("#view-board").hidden = !on;
   syncSplit();
@@ -164,7 +164,7 @@ function setScreen(on) {
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
-  if (on && chat2On) coreHooks.setChat2?.(false);
+  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
   if (on && boardOn) setBoard(false);
   $("#view-screen").hidden = !on;
   $("#screengrip").hidden = !on || wide.matches;
@@ -175,12 +175,13 @@ function setScreen(on) {
 function computerScreen() {
   const s = view === "term" && attached ? sessions.find((x) => x.name === attached) : null;
   if (s?.computer && screenDismissed !== s.name) {
-    if (!screenOn) { setWeb(false); setReview(false); setCode(false); setPlugins(false); setBoard(false); if (chat2On) coreHooks.setChat2?.(false); setScreen(true); screenAuto = true; }
+    if (!screenOn) { setWeb(false); setReview(false); setCode(false); setPlugins(false); setBoard(false); if (chat2On) coreHooks.setChat2?.(false, "", { suspend: true }); setScreen(true); screenAuto = true; }
     if (screenFor !== s.name && window.deckScreen) { screenFor = s.name; window.deckScreen.follow(s.host, true); }
   } else {
     screenFor = "";
     if (!screenAuto) return;
     setScreen(false); window.deckScreen?.onShow("term");
+    coreHooks.restoreChat2?.();
   }
   if (view === "term") {
     const on = boardOn ? "board" : screenOn ? "screen" : pluginsOn ? `plugin:${activePlugin()}` : webOn ? "web" : codeOn ? "code" : "term";
@@ -202,7 +203,7 @@ $(".tabbar").addEventListener("click", (e) => {
   }
   if (v.startsWith("plugin:")) {
     setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(false);
-    if (chat2On) coreHooks.setChat2?.(false);
+    if (chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
     setPlugins(true, v.slice(7));
     show("term");
     return;
@@ -210,7 +211,8 @@ $(".tabbar").addEventListener("click", (e) => {
   if (["term", "code", "web", "screen", "board"].includes(v)) {
     setWeb(v === "web"); setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
     if (v === "term" && reviewOn) setReview(false);
-    if (v !== "term" && chat2On) coreHooks.setChat2?.(false);
+    if (v !== "term" && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
+    if (v === "term") coreHooks.restoreChat2?.();
   }
   show("term");
 });

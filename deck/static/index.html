@@ -297,14 +297,20 @@
         <div id="codebody"><p class="codehint">Pick a file in the tree on the right.</p></div>
         <div id="codefoot"><span id="codestatus"></span></div>
       </section>
-      <!-- Web view (PC): a web page beside the chat; while it's open, links clicked in Deck open here (11-review.js) -->
+      <!-- Web view (PC): tabbed web viewer beside the chat; while it's open, links clicked in Deck open here (11-review.js) -->
       <section id="webpane" hidden>
+        <div class="webtabbar">
+          <div id="webtabs" role="tablist" aria-label="Web tabs"></div>
+          <button type="button" id="webnew" class="ghost small" aria-label="New tab (Google)" title="New tab (Google)">+</button>
+        </div>
         <form class="dochead" id="webform">
-          <input id="webaddr" placeholder="Address, or click a link in the chat" autocomplete="off" spellcheck="false" aria-label="Address">
+          <button type="button" id="webgoogle" class="ghost small" aria-label="Google" title="Google (Ctrl+click for new tab)">G</button>
+          <input id="webaddr" placeholder="Search Google or enter address" autocomplete="off" spellcheck="false" aria-label="Address or search">
           <button type="button" id="webreload" class="ghost small" aria-label="Reload" title="Reload">↻</button>
+          <button type="button" id="webwide" class="ghost small" aria-pressed="false" aria-label="Expand viewer" title="Expand viewer (hide chat)">⤢</button>
           <a id="webout" class="ghost small" target="_blank" rel="noopener noreferrer" title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
         </form>
-        <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or type an address.</p></div>
+        <div id="webbody"><p class="hint">Click a link in the chat, the shelf or the project bar, or search Google.</p></div>
       </section>
       <!-- Plugins view: Antigravity-compatible plugins and MCP App panes (13-plugins.js) -->
       <section id="pluginpane" hidden>

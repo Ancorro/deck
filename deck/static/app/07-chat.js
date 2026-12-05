@@ -1298,9 +1298,11 @@ function setBars(list) {
 }
 
 // ---- Two-chat view (PC): second live chat pane expanded from the right-edge thin column (#chat2rail) ----
+let chat2Wanted = false;
+try { chat2Wanted = localStorage.getItem(CHAT2_OPEN_KEY) === "1"; } catch { /* fine */ }
 function saveChat2State() {
   try {
-    localStorage.setItem(CHAT2_OPEN_KEY, chat2On ? "1" : "");
+    localStorage.setItem(CHAT2_OPEN_KEY, chat2Wanted ? "1" : "");
     if (chat2Name && !isDraft(chat2Name)) localStorage.setItem(CHAT2_SESS_KEY, chat2Name);
   } catch { /* fine */ }
 }
@@ -1455,8 +1457,10 @@ function syncChat2Picker() {
   if (swapBtn) swapBtn.disabled = !chat2Name || !attached || chat2Name === attached;
   syncChat2Chips();
 }
-function setChat2(on, pickName = "") {
+function setChat2(on, pickName = "", { suspend = false } = {}) {
   if (on && !wide.matches) return;
+  if (on) chat2Wanted = true;
+  else if (!suspend) chat2Wanted = false;
   setChat2On(Boolean(on));
   if (on) closeAuxPanes();
   const pane = $("#chat2pane");
@@ -1476,6 +1480,9 @@ function setChat2(on, pickName = "") {
   syncSplit();
   fit?.fit();
   refreshBars(false);
+}
+function restoreChat2() {
+  if (chat2Wanted && wide.matches && !chat2On && !$("#app")?.classList.contains("review")) setChat2(true);
 }
 function openChat2(name) {
   if (!wide.matches) return openSession(name);
@@ -1637,6 +1644,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
 });
 
 registerCoreHooks({ setChat2, syncChat2Picker });
+registerCoreHooks({ restoreChat2 });
 
 const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };

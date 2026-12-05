@@ -38,7 +38,7 @@ function setCode(on) {
   if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false);
+  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
   syncSplit();
   $("#app").classList.toggle("coding", on);
   $("#codepane").hidden = !on;

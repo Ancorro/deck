@@ -281,7 +281,7 @@ function setPlugins(on, pid = "") {
   if (on && codeOn) setCode(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false);
+  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
   $("#app").classList.toggle("plugging", on);
   if (!on) {
     setReviewPane(false);

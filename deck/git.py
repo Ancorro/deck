@@ -71,6 +71,26 @@ def _rel_in_repo(root: str, top: Path, rel: str) -> str:
     return p.relative_to(top).as_posix()
 
 
+def _repo_for_file(root: str, rel: str) -> tuple[Path, str]:
+    """Resolve the Git repository for (root, rel), supporting both a repo (or subdir inside one)
+    and a parent folder whose child path rel sits inside a nested Git repository."""
+    top = repo_root(root)
+    if top is not None:
+        return top, _rel_in_repo(root, top, rel)
+    base = code.check_root(root).resolve()
+    rel_clean = rel.replace("\\", "/").lstrip("/")
+    if not rel_clean:
+        raise ValueError("file path required")
+    target = code.under(base, rel_clean)
+    probe = target if target.is_dir() else target.parent
+    while probe != base and not probe.is_dir():
+        probe = probe.parent
+    top = repo_root(probe.as_posix())
+    if top is None or not target.is_relative_to(top) or not top.is_relative_to(base):
+        raise ValueError("not a Git repository")
+    return top, target.relative_to(top).as_posix()
+
+
 def _parse_porcelain_v2_z(raw: str) -> dict:
     """Parse `git status --porcelain=v2 --branch -z` output."""
     tokens = raw.split("\0")
@@ -221,8 +241,7 @@ def _git_show_text(top: Path, spec: str) -> tuple[str, bool]:
 
 def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
     """Return original + current text (for editable CodeMirror MergeView) and unified patch for one file."""
-    top = _require_repo(root)
-    rel_posix = _rel_in_repo(root, top, rel)
+    top, rel_posix = _repo_for_file(root, rel)
     p = top / rel_posix
 
     head_text, in_head = _git_show_text(top, f"HEAD:{rel_posix}")
@@ -236,6 +255,7 @@ def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
             "root": top.as_posix(),
             "path": rel_posix,
             "staged": True,
+            "base_ref": "HEAD" if in_head else "empty",
             "editable": False,
             "base_text": base_text,
             "text": cur_text,
@@ -243,18 +263,31 @@ def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
             "deleted": not in_index,
         }
 
-    # Unstaged / working-tree diff: compare against index if staged, else HEAD, else "" (untracked)
-    base_text = idx_text if in_index else (head_text if in_head else "")
-    patch_res = _run_git(top, ["diff", "--", rel_posix])
+    # Unstaged / working-tree diff: compare against index when working tree differs from index;
+    # when the file is staged with no further unstaged edits (cur == index), compare against HEAD
+    # (or "" for staged new files) so the editable diff viewer highlights the file's changes.
     if p.is_file():
         cur = code.read(top.as_posix(), rel_posix)
+        cur_text = cur.get("text", "")
+        is_text = not cur.get("binary") and not cur.get("big")
+        use_head = (not in_index) or (is_text and cur_text == idx_text)
+        if use_head:
+            base_text = head_text if in_head else ""
+            base_ref = "HEAD" if in_head else "empty"
+            diff_args = ["diff", "--cached", "--", rel_posix] if in_index else ["diff", "--", rel_posix]
+            patch_res = _run_git(top, diff_args)
+        else:
+            base_text = idx_text
+            base_ref = "index"
+            patch_res = _run_git(top, ["diff", "--", rel_posix])
         return {
             "root": top.as_posix(),
             "path": rel_posix,
             "staged": False,
-            "editable": not cur.get("binary") and not cur.get("big"),
+            "base_ref": base_ref,
+            "editable": is_text,
             "base_text": base_text,
-            "text": cur.get("text", ""),
+            "text": cur_text,
             "version": cur.get("version"),
             "eol": cur.get("eol", "lf"),
             "bom": bool(cur.get("bom")),
@@ -265,10 +298,14 @@ def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
             "patch": patch_res.stdout,
             "deleted": False,
         }
+    base_text = idx_text if in_index else (head_text if in_head else "")
+    base_ref = "index" if in_index else ("HEAD" if in_head else "empty")
+    patch_res = _run_git(top, ["diff", "--", rel_posix]) if in_index else _run_git(top, ["diff", "--cached", "--", rel_posix])
     return {
         "root": top.as_posix(),
         "path": rel_posix,
         "staged": False,
+        "base_ref": base_ref,
         "editable": False,
         "base_text": base_text,
         "text": "",

@@ -25,7 +25,7 @@ const codeQ = (root, path) => `root=${encodeURIComponent(root)}&path=${encodeURI
 function saveCode() {
   try {
     localStorage.setItem("deck-code", JSON.stringify({ on: codeOn, shown: codeShown, pinned: codePinned, root: codePinned ? codeRoot : null,
-      tabs: codeTabs.map(({ key, host, root, path, name }) => ({ key, host, root, path, name })) }));
+      tabs: codeTabs.filter((t) => !t.deleted).map(({ key, host, root, path, name }) => ({ key, host, root, path, name })) }));
   } catch { /* fine */ }
 }
 const codeDirty = () => codeTabs.some((t) => t.dirty);
@@ -128,15 +128,17 @@ $("#codetreeform").onsubmit = (e) => {
   const host = m && hostList.some((x) => x.name === m[1]) ? m[1] : codeRoot?.host || hostOf(attached || "") || HOME_HOST;
   codeRoot = { host, root: (m && hostList.some((x) => x.name === m[1]) ? m[2] : v).replace(/\\/g, "/") };
   codePinned = true;
+  tabGitCache.clear();
   saveCode();
   renderCodeTree(true);
+  refreshGit(true);
 };
 $("#codetreepath").addEventListener("blur", (e) => { e.target.scrollLeft = e.target.scrollWidth; });
 if (typeof ResizeObserver === "function") new ResizeObserver(() => {
   const p = $("#codetreepath");
   if (document.activeElement !== p) p.scrollLeft = p.scrollWidth;
 }).observe($("#codetreepath"));
-$("#codetreereload").onclick = () => { renderCodeTree(true); refreshGit(true); };
+$("#codetreereload").onclick = () => { tabGitCache.clear(); renderCodeTree(true); refreshGit(true); };
 $("#codetreesession").onclick = () => { codePinned = false; codeFollow(true); };
 $("#codetreeup").onclick = () => {
   if (!codeRoot) return;
@@ -147,8 +149,10 @@ $("#codetreeup").onclick = () => {
   const up = i === 0 ? "/" : r.slice(0, i);
   codeRoot = { host: codeRoot.host, root: /^[A-Za-z]:$/.test(up) ? `${up}/` : up };
   codePinned = true;
+  tabGitCache.clear();
   saveCode();
   renderCodeTree();
+  refreshGit(true);
 };
 
 // ---- the editor ----
@@ -245,11 +249,11 @@ function cmTheme(L) {
     ".cm-foldPlaceholder": { backgroundColor: "var(--wash-2)", border: "none", color: "var(--pane-text-2)" },
     ".cm-tooltip": { backgroundColor: "var(--pane-2)", border: "1px solid var(--pane-line)", color: "var(--pane-text)" },
     ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "color-mix(in srgb, var(--accent) 35%, transparent)", color: "var(--pane-text)" },
-    ".cm-changedLine": { backgroundColor: dark ? "rgba(46, 160, 67, 0.16)" : "rgba(46, 160, 67, 0.14)" },
+    ".cm-changedLine, .cm-inlineChangedLine": { backgroundColor: dark ? "rgba(46, 160, 67, 0.16)" : "rgba(46, 160, 67, 0.14)" },
     ".cm-changedText": { backgroundColor: dark ? "rgba(46, 160, 67, 0.34)" : "rgba(46, 160, 67, 0.28)" },
     ".cm-deletedChunk": { backgroundColor: dark ? "rgba(248, 81, 73, 0.14)" : "rgba(248, 81, 73, 0.12)", padding: "2px 0" },
-    ".cm-deletedChunk del": { textDecoration: "none", backgroundColor: dark ? "rgba(248, 81, 73, 0.28)" : "rgba(248, 81, 73, 0.22)" },
-    ".cm-changedLineGutter": { backgroundColor: "var(--ok)" },
+    ".cm-deletedChunk del, .cm-deletedText": { textDecoration: "none", backgroundColor: dark ? "rgba(248, 81, 73, 0.28)" : "rgba(248, 81, 73, 0.22)" },
+    ".cm-changedLineGutter, .cm-inlineChangedLineGutter": { backgroundColor: "var(--ok)" },
     ".cm-deletedLineGutter": { backgroundColor: "var(--danger)" },
     ".cm-chunkButtons": { display: "flex", gap: "6px", padding: "3px 8px", justifyContent: "flex-end" },
     ".cm-chunkButtons button": { padding: "2px 8px", borderRadius: "5px", fontSize: "var(--fs-sm)", fontFamily: "var(--ui)", cursor: "pointer",
@@ -259,16 +263,19 @@ function cmTheme(L) {
   }, { dark }), L.language.syntaxHighlighting(style)];
 }
 
-const cmCompart = { theme: null, lang: null, wrap: null, merge: null };
+const cmCompart = { theme: null, lang: null, wrap: null, merge: null, readOnly: null };
 let codeWrap = false;
 try { codeWrap = localStorage.getItem("deck-code-wrap") === "1"; } catch { /* off */ }
+function readOnlyExt(L, ro) {
+  return ro ? [L.state.EditorState.readOnly.of(true), L.view.EditorView.editable.of(false)] : [];
+}
 function mergeExt(L, t) {
   if (!t.diffOn || t.diffBase == null) return [];
   return L.merge.unifiedMergeView({
     original: t.diffBase,
     highlightChanges: true,
     gutter: true,
-    mergeControls: true,
+    mergeControls: !t.readOnly,
     allowInlineDiffs: true,
     collapseUnchanged: { margin: 3, minSize: 4 },
   });
@@ -277,7 +284,8 @@ async function makeState(t, text) {
   const L = await loadCodeMirror();
   const { EditorState, Compartment } = L.state, { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     drawSelection, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor } = L.view;
-  cmCompart.theme ||= new Compartment(); cmCompart.lang ||= new Compartment(); cmCompart.wrap ||= new Compartment(); cmCompart.merge ||= new Compartment();
+  cmCompart.theme ||= new Compartment(); cmCompart.lang ||= new Compartment(); cmCompart.wrap ||= new Compartment();
+  cmCompart.merge ||= new Compartment(); cmCompart.readOnly ||= new Compartment();
   return EditorState.create({ doc: text, extensions: [
     lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), L.commands.history(), L.language.foldGutter(),
     drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true), L.language.indentOnInput(),
@@ -287,6 +295,7 @@ async function makeState(t, text) {
       ...L.autocomplete.closeBracketsKeymap, ...L.commands.defaultKeymap, ...L.search.searchKeymap, ...L.commands.historyKeymap,
       ...L.language.foldKeymap, L.commands.indentWithTab]),
     cmCompart.theme.of(cmTheme(L)), cmCompart.lang.of(await langFor(t.name, L)), cmCompart.wrap.of(codeWrap ? EditorView.lineWrapping : []),
+    cmCompart.readOnly.of(readOnlyExt(L, !!t.readOnly)),
     cmCompart.merge.of(mergeExt(L, t)),
     EditorView.updateListener.of((u) => { if (u.docChanged) markDirty(t); }),
   ] });
@@ -314,9 +323,13 @@ function markDirty(t) {
 
 async function openCodeFile(host, root, path, line = 0) {
   const key = codeKey(host, root, path);
-  if (!codeTabs.some((t) => t.key === key)) {
+  const existing = codeTabs.find((t) => t.key === key);
+  if (!existing) {
     codeTabs.push({ key, host, root, path, name: path.split("/").pop(), state: null, dirty: false });
     saveCode();
+  } else if (existing.deleted) {
+    Object.assign(existing, { state: null, deleted: false, readOnly: false, note: null });
+    if (cmShownKey === key) cmShownKey = "";
   }
   await showCodeTab(key, line);
 }
@@ -367,6 +380,7 @@ async function showCodeTab(key, line = 0) {
   } else if (t.scroll != null) requestAnimationFrame(() => { if (codeShown === key) cmView.scrollDOM.scrollTop = t.scroll; });
   cmView.focus();
   codeStatus(t);
+  probeTabGit(t);
   watchCode(t);
 }
 // Stash cmView state strictly into cmShownKey (never codeShown, which may point to a different closing/opening tab).
@@ -375,14 +389,21 @@ function stashShown() {
   const t = codeTabs.find((x) => x.key === cmShownKey);
   if (t && cmView && t.state) { t.state = cmView.state; t.scroll = cmView.scrollDOM.scrollTop; }
 }
+function tabDocText(t) {
+  if (cmView && cmShownKey === t?.key) return cmView.state.doc.toString();
+  return t?.state ? t.state.doc.toString() : (t?.saved ?? "");
+}
 function codeStatus(t, msg = "") {
-  const parts = t ? [t.host !== HOME_HOST ? t.host : "", t.path, t.diffOn ? "Diff" : "", t.eol === "crlf" ? "CRLF" : t.eol ? "LF" : ""].filter(Boolean) : [];
+  const noDiff = Boolean(t?.diffOn && !t.deleted && t.diffBase != null && tabDocText(t) === t.diffBase);
+  const diffLbl = t?.diffOn ? (noDiff ? "Diff (no changes)" : t.diffStaged ? "Diff (staged)" : "Diff") : "";
+  const parts = t ? [t.host !== HOME_HOST ? t.host : "", t.path, t.deleted ? "Deleted" : "", diffLbl, t.eol === "crlf" ? "CRLF" : t.eol ? "LF" : ""].filter(Boolean) : [];
   $("#codestatus").textContent = msg || parts.join(" · ");
   $("#codestatus").title = t ? `${t.root}/${t.path}` : "";
-  $("#codesave").hidden = !t || !!t.note;
+  $("#codesave").hidden = !t || !!t.note || !!t.readOnly;
   $("#codesave").disabled = !t?.dirty;
-  const canDiff = Boolean(t && !t.note && gitState?.is_repo);
+  const canDiff = tabCanDiff(t);
   $("#codediff").hidden = !canDiff;
+  $("#codediff").disabled = Boolean(t?.deleted);
   $("#codediff").setAttribute("aria-pressed", String(Boolean(t?.diffOn)));
   $("#codediffprev").hidden = $("#codediffnext").hidden = !canDiff || !t?.diffOn;
 }
@@ -426,7 +447,7 @@ function confirmClose(t) {
 
 async function saveCodeTab(key, overwrite = false) {
   const t = codeTabs.find((x) => x.key === key);
-  if (!t || t.note || !t.state) return;
+  if (!t || t.note || !t.state || t.readOnly) return;
   if (t.key === cmShownKey && cmView) t.state = cmView.state;
   const text = t.state.doc.toString();
   if (!overwrite && text === t.saved) { if (codeShown === t.key) { codeStatus(t, "No changes"); setTimeout(() => { if (codeShown === t.key) codeStatus(t); }, 1200); } return; }
@@ -466,17 +487,24 @@ async function reloadCodeTab(t, now = null) {
   const f = now?.text != null ? now : await readCodeFile(t);
   if (f.big || f.binary) {
     t.note = f.big ? `${t.path} is too big to edit here now.` : `${t.path} isn't a text file now.`;
-    t.state = null; t.dirty = false;
+    t.state = null; t.dirty = false; t.deleted = false; t.readOnly = false;
     if (cmShownKey === t.key) cmShownKey = "";
     if (codeShown === t.key) showCodeTab(t.key);
     else renderCodeTabs();
     return;
   }
-  Object.assign(t, { version: f.version, eol: f.eol, bom: !!f.bom, saved: f.text, mtime: f.mtime, size: f.size, conflictVer: null });
+  const wasReadOnly = !!t.readOnly;
+  Object.assign(t, { version: f.version, eol: f.eol, bom: !!f.bom, saved: f.text, mtime: f.mtime, size: f.size, conflictVer: null, deleted: false, readOnly: false });
   const live = cmShownKey === t.key && cmView;
   const st = live ? cmView.state : t.state;
   if (!st) return;
-  const tr = st.update({ changes: { from: 0, to: st.doc.length, insert: f.text } });
+  const effects = [];
+  if (wasReadOnly) {
+    const L = await loadCodeMirror();
+    effects.push(cmCompart.readOnly.reconfigure(readOnlyExt(L, false)));
+    if (t.diffOn) effects.push(cmCompart.merge.reconfigure(mergeExt(L, t)));
+  }
+  const tr = st.update({ changes: { from: 0, to: st.doc.length, insert: f.text }, ...(effects.length ? { effects } : {}) });
   if (live) { const sel = cmView.state.selection.main.head; cmView.dispatch(tr); cmView.dispatch({ selection: { anchor: Math.min(sel, f.text.length) } }); t.state = cmView.state; }
   else t.state = tr.state;
   t.dirty = false;
@@ -485,8 +513,9 @@ async function reloadCodeTab(t, now = null) {
 let codeWatch = 0, codeBusy = false;
 function watchCode(t) {
   clearInterval(codeWatch);
+  if (t.deleted) return;
   codeWatch = setInterval(async () => {
-    if (!codeOn || view !== "term" || codeShown !== t.key || document.hidden || !t.state || codeBusy) return;
+    if (!codeOn || view !== "term" || codeShown !== t.key || document.hidden || !t.state || t.deleted || codeBusy) return;
     codeBusy = true;
     try {
       const s = await api("GET", `${hostBase(t.host)}/api/code/stat?${codeQ(t.root, t.path)}`).catch(() => null);
@@ -532,6 +561,47 @@ $("#codebody").addEventListener("pointerup", (e) => setTimeout(() => {
 
 // ---- Git panel and editable @codemirror/merge diff (Phases 1-4) ----
 let gitState = null, gitTab = "files", gitReq = 0, gitBusy = false;
+const tabGitCache = new Map();
+function tabDir(t) {
+  const base = (t.root || "").replace(/\/+$/, "");
+  const i = (t.path || "").lastIndexOf("/");
+  return i > 0 ? `${base}/${t.path.slice(0, i)}` : (t.root || "");
+}
+function tabInCurrentRepo(t) {
+  if (!t || !gitState?.is_repo || !codeRoot || t.host !== codeRoot.host) return false;
+  const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const tr = norm(t.root);
+  return tr === norm(codeRoot.root) || tr === norm(gitState.root);
+}
+function tabCanDiff(t) {
+  if (!t || t.note) return false;
+  if (t.deleted) return true;
+  if (t.canDiff != null) return Boolean(t.canDiff);
+  return tabInCurrentRepo(t);
+}
+async function probeTabGit(t) {
+  if (!t || t.note || t.deleted) return;
+  if (tabInCurrentRepo(t)) {
+    if (t.canDiff !== true) { t.canDiff = true; if (codeShown === t.key) codeStatus(t); }
+    return;
+  }
+  const dir = tabDir(t);
+  if (!dir) return;
+  const ck = `${t.host}|${dir}`;
+  if (tabGitCache.has(ck)) {
+    t.canDiff = tabGitCache.get(ck);
+    if (codeShown === t.key) codeStatus(t);
+    return;
+  }
+  try {
+    const st = await gitApi("GET", `/api/git/status?root=${encodeURIComponent(dir)}`, null, t.host);
+    const ok = Boolean(st?.is_repo);
+    tabGitCache.set(ck, ok);
+    if (tabGitCache.size > 60) tabGitCache.delete(tabGitCache.keys().next().value);
+    t.canDiff = ok;
+    if (codeShown === t.key) codeStatus(t);
+  } catch { /* ignore */ }
+}
 function setCodeSidebarTab(which) {
   gitTab = which === "git" ? "git" : "files";
   const isGit = gitTab === "git";
@@ -549,31 +619,56 @@ $("#codetabgit").onclick = () => setCodeSidebarTab("git");
 async function gitApi(method, path, body = null, host = codeRoot?.host) {
   return api(method, `${hostBase(host)}${path}`, body);
 }
-async function applyDiffToTab(t, on) {
+async function applyDiffToTab(t, on, { staged = false, quiet = false } = {}) {
   if (!t || t.note) return;
+  const req = (t.diffReq = (t.diffReq || 0) + 1);
   if (!on) {
+    if (t.deleted) return;
     t.diffOn = false;
+    t.diffStaged = false;
     const L = await loadCodeMirror();
+    if (req !== t.diffReq) return;
     if (cmView && cmShownKey === t.key) cmView.dispatch({ effects: cmCompart.merge.reconfigure([]) });
     else if (t.state) t.state = t.state.update({ effects: cmCompart.merge.reconfigure([]) }).state;
-    codeStatus(t);
+    if (codeShown === t.key) codeStatus(t);
     return;
   }
   try {
-    const d = await gitApi("GET", `/api/git/diff?${codeQ(t.root, t.path)}`, null, t.host);
+    const d = await gitApi("GET", `/api/git/diff?${codeQ(t.root, t.path)}${staged ? "&staged=1" : ""}`, null, t.host);
+    if (req !== t.diffReq) return;
     t.diffBase = d.base_text ?? "";
     t.diffOn = true;
+    t.diffStaged = Boolean(staged);
+    t.canDiff = true;
+    if (d.deleted) {
+      t.deleted = true;
+      t.readOnly = true;
+      t.dirty = false;
+      t.saved = "";
+    }
     const L = await loadCodeMirror();
-    if (cmView && cmShownKey === t.key) cmView.dispatch({ effects: cmCompart.merge.reconfigure(mergeExt(L, t)) });
-    else if (t.state) t.state = t.state.update({ effects: cmCompart.merge.reconfigure(mergeExt(L, t)) }).state;
-    codeStatus(t);
+    if (req !== t.diffReq) return;
+    const effects = [cmCompart.merge.reconfigure(mergeExt(L, t))];
+    if (d.deleted) effects.push(cmCompart.readOnly.reconfigure(readOnlyExt(L, true)));
+    if (cmView && cmShownKey === t.key) {
+      if (d.deleted && cmView.state.doc.length) {
+        cmView.dispatch({ changes: { from: 0, to: cmView.state.doc.length, insert: "" }, effects });
+      } else {
+        cmView.dispatch({ effects });
+      }
+      t.state = cmView.state;
+    } else if (t.state) {
+      t.state = t.state.update({ ...(d.deleted && t.state.doc.length ? { changes: { from: 0, to: t.state.doc.length, insert: "" } } : {}), effects }).state;
+    }
+    if (codeShown === t.key) codeStatus(t);
+    if (!quiet && !d.deleted && tabDocText(t) === t.diffBase) toast(`No Git changes for ${t.name}`);
   } catch (e) {
-    toast(`Diff: ${e.message}`);
+    if (req === t.diffReq) toast(`Diff: ${e.message}`);
   }
 }
 $("#codediff").onclick = () => {
   const t = codeTabs.find((x) => x.key === codeShown);
-  if (t) applyDiffToTab(t, !t.diffOn);
+  if (t && !t.deleted) applyDiffToTab(t, !t.diffOn);
 };
 for (const [id, dir] of [["#codediffprev", -1], ["#codediffnext", 1]]) $(id).onclick = async () => {
   if (!cmView || !cmShownKey) return;
@@ -582,14 +677,43 @@ for (const [id, dir] of [["#codediffprev", -1], ["#codediffnext", 1]]) $(id).onc
   cmView.focus();
 };
 
-async function openGitDiffFile(path) {
+async function openDeletedDiffTab(host, root, path, d, staged = false) {
+  const key = codeKey(host, root, path);
+  let t = codeTabs.find((x) => x.key === key);
+  if (!t) {
+    t = { key, host, root, path, name: path.split("/").pop(), state: null, dirty: false };
+    codeTabs.push(t);
+  }
+  Object.assign(t, { note: null, deleted: true, readOnly: true, dirty: false, saved: "", diffOn: true, diffStaged: Boolean(staged), diffBase: d.base_text ?? "", canDiff: true });
+  t.state = await makeState(t, "");
+  saveCode();
+  await showCodeTab(key);
+}
+async function openGitDiffFile(path, { staged = false, deleted = false } = {}) {
   if (!codeRoot || !gitState?.is_repo) return;
   const root = gitState.root || codeRoot.root;
   const host = codeRoot.host;
+  if (deleted) {
+    try {
+      const d = await gitApi("GET", `/api/git/diff?${codeQ(root, path)}${staged ? "&staged=1" : ""}`, null, host);
+      if (d.deleted) { await openDeletedDiffTab(host, root, path, d, staged); return; }
+    } catch (e) {
+      toast(`Diff: ${e.message}`);
+      return;
+    }
+  }
   await openCodeFile(host, root, path);
   const key = codeKey(host, root, path);
   const t = codeTabs.find((x) => x.key === key);
-  if (t && !t.note) await applyDiffToTab(t, true);
+  if (!t) return;
+  if (!t.state && !t.note) {
+    try {
+      const d = await gitApi("GET", `/api/git/diff?${codeQ(root, path)}${staged ? "&staged=1" : ""}`, null, host);
+      if (d.deleted) { await openDeletedDiffTab(host, root, path, d, staged); return; }
+    } catch { /* keep openCodeFile error */ }
+    return;
+  }
+  if (!t.note) await applyDiffToTab(t, true, { staged, quiet: true });
 }
 
 async function refreshGit(force = false) {
@@ -601,15 +725,13 @@ async function refreshGit(force = false) {
     const st = await gitApi("GET", `/api/git/status?root=${encodeURIComponent(codeRoot.root)}`, null, codeRoot.host);
     if (mine !== gitReq) return;
     gitState = st;
-    const n = st.is_repo ? (st.files || []).length : 0;
-    const badge = $("#gitbadge");
-    badge.textContent = String(n);
-    badge.hidden = !n;
     renderGitPanel();
     const cur = codeTabs.find((x) => x.key === codeShown);
     if (cur) {
+      if (tabInCurrentRepo(cur)) cur.canDiff = true;
+      else if (cur.canDiff == null) probeTabGit(cur);
       codeStatus(cur);
-      if (cur.diffOn && st.is_repo) applyDiffToTab(cur, true);
+      if (cur.diffOn && tabCanDiff(cur)) applyDiffToTab(cur, true, { staged: !!cur.diffStaged, quiet: true });
     }
     if (st.is_repo && gitTab === "git") refreshCheckpoints();
   } catch {
@@ -623,8 +745,12 @@ async function gitAction(fn, okMsg = "") {
   if (!gitState?.is_repo || !codeRoot) return;
   try {
     const res = await fn();
-    if (res?.status) { gitState = res.status; renderGitPanel(); }
-    else await refreshGit(true);
+    if (res?.status) {
+      gitState = res.status;
+      renderGitPanel();
+      const cur = codeTabs.find((x) => x.key === codeShown);
+      if (cur?.diffOn && tabCanDiff(cur)) applyDiffToTab(cur, true, { staged: !!cur.diffStaged, quiet: true });
+    } else await refreshGit(true);
     if (okMsg) toast(okMsg);
     return res;
   } catch (e) {
@@ -635,6 +761,10 @@ async function gitAction(fn, okMsg = "") {
 
 function renderGitPanel() {
   const head = $("#githead"), box = $("#gitcommitbox"), list = $("#gitfiles"), checks = $("#gitchecks");
+  const badge = $("#gitbadge");
+  const count = gitState?.is_repo ? (gitState.files || []).length : 0;
+  badge.textContent = String(count);
+  badge.hidden = !count;
   if (!gitState || !gitState.is_repo) {
     head.replaceChildren(h("p", { class: "codehint" }, codeRoot ? "Not a Git repository." : "Open a session folder to inspect Git."));
     box.hidden = true;
@@ -678,7 +808,8 @@ function renderGitPanel() {
           }, `Discarded ${f.path}`);
         } }, "↩"));
     }
-    return h("div", { class: "gitrow", title: f.orig_path ? `${f.orig_path} → ${f.path}` : f.path, onclick: () => openGitDiffFile(f.path) },
+    return h("div", { class: "gitrow", title: f.orig_path ? `${f.orig_path} → ${f.path}` : f.path,
+      onclick: () => openGitDiffFile(f.path, { staged: isStaged, deleted: codeCh === "D" }) },
       h("span", { class: `gitst st-${codeCh.toLowerCase()}` }, codeCh),
       h("span", { class: "gitpath" }, f.path),
       h("span", { class: "gitacts" }, ...acts));

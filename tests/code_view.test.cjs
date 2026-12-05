@@ -97,3 +97,20 @@ test('saves name the version they started from and show a conflict instead of ov
   // an open file an agent changed reloads by itself, unless it has unsaved edits (then: the conflict bar)
   assert.match(code, /if \(t\.dirty\) \{ if \(!\$\("#codepane \.codeconflict"\)\) codeConflict\(t, f\); return; \}\s*await reloadCodeTab\(t, f\);/);
 });
+
+test('Code view diff refreshes Git on folder navigation and handles staged, deleted, and nested-repo files', () => {
+  // Typing a path or moving up refreshes Git state so #codediff stays accurate
+  assert.match(code, /\$\("#codetreeform"\)\.onsubmit = [\s\S]*?renderCodeTree\(true\);\s*refreshGit\(true\);/);
+  assert.match(code, /\$\("#codetreeup"\)\.onclick = [\s\S]*?renderCodeTree\(\);\s*refreshGit\(true\);/);
+  // Git sidebar rows pass staged and deleted flags to openGitDiffFile
+  assert.match(code, /onclick: \(\) => openGitDiffFile\(f\.path, \{ staged: isStaged, deleted: codeCh === "D" \}\)/);
+  // Staged diff requests pass staged=1 and guard against overlapping async toggles
+  assert.match(code, /const req = \(t\.diffReq = \(t\.diffReq \|\| 0\) \+ 1\);/);
+  assert.match(code, /\/api\/git\/diff\?\$\{codeQ\(t\.root, t\.path\)\}\$\{staged \? "&staged=1" : ""\}/);
+  // Deleted files open as read-only diff tabs instead of failing on /api/code/file
+  assert.match(code, /async function openDeletedDiffTab\(host, root, path, d, staged = false\)/);
+  assert.match(code, /mergeControls: !t\.readOnly/);
+  // Nested repos under a non-repo codeRoot probe the file's own directory
+  assert.match(code, /async function probeTabGit\(t\)/);
+  assert.match(code, /const canDiff = tabCanDiff\(t\);/);
+});

@@ -147,3 +147,64 @@ async def test_git_api_routes(tmp_path, monkeypatch):
         r4 = await cli.get("/api/git/checkpoints", params={"root": str(repo), "session": "api-test"})
         assert r4.status == 200
         assert len((await r4.json())["checkpoints"]) == 1
+
+
+def test_file_diff_staged_deleted_and_nested_repo(tmp_path):
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    repo = _init_repo(ws / "nested-repo")
+
+    # 1. Staged-only modification: working tree equals index, so default diff falls back to HEAD
+    (repo / "hello.txt").write_text("line 1\nline 2 staged\n", encoding="utf-8")
+    git.stage(str(repo), ["hello.txt"])
+    diff_default = git.file_diff(str(repo), "hello.txt")
+    assert diff_default["base_ref"] == "HEAD"
+    assert diff_default["base_text"] == "line 1\nline 2\n"
+    assert diff_default["text"] == "line 1\nline 2 staged\n"
+    assert "line 2 staged" in diff_default["patch"]
+
+    # 2. Both staged and unstaged edits: unstaged compares against index; staged=True compares against HEAD
+    (repo / "hello.txt").write_text("line 1\nline 2 unstaged\n", encoding="utf-8")
+    diff_wt = git.file_diff(str(repo), "hello.txt")
+    assert diff_wt["base_ref"] == "index"
+    assert diff_wt["base_text"] == "line 1\nline 2 staged\n"
+    assert diff_wt["text"] == "line 1\nline 2 unstaged\n"
+    diff_staged = git.file_diff(str(repo), "hello.txt", staged=True)
+    assert diff_staged["base_ref"] == "HEAD"
+    assert diff_staged["base_text"] == "line 1\nline 2\n"
+    assert diff_staged["text"] == "line 1\nline 2 staged\n"
+
+    # 3. Newly added and staged file: default diff compares against empty base so additions highlight
+    (repo / "added.txt").write_text("new content\n", encoding="utf-8")
+    git.stage(str(repo), ["added.txt"])
+    diff_added = git.file_diff(str(repo), "added.txt")
+    assert diff_added["base_text"] == ""
+    assert diff_added["text"] == "new content\n"
+
+    # 4. Nested repository file opened under a non-repo parent folder (workspace root)
+    diff_nested = git.file_diff(str(ws), "nested-repo/hello.txt")
+    assert diff_nested["path"] == "hello.txt"
+    assert diff_nested["base_text"] == "line 1\nline 2 staged\n"
+    assert diff_nested["text"] == "line 1\nline 2 unstaged\n"
+
+    # Non-repo file under workspace still rejected, as is path traversal
+    (ws / "plain.txt").write_text("not in git\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        git.file_diff(str(ws), "plain.txt")
+    with pytest.raises(ValueError):
+        git.file_diff(str(ws), "../escape.txt")
+
+    # 5. Deleted file (working tree and staged) returns deleted=True with full base_text
+    (repo / "hello.txt").unlink()
+    diff_del = git.file_diff(str(repo), "hello.txt")
+    assert diff_del["deleted"] is True
+    assert diff_del["editable"] is False
+    assert diff_del["base_text"] == "line 1\nline 2 staged\n"
+    assert diff_del["text"] == ""
+
+    git.stage(str(repo), ["hello.txt"])
+    diff_del_staged = git.file_diff(str(repo), "hello.txt", staged=True)
+    assert diff_del_staged["deleted"] is True
+    assert diff_del_staged["base_text"] == "line 1\nline 2\n"
+    assert diff_del_staged["text"] == ""
+

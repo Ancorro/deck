@@ -190,9 +190,8 @@ function refreshStatusBar() {
 
 const chatCache = new Map(), CHAT_KEEP = 4;
 let chatShell = false;
-let chat2View = null, chat2Name = "", chat2Active = "left", swappingChats = false;
+let chat2View = null, chat2Name = "", swappingChats = false;
 const CHAT2_OPEN_KEY = "deck-chat2-open", CHAT2_SESS_KEY = "deck-chat2-session";
-const chat2Focus = () => (chat2On ? chat2Active : "left");
 function cancelChatScroll(box) {
   if (box._scrollRaf) { cancelAnimationFrame(box._scrollRaf); box._scrollRaf = 0; }
   box._scrollTarget = null;
@@ -1213,15 +1212,7 @@ function syncChat2Chips() {
     if (isLeft) el.dataset.pane = "L";
     else if (isRight) el.dataset.pane = "R";
     else delete el.dataset.pane;
-    el.classList.toggle("pane-focus", chat2On && ((chat2Active === "right" && isRight) || (chat2Active === "left" && isLeft)));
   }
-}
-function focusChatPane(side) {
-  chat2Active = chat2On && side === "right" ? "right" : "left";
-  $("#app")?.classList.toggle("chat2split", Boolean(chat2On));
-  $("#screencol")?.classList.toggle("activepane", Boolean(chat2On) && chat2Active === "left");
-  $("#chat2pane")?.classList.toggle("activepane", Boolean(chat2On) && chat2Active === "right");
-  syncChat2Chips();
 }
 function syncChat2Picker() {
   const titleEl = $("#chat2title"), iconEl = $("#chat2icon"), swapBtn = $("#chat2swap");
@@ -1265,10 +1256,8 @@ function setChat2(on, pickName = "") {
     const target = [pickName, chat2Name, saved].find((n) => n && n !== attached && cands.some((s) => s.name === n))
       || cands.find((s) => s.name !== attached)?.name || "";
     attachChat2(target);
-    focusChatPane("right");
   } else {
     detachChat2();
-    focusChatPane("left");
     syncChat2Picker();
     saveChat2State();
   }
@@ -1287,7 +1276,7 @@ function openChat2(name) {
 }
 function swapChats() {
   if (!chat2On || !chat2Name || !attached || chat2Name === attached) return;
-  const left = attached, right = chat2Name, prevFocus = chat2Active;
+  const left = attached, right = chat2Name;
   swappingChats = true;
   try {
     detachChat2();
@@ -1297,14 +1286,12 @@ function swapChats() {
     swappingChats = false;
   }
   if (!isDraft(left) && sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
-  focusChatPane(prevFocus);
 }
 
 $("#chat2head")?.addEventListener("click", () => setChat2(true));
 $("#chat2close")?.addEventListener("click", () => setChat2(false));
 $("#chat2swap")?.addEventListener("click", () => swapChats());
 $("#chat2titlebtn")?.addEventListener("click", (e) => {
-  focusChatPane("right");
   const list = chat2Candidates();
   if (!list.length) return toast("No other chats open");
   const r = e.currentTarget.getBoundingClientRect();
@@ -1315,14 +1302,9 @@ $("#chat2titlebtn")?.addEventListener("click", (e) => {
     return item(label, () => {
       if (s.name === attached) swapChats();
       else attachChat2(s.name);
-      focusChatPane("right");
     });
   }));
 });
-for (const ev of ["pointerdown", "focusin"]) {
-  $("#screencol")?.addEventListener(ev, () => { if (chat2On && chat2Active !== "left") focusChatPane("left"); }, true);
-  $("#chat2pane")?.addEventListener(ev, () => { if (chat2On && chat2Active !== "right") focusChatPane("right"); }, true);
-}
 $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
   chat2View.socket.send(JSON.stringify({ t: "abort" }));
@@ -1369,8 +1351,8 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, attachChat2, chat2Focus, chat2Name, chatCache, chatShell, chatShown, connectChat, evictChat,
-  flushChatOutbox, focusChatPane, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
+  attachChat, chat2Name, chatCache, chatShell, chatShown, connectChat, evictChat,
+  flushChatOutbox, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
   queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, renderStatusBar, sendNowNext, sendWaitingNow,
   setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats,
   syncChat2Picker, thinkBlock, toolArg,

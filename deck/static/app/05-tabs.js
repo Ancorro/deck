@@ -10,7 +10,7 @@ import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
 import {
-  attachChat2, chat2Focus, chat2Name, chatCache, evictChat, focusChatPane, migrateDraftChat, openChat2,
+  chat2Name, chatCache, evictChat, migrateDraftChat, openChat2,
   setOptimisticWorking, showOptimisticSending, swapChats, syncChat2Picker,
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
@@ -238,12 +238,9 @@ startPointerDrag($("#chips"), {
       tabDrag = false;
       box.dataset.key = "";
       renderChips();
-      if (side === "right") { openChat2(name); focusChatPane("right"); }
-      else {
-        focusChatPane("left");
-        if (name === chat2Name) swapChats();
-        else if (name !== attached) openSession(name);
-      }
+      if (side === "right") openChat2(name);
+      else if (name === chat2Name) swapChats();
+      else if (name !== attached) openSession(name);
       return;
     }
     const menu = st.held && !st.moved ? { name: st.c.dataset.name, x: st.x, y: st.y } : null;
@@ -291,25 +288,7 @@ function tapChip(name, ev = null) {
   const isLiveChat = Boolean(s?.chat && !s.draft);
   if (wide.matches && ev?.shiftKey && isLiveChat) {
     if (name === attached && chat2On && chat2Name) return swapChats();
-    if (name !== attached) { openChat2(name); focusChatPane("right"); return; }
-  }
-  if (chat2On && wide.matches) {
-    if (name === attached) {
-      focusChatPane("left");
-      $("#msg")?.focus();
-      return;
-    }
-    if (name === chat2Name) {
-      focusChatPane("right");
-      $("#chat2msg")?.focus();
-      return;
-    }
-    if (chat2Focus() === "right" && isLiveChat) {
-      attachChat2(name);
-      focusChatPane("right");
-      return;
-    }
-    focusChatPane("left");
+    if (name !== attached) { openChat2(name); return; }
   }
   if (name !== attached) openSession(name);
 }

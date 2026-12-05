@@ -1042,13 +1042,6 @@ div.cfile.err { color: var(--danger); }
   #chat2rail .chat2label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
   #chat2rail.dropchat { background: color-mix(in srgb, var(--accent) 14%, var(--frame)); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
   #chat2pane.dropchat { box-shadow: inset 0 0 0 2px var(--accent); }
-  /* Focused pane indicator while Split Chat is open: sidebar tab clicks target the focused pane */
-  #app.chat2split #screencol, #app.chat2split #chat2pane { position: relative; }
-  #app.chat2split #screencol::before, #app.chat2split #chat2pane::before {
-    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5;
-    background: transparent; pointer-events: none; transition: background var(--quick);
-  }
-  #app.chat2split #screencol.activepane::before, #app.chat2split #chat2pane.activepane::before { background: var(--accent); }
   /* Second chat pane (#chat2pane): slim clickable title bar (no native select), live chat log, and composer (matches #term.chat and #say) */
   .chat2head { flex: none; gap: 4px; padding: 4px 8px 4px 12px; font: 400 var(--fs)/1.4 var(--ui); background: var(--pane); box-shadow: inset 0 -1px 0 var(--pane-line); }
   .chat2titlebtn { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px; border-radius: var(--r-s);
@@ -1085,7 +1078,6 @@ div.cfile.err { color: var(--danger); }
   .chip.on2 { background: color-mix(in srgb, var(--tint, var(--accent)) calc(var(--chip-tint) * 0.7), var(--frame-2)); box-shadow: inset -2px 0 0 var(--tint, var(--accent)); }
   .chip[data-pane]::after { content: attr(data-pane); flex: none; margin-left: auto; padding: 1px 5px; border-radius: var(--r-xs);
     font: 600 10px/1.2 var(--mono); letter-spacing: .02em; background: var(--wash-2); color: var(--frame-text-2); }
-  .chip.pane-focus[data-pane]::after { background: var(--accent); color: var(--on-accent); }
   #padcol.shut .chip[data-pane]::after { display: none; }
   #padcol.shut .chip.on2 { box-shadow: inset -2px 0 0 var(--tint, var(--accent)); }
   /* Code: the file tree takes the shelf's place; Shelf & Review plugin: #docpane (order 2) + #shelf (order 3) */

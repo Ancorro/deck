@@ -332,7 +332,7 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(css, /#msg,\s*#chat2msg \{[^}]*border: none;[^}]*resize: none;/);
   assert.match(css, /#chat2pane > \.chat2say \.msgfield \{[^}]*background: transparent;[^}]*box-shadow: none;/);
   assert.match(css, /#chat2pane > \.chat2say\.working:not\(\.has-text\) \.msgact button\[type=submit\] \{ display: none; \}/);
-  assert.match(css, /#app\.chat2split #screencol\.activepane::before, #app\.chat2split #chat2pane\.activepane::before \{ background: var\(--accent\); \}/);
+  assert.doesNotMatch(css, /activepane|chat2split|pane-focus/);
   assert.match(css, /\.chip\[data-pane\]::after \{/);
   assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none; width: 30px;/);
   assert.match(css, /#app\.review :is\([^)]*#chat2pane[^)]*\):not\(\[hidden\]\)/);
@@ -340,13 +340,13 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(prefs, /chat2On \|\| \(\(screenOn \|\| boardOn\) && wide\.matches\)/);
   assert.match(prefs, /const pane = chat2On \? \$\("#chat2pane"\)/);
   assert.match(chat, /registerCoreHooks\(\{ setChat2, syncChat2Picker \}\)/);
-  assert.match(chat, /function focusChatPane\(side\)/);
+  assert.doesNotMatch(chat, /focusChatPane|chat2Focus|chat2Active|activepane|chat2split|pane-focus/);
   assert.match(chat, /syncToLatest2\(\)/);
   assert.match(chat, /syncChat2HasText\(\)/);
   assert.match(chat, /if \(old === chatView \|\| old === chat2View\) continue;/);
   assert.match(chat, /drawChatBatch\(e\.data, v === shown \|\| v === chat2View\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
-  assert.match(tabs, /if \(chat2Focus\(\) === "right" && isLiveChat\)/);
+  assert.doesNotMatch(tabs, /focusChatPane|chat2Focus|attachChat2/);
   assert.match(tabs, /hit\?\.closest\("#chat2pane"\)/);
 });
 

@@ -150,6 +150,17 @@ async def test_skills_list_read_and_save(client, tmp_path, monkeypatch):
     assert (src / "SKILL.md").read_bytes() == b"changed\n"
     assert (await client.get("/api/skills/file", params={"path": "demo/../../x.md"})).status == 400
     assert (await client.put("/api/skills/file", json={"path": "../config.json", "text": "x"})).status == 400
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "AGENTS.md").write_text("# fleet rules\n", encoding="utf-8")
+    (notes / "secrets.enc.yaml").write_text("nope\n", encoding="utf-8")
+    monkeypatch.setattr(config, "NOTES", notes)
+    got_notes = await (await client.get("/api/skills")).json()
+    assert got_notes["notes"]["files"] == ["AGENTS.md"]
+    r_agents = await client.get("/api/skills/file", params={"path": "@notes/AGENTS.md"})
+    assert r_agents.status == 200 and (await r_agents.json())["text"] == "# fleet rules\n"
+    assert (await client.get("/api/skills/stat", params={"path": "@notes/AGENTS.md"})).status == 200
+    assert (await client.get("/api/skills/file", params={"path": "@notes/secrets.enc.yaml"})).status == 400
 
 
 async def test_script_hands_files_to_the_device_that_pressed_it(client, tmp_path, monkeypatch):

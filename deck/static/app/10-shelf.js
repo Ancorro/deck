@@ -152,7 +152,7 @@ async function loadShelf() {
   renderProjBar();
 }
 
-// ---- Deck files (Skills) ----
+// ---- Deck files (AGENTS, Skills) ----
 const deckFilesOpen = new Set();
 try { for (const k of JSON.parse(localStorage.getItem("deck-files-open") || "[]")) deckFilesOpen.add(k); } catch { /* none */ }
 let deckSkills = null;
@@ -168,7 +168,7 @@ function deckFold(key, cls, head, kids) {
   return el;
 }
 async function loadDeckFiles() {
-  try { deckSkills = await api("GET", "/api/skills"); } catch { deckSkills = { skills: [], error: true }; }
+  try { deckSkills = await api("GET", "/api/skills"); } catch { deckSkills = { skills: [], notes: { files: [] }, error: true }; }
   renderDeckFiles();
 }
 async function openSkillFile(path) {
@@ -176,12 +176,21 @@ async function openSkillFile(path) {
   if (wide.matches) { setReview(true); show("term"); return openDoc(id); }
   try {
     const { text } = await api("GET", `/api/skills/file?path=${encodeURIComponent(path)}`);
-    readFull({ id, kind: "doc", title: path, text });
+    const label = path.startsWith("@notes/") ? path.slice(7) : path;
+    readFull({ id, kind: "doc", title: label, text });
   } catch (e) { toast(e.message); }
 }
 function renderDeckFiles() {
   const box = $("#deckfiles");
   if (deckFilesOpen.has("deck") && !deckSkills) { loadDeckFiles(); return; }
+  const noteList = deckSkills?.notes?.files || [];
+  const noteFile = (f) => h("button", { type: "button", class: "dfile", title: f, onclick: () => openSkillFile(`@notes/${f}`) },
+    h("span", { class: "dfdir" }, f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : ""), f.split("/").pop());
+  const agents = deckFold("agents", "dsub",
+    [h("span", { class: "dfoldname" }, "AGENTS"), h("span", { class: "dcount" }, deckSkills ? String(noteList.length) : "")],
+    [deckSkills?.notes?.path ? h("div", { class: "dpath", title: deckSkills.notes.path }, shortPath(deckSkills.notes.path)) : null,
+      ...(deckSkills?.error ? [h("div", { class: "dnone" }, "Couldn't read the notes folder")]
+        : noteList.length ? noteList.map(noteFile) : deckSkills ? [h("div", { class: "dnone" }, "No AGENTS.md (DECK_NOTES)")] : [])]);
   const list = deckSkills?.skills || [];
   const file = (s, f) => h("button", { type: "button", class: "dfile", title: `${s.name}/${f}`, onclick: () => openSkillFile(`${s.name}/${f}`) },
     h("span", { class: "dfdir" }, f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : ""), f.split("/").pop());
@@ -195,7 +204,7 @@ function renderDeckFiles() {
         : list.length ? list.map(skill) : deckSkills ? [h("div", { class: "dnone" }, "No skills (DECK_SKILLS)")] : [])]);
   const reload = h("button", { type: "button", class: "dreload", "aria-label": "Read again", title: "Read the folders again",
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); deckSkills = null; deckFilesOpen.add("deck"); loadDeckFiles(); } }, "↻");
-  box.replaceChildren(deckFold("deck", "deckarea", [h("span", { class: "dglyph", "aria-hidden": "true" }), h("span", { class: "dtitle" }, "Deck files"), reload], [skills]));
+  box.replaceChildren(deckFold("deck", "deckarea", [h("span", { class: "dglyph", "aria-hidden": "true" }), h("span", { class: "dtitle" }, "Deck files"), reload], [agents, skills]));
 }
 
 const shortPath = (p) => (p || "").replace(/\\/g, "/").replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+|\/[a-z]\/Users\/[^/]+)(?=\/|$)/, "~")

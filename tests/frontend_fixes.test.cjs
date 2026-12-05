@@ -307,6 +307,15 @@ test('13-settings.js header shows the active site host instead of the follower s
   assert.deepEqual(JSON.parse(storage.get('deck-name')), { name: 'desktop', led: '#f1690e' });
 });
 
+test('10-shelf.js and 11-review.js show AGENTS notes inside Deck files in Shelf', () => {
+  const shelf = read('deck/static/app/10-shelf.js');
+  const review = read('deck/static/app/11-review.js');
+  assert.match(shelf, /deckFold\("agents", "dsub"/);
+  assert.match(shelf, /openSkillFile\(`@notes\/\$\{f\}`\)/);
+  assert.match(shelf, /"Deck files"\), reload\], \[agents, skills\]\)/);
+  assert.match(review, /path\.startsWith\("@notes\/"\) \? path\.slice\(7\) : path/);
+});
+
 test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {
   const js = read('deck/static/app/07-chat.js');
   const slice = js.slice(js.indexOf('const TOOL_KEYS ='), js.indexOf('function setToolOut('));

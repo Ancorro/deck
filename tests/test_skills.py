@@ -52,6 +52,29 @@ def test_skill_files_stay_inside_their_skill(tmp_path):
         raise AssertionError(bad)
 
 
+def test_notes_files_listed_and_restricted_to_agents_and_hosts(tmp_path):
+    src = tmp_path / "skills"
+    src.mkdir()
+    notes = tmp_path / "notes"
+    (notes / "hosts").mkdir(parents=True)
+    (notes / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
+    (notes / "hosts" / "alpha.md").write_text("# alpha\n", encoding="utf-8")
+    (notes / "hosts" / ".hidden.md").write_text("hidden\n", encoding="utf-8")
+    (notes / "secrets.enc.yaml").write_text("topsecret\n", encoding="utf-8")
+    out = skills.listing(src, notes)
+    assert out["notes"] == {"path": str(notes), "files": ["AGENTS.md", "hosts/alpha.md"]}
+    assert skills.read("@notes/AGENTS.md", src, notes) == "# rules\n"
+    assert skills.read("@notes/hosts/alpha.md", src, notes) == "# alpha\n"
+    assert skills.stat_of("@notes/AGENTS.md", src, notes)["size"] == len("# rules\n")
+    for bad in ("@notes/secrets.enc.yaml", "@notes/../secrets.enc.yaml", "@notes/hosts/../secrets.enc.yaml",
+                "@notes/hosts/.hidden.md", "@notes/hosts/sub/a.md", "@notes/missing.md"):
+        try:
+            skills.resolve(bad, src, notes)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_a_linked_skill_reads_and_saves_keeping_line_ends(tmp_path):
     src, elsewhere = tmp_path / "skills", tmp_path / "repo"
     src.mkdir()

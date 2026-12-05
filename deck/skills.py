@@ -1,5 +1,6 @@
 """Skills reader/editor (DATA/skills) and startup pull via infra/bin/fleet-sync.py."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,8 @@ TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".toml", ".json", ".yml", ".yaml",
         ".tex", ".sty", ".cls", ".bib", ".js", ".html", ".css", ""}
 SKIP = {"__pycache__", "node_modules", ".venv", "venv"}
 MAX_FILES, MAX_BYTES, PULL_TIMEOUT, PULL_MARK = 60, 2_000_000, 60, "skills-pull.json"
+NOTES_PREFIX = "@notes/"
+_NOTE_HOST_RE = re.compile(r"^hosts/[^/.][^/]*\.md$")
 
 
 def skill_names(src: Path) -> list[str]:
@@ -147,10 +150,36 @@ def _description(md: Path) -> str:
     return " ".join(out)
 
 
-def listing(src: Path | None = None) -> dict:
+def _notes_files(notes: Path) -> list[str]:
+    """AGENTS.md and hosts/*.md from the notes folder (never secrets or arbitrary files)."""
+    files: list[str] = []
+    try:
+        root = notes.resolve()
+        agents_md = (notes / "AGENTS.md").resolve()
+        if agents_md.is_file() and (agents_md.parent == root or root in agents_md.parents):
+            files.append("AGENTS.md")
+        hosts_dir = notes / "hosts"
+        if hosts_dir.is_dir():
+            for p in sorted(hosts_dir.iterdir(), key=lambda x: x.name.lower()):
+                if p.name.startswith(".") or p.suffix.lower() != ".md":
+                    continue
+                rp = p.resolve()
+                if rp.is_file() and root in rp.parents:
+                    files.append(f"hosts/{p.name}")
+    except OSError:
+        pass
+    return files
+
+
+def listing(src: Path | None = None, notes: Path | None = None) -> dict:
     src = Path(src or config.SKILLS)
-    return {"path": str(src), "skills": [{"name": n, "description": _description(src / n / "SKILL.md"),
-                                          "files": _text_files(src / n)} for n in skill_names(src)]}
+    notes_dir = Path(notes or config.NOTES)
+    return {
+        "path": str(src),
+        "skills": [{"name": n, "description": _description(src / n / "SKILL.md"),
+                    "files": _text_files(src / n)} for n in skill_names(src)],
+        "notes": {"path": str(notes_dir), "files": _notes_files(notes_dir)},
+    }
 
 
 def slash_skills(src: Path | None = None) -> list[dict]:
@@ -188,9 +217,19 @@ def slash_skills(src: Path | None = None) -> list[dict]:
     return out
 
 
-def resolve(rel: str, src: Path | None = None) -> Path:
+def resolve(rel: str, src: Path | None = None, notes: Path | None = None) -> Path:
+    norm = str(rel).replace("\\", "/")
+    if norm.startswith(NOTES_PREFIX):
+        sub = norm[len(NOTES_PREFIX):]
+        if sub != "AGENTS.md" and not _NOTE_HOST_RE.fullmatch(sub):
+            raise ValueError("not a notes file")
+        notes_root = Path(notes or config.NOTES).resolve()
+        p = (notes_root / sub).resolve()
+        if (notes_root not in p.parents and p.parent != notes_root) or not p.is_file():
+            raise ValueError("not a notes file")
+        return p
     src = Path(src or config.SKILLS)
-    name, _, rest = str(rel).replace("\\", "/").partition("/")
+    name, _, rest = norm.partition("/")
     if name not in skill_names(src) or not rest:
         raise ValueError("not a skill file")
     root = (src / name).resolve()
@@ -201,21 +240,21 @@ def resolve(rel: str, src: Path | None = None) -> Path:
     return p
 
 
-def stat_of(rel: str, src: Path | None = None) -> dict:
-    p = resolve(rel, src)
+def stat_of(rel: str, src: Path | None = None, notes: Path | None = None) -> dict:
+    p = resolve(rel, src, notes)
     st = p.stat()
     return {"mtime": st.st_mtime, "size": st.st_size}
 
 
-def read(rel: str, src: Path | None = None) -> str:
-    p = resolve(rel, src)
+def read(rel: str, src: Path | None = None, notes: Path | None = None) -> str:
+    p = resolve(rel, src, notes)
     if p.stat().st_size > MAX_BYTES:
         raise ValueError("too big to show")
     return p.read_bytes().decode("utf-8", errors="replace")
 
 
-def write(rel: str, text: str, src: Path | None = None) -> None:
-    p = resolve(rel, src)
+def write(rel: str, text: str, src: Path | None = None, notes: Path | None = None) -> None:
+    p = resolve(rel, src, notes)
     if len(text) > MAX_BYTES:
         raise ValueError("too long")
     with p.open("rb") as fh:

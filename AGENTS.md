@@ -47,9 +47,9 @@ The routes below are on `http://127.0.0.1:8787` (`DECK_PORT`).
 | You want to | Route | Allowed when |
 |---|---|---|
 | Read the user's shelf | `GET /api/shelf/agent` (`?id=ID`, `?all=1`) | The shelf's Agents box is on |
-| Pin a web page to the shelf | `POST /api/shelf/pin {url, title, note, session}`; add `main`, `folder` to make it the project's main page | Always |
+| Pin a web page to the shelf | `POST /api/shelf/pin {url, title, note, session}`; add `main`, `folder` to make it the project's main page | Only when the user asks (never by default) |
 | Post a card to the Board (Deck's first view) | `POST /api/board {kind, title, text, url, key, session}`, kind note, link, list, status or alert; the same key updates the card | Always |
-| Show a file in the reader, live | `POST /api/shelf/link {path, title, session}` | Always |
+| Show a file in the reader, live | `POST /api/shelf/link {path, title, session}` | Only when the user asks (never by default) |
 | Tell Deck you moved to another repository | `PUT /api/sessions/$DECK_SESSION_NAME/project {folder}` | Always |
 | List, read or message other sessions | `GET /api/agent/sessions`, `GET .../{name}`, `POST .../{name}/send {text, from}`; another host's under `/peer/{host}` | Settings → General → Advanced → Agents can see sessions is on |
 

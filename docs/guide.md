@@ -450,7 +450,7 @@ A column right of the chat (`deck/shelf.py`, `DATA/shelf.json`, synced to every 
 | Drop on the chat | Attaches it to the next message |
 | Delete | Moves it to the shelf's trash for 30 days (a folder takes its contents) |
 
-**Deck files** sits at the shelf's top: an accent-edged, dashed tray with a monospace file tree, so it never looks like a saved item. It is read from disk each time it opens, never stored on the shelf, and does not sync. **Skills** lists each skill in the skills folder ([Skills](#skills)) with its description and up to 60 text files (hidden folders skipped). A file opens in Review as a tab (on a phone, over the screen); edit it in Code view or on disk. ↻ reads the folders again.
+**Deck files** sits at the shelf's top: an accent-edged, dashed tray with a monospace file tree, so it never looks like a saved item. It is read from disk each time it opens, never stored on the shelf, and does not sync. **AGENTS** lists `AGENTS.md` and `hosts/*.md` from the machine notes folder (`DECK_NOTES`), and **Skills** lists each skill in the skills folder ([Skills](#skills)) with its description and up to 60 text files (hidden folders skipped). A file opens in Review as a tab (on a phone, over the screen); edit it in Code view or on disk. ↻ reads the folders again.
 
 **Agents** (the shelf's own checkbox, `shelfagents`, off by default) lets agents on the host read the shelf (`GET /api/shelf/agent`; `?id=ID` one item, `?all=1` everything).
 
@@ -827,9 +827,9 @@ All routes require a paired device, the host's own browser, or the host key, exc
 | POST | `/api/shelf/{id}/main` | Make (or unset, `project: ""`) a project's main page |
 | POST | `/api/shelf/{id}/autoname` | Name a folder from its contents |
 | POST | `/api/shelf-arrange` | Apply a drag `{order, folders}` |
-| GET | `/api/skills` | The skills folder: each skill's name, description and text files |
-| GET, PUT | `/api/skills/file` | Read (`?path=skill/file`) or save (`{path, text}`) a skill's file |
-| GET | `/api/skills/stat` | Stat (`?path=skill/file`) returning `{mtime, size}` |
+| GET | `/api/skills` | The skills folder (each skill's name, description and text files) and `notes` (`AGENTS.md` and `hosts/*.md` from `DECK_NOTES`) |
+| GET, PUT | `/api/skills/file` | Read (`?path=skill/file` or `?path=@notes/AGENTS.md`) or save (`{path, text}`) a skill or notes file |
+| GET | `/api/skills/stat` | Stat (`?path=skill/file` or `?path=@notes/AGENTS.md`) returning `{mtime, size}` |
 | GET | `/api/code/list` | Code view: one folder's entries (`?root=FOLDER&path=REL`), folders first, build and cache folders marked `heavy` |
 | GET | `/api/code/file` | Code view: a text file as JSON (`text`, `version`, `eol`, `bom`); `binary` or `big` (over 2 MB) without text. Never served as raw bytes |
 | GET | `/api/code/stat` | Code view: a file's `mtime` and `size` (the open tab's 2 s check) |

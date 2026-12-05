@@ -99,9 +99,10 @@ const isSkillId = (id) => id.startsWith("skill:");
 async function skillDoc(id, fresh = false) {
   if (!fresh && skillDocs.has(id)) return skillDocs.get(id);
   const path = id.slice(6);
+  const label = path.startsWith("@notes/") ? path.slice(7) : path;
   const { text } = await api("GET", `/api/skills/file?path=${encodeURIComponent(path)}`);
-  const it = Object.assign(skillDocs.get(id) || {}, { id, kind: "doc", skill: path, title: path, text,
-    file: { name: path, type: /\.(md|markdown)$/i.test(path) ? "text/markdown" : "text/plain", host: HOME_HOST } });
+  const it = Object.assign(skillDocs.get(id) || {}, { id, kind: "doc", skill: path, title: label, text,
+    file: { name: label, type: /\.(md|markdown)$/i.test(label) ? "text/markdown" : "text/plain", host: HOME_HOST } });
   skillDocs.set(id, it);
   return it;
 }

@@ -116,8 +116,9 @@ Details: [Agent browser](guide.md#agent-browser).
 
 The PC mic button uses the browser's speech recognition, which in Chrome sends audio to Google. Set
 `DECK_TRANSCRIBE_URL` in `DATA/env` to a speech-to-text endpoint that takes a POSTed audio file and returns
-`{"text"}` (for example WhisperWriter's `/transcribe`), and the host transcribes instead. The phone app always uses
-Android's on-device recognizer where available.
+`{"text"}` (for example WhisperWriter's `/transcribe`), and the host transcribes instead. Optionally set
+`DECK_TRANSCRIBE_CMD` in `DATA/env` to start or restart the speech-to-text server automatically on demand if it stops.
+The phone app always uses Android's on-device recognizer where available.
 
 ### OpenCode sampling
 

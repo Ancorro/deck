@@ -75,6 +75,7 @@ def make_app() -> web.Application:
                             "poke": asyncio.Event(), "notify": asyncio.Event(), "clients": 0, "wanted": 0.0}
         app["phonestate"] = {"seen": None, "lock": asyncio.Lock()}
         app["vncstate"] = {"streams": 0, "idle": float("inf"), "lock": asyncio.Lock()}
+        app["sttstate"] = {"started": 0.0, "lock": asyncio.Lock()}
         app["bg_tasks"] = {loop.create_task(asyncio.to_thread(host.running_commit))}
         for _t in app["bg_tasks"]:
             _t.add_done_callback(app["bg_tasks"].discard)

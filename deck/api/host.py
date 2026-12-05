@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import subprocess
 import time
@@ -377,18 +378,100 @@ def _with_stt_model(url: str, model: str = "") -> str:
     return f"{url}{sep}model={urllib.parse.quote(picked, safe='')}"
 
 
+def _transcribe_health_url() -> str:
+    return re.sub(r"/transcribe/?$", "/health", config.TRANSCRIBE_URL) if config.TRANSCRIBE_URL else ""
+
+
+def _split_transcribe_cmd(cmd: str) -> list[str]:
+    if not cmd:
+        return []
+    try:
+        parts = shlex.split(cmd, posix=not config.WINDOWS)
+    except ValueError:
+        return []
+    out = []
+    for p in parts:
+        if config.WINDOWS and len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'"):
+            p = p[1:-1]
+        p = os.path.expanduser(p)
+        if p:
+            out.append(p)
+    return out
+
+
+def _spawn_transcribe_cmd() -> bool:
+    args = _split_transcribe_cmd(config.TRANSCRIBE_CMD)
+    if not args:
+        return False
+    kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if config.WINDOWS:
+        kw["creationflags"] = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                               | subprocess.CREATE_NO_WINDOW)
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen(args, **kw)
+        return True
+    except OSError:
+        return False
+
+
+async def _transcribe_ready(app) -> bool:
+    url = _transcribe_health_url()
+    if not url:
+        return False
+    import aiohttp
+    try:
+        async with app["peer_http"].get(url, timeout=aiohttp.ClientTimeout(total=1.5, sock_connect=0.8)) as r:
+            return r.status < 500
+    except (TimeoutError, OSError, aiohttp.ClientError):
+        return False
+
+
+STT_START_WAIT = 15.0
+STT_START_POLL = 0.25
+STT_START_COOLDOWN = 10.0
+
+
+async def transcribe_up(app) -> bool:
+    """Start or restart the configured STT service via DECK_TRANSCRIBE_CMD when unreachable."""
+    if not config.TRANSCRIBE_CMD or not config.TRANSCRIBE_URL:
+        return False
+    state = app.setdefault("sttstate", {})
+    lock = state.setdefault("lock", asyncio.Lock())
+    async with lock:
+        if await _transcribe_ready(app):
+            return True
+        now = time.monotonic()
+        if now - state.get("started", 0.0) < STT_START_COOLDOWN:
+            return await _transcribe_ready(app)
+        state["started"] = now
+        if not await asyncio.to_thread(_spawn_transcribe_cmd):
+            return False
+        deadline = time.monotonic() + STT_START_WAIT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(STT_START_POLL)
+            if await _transcribe_ready(app):
+                return True
+        return False
+
+
 async def transcribe_models(request):
     """Query the configured modular STT service for its available models/backends."""
     if not config.TRANSCRIBE_URL:
         return web.json_response({"models": [], "configured": False, "reachable": False})
     import aiohttp
     url = re.sub(r"/transcribe/?$", "/models", config.TRANSCRIBE_URL)
-    try:
-        async with request.app["peer_http"].get(url, timeout=aiohttp.ClientTimeout(total=5, sock_connect=2)) as r:
-            if r.status == 200:
-                return web.json_response({**(await r.json(content_type=None)), "configured": True, "reachable": True})
-    except (TimeoutError, OSError, aiohttp.ClientError, ValueError):
-        pass
+    for attempt in range(2):
+        try:
+            async with request.app["peer_http"].get(url, timeout=aiohttp.ClientTimeout(total=5, sock_connect=2)) as r:
+                if r.status == 200:
+                    return web.json_response({**(await r.json(content_type=None)), "configured": True, "reachable": True})
+        except (TimeoutError, OSError, aiohttp.ClientError, ValueError):
+            pass
+        if attempt == 0 and config.TRANSCRIBE_CMD and await transcribe_up(request.app):
+            continue
+        break
     return web.json_response({"models": [], "configured": True, "reachable": False})
 
 
@@ -399,11 +482,16 @@ async def transcribe_ws(request):
         return web.json_response({"error": "no DECK_TRANSCRIBE_URL on this host"}, status=404)
     url = _with_stt_model(url, request.query.get("model", ""))
     import aiohttp
-    try:
-        ws_timeout = aiohttp.ClientWSTimeout(ws_close=5.0) if hasattr(aiohttp, "ClientWSTimeout") else 5.0
-        upstream = await request.app["peer_http"].ws_connect(url, timeout=ws_timeout, heartbeat=30.0)
-    except (TimeoutError, OSError, aiohttp.ClientError) as e:
-        return web.json_response({"error": f"streaming speech-to-text not reachable ({e.__class__.__name__})"}, status=502)
+    ws_timeout = aiohttp.ClientWSTimeout(ws_close=5.0) if hasattr(aiohttp, "ClientWSTimeout") else 5.0
+    upstream = None
+    for attempt in range(2):
+        try:
+            upstream = await request.app["peer_http"].ws_connect(url, timeout=ws_timeout, heartbeat=30.0)
+            break
+        except (TimeoutError, OSError, aiohttp.ClientError) as e:
+            if attempt == 0 and config.TRANSCRIBE_CMD and await transcribe_up(request.app):
+                continue
+            return web.json_response({"error": f"streaming speech-to-text not reachable ({e.__class__.__name__})"}, status=502)
     ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024, heartbeat=25)
     await ws.prepare(request)
     return await ws_pipe(ws, upstream)
@@ -414,15 +502,20 @@ async def transcribe(request):
         return web.json_response({"error": "no DECK_TRANSCRIBE_URL on this host"}, status=404)
     import aiohttp
     audio = await request.read()
-    try:
-        url = _with_stt_model(config.TRANSCRIBE_URL, request.query.get("model", ""))
-        async with request.app["peer_http"].post(url, data=audio,
-                                                 headers={"Content-Type": request.content_type},
-                                                 timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
-            return web.json_response(await r.json(content_type=None), status=r.status)
-    except (TimeoutError, OSError, aiohttp.ClientError, ValueError) as e:
-        return web.json_response({"error": f"speech-to-text not reachable ({e.__class__.__name__}): is it running?"},
-                                 status=502)
+    url = _with_stt_model(config.TRANSCRIBE_URL, request.query.get("model", ""))
+    for attempt in range(2):
+        try:
+            async with request.app["peer_http"].post(url, data=audio,
+                                                     headers={"Content-Type": request.content_type},
+                                                     timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
+                if r.status in (502, 503) and attempt == 0 and config.TRANSCRIBE_CMD and await transcribe_up(request.app):
+                    continue
+                return web.json_response(await r.json(content_type=None), status=r.status)
+        except (TimeoutError, OSError, aiohttp.ClientError, ValueError) as e:
+            if attempt == 0 and config.TRANSCRIBE_CMD and await transcribe_up(request.app):
+                continue
+            return web.json_response({"error": f"speech-to-text not reachable ({e.__class__.__name__}): is it running?"},
+                                     status=502)
 
 
 async def update(_):

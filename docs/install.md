@@ -288,6 +288,7 @@ Set per host in `~/.config/deck/env` (`KEY=VALUE` lines). The `deck` service loa
 | `DECK_IROH` | none | Path to `deck-iroh` for inventory host forwarders; otherwise `PATH`, `~/.local/bin`, and on Windows `%LOCALAPPDATA%\Deck\deck-iroh.exe` |
 | `DECK_NTFY` | none | ntfy topic URL for phone alerts |
 | `DECK_TRANSCRIBE_URL` | none | Local speech-to-text endpoint for the browser mic |
+| `DECK_TRANSCRIBE_CMD` | none | Optional command to start or restart the speech-to-text service on demand when `DECK_TRANSCRIBE_URL` is unreachable |
 | `DECK_MSYS` | `server\msys` | Windows: MSYS2 kit root |
 | `DECK_SUPERVISED` | unset | Set by the PC app: `/api/update` stops the server instead of restarting it; server start pulls the skills repo ([Skills](guide.md#skills)) |
 

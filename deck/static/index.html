@@ -638,16 +638,16 @@
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
     <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
     <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <label class="setrow stack">Voice model <small class="sethint" id="stthint">speech-to-text backend (GPU offline or live streaming)</small>
+    <label class="setrow stack">Voice model <small class="sethint" id="stthint">speech-to-text backend (model size &amp; streaming type)</small>
       <select name="stt_model" id="sttmodels" aria-label="Voice model">
-        <option value="auto">Auto (Parakeet v2 on GPU, Moonshine on CPU)</option>
-        <option value="parakeet-v2">NVIDIA Parakeet TDT 0.6B v2 (English, GPU FP32)</option>
-        <option value="canary-1b">NVIDIA Canary 1B v2 (high accuracy, GPU FP32)</option>
-        <option value="parakeet-v3">NVIDIA Parakeet TDT 0.6B v3 (multilingual, GPU FP32)</option>
-        <option value="whisper-turbo">Whisper Large v3 Turbo (English-tuned, GPU FP16)</option>
-        <option value="whisper">Whisper Large v3 (English-tuned, GPU FP16)</option>
-        <option value="nemotron">NVIDIA Nemotron Speech Streaming 0.6B (live streaming)</option>
-        <option value="moonshine">Moonshine v2 Medium (CPU live streaming)</option>
+        <option value="auto" data-size="0.6B" data-mode="Not streaming">Auto — parakeet-v2 [0.6B · Not streaming · GPU]</option>
+        <option value="parakeet-v2" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v2 [0.6B · Not streaming] — English, GPU FP32</option>
+        <option value="canary-1b" data-size="1B" data-mode="Not streaming">Canary v2 [1B · Not streaming] — High accuracy, GPU FP32</option>
+        <option value="parakeet-v3" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v3 [0.6B · Not streaming] — Multilingual, GPU FP32</option>
+        <option value="whisper-turbo" data-size="809M" data-mode="Not streaming">Whisper Large v3 Turbo [809M · Not streaming] — English, GPU FP16</option>
+        <option value="whisper" data-size="1.55B" data-mode="Not streaming">Whisper Large v3 [1.55B · Not streaming] — English, GPU FP16</option>
+        <option value="nemotron" data-size="0.6B" data-mode="Streaming">Nemotron Speech [0.6B · Streaming] — Live, CPU INT8</option>
+        <option value="moonshine" data-size="245M" data-mode="Streaming">Moonshine v2 Medium [245M · Streaming] — Live, CPU</option>
       </select></label>
     </details>
     <p id="seterr" class="err"></p>

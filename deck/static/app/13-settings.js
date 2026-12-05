@@ -276,18 +276,14 @@ function openSettings() {
     const curStt = prefs.stt_model || "auto";
     if (![...f.stt_model.options].some((o) => o.value === curStt)) f.stt_model.append(h("option", { value: curStt }, curStt));
     f.stt_model.value = curStt;
-    const hint = $("#stthint");
-    if (hint) hint.textContent = "speech-to-text backend (GPU offline or live streaming)";
+    updateSttHint();
     if (prefs.transcribe) {
       api("GET", "/api/transcribe/models").then((res) => {
         if (seq !== settingsOpenSeq) return;
         const list = $("#sttmodels");
-        if (hint) {
-          if (res?.reachable === false) hint.textContent = "speech-to-text server offline on this host";
-          else if (res?.gpu) hint.textContent = `speech-to-text backend · GPU active (auto: ${res.auto || "gpu"})`;
-          else if (res?.reachable) hint.textContent = `speech-to-text backend · CPU (auto: ${res.auto || "cpu"})`;
-        }
+        sttServerMeta = { reachable: res?.reachable, gpu: !!res?.gpu, auto: res?.auto || "" };
         if (list && Array.isArray(res?.models) && res.models.length) applySttModelOptions(list, res.models);
+        updateSttHint();
       }).catch(() => {});
     }
   }
@@ -307,6 +303,20 @@ function openSettings() {
 }
 
 let pendingSttOptions = null;
+let sttServerMeta = null;
+function updateSttHint() {
+  const hint = $("#stthint"), list = $("#sttmodels");
+  if (!hint) return;
+  const opt = list && [...list.options].find((o) => o.value === (list.value || prefs.stt_model || "auto"));
+  const size = opt?.dataset?.size || "";
+  const mode = opt?.dataset?.mode || "";
+  const parts = [];
+  if (size) parts.push(`Size: ${size}`);
+  if (mode) parts.push(`Type: ${mode}`);
+  if (sttServerMeta?.reachable === false) parts.push("STT server offline on this host");
+  else if (sttServerMeta?.reachable) parts.push(sttServerMeta.gpu ? "GPU active" : "CPU");
+  hint.textContent = parts.length ? parts.join(" · ") : "speech-to-text backend (model size & streaming type)";
+}
 function applySttModelOptions(list, items) {
   if (!list || !Array.isArray(items) || !items.length) return;
   const cur = prefs.stt_model || "auto";
@@ -317,13 +327,23 @@ function applySttModelOptions(list, items) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const label = typeof m === "object" && m?.label ? m.label : id;
-    entries.push([id, label]);
+    const size = typeof m === "object" && m?.size ? String(m.size) : "";
+    const mode = typeof m === "object" && m?.mode ? String(m.mode)
+      : (typeof m === "object" && typeof m?.streaming === "boolean" ? (m.streaming ? "Streaming" : "Not streaming") : "");
+    entries.push({ id, label, size, mode });
   }
-  if (!seen.has(cur)) entries.push([cur, cur]);
+  if (!seen.has(cur)) entries.push({ id: cur, label: cur, size: "", mode: "" });
   const same = list.options.length === entries.length
-    && entries.every(([id, label], i) => list.options[i]?.value === id && list.options[i]?.textContent === label);
+    && entries.every((e, i) => list.options[i]?.value === e.id && list.options[i]?.textContent === e.label);
   if (same) {
+    entries.forEach((e, i) => {
+      const opt = list.options[i];
+      if (!opt) return;
+      if (e.size) opt.dataset.size = e.size;
+      if (e.mode) opt.dataset.mode = e.mode;
+    });
     if (list.value !== cur) list.value = cur;
+    updateSttHint();
     return;
   }
   if (document.activeElement === list) {
@@ -331,12 +351,18 @@ function applySttModelOptions(list, items) {
     return;
   }
   pendingSttOptions = null;
-  list.replaceChildren(...entries.map(([id, label]) => h("option", { value: id }, label)));
+  list.replaceChildren(...entries.map((e) => h("option", {
+    value: e.id,
+    ...(e.size ? { "data-size": e.size } : {}),
+    ...(e.mode ? { "data-mode": e.mode } : {}),
+  }, e.label)));
   list.value = cur;
+  updateSttHint();
 }
 $("#sttmodels")?.addEventListener("blur", () => {
   if (pendingSttOptions) applySttModelOptions($("#sttmodels"), pendingSttOptions);
 });
+$("#sttmodels")?.addEventListener("change", updateSttHint);
 
 let savedTimer;
 function syncSettingControls(fields) {
@@ -352,7 +378,7 @@ function syncSettingControls(fields) {
     const el = f[k];
     if (!el || typeof v === "object") continue;
     if (el.type === "checkbox") el.checked = !!v;
-    else if (k === "stt_model") el.value = v || "auto";
+    else if (k === "stt_model") { el.value = v || "auto"; updateSttHint(); }
     else el.value = v ?? "";
   }
   if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))

@@ -23,8 +23,8 @@ test('13-settings.js applySttModelOptions defers replacement while select is foc
   const list = {
     value: 'parakeet-v2',
     options: [
-      { value: 'auto', textContent: 'Auto' },
-      { value: 'parakeet-v2', textContent: 'Parakeet v2' },
+      { value: 'auto', textContent: 'Auto', dataset: {} },
+      { value: 'parakeet-v2', textContent: 'Parakeet v2', dataset: {} },
     ],
     replaced: 0,
     replaceChildren(...els) {
@@ -33,35 +33,54 @@ test('13-settings.js applySttModelOptions defers replacement while select is foc
     },
     addEventListener(ev, fn) { listeners[ev] = fn; },
   };
+  const hint = { textContent: '' };
   const ctx = {
     prefs: { stt_model: 'parakeet-v2' },
     document: { activeElement: list },
-    $: (s) => (s === '#sttmodels' ? list : null),
-    h: (_tag, attrs, text) => ({ value: attrs.value, textContent: text }),
+    $: (s) => (s === '#sttmodels' ? list : s === '#stthint' ? hint : null),
+    h: (_tag, attrs, text) => ({
+      value: attrs.value,
+      textContent: text,
+      dataset: {
+        ...(attrs['data-size'] ? { size: attrs['data-size'] } : {}),
+        ...(attrs['data-mode'] ? { mode: attrs['data-mode'] } : {}),
+      },
+    }),
   };
   vm.createContext(ctx);
   vm.runInContext(`${js.slice(start, end)}\nthis.applySttModelOptions = applySttModelOptions;`, ctx);
 
   const items = [
-    { id: 'auto', label: 'Auto (parakeet-v2 on GPU)' },
-    { id: 'parakeet-v2', label: 'NVIDIA Parakeet TDT 0.6B v2' },
-    { id: 'whisper-turbo', label: 'Whisper Large v3 Turbo' },
+    { id: 'auto', label: 'Auto — parakeet-v2 [0.6B · Not streaming · GPU]', size: '0.6B', mode: 'Not streaming' },
+    { id: 'parakeet-v2', label: 'Parakeet TDT v2 [0.6B · Not streaming] — English, GPU FP32', size: '0.6B', mode: 'Not streaming' },
+    { id: 'whisper-turbo', label: 'Whisper Large v3 Turbo [809M · Not streaming] — English, GPU FP16', size: '809M', mode: 'Not streaming' },
   ];
 
   // Focused: must not clobber open dropdown
   ctx.applySttModelOptions(list, items);
   assert.equal(list.replaced, 0, 'must not replaceChildren while #sttmodels is focused');
 
-  // User changes selection before blur, then blurs -> updates options and keeps new value
+  // User changes selection before blur, then blurs -> updates options and keeps new value + hint
   ctx.prefs.stt_model = 'whisper-turbo';
   ctx.document.activeElement = null;
   listeners.blur();
   assert.equal(list.replaced, 1);
   assert.equal(list.value, 'whisper-turbo');
+  assert.match(hint.textContent, /Size: 809M · Type: Not streaming/);
 
   // Identical list: no-op replaceChildren
   ctx.applySttModelOptions(list, items);
   assert.equal(list.replaced, 1, 'identical options must not trigger replaceChildren');
+});
+
+test('index.html voice model options clearly display model size and streaming type', () => {
+  const html = read('deck/static/index.html');
+  const sel = html.slice(html.indexOf('<select name="stt_model"'), html.indexOf('</select>', html.indexOf('<select name="stt_model"')));
+  const opts = [...sel.matchAll(/<option [^>]*>([^<]+)<\/option>/g)];
+  assert.ok(opts.length >= 6);
+  for (const m of opts) {
+    assert.match(m[1], /\[\d+(?:\.\d+)?[MB]\s*·\s*(?:Streaming|Not streaming)/, `option missing size/type: ${m[1]}`);
+  }
 });
 
 test('13-settings.js saveSetting retries once on transient 503 retry response', () => {

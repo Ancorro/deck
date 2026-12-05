@@ -1,12 +1,13 @@
 """Pi's adapter: pi --mode rpc (JSONL commands on stdin, responses and session events on stdout)."""
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
 from ..config import project_slug
 from . import util
-from .adapter import JsonRpcAdapter
+from .adapter import JsonRpcAdapter, btw_prompt
 from .util import OUT_LIMIT
 
 
@@ -15,7 +16,7 @@ class Pi(JsonRpcAdapter):
 
     def __init__(self, *a):
         super().__init__(*a)
-        self.m, self.asks, self.provider = 0, {}, ""
+        self.m, self.asks, self.provider, self.model_id, self.thinking = 0, {}, "", "", ""
         own = self.b.prev_resume if self.resume else ""  # its session file; else the folder's newest
         self.start([*util.resolve("pi"), "--mode", "rpc", *(["--session", own] if own else ["--continue"] if self.resume else []),
                     *self.args])
@@ -145,6 +146,75 @@ class Pi(JsonRpcAdapter):
         elif role == "bashExecution":
             self.b.note(f"$ {msg.get('command')}\n{msg.get('output', '')[-OUT_LIMIT:]}")
 
+    def run_btw(self, btw_id: str, question: str) -> None:
+        """Answer /btw in a forked, ephemeral, tool-less pi -p --mode json subprocess."""
+        argv = [*util.resolve("pi"), "-p", "--no-session", "--no-tools", "--mode", "json"]
+        sess = str(self.b.status.get("resume") or "")
+        if sess and Path(sess).is_file():
+            argv.extend(["--fork", sess])
+        pref_model = self.b.prefs.get("model") if isinstance(self.b.prefs.get("model"), dict) else {}
+        prov = str(pref_model.get("provider") or self.provider or "")
+        mid = str(pref_model.get("id") or self.model_id or "")
+        if prov and mid:
+            argv.extend(["--provider", prov, "--model", mid])
+        elif mid:
+            argv.extend(["--model", mid])
+        thinking = str(self.b.prefs.get("effort") or self.thinking or "")
+        if thinking:
+            argv.extend(["--thinking", thinking])
+        argv.extend(["--", btw_prompt(question)])
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=self.cwd,
+            start_new_session=not util.WINDOWS,
+            **util.SUBPROCESS_KW,
+        )
+        entry = {"proc": proc, "aborted": False}
+        with self._btw_lock:
+            self._btw_procs[btw_id] = entry
+        parts: list[str] = []
+        final_text, err_msg = "", ""
+        try:
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                et = ev.get("type")
+                if et == "message_update":
+                    u = ev.get("assistantMessageEvent") or {}
+                    if u.get("type") == "text_delta" and u.get("delta"):
+                        parts.append(u["delta"])
+                        self.b.btw_delta(btw_id, u["delta"])
+                elif et == "message_end":
+                    msg = ev.get("message") or {}
+                    if msg.get("role") == "assistant":
+                        txt = "".join(c.get("text", "") for c in msg.get("content") or [] if c.get("type") == "text")
+                        if txt:
+                            final_text = txt
+                        if msg.get("stopReason") == "error":
+                            err_msg = str(msg.get("errorMessage") or "The model returned an error")
+            stderr = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+            code = proc.wait()
+            with self._btw_lock:
+                aborted = bool(entry.get("aborted"))
+            text = (final_text or "".join(parts)).strip()
+            if aborted:
+                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
+            elif err_msg or (code != 0 and not text):
+                self.b.btw_done(btw_id, err_msg or stderr or f"pi exited ({code})", err=True)
+            else:
+                self.b.btw_done(btw_id, text or "(no response)")
+        finally:
+            with self._btw_lock:
+                self._btw_procs.pop(btw_id, None)
+
     def event(self, ev: dict) -> None:
         t = ev.get("type")
         if t == "response":
@@ -159,6 +229,8 @@ class Pi(JsonRpcAdapter):
             elif ev.get("command") == "get_state" and ev.get("success"):
                 model = data.get("model") or {}
                 self.provider = model.get("provider") or self.provider
+                self.model_id = model.get("id") or self.model_id
+                self.thinking = data.get("thinkingLevel") or self.thinking
                 self.b.bar(model.get("name") or model.get("id"), data.get("thinkingLevel"))
                 self.b.name(data.get("sessionName"))  # a resumed session keeps its name
                 if data.get("sessionFile"):

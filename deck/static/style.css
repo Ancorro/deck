@@ -606,6 +606,33 @@ div.cfile.err { color: var(--danger); }
 .chatstepshd:hover { background: var(--wash); }
 .cstepschev { flex: none; color: var(--pane-text-3); }
 .chatsteps .cstepslist { max-height: 160px; overflow-y: auto; }
+/* ephemeral /btw side-question overlay pinned above the composer (07-chat.js renderBtw) */
+.chatbtw { flex: none; margin: 4px var(--gutter-r, var(--gutter)) 6px var(--gutter-l, var(--gutter)); border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--pane-line)); border-radius: var(--r-m); background: var(--pane-2); font-family: var(--ui); font-size: var(--fs-chat-sm); overflow: hidden; box-shadow: 0 4px 16px rgba(0, 0, 0, .14); }
+.chatbtw.err { border-color: color-mix(in srgb, var(--danger) 48%, var(--pane-line)); }
+.btwhead { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid color-mix(in srgb, var(--pane-line) 75%, transparent); background: color-mix(in srgb, var(--accent) 7%, var(--pane-2)); }
+.chatbtw.err .btwhead { background: color-mix(in srgb, var(--danger) 8%, var(--pane-2)); }
+.btwtag { flex: none; padding: 1px 6px; border-radius: var(--r-xs); font: 600 var(--fs-sm)/1.35 var(--mono); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.chatbtw.err .btwtag { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.btwq { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--pane-text); }
+.btwacts { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.btwnav { display: inline-flex; align-items: center; gap: 2px; margin-right: 2px; color: var(--pane-text-3); font-variant-numeric: tabular-nums; }
+.btwnavbtn { width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--pane-text-2); font-size: 14px; line-height: 1; }
+.btwnavbtn:hover:not(:disabled) { background: var(--wash); color: var(--pane-text); }
+.btwnavbtn:disabled { opacity: .35; cursor: default; }
+.btwcount { font-size: var(--fs-sm); padding: 0 2px; }
+.btwact { padding: 2px 8px; border-radius: var(--r-xs); font: 500 var(--fs-sm)/1.35 var(--ui); color: var(--pane-text-2); background: var(--wash); }
+.btwact:hover { background: var(--wash-2); color: var(--pane-text); }
+.btwstop { color: var(--danger); }
+.btwclose { width: 22px; height: 22px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--pane-text-3); font-size: 16px; line-height: 1; }
+.btwclose:hover { background: var(--wash); color: var(--pane-text); }
+.btwbody { padding: 9px 12px 10px; max-height: min(38vh, 320px); overflow-y: auto; overscroll-behavior: contain; color: var(--pane-text); font-size: var(--fs-chat); line-height: 1.5; }
+.btwbody .cprose { font-size: inherit; }
+.btwbody .cprose > :first-child { margin-top: 0; }
+.btwbody .cprose > :last-child { margin-bottom: 0; }
+.btwbody.btwerr, .btwbody.btwerr .cprose { color: var(--danger); }
+.btwwait { display: inline-flex; align-items: center; gap: 7px; color: var(--pane-text-2); font-size: var(--fs-chat-sm); }
+.btwwait .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: chatpulse 1.2s ease-in-out infinite; }
+#chat2body .chatbtw { margin: 4px 10px 6px; }
 .cnote { align-self: center; color: var(--pane-text-3); font-size: var(--fs-chat-sm); white-space: pre-wrap; text-align: center; }
 .cnote.err { color: var(--danger); }
 .cfailure { align-self: flex-start; width: 100%; max-width: 100%; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent); border-radius: var(--r-s);

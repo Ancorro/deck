@@ -284,6 +284,20 @@ class Bridge:
     def note(self, text: str, err: bool = False) -> None:
         self.emit({"t": "note", "text": text, "err": err})
 
+    def btw_start(self, btw_id: str, question: str) -> None:
+        """Start an ephemeral /btw side question (never touches main history, turn state, or preview)."""
+        self.emit({"t": "btw", "id": btw_id, "q": question, "status": "working", "text": ""})
+
+    def btw_delta(self, btw_id: str, delta: str) -> None:
+        if delta:
+            self.emit({"t": "btw_delta", "id": btw_id, "d": delta})
+
+    def btw_done(self, btw_id: str, text: str, err: bool = False) -> None:
+        self.emit({"t": "btw", "id": btw_id, "status": "error" if err else "done", "text": text})
+
+    def btw_dismiss(self, btw_id: str) -> None:
+        self.emit({"t": "btw_dismiss", "id": btw_id})
+
     def name(self, name: str) -> None:
         if name and name != self.status["name"]:
             self.emit({"t": "name", "text": name})

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..config import project_slug
 from . import util
-from .adapter import Adapter, stamp_text
+from .adapter import Adapter, btw_prompt, stamp_text
 from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
 from .util import WINDOWS
 
@@ -1002,7 +1002,83 @@ class Claude(Adapter):
             self.resume = bool(resume_id)
             self.argv = self._build_argv(resume_id=resume_id)
 
+    def run_btw(self, btw_id: str, question: str) -> None:
+        """Answer /btw in a forked, non-persistent claude -p subprocess with tools disabled."""
+        argv = [*util.resolve(self._bin_name), "-p", "--no-session-persistence", "--tools", "",
+                "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        sid = self.b.status.get("resume") or ""
+        if sid and (self.projects() / f"{sid}.jsonl").exists():
+            argv.extend(["--resume", sid, "--fork-session"])
+        pref_model = str(self.b.prefs.get("model") or "")
+        model = (pref_model if pref_model and pref_model != "default" else "") or self.model or self.default_model or ""
+        if model:
+            argv.extend(["--model", model])
+        env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=self.cwd,
+            env=env,
+            start_new_session=not util.WINDOWS,
+            **util.SUBPROCESS_KW,
+        )
+        entry = {"proc": proc, "aborted": False}
+        with self._btw_lock:
+            self._btw_procs[btw_id] = entry
+        parts: list[str] = []
+        final_text, is_err = "", False
+        try:
+            try:
+                proc.stdin.write(btw_prompt(question).encode("utf-8"))
+                proc.stdin.close()
+            except OSError:
+                pass
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                et = ev.get("type")
+                if et == "stream_event":
+                    sev = ev.get("event") or {}
+                    if sev.get("type") == "content_block_delta":
+                        delta = sev.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            parts.append(delta["text"])
+                            self.b.btw_delta(btw_id, delta["text"])
+                elif et == "assistant":
+                    # Fallback if partial stream events didn't arrive
+                    if not parts:
+                        txt = util.text_of((ev.get("message") or {}).get("content"))
+                        if txt:
+                            parts.append(txt)
+                            self.b.btw_delta(btw_id, txt)
+                elif et == "result":
+                    if isinstance(ev.get("result"), str) and ev["result"]:
+                        final_text = ev["result"]
+                    is_err = bool(ev.get("is_error"))
+            stderr = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+            code = proc.wait()
+            with self._btw_lock:
+                aborted = bool(entry.get("aborted"))
+            text = (final_text or "".join(parts)).strip()
+            if aborted:
+                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
+            elif is_err or (code != 0 and not text):
+                self.b.btw_done(btw_id, text or stderr or f"claude exited ({code})", err=True)
+            else:
+                self.b.btw_done(btw_id, text or "(no response)")
+        finally:
+            with self._btw_lock:
+                self._btw_procs.pop(btw_id, None)
+
     def kill(self) -> None:
+        self.btw_abort("")
         if self.p is not None:
             self.p.kill()
 

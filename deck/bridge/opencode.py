@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from . import util
-from .adapter import Adapter
+from .adapter import Adapter, btw_prompt
 from .bridge import STAMP
 
 
@@ -65,6 +65,7 @@ class OpenCode(Adapter):
         super().__init__(*a)
         self.sid, self.roles, self.parts, self.users = None, {}, {}, set()
         self.queue, self._qlock = [], threading.RLock()
+        self._btw_sessions: dict[str, dict] = {}
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._export_dirty = False
         self._archived_cost = 0.0
@@ -212,9 +213,134 @@ class OpenCode(Adapter):
         cost = getattr(self, "_archived_cost", 0.0) + sum(self.costs.values())
         self.b.bar(*self.shown[:2], f"${cost:.2f}" if cost >= 0.005 else "", mode=self.shown[2])
 
+    def run_btw(self, btw_id: str, question: str) -> None:
+        """Answer /btw by forking the OpenCode session, prompting without tools, streaming SSE deltas, then deleting the fork."""
+        with self._qlock:
+            sid = self.sid
+        if not sid:
+            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            return
+        qsid = urllib.parse.quote(str(sid), safe="")
+        fork_id = ""
+        try:
+            forked = self.http("POST", f"/session/{qsid}/fork", {}, timeout=30) or {}
+            fork_id = str(forked.get("id") or "")
+            if not fork_id:
+                self.b.btw_done(btw_id, "OpenCode did not return a forked session id.", err=True)
+                return
+            done_ev = threading.Event()
+            st = {"id": btw_id, "text": "", "err": "", "aborted": False, "done": done_ev, "roles": {}, "parts": {}}
+            with self._btw_lock:
+                self._btw_sessions[fork_id] = st
+            qfid = urllib.parse.quote(fork_id, safe="")
+            body = {
+                "parts": [{"type": "text", "text": btw_prompt(question)}],
+                "tools": {"bash": False, "edit": False, "write": False, "patch": False, "todowrite": False, "task": False},
+                **({"model": self.model or self.used} if (self.model or self.used) else {}),
+                **({"variant": self.variant} if self.variant else {}),
+            }
+            self.http("POST", f"/session/{qfid}/prompt_async", body, timeout=30)
+            if not done_ev.wait(timeout=180):
+                st["err"] = "Timed out waiting for side question answer."
+                try:
+                    self.http("POST", f"/session/{qfid}/abort", {}, timeout=5)
+                except (OSError, http.client.HTTPException):
+                    pass
+            text = st["text"].strip()
+            if st["aborted"]:
+                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
+            elif st["err"] and not text:
+                self.b.btw_done(btw_id, st["err"], err=True)
+            else:
+                self.b.btw_done(btw_id, text or "(no response)")
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            self.b.btw_done(btw_id, f"OpenCode /btw failed: {e}", err=True)
+        finally:
+            if fork_id:
+                with self._btw_lock:
+                    self._btw_sessions.pop(fork_id, None)
+                try:
+                    self.http("DELETE", f"/session/{urllib.parse.quote(fork_id, safe='')}", None, timeout=10)
+                except (OSError, http.client.HTTPException):
+                    pass
+
+    def btw_abort(self, btw_id: str) -> None:
+        super().btw_abort(btw_id)
+        to_abort: list[str] = []
+        with self._btw_lock:
+            for fid, st in self._btw_sessions.items():
+                if not btw_id or st["id"] == btw_id:
+                    st["aborted"] = True
+                    to_abort.append(fid)
+        for fid in to_abort:
+            try:
+                self.http("POST", f"/session/{urllib.parse.quote(fid, safe='')}/abort", {}, timeout=5)
+            except (OSError, http.client.HTTPException):
+                pass
+            with self._btw_lock:
+                st = self._btw_sessions.get(fid)
+                if st:
+                    st["done"].set()
+
+    def _btw_event(self, fid: str, t: str, pr: dict) -> None:
+        with self._btw_lock:
+            st = self._btw_sessions.get(fid)
+        if not st:
+            return
+        if t == "message.updated":
+            info = pr.get("info") or {}
+            if info.get("id"):
+                st["roles"][info["id"]] = info.get("role")
+            if info.get("role") == "assistant" and info.get("error"):
+                err = info["error"]
+                if err.get("name") == "MessageAbortedError":
+                    st["aborted"] = True
+                else:
+                    st["err"] = ((err.get("data") or {}).get("message")) or err.get("name") or "OpenCode error"
+                if (info.get("time") or {}).get("completed"):
+                    st["done"].set()
+        elif t == "message.part.updated":
+            part = pr.get("part") or {}
+            mid, pid = part.get("messageID"), part.get("id")
+            if mid and pid:
+                st["parts"].setdefault(mid, {})[pid] = part
+            if st["roles"].get(mid) != "user" and part.get("type") == "text" and part.get("text") and not st["text"]:
+                st["text"] = str(part["text"])
+        elif t == "message.part.delta" and pr.get("field") == "text":
+            mid, pid = pr.get("messageID"), pr.get("partID")
+            kind = (st["parts"].get(mid, {}).get(pid) or {}).get("type")
+            if st["roles"].get(mid) != "user" and kind != "reasoning":
+                delta = str(pr.get("delta") or "")
+                if delta:
+                    st["text"] += delta
+                    self.b.btw_delta(st["id"], delta)
+        elif t == "permission.asked":
+            qfid = urllib.parse.quote(fid, safe="")
+            pid = urllib.parse.quote(str(pr.get("id") or ""), safe="")
+            try:
+                self.http("POST", f"/session/{qfid}/permissions/{pid}", {"response": "reject"}, timeout=5)
+            except (OSError, http.client.HTTPException):
+                pass
+        elif t == "question.asked":
+            qid = urllib.parse.quote(str(pr.get("id") or ""), safe="")
+            try:
+                self.http("POST", f"/question/{qid}/reject", {}, timeout=5)
+            except (OSError, http.client.HTTPException):
+                pass
+        elif t == "session.status" and (pr.get("status") or {}).get("type") == "idle":
+            st["done"].set()
+        elif t in ("session.idle", "session.error"):
+            if t == "session.error":
+                err = pr.get("error") or {}
+                st["err"] = ((err.get("data") or {}).get("message")) or err.get("name") or "OpenCode error"
+            st["done"].set()
+
     def event(self, ev: dict) -> None:
         t, pr = ev.get("type"), ev.get("properties") or {}
         sid = pr.get("sessionID") or (pr.get("info") or {}).get("sessionID") or (pr.get("part") or {}).get("sessionID")
+        if sid and sid in (getattr(self, "_btw_sessions", None) or ()):
+            self._btw_event(sid, t, pr)
+            return
         if sid and sid != self.sid:
             return
         if t == "message.updated":

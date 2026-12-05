@@ -11,6 +11,18 @@ from pathlib import Path
 from . import util
 from .bridge import AGENT_FROM, STAMP, Bridge
 
+BTW_INSTRUCTION = (
+    "This is a quick, ephemeral side question (/btw) from the user. "
+    "Answer concisely using only what you already know from this conversation. "
+    "Do NOT call any tools, do NOT read or edit files, do NOT run commands, "
+    "and do NOT continue, resume, or steer the main task."
+)
+
+
+def btw_prompt(question: str) -> str:
+    """Wrap a /btw side question so the forked context answers concisely without tools or side effects."""
+    return f"<btw_side_question>\n{BTW_INSTRUCTION}\n</btw_side_question>\n\n{question}"
+
 
 def stamp_text(text: str, src: str = "") -> str:
     """Prepend Deck's local timestamp and sender origin stamp to a user prompt."""
@@ -38,6 +50,8 @@ class Adapter:
         self._hold_lock = threading.Lock()
         self._hold_queue: list[tuple[str, str, dict]] = []
         self._aborted = False
+        self._btw_lock = threading.Lock()
+        self._btw_procs: dict[str, dict] = {}
         self.picks = {}  # pick() asks still open: id -> (then, {label: value})
         self.quiz = None  # questions() asked and not all answered: their cards go one at a time
         self.menu = None  # the page's tool row asked for a small menu (its request id): the next pick() goes there
@@ -93,6 +107,14 @@ class Adapter:
         return True
 
     def handle(self, c: dict) -> None:
+        if c.get("t") == "btw_abort":
+            self.btw_abort(str(c.get("id") or ""))
+            return
+        if c.get("t") == "btw_dismiss":
+            bid = str(c.get("id") or "")
+            if bid:
+                self.b.btw_dismiss(bid)
+            return
         if c.get("t") == "menu":
             m = re.match(r"^/([a-z][\w-]*)\s*(.*)$", str(c.get("text", "")).strip(), re.S)
             fn = m and getattr(self, "slash_" + m.group(1).replace("-", "_"), None)
@@ -112,6 +134,10 @@ class Adapter:
         if text and not text.startswith("/") and not self.asking() and not getattr(self.b, "clean", False):
             c = {**c, "text": stamp_text(text, src)}
         m = re.match(r"^/([a-z][\w-]*)\s*(.*)$", text, re.S)
+        if m and m.group(1).lower() == "btw":
+            # /btw is an ephemeral side question: never record it in main chat history or queue it behind a busy turn.
+            self._start_btw(m.group(2).strip())
+            return
         fn = m and getattr(self, "slash_" + m.group(1).replace("-", "_"), None)
         if fn:
             self.b.user(text)
@@ -234,7 +260,36 @@ class Adapter:
         self.b.status["name"] = ""
         self.kill()
 
+    def _start_btw(self, question: str) -> None:
+        if not question:
+            return
+        btw_id = f"btw-{time.monotonic_ns()}"
+        self.b.btw_start(btw_id, question)
+        threading.Thread(target=self._run_btw_safe, args=(btw_id, question), daemon=True).start()
+
+    def _run_btw_safe(self, btw_id: str, question: str) -> None:
+        try:
+            self.run_btw(btw_id, question)
+        except Exception as e:
+            self.b.btw_done(btw_id, f"/btw failed: {e}", err=True)
+
+    def run_btw(self, btw_id: str, question: str) -> None:
+        self.b.btw_done(btw_id, "/btw is not supported by this agent.", err=True)
+
+    def btw_abort(self, btw_id: str) -> None:
+        lock = getattr(self, "_btw_lock", None)
+        if lock is None:
+            return
+        with lock:
+            targets = [self._btw_procs[btw_id]] if btw_id and btw_id in self._btw_procs else list(self._btw_procs.values())
+            for entry in targets:
+                entry["aborted"] = True
+                proc = entry.get("proc")
+                if proc is not None:
+                    util.kill_tree(proc)
+
     def kill(self) -> None:
+        self.btw_abort("")
         util.kill_tree(self.p)
 
     @staticmethod

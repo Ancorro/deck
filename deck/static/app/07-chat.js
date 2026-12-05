@@ -1,6 +1,6 @@
 // ---- chat sessions: agents run under the bridge (deck/bridge/); the page shows its events as a chat ----
 import {
-  $, AGENT_NAME, HOME_HOST, ICON, api, attached, chat2On, chatView, dropDraft, fit, getDraft, h, hostBase, hostOf,
+  $, AGENT_NAME, HOME_HOST, ICON, api, attached, chat2On, chatView, copyText, dropDraft, fit, getDraft, h, hostBase, hostOf,
   hostsSeen, icon, isDraft, menuReq, popMenu, prefs, reconnectTimer, registerCoreHooks, route, sessions, setAttached,
   setChat2On, setChatNames, setChatView, setReconnectTimer, setWs, term, tint, toast, uiZoom, upsertSession, view,
   wide, ws, wsPath,
@@ -229,7 +229,7 @@ function parkChat() {
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
   v.scroll = v.box.scrollTop;
   v.box._atEnd = v.atEnd;
-  v.box.classList.add("parked"); v.status.remove(); v.stepsEl.remove();
+  v.box.classList.add("parked"); v.status.remove(); v.stepsEl.remove(); v.btwEl.remove();
   setChatView(null);
 }
 function closeChatRecord(v) {
@@ -237,6 +237,7 @@ function closeChatRecord(v) {
   if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; }
   v.box.remove();
   v.stepsEl.remove();
+  v.btwEl.remove();
 }
 function evictChat(name) {
   if (chat2Name === name) {
@@ -289,7 +290,9 @@ function chatViewFor(name) {
         v.socket.send(JSON.stringify({ t: "abort" }));
       } }, "Stop"));
     const stepsEl = h("div", { class: "chatsteps", hidden: "" });
-    v = { name, box, status, stepsEl, steps: [], stepsShut: true, stepsExpanded: false, orchestrator: false,
+    const btwEl = h("div", { class: "chatbtw", hidden: "", role: "region", "aria-label": "Side question" });
+    v = { name, box, status, stepsEl, btwEl, steps: [], stepsShut: true, stepsExpanded: false,
+      btws: [], btwIdx: -1, orchestrator: false,
       msgs: new Map(), tools: new Map(), outbox: [], pendingStart: null, socket: null, scroll: 0, atEnd: true };
     deckContextBlock(v);
   }
@@ -320,20 +323,22 @@ function attachChat(name) {
     $("#term").classList.add("chat");
     const t = $("#term"), stack = chatStack(), keep = new Set([...chatCache.values()].filter((x) => x !== chat2View).map((x) => x.box));
     if (stack.parentNode !== t || t.firstElementChild !== stack) t.prepend(stack);
-    for (const el of [...t.children]) if (![stack, v.status, v.stepsEl, $(".keybar"), $("#say"), $("#agentbar"), projBar].includes(el)) el.remove();
+    for (const el of [...t.children]) if (![stack, v.status, v.stepsEl, v.btwEl, $(".keybar"), $("#say"), $("#agentbar"), projBar].includes(el)) el.remove();
     if (projBar.parentNode !== t) t.append(projBar);
     for (const el of [...stack.children]) if (!keep.has(el) && el !== latestEl) el.remove();
     if (toLatest().parentNode !== stack) stack.append(toLatest());
     for (const box of keep) if (box.parentNode !== stack) stack.append(box);
     if (v.status.previousElementSibling !== stack) stack.after(v.status);
     if (v.stepsEl.previousElementSibling !== v.status) v.status.after(v.stepsEl);
-    if (v.stepsEl.nextElementSibling !== $(".keybar")) v.stepsEl.after($(".keybar"), $("#say"));
+    if (v.btwEl.previousElementSibling !== v.stepsEl) v.stepsEl.after(v.btwEl);
+    if (v.btwEl.nextElementSibling !== $(".keybar")) v.btwEl.after($(".keybar"), $("#say"));
     for (const box of keep) box.classList.toggle("parked", box !== v.box);
     if (v.lastStatus) chatEvent(v.lastStatus);
     else $("#agentbar").hidden = true;
     $("#say")?.classList.toggle("working", !!v.working);
     const sb = $("#stopbtn"); if (sb) sb.hidden = !v.working;
     renderLiveSteps(v);
+    renderBtw(v);
     renderAttached();
     $("#say").hidden = false;
     placeHarness();
@@ -537,6 +542,7 @@ function drawChatBatch(data, shown) {
     evs.forEach((ev, i) => chatEvent(ev.t === "msg" && last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev));
     for (const blk of liveDirty) if (blk.isConnected) renderLiveProse(blk);
   } finally { chatBatch = false; liveDirty = null; }
+  if (evs.some((ev) => ev.t === "btw" || ev.t === "btw_delta" || ev.t === "btw_dismiss" || ev.t === "clear")) renderBtw(v);
   foldOldSteps(b);
   if (!shown) return;
   if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars(true, v);
@@ -812,11 +818,125 @@ function renderLiveProse(blk) {
     if (openFolds.has(d.querySelector("summary")?.textContent)) d.open = true;
   });
 }
+function renderBtw(v) {
+  const el = v?.btwEl;
+  if (!el) return;
+  const idx = v.btwIdx;
+  const item = idx >= 0 && idx < v.btws.length ? v.btws[idx] : null;
+  if (!item || item.dismissed) {
+    el.hidden = true;
+    el.replaceChildren();
+    return;
+  }
+  const working = item.status === "working";
+  const isErr = item.status === "error";
+  el.classList.toggle("working", working);
+  el.classList.toggle("err", isErr);
+  const nav = v.btws.length > 1 ? [
+    h("span", { class: "btwnav" },
+      h("button", { type: "button", class: "btwnavbtn", disabled: idx <= 0, "aria-label": "Previous side question",
+        onclick: () => { v.btwIdx = Math.max(0, idx - 1); v.btws[v.btwIdx].dismissed = false; renderBtw(v); } }, "‹"),
+      h("span", { class: "btwcount" }, `${idx + 1}/${v.btws.length}`),
+      h("button", { type: "button", class: "btwnavbtn", disabled: idx >= v.btws.length - 1, "aria-label": "Next side question",
+        onclick: () => { v.btwIdx = Math.min(v.btws.length - 1, idx + 1); v.btws[v.btwIdx].dismissed = false; renderBtw(v); } }, "›")),
+  ] : [];
+  const actBtn = working
+    ? h("button", { type: "button", class: "btwact btwstop", onclick: () => {
+        if (v.socket?.readyState === 1) v.socket.send(JSON.stringify({ t: "btw_abort", id: item.id }));
+      } }, "Stop")
+    : (item.text ? h("button", { type: "button", class: "btwact", onclick: async () => {
+        try { await copyText(item.text); toast("Copied"); } catch { toast("Can't copy"); }
+      } }, "Copy") : "");
+  const closeBtn = h("button", { type: "button", class: "btwclose", "aria-label": "Dismiss side question", title: "Dismiss (Esc)",
+    onclick: () => dismissBtw(v) }, "×");
+  const head = h("div", { class: "btwhead" },
+    h("span", { class: "btwtag" }, "/btw"),
+    h("span", { class: "btwq", title: item.q }, item.q),
+    h("span", { class: "btwacts" }, ...nav, actBtn, closeBtn));
+  const body = h("div", { class: `btwbody${isErr ? " btwerr" : ""}` });
+  if (item.text) {
+    const prose = h("div", { class: `cprose${working ? " live" : ""}` });
+    prose.innerHTML = chatMarkdown(item.text, { live: working });
+    body.append(prose);
+  } else if (working) {
+    body.append(h("div", { class: "btwwait" }, h("i", { class: "dot", "aria-hidden": "true" }), h("span", {}, "Answering side question…")));
+  }
+  const prevScroll = el.querySelector(".btwbody");
+  const stick = !prevScroll || prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 36;
+  const savedTop = prevScroll ? prevScroll.scrollTop : 0;
+  el.replaceChildren(head, body);
+  el.hidden = false;
+  if (stick) body.scrollTop = body.scrollHeight;
+  else body.scrollTop = savedTop;
+}
+function dismissBtw(v) {
+  if (!v || v.btwIdx < 0 || v.btwIdx >= v.btws.length) return false;
+  const item = v.btws[v.btwIdx];
+  item.dismissed = true;
+  v.btwIdx = -1;
+  renderBtw(v);
+  if (item?.id && v.socket?.readyState === 1) {
+    v.socket.send(JSON.stringify({ t: "btw_dismiss", id: item.id }));
+  }
+  return true;
+}
+function reopenBtw(v) {
+  if (!v?.btws?.length) return false;
+  v.btwIdx = v.btws.length - 1;
+  v.btws[v.btwIdx].dismissed = false;
+  renderBtw(v);
+  return true;
+}
+function hasOpenBtw() {
+  return Boolean((chatView && chatView.btwIdx >= 0 && !chatView.btwEl?.hidden)
+    || (chat2View && chat2View.btwIdx >= 0 && !chat2View.btwEl?.hidden));
+}
+function dismissOpenBtw() {
+  if (chat2View && chat2View.btwIdx >= 0 && document.activeElement?.closest?.("#chat2pane")) return dismissBtw(chat2View);
+  if (chatView && chatView.btwIdx >= 0) return dismissBtw(chatView);
+  if (chat2View && chat2View.btwIdx >= 0) return dismissBtw(chat2View);
+  return false;
+}
 function chatEvent(ev) {
   const v = chatView, box = v.box;
   if (ev.t === "clear") {
-    box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
+    box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.btws = []; v.btwIdx = -1; renderBtw(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
     if (v.pendingStart) showOptimisticSending(v, v.pendingStart);
+  }
+  else if (ev.t === "btw") {
+    let idx = v.btws.findIndex((x) => x.id === ev.id);
+    if (idx < 0) {
+      v.btws.push({ id: ev.id, q: ev.q || "", text: "", status: ev.status || "working", dismissed: false });
+      idx = v.btws.length - 1;
+    }
+    const item = v.btws[idx];
+    if (ev.q) item.q = ev.q;
+    if (ev.status) item.status = ev.status;
+    if (ev.text || ev.status !== "working") item.text = ev.text ?? item.text;
+    if (!chatBatch) {
+      item.dismissed = false;
+      v.btwIdx = idx;
+      renderBtw(v);
+    } else if (!item.dismissed) {
+      v.btwIdx = idx;
+    }
+  }
+  else if (ev.t === "btw_delta") {
+    const idx = v.btws.findIndex((x) => x.id === ev.id);
+    if (idx >= 0 && ev.d) {
+      v.btws[idx].text += ev.d;
+      if (!chatBatch && v.btwIdx === idx) renderBtw(v);
+    }
+  }
+  else if (ev.t === "btw_dismiss") {
+    const idx = v.btws.findIndex((x) => x.id === ev.id);
+    if (idx >= 0) {
+      v.btws[idx].dismissed = true;
+      if (v.btwIdx === idx) {
+        v.btwIdx = -1;
+        if (!chatBatch) renderBtw(v);
+      }
+    }
   }
   else if (ev.t === "steps") { v.steps = Array.isArray(ev.items) ? ev.items : []; if (!v.steps.length) v.stepsExpanded = false; renderLiveSteps(v); }
   else if (ev.t === "hidden") box.append(debugBlock(ev.why, ev.text));
@@ -1164,6 +1284,7 @@ function detachChat2() {
   v.box._atEnd = v.atEnd;
   v.box.classList.add("parked");
   v.stepsEl.remove();
+  v.btwEl.remove();
   if (v !== chatView) chatStack().append(v.box);
   chat2View = null;
   syncToLatest2();
@@ -1194,7 +1315,9 @@ function attachChat2(name) {
     v.box.classList.remove("parked");
     stack.replaceChildren(v.box, toLatest2());
     if (v.stepsEl.parentNode !== body) body.append(v.stepsEl);
+    if (v.btwEl.parentNode !== body) body.append(v.btwEl);
     renderLiveSteps(v);
+    renderBtw(v);
     syncChat2Working(v);
     syncChat2HasText();
     renderChat2Status(v.lastStatus || null);
@@ -1338,6 +1461,26 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   form._sendNow = false;
   const text = (inp?.value || "").trim();
   if (!text || !v) return;
+  const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(text);
+  if (btwMatch) {
+    const q = (btwMatch[1] || "").trim();
+    inp.value = "";
+    fitMsg(inp);
+    syncChat2HasText();
+    if (!q) {
+      if (!reopenBtw(v)) toast("Usage: /btw <question>");
+      inp.focus();
+      return;
+    }
+    const s = sessions.find((x) => x.name === v.name);
+    if (s?.offline) return toast("That host is offline");
+    if (isDraft(v.name)) return toast("Send a first message before using /btw");
+    const payload = { t: "say", d: text, via: VIA };
+    if (v.socket?.readyState === 1) v.socket.send(JSON.stringify(payload));
+    else if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
+    inp.focus();
+    return;
+  }
   const s = sessions.find((x) => x.name === v.name);
   if (s?.offline) return toast("That host is offline");
   const modeNow = prefs.sendmode === "now";
@@ -1395,9 +1538,9 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, chat2Name, chatCache, chatShell, chatShown, connectChat, evictChat,
-  flushChatOutbox, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
-  queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, renderStatusBar, sendNowNext, sendWaitingNow,
+  attachChat, chat2Name, chatCache, chatShell, chatShown, connectChat, dismissBtw, dismissOpenBtw, evictChat,
+  flushChatOutbox, hasOpenBtw, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
+  queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, renderStatusBar, reopenBtw, sendNowNext, sendWaitingNow,
   setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats,
   syncChat2Picker, thinkBlock, toolArg,
 };

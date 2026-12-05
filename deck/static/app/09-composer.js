@@ -8,8 +8,8 @@ import {
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
 import { VIA, say } from "./06-terminal.js";
 import {
-  chatShell, parseContextPct, queueChatPayload, renderDraftStatus, renderStatusBar,
-  sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
+  chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderDraftStatus, renderStatusBar,
+  reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
 } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
@@ -921,13 +921,17 @@ document.addEventListener("pointerdown", (ev) => {
   if (!$("#slashmenu")?.hidden && !ev.target.closest("#slashmenu, #msg")) closeSlash();
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && !$("#slashmenu")?.hidden) closeSlash();
-  if (ev.key === "Escape" && menuReq) closeMenu();
+  if (ev.key === "Escape") {
+    if (!$("#slashmenu")?.hidden) { closeSlash(); return; }
+    if (menuReq) { closeMenu(); return; }
+    if (hasOpenBtw()) { dismissOpenBtw(); }
+  }
 });
 
 // ---- / slash commands & skills palette ----
 const SLASH_SKILLS_KEY = "deck-slash-skills";
 const SLASH_COMMANDS = [
+  { name: "btw", desc: "Ask a quick side question without adding to chat history" },
   { name: "model", desc: "Switch model or agent", menu: true },
   { name: "effort", desc: "Set reasoning effort", agents: ["claude", "codex", "agy", "opencode"], menu: true },
   { name: "thinking", desc: "Set thinking level", agents: ["pi"], menu: true },
@@ -1083,6 +1087,24 @@ function submitMsg({ forceSendNow = null } = {}) {
   const msg = $("#msg"), typed = withAttached(msg.value);
   if (chatView && !typed.trim()) return false;
   const target = attached;
+  const btwMatch = chatView && /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed.trim());
+  if (btwMatch) {
+    const q = (btwMatch[1] || "").trim();
+    if (!q) {
+      msg.value = ""; fitMsg(msg); syncHasText();
+      if (!reopenBtw(chatView)) toast("Usage: /btw <question>");
+      return true;
+    }
+    if (isDraft(target)) { toast("Send a first message before using /btw"); return false; }
+    if (!say(typed.trim())) { toast("Chat not connected yet"); return false; }
+    msg.value = ""; fitMsg(msg);
+    attachedItems = [];
+    if (draftFor) sessionAttaches.delete(draftFor);
+    keepDraft();
+    renderAttached();
+    syncHasText();
+    return true;
+  }
   const text = withReader(typed);
   const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
   if (chatView && isDraft(target)) {

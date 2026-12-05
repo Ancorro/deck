@@ -92,7 +92,7 @@ async def terminal_chat(ws, request, name: str, log: str = "", seen: str = ""):
                 await asyncio.to_thread(sessions.chat_command, name, cmd)
             elif m.get("t") == "in" and m.get("d") in ("\x1b", "\x03"):
                 await asyncio.to_thread(sessions.chat_command, name, {"t": "abort"})
-            elif m.get("t") in ("abort", "answer", "sendnow", "unhold"):
+            elif m.get("t") in ("abort", "answer", "sendnow", "unhold", "btw_abort", "btw_dismiss"):
                 await asyncio.to_thread(sessions.chat_command, name, {k: m[k] for k in ("t", "id", "value") if k in m})
             elif m.get("t") == "menu":
                 await asyncio.to_thread(

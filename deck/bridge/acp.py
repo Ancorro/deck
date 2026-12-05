@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from .adapter import JsonRpcAdapter
+from .adapter import JsonRpcAdapter, btw_prompt
 from .util import WINDOWS
 
 
@@ -112,6 +112,7 @@ class Acp(JsonRpcAdapter):
         self.turn_blocks: list[dict] = []
         self.tools: dict[str, dict] = {}
         self.turn_msg_key = ""
+        self._btw_sessions: dict[str, dict] = {}
 
     def _pop_flag(self, flag: str) -> str:
         if flag in self.args:
@@ -338,9 +339,75 @@ class Acp(JsonRpcAdapter):
             return
         self.reply_err(rid, -32601, f"method not supported: {method}")
 
+    def run_btw(self, btw_id: str, question: str) -> None:
+        """Answer /btw via ACP session/fork when advertised by the agent."""
+        if not self.ready.is_set() or not self.session_id:
+            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            return
+        scaps = self.capabilities.get("sessionCapabilities") or self.capabilities.get("session_capabilities") or {}
+        if not isinstance(scaps, dict) or "fork" not in scaps:
+            self.b.btw_done(btw_id, "This ACP agent does not advertise session/fork for /btw.", err=True)
+            return
+
+        def on_fork(res, err):
+            if err or not isinstance(res, dict) or not res.get("sessionId"):
+                msg = (err.get("message") if isinstance(err, dict) else str(err)) if err else "Could not fork session."
+                self.b.btw_done(btw_id, str(msg or "ACP /btw fork failed"), err=True)
+                return
+            fork_sid = str(res["sessionId"])
+            st = {"id": btw_id, "text": "", "aborted": False, "prompting": True}
+            with self._btw_lock:
+                self._btw_sessions[fork_sid] = st
+
+            def on_done(pres, perr):
+                with self._btw_lock:
+                    cur = self._btw_sessions.pop(fork_sid, st)
+                if "close" in scaps:
+                    self.rpc_req("session/close", {"sessionId": fork_sid})
+                text = cur["text"].strip()
+                stop = pres.get("stopReason") if isinstance(pres, dict) else ""
+                if cur["aborted"] or stop == "cancelled":
+                    self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
+                elif perr:
+                    emsg = perr.get("message") if isinstance(perr, dict) else str(perr)
+                    self.b.btw_done(btw_id, str(emsg or "ACP /btw failed"), err=True)
+                else:
+                    self.b.btw_done(btw_id, text or "(no response)")
+
+            self.rpc_req("session/prompt", {
+                "sessionId": fork_sid,
+                "prompt": [{"type": "text", "text": btw_prompt(question)}],
+            }, then=on_done)
+
+        self.rpc_req("session/fork", {"sessionId": self.session_id, "cwd": self.cwd, "mcpServers": []}, then=on_fork)
+
+    def btw_abort(self, btw_id: str) -> None:
+        super().btw_abort(btw_id)
+        to_cancel: list[str] = []
+        with self._btw_lock:
+            for fsid, st in self._btw_sessions.items():
+                if not btw_id or st["id"] == btw_id:
+                    st["aborted"] = True
+                    to_cancel.append(fsid)
+        for fsid in to_cancel:
+            self.notify("session/cancel", {"sessionId": fsid})
+
     def event(self, ev: dict) -> None:
+        params = ev.get("params") or {}
+        sid = params.get("sessionId")
+        btw_sessions = getattr(self, "_btw_sessions", None)
         if "method" in ev and "id" in ev:
-            self._handle_request(ev["id"], ev["method"], ev.get("params") or {})
+            is_btw = False
+            if sid and btw_sessions:
+                with self._btw_lock:
+                    is_btw = sid in btw_sessions
+            if is_btw:
+                if ev["method"] == "session/request_permission":
+                    self.reply_ok(ev["id"], {"outcome": {"outcome": "cancelled"}})
+                else:
+                    self.reply_err(ev["id"], -32601, "Disabled during /btw")
+                return
+            self._handle_request(ev["id"], ev["method"], params)
             return
         if "id" in ev and ("result" in ev or "error" in ev):
             then = self.pop_pending(ev["id"])
@@ -348,8 +415,23 @@ class Acp(JsonRpcAdapter):
                 then(ev.get("result"), ev.get("error"))
             return
         if ev.get("method") == "session/update":
-            params = ev.get("params") or {}
             upd = params.get("update") if isinstance(params.get("update"), dict) else params
+            if sid:
+                btw = None
+                if btw_sessions:
+                    with self._btw_lock:
+                        btw = btw_sessions.get(sid)
+                if btw is not None:
+                    if btw.get("prompting") and isinstance(upd, dict):
+                        kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
+                        if kind == "agent_message_chunk":
+                            delta = _extract_text(upd.get("content"))
+                            if delta:
+                                btw["text"] += delta
+                                self.b.btw_delta(btw["id"], delta)
+                    return
+                if self.session_id and sid != self.session_id:
+                    return
             if isinstance(upd, dict):
                 self._handle_update(upd)
 

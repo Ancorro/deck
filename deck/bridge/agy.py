@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import util
-from .adapter import JsonRpcAdapter
+from .adapter import JsonRpcAdapter, btw_prompt
 from .util import WINDOWS
 
 EFFORT_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
@@ -158,6 +158,8 @@ class Agy(JsonRpcAdapter):
         self.ready = False
         self.replaying = False
         self.queue: list[str] = []
+        self._btw_sessions: dict[str, dict] = {}
+        self._btw_conv_ids: set[str] = set()
         self.asks: dict[str, tuple] = {}
         self.qlock = threading.RLock()
         self.active_turns = 0
@@ -503,7 +505,8 @@ class Agy(JsonRpcAdapter):
                          for u in json.loads(uris or "[]")]
             except ValueError:
                 paths = []
-            if cid != self.conv and any(os.path.normcase(os.path.normpath(p)) == here for p in paths):
+            if (cid != self.conv and cid not in self._btw_conv_ids
+                    and any(os.path.normcase(os.path.normpath(p)) == here for p in paths)):
                 try:
                     when = re.sub(r"(\.\d{6})\d+", lambda m: m[1], str(when))
                     when = datetime.fromisoformat(when).astimezone().strftime("%b %d %H:%M")
@@ -523,7 +526,7 @@ class Agy(JsonRpcAdapter):
                 here = os.path.normcase(os.path.normpath(self.cwd))
                 for s in res.get("sessions") or []:
                     cid = s.get("sessionId")
-                    if not cid or cid == self.conv:
+                    if not cid or cid == self.conv or cid in self._btw_conv_ids:
                         continue
                     scwd = s.get("cwd") or ""
                     if scwd and os.path.normcase(os.path.normpath(scwd)) != here:
@@ -1018,15 +1021,97 @@ class Agy(JsonRpcAdapter):
             self.send({"jsonrpc": "2.0", "id": req_id,
                        "error": {"code": -32601, "message": f"Unsupported client method: {method}"}})
 
+    def run_btw(self, btw_id: str, question: str) -> None:
+        """Answer /btw by forking the active ACP session, prompting without tools, and closing the fork."""
+        with self.qlock:
+            ready, conv = self.ready, self.conv
+        if not ready or not conv:
+            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            return
+
+        def on_fork(res, err):
+            if err or not isinstance(res, dict) or not res.get("sessionId"):
+                msg = (err.get("message") if isinstance(err, dict) else str(err)) if err else "Could not fork session."
+                self.b.btw_done(btw_id, str(msg or "agy /btw fork failed"), err=True)
+                return
+            fork_sid = str(res["sessionId"])
+            st = {"id": btw_id, "text": "", "aborted": False, "prompting": True}
+            with self._btw_lock:
+                self._btw_conv_ids.add(fork_sid)
+                self._btw_sessions[fork_sid] = st
+
+            def on_prompt(pres, perr):
+                with self._btw_lock:
+                    cur = self._btw_sessions.pop(fork_sid, st)
+                self.request("session/close", {"sessionId": fork_sid})
+                text = cur["text"].strip()
+                stop = pres.get("stopReason") if isinstance(pres, dict) else ""
+                if cur["aborted"] or stop == "cancelled":
+                    self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
+                elif perr:
+                    emsg = perr.get("message") if isinstance(perr, dict) else str(perr)
+                    self.b.btw_done(btw_id, str(emsg or "agy /btw failed"), err=True)
+                else:
+                    self.b.btw_done(btw_id, text or "(no response)")
+
+            self.request("session/prompt", {
+                "sessionId": fork_sid,
+                "prompt": [{"type": "text", "text": btw_prompt(question)}],
+            }, on_prompt)
+
+        self.request("session/fork", {"sessionId": conv, "cwd": self.cwd, "mcpServers": []}, on_fork)
+
+    def btw_abort(self, btw_id: str) -> None:
+        super().btw_abort(btw_id)
+        to_cancel: list[str] = []
+        with self._btw_lock:
+            for fsid, st in self._btw_sessions.items():
+                if not btw_id or st["id"] == btw_id:
+                    st["aborted"] = True
+                    to_cancel.append(fsid)
+        for fsid in to_cancel:
+            self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": fsid}})
+
     def event(self, msg: dict) -> None:
+        params = msg.get("params") or {}
+        sid = params.get("sessionId")
+        btw_sessions = getattr(self, "_btw_sessions", None)
         if "method" in msg and "id" in msg:
-            self._on_server_request(msg["id"], str(msg["method"]), msg.get("params") or {})
+            is_btw = False
+            if sid and btw_sessions:
+                with self._btw_lock:
+                    is_btw = sid in btw_sessions
+            if is_btw:
+                if msg["method"] == "session/request_permission":
+                    self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                elif msg["method"] == "elicitation/create":
+                    self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"action": "decline"}})
+                else:
+                    self.send({"jsonrpc": "2.0", "id": msg["id"],
+                               "error": {"code": -32601, "message": "Disabled during /btw"}})
+                return
+            self._on_server_request(msg["id"], str(msg["method"]), params)
         elif "id" in msg:
             then = self.pop_pending(msg["id"])
             if then:
                 then(msg.get("result"), msg.get("error"))
         elif msg.get("method") == "session/update":
-            upd = (msg.get("params") or {}).get("update")
+            upd = params.get("update")
+            if sid:
+                btw = None
+                if btw_sessions:
+                    with self._btw_lock:
+                        btw = btw_sessions.get(sid)
+                if btw is not None:
+                    if btw.get("prompting") and isinstance(upd, dict) and upd.get("sessionUpdate") == "agent_message_chunk":
+                        c = upd.get("content") or {}
+                        if c.get("type") == "text" and c.get("text"):
+                            delta = str(c["text"])
+                            btw["text"] += delta
+                            self.b.btw_delta(btw["id"], delta)
+                    return
+                if self.conv and sid != self.conv:
+                    return
             if isinstance(upd, dict):
                 self._on_update(upd)
         else:

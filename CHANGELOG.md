@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added `/btw <question>` ephemeral side questions across all Deck agent chats (Claude Code, Codex, OpenCode, Pi, Gemini `agy`, and fork-capable ACP agents): runs in parallel without interrupting an active turn or adding to the main conversation history, streams Markdown into a dismissible overlay above the composer (in both single-pane and PC Split Chat, with Copy, Stop, history paging, `Esc`/`×` dismiss, and `/btw` to reopen the last answer), and appears in the `/` slash command palette.
 - Centered the PC single-pane chat column (messages, composer, project bar, step bar, status line, and scroll-to-latest button) in the window instead of offsetting it by the left session column (`#padcol`), while keeping symmetric per-pane gutters in split views and clamping smoothly at narrow widths.
 - Fixed buggy Board card deletion and restoration across multi-host sites and rapid clicks: `board.delete()` and `board.restore()` now call `site.note_write("board.json")` (waking snapshot replication immediately), and the Board frontend adds a request sequence guard, optimistic settle hold, immediate badge/empty-state updates, rollback on failure, and skips redundant DOM rebuilds when the rendered cards have not changed.
 - Added **+ New chat** in the PC **Two-chat view** empty right pane (`#chat2empty`) and right-pane title menu, with full local draft chat creation, switching, and first-message materialization in `#chat2pane`.

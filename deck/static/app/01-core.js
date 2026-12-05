@@ -85,7 +85,36 @@ let menuSession = null; // the session that menu was opened in (placeHarness clo
 let led = "#ff4f12"; // the host's LED colour from /api/hosts; also the terminal cursor
 let prefs = { agent: "claude", folder: "", yolo: false, theme: "system", palette: "default", font: 13, pcfont: 13 };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem("deck-prefs") || "{}")); } catch { /* defaults */ }
-const wide = window.matchMedia("(min-width: 1100px)");
+// PC layout: wide viewport (>= 1100px) or mouse-driven screen (pointer: fine), with ?pc / ?pc=0 override (index.html).
+// Keeps small PC browser windows in the PC UI instead of flipping to the phone UI; html.pc stays in sync with wide.matches.
+const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
+function isPcLayout() {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has("pc")) return q.get("pc") !== "0";
+    const saved = localStorage.getItem("deck-pc");
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch { /* private mode */ }
+  return !!window.__TAURI_INTERNALS__ || wideMq.matches;
+}
+function syncPcClass() {
+  const on = isPcLayout();
+  document.documentElement.classList.toggle("pc", on);
+  return on;
+}
+syncPcClass();
+const wide = {
+  get matches() { return isPcLayout(); },
+  addEventListener(type, fn, opts) {
+    if (type !== "change") return;
+    let prev = isPcLayout();
+    wideMq.addEventListener("change", (ev) => {
+      const next = syncPcClass();
+      if (next !== prev) { prev = next; fn(ev); }
+    }, opts);
+  },
+};
 const sysDark = window.matchMedia("(prefers-color-scheme: dark)");
 const shownTheme = () => prefs.theme === "system" ? (sysDark.matches ? "dark" : "light") : prefs.theme;
 const fontKey = () => wide.matches ? "pcfont" : "font";

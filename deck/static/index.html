@@ -193,18 +193,18 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" crossorigin="anonymous">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" integrity="sha384-5TcZemv2l/9On385z///+d7MSYlvIEw9FuZTIdZ14vJLqWphw7e7ZPuOiCHJcFCP" crossorigin="anonymous">
 <link rel="stylesheet" href="/static/style.css">
-<!-- PC layout (columns side by side) on any screen driven by a mouse, so one plain URL looks the same everywhere;
-     phones and tablets keep the one-column layout. ?pc forces it on, ?pc=0 off; either choice is remembered by this
-     browser. -->
+<!-- PC layout (columns side by side) on any mouse-driven screen or wide viewport (>= 1100px), so a small PC
+     browser window keeps the PC UI; phones keep the compact layout. ?pc forces it on, ?pc=0 off; either choice is
+     remembered by this browser. -->
 <script>(() => {
   const q = new URLSearchParams(location.search);
-  let pc = !!window.__TAURI_INTERNALS__ || matchMedia("(pointer: fine)").matches;
+  let pc = !!window.__TAURI_INTERNALS__ || matchMedia("(min-width: 1100px), (pointer: fine)").matches;
   try {
     if (q.has("pc")) localStorage.setItem("deck-pc", q.get("pc") === "0" ? "0" : "1");
     const saved = localStorage.getItem("deck-pc");
     if (saved === "1") pc = true; else if (saved === "0") pc = false;
   } catch { if (q.has("pc")) pc = q.get("pc") !== "0"; }
-  if (pc) document.documentElement.classList.add("pc");
+  document.documentElement.classList.toggle("pc", pc);
   // The saved theme before the first paint (the scripts that apply it load last). A page the phone app
   // opens over iroh (http://127.0.0.1:<tunnel port>, a new origin with nothing saved) starts dark like the app's own
   // list, so it doesn't flash light while it loads; window.Capacitor isn't there yet this early.
@@ -219,11 +219,11 @@
     if (prefs.palette && prefs.palette !== "default") document.documentElement.dataset.palette = prefs.palette;
   } catch { /* defaults */ }
   // UI size (the Layouts menu) before the first paint too, phones and PCs apart (01-core.js uiKey)
-  const ui = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcui" : "ui"];
+  const ui = +prefs[pc ? "pcui" : "ui"];
   if (ui >= 75 && ui <= 150) document.documentElement.style.setProperty("--uizoom", ui / 100);
-  const uit = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcuitext" : "uitext"];
+  const uit = +prefs[pc ? "pcuitext" : "uitext"];
   if (uit >= 75 && uit <= 150) document.documentElement.style.setProperty("--uitext", uit / 100);
-  const cf = +prefs[matchMedia("(min-width: 1100px)").matches ? "pcfont" : "font"];
+  const cf = +prefs[pc ? "pcfont" : "font"];
   if (cf >= 10 && cf <= 36) document.documentElement.style.setProperty("--chatfont", `${cf}px`);
 })();</script>
 </head>

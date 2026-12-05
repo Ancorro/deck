@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import agents, code
+from . import agents, code, config
 
 GIT_TIMEOUT = 30
 NET_TIMEOUT = 60
@@ -26,12 +26,15 @@ def _git_bin() -> str:
 
 def _run_git(cwd: Path, args: list[str], *, timeout: int = GIT_TIMEOUT,
              env: dict | None = None, check: bool = False) -> subprocess.CompletedProcess:
-    full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
-    res = subprocess.run(
-        [_git_bin(), "-C", str(cwd), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, env=full_env, check=False,
-    )
+    full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **(env or {})}
+    try:
+        res = subprocess.run(
+            [_git_bin(), "-C", str(cwd), *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=timeout, env=full_env, check=False, **config.OWN_CONSOLE,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"git {args[0]} timed out") from None
     if check and res.returncode != 0:
         msg = (res.stderr or res.stdout or f"git {args[0]} failed ({res.returncode})").strip()
         raise RuntimeError(msg)
@@ -54,21 +57,47 @@ def _require_repo(root: str) -> Path:
     return top
 
 
+def _safe_repo_entry(top: Path, rel: str) -> Path:
+    """Resolve rel's parent under top without resolving the final component (safe for symlinks/junctions)."""
+    rel_clean = rel.replace("\\", "/").lstrip("/")
+    parts = [part for part in rel_clean.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        raise ValueError("that path is outside the repository")
+    top_res = top.resolve()
+    parent = code.under(top, "/".join(parts[:-1])) if len(parts) > 1 else top_res
+    if parent != top_res and not parent.is_relative_to(top_res):
+        raise ValueError("that path is outside the repository")
+    return parent / parts[-1]
+
+
+def _is_link_entry(target: Path) -> bool:
+    return target.is_symlink() or (hasattr(target, "is_junction") and target.is_junction())
+
+
+def _remove_untracked_entry(target: Path) -> None:
+    if hasattr(target, "is_junction") and target.is_junction():
+        target.rmdir()
+    elif target.is_symlink() or not target.is_dir():
+        target.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(target)
+
+
 def _rel_in_repo(root: str, top: Path, rel: str) -> str:
     """Validate rel against root/top and return its repo-relative POSIX path."""
     base = code.check_root(root).resolve()
     rel_clean = rel.replace("\\", "/").lstrip("/")
     if not rel_clean:
         raise ValueError("file path required")
-    # Try relative to top first (status entries are repo-relative); fall back to root-relative.
-    p = code.under(top, rel_clean)
-    if not p.exists() and base != top and base.is_relative_to(top):
-        alt = code.under(base, rel_clean)
-        if alt.exists():
-            p = alt
-    if not p.is_relative_to(top):
+    top_res = top.resolve()
+    cand = _safe_repo_entry(top_res, rel_clean)
+    if not cand.exists() and not _is_link_entry(cand) and base != top_res and base.is_relative_to(top_res):
+        alt = _safe_repo_entry(base, rel_clean)
+        if alt.exists() or _is_link_entry(alt):
+            cand = alt
+    if cand == top_res or not cand.is_relative_to(top_res):
         raise ValueError("that path is outside the repository")
-    return p.relative_to(top).as_posix()
+    return cand.relative_to(top_res).as_posix()
 
 
 def _repo_for_file(root: str, rel: str) -> tuple[Path, str]:
@@ -180,7 +209,8 @@ def _remote_visibility(top: Path) -> str:
         try:
             res = subprocess.run(
                 [gh, "repo", "view", "--json", "visibility"],
-                cwd=str(top), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, check=False,
+                cwd=str(top), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                stdin=subprocess.DEVNULL, timeout=8, check=False, **config.OWN_CONSOLE,
             )
             if res.returncode == 0:
                 vis = str(json.loads(res.stdout).get("visibility") or "").upper()
@@ -223,11 +253,15 @@ def repo_info(root: str) -> dict:
 
 def _git_show_text(top: Path, spec: str) -> tuple[str, bool]:
     """Return (text, exists) for a git object spec like HEAD:path or :0:path."""
-    res = subprocess.run(
-        [_git_bin(), "-C", str(top), "show", spec],
-        capture_output=True, timeout=GIT_TIMEOUT, check=False,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-    )
+    try:
+        res = subprocess.run(
+            [_git_bin(), "-C", str(top), "show", spec],
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT, check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+            **config.OWN_CONSOLE,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("git show timed out") from None
     if res.returncode != 0:
         return "", False
     data = res.stdout
@@ -357,11 +391,8 @@ def discard(root: str, paths: list[str]) -> dict:
     if to_restore:
         _run_git(top, ["checkout", "--", *to_restore], check=True)
     for rel in to_remove:
-        target = code.under(top, rel)
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
-        else:
-            target.unlink(missing_ok=True)
+        target = _safe_repo_entry(top, rel)
+        _remove_untracked_entry(target)
     return repo_info(top.as_posix())
 
 
@@ -415,10 +446,13 @@ def create_pr(root: str, title: str, body: str = "", *, base: str = "", draft: b
         cmd += ["--base", base.strip()]
     if draft:
         cmd.append("--draft")
-    res = subprocess.run(
-        cmd, cwd=str(top), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=NET_TIMEOUT, check=False,
-    )
+    try:
+        res = subprocess.run(
+            cmd, cwd=str(top), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT, check=False, **config.OWN_CONSOLE,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("gh pr create timed out") from None
     if res.returncode != 0:
         raise RuntimeError((res.stderr or res.stdout or f"gh pr create failed ({res.returncode})").strip())
     lines = [line.strip() for line in reversed(res.stdout.splitlines()) if line.strip().startswith("http")]
@@ -590,8 +624,10 @@ def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -
             _run_git(top, ["add", "-A"], env=env, check=True)
             cur_files = set(f for f in _run_git(top, ["ls-files", "-z"], env=env, check=True).stdout.split("\0") if f)
             for extra in sorted(cur_files - snap_files, reverse=True):
-                target = code.under(top, extra)
-                if target.is_file() or target.is_symlink():
+                target = _safe_repo_entry(top, extra)
+                if _is_link_entry(target):
+                    _remove_untracked_entry(target)
+                elif target.is_file():
                     target.unlink(missing_ok=True)
             # Checkout every file from the checkpoint tree directly into the working tree via temp index
             _run_git(top, ["read-tree", ref], env=env, check=True)
@@ -604,7 +640,7 @@ def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -
     return {"restored": ref, "safety": safety, "status": repo_info(top.as_posix())}
 
 
-def maybe_checkpoint_cwd(cwd: str, session: str, turn: int) -> dict | None:
+def maybe_checkpoint_cwd(cwd: str, session: str, turn: int | None = None) -> dict | None:
     """Best-effort turn-end checkpoint when Settings → General → Advanced → Git turn checkpoints is enabled."""
     from . import settings
     try:

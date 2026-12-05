@@ -218,8 +218,11 @@ def snapshot() -> bytes:
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
             for rel, p in _files():
                 if p.is_file():
-                    tar.add(str(p), arcname=rel)
-                    files.append(rel)
+                    try:
+                        tar.add(str(p), arcname=rel)
+                        files.append(rel)
+                    except OSError:
+                        continue
             for name, raw in (("rev.txt", str(cur_rev).encode("utf-8")),
                               ("manifest.json", json.dumps({"rev": cur_rev, "files": files}).encode("utf-8"))):
                 info = tarfile.TarInfo(name)
@@ -273,12 +276,14 @@ def restore(body: bytes) -> int:
                 data = _read_tar_member(tar, m, remaining)
                 remaining -= len(data)
                 staged.append((rel, data))
+        settings_updated = False
         for rel, data in staged:
             p = config.DATA / rel
             if rel == "settings.json":
                 if not data.strip():
                     continue
                 data = _merge_settings(data, p)
+                settings_updated = True
             store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
             seen_files.add(rel)
             try:
@@ -301,7 +306,17 @@ def restore(body: bytes) -> int:
         persisted = max(_load_rev(), n)
         if persisted > 0 or _rev_path().exists():
             _save_rev(persisted)
+        if settings_updated:
+            _sync_disabled_skills()
         return n
+
+
+def _sync_disabled_skills() -> None:
+    try:
+        from . import skills
+        skills.apply_disabled()
+    except OSError:
+        pass
 
 
 def become_writer() -> None:
@@ -477,12 +492,14 @@ def replay_tar(body: bytes) -> int:
                 data = _read_tar_member(tar, m, remaining)
                 remaining -= len(data)
                 staged.append((rel, data))
+        settings_updated = False
         for rel, data in staged:
             p = config.DATA / rel
             if rel == "settings.json":
                 if not data.strip():
                     continue
                 data = _merge_settings(data, p)
+                settings_updated = True
             store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
             _deleted.discard(rel)
             try:
@@ -501,6 +518,8 @@ def replay_tar(body: bytes) -> int:
                 n += 1
         if n:
             bump()
+        if settings_updated:
+            _sync_disabled_skills()
     return n
 
 
@@ -521,12 +540,14 @@ def replay(entries: list[dict]) -> int:
             except (binascii.Error, TypeError, ValueError) as exc:
                 raise ValueError("invalid replay entry") from exc
             staged.append((rel, data))
+        settings_updated = False
         for rel, data in staged:
             p = config.DATA / rel
             if rel == "settings.json":
                 if not data.strip():
                     continue
                 data = _merge_settings(data, p)
+                settings_updated = True
             store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
             try:
                 st = p.stat()
@@ -536,6 +557,8 @@ def replay(entries: list[dict]) -> int:
             n += 1
         if n:
             bump()
+        if settings_updated:
+            _sync_disabled_skills()
     return n
 
 

@@ -4,6 +4,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -27,7 +28,10 @@ def allowed_origins() -> set[str]:
 
 
 def known_host(h: str) -> bool:
-    name = urlsplit(f"//{h}").hostname or ""
+    try:
+        name = urlsplit(f"//{h}").hostname or ""
+    except ValueError:
+        return False
     try:
         ipaddress.ip_address(name)
         return True
@@ -70,7 +74,8 @@ def tailnet_device(ip: str) -> str:
         return name
     ts = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
     try:
-        out = subprocess.run([ts, "whois", "--json", ip], capture_output=True, text=True, timeout=3, **config.OWN_CONSOLE)
+        out = subprocess.run([ts, "whois", "--json", ip], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=3, **config.OWN_CONSOLE)
         name = json.loads(out.stdout)["Node"].get("ComputedName", "") if out.returncode == 0 else ""
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
         name = ""
@@ -116,9 +121,11 @@ async def auth_guard(request, handler):
             return web.json_response(
                 {"error": "this PC doesn't host sessions: enable hosting in Settings to start sessions here"},
                 status=409)
-    if p in OPEN or (p.startswith("/static/") and p != "/static/deck.apk") \
+    norm_static = posixpath.normpath(p).lower() if p.startswith("/static/") else ""
+    is_apk = norm_static == "/static/deck.apk" or p.lower().rstrip("/").endswith("/deck.apk")
+    if p in OPEN or (p.startswith("/static/") and not is_apk) \
             or auth.is_host(request.headers.get("Authorization")) \
-            or (p == "/static/deck.apk" and host.app_link_ok(request.query.get("t", ""))):
+            or (norm_static == "/static/deck.apk" and host.app_link_ok(request.query.get("t", ""))):
         return await handler(request)
     dev = await asyncio.to_thread(auth.device_for, request.cookies.get(auth.COOKIE))
     if dev and not dev.get("pending"):
@@ -132,7 +139,9 @@ async def auth_guard(request, handler):
     return await handler(request)
 
 
-WRITES = re.compile(r"/api/(buttons|settings|shelf(-arrange)?|board|devices|pair/(claim|decide))(/|$)")
+WRITES = re.compile(
+    r"/api/(buttons|settings|shelf(-arrange)?|board|devices|pair/(start|claim|decide)|plugins/[^/]+/toggle)(/|$)"
+)
 SESSION_WRITES = re.compile(r"/api/(sessions|run|agent|bug|build|shell|session-trash|move-in)(/|$)")
 
 
@@ -209,8 +218,18 @@ async def site_forward_(request, handler):
             if not shared_part and local_part:
                 return web.json_response(saved)
             data = json.dumps(shared_part).encode("utf-8")
-        elif request.path == "/api/pair/decide":
+        elif request.path in ("/api/pair/start", "/api/pair/decide"):
             extra["X-Deck-Approver"] = _approver(request)
+            if request.path == "/api/pair/start":
+                resp = await forward_to_writer(request, data, extra)
+                if resp.status == 200 and resp.body:
+                    try:
+                        payload = json.loads(resp.body)
+                        if isinstance(payload, dict):
+                            return web.json_response(payload | _local_pair_meta())
+                    except ValueError:
+                        pass
+                return resp
         elif request.path == "/api/shelf/link":
             try:
                 body = json.loads(data or b"{}")
@@ -285,14 +304,19 @@ async def get_me(request):
                               "pending": bool(dev and dev.get("pending"))})
 
 
-async def pair_start(request):
+def _local_pair_meta() -> dict:
     try:
         iroh = config.IROH_ID.read_text(encoding="utf-8").strip()
     except OSError:
         iroh = None
     url = next((h["url"] for h in settings.hosts()["hosts"] if h["current"]), None)
-    code = await asyncio.to_thread(auth.new_code, _approver(request))
-    return web.json_response(code | {"iroh": iroh, "name": config.HOST_NAME, "url": url})
+    return {"iroh": iroh, "name": config.HOST_NAME, "url": url}
+
+
+async def pair_start(request):
+    by = request.headers.get("X-Deck-Approver") if from_internal_host(request) else ""
+    code = await asyncio.to_thread(auth.new_code, by or _approver(request))
+    return web.json_response(code | _local_pair_meta())
 
 
 async def pair_claim(request):

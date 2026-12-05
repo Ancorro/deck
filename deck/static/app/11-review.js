@@ -7,14 +7,37 @@ import { DOCX, addDoc, downloadItem, fullItem, loadShelf, shelfLive, shelfOpen }
 import { setCode } from "./12-code.js";
 import { setPlugins } from "./13-plugins.js";
 
-let webOn = false, webUrl = "";
+let webOn = false, webUrl = "", webReq = 0, webFrame = null, pendingHostUrl = "";
 const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
+const isLocalWebUrl = (raw) => {
+  try {
+    const u = new URL(raw);
+    if (u.origin === location.origin) return true;
+    const host = (u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+    if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1") return true;
+    if (host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".ts.net")) return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    if (m) {
+      const a = +m[1], b = +m[2];
+      if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)) return true;
+    }
+  } catch { /* invalid */ }
+  return false;
+};
 function syncHost(url = "") {
   if (!deckHost) return;
   const r = $("#webbody").getBoundingClientRect(), d = devicePixelRatio;
-  const covered = !webOn || r.width < 40 || r.height < 40 || document.querySelector("dialog[open]");
-  deckHost(JSON.stringify(covered && !url ? { t: "hide" }
-    : { t: url ? "web" : "bounds", url, x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d })).catch(() => {});
+  const covered = !webOn || !webUrl || r.width < 40 || r.height < 40
+    || Boolean(document.querySelector("dialog[open], #tabmenu"));
+  if (covered) {
+    if (url) pendingHostUrl = url;
+    deckHost(JSON.stringify({ t: "hide" })).catch(() => {});
+    return;
+  }
+  const sendUrl = url || pendingHostUrl;
+  pendingHostUrl = "";
+  deckHost(JSON.stringify({ t: sendUrl ? "web" : "bounds", url: sendUrl,
+    x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d })).catch(() => {});
 }
 if (deckHost) {
   let queued = 0;
@@ -23,8 +46,9 @@ if (deckHost) {
   window.addEventListener("resize", later);
   const dlgObs = new MutationObserver(later);
   for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
+  new MutationObserver(later).observe(document.body, { childList: true });
 }
-function setWeb(on) {
+function setWeb(on, { sync = true } = {}) {
   webOn = on;
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
@@ -36,30 +60,78 @@ function setWeb(on) {
   try { localStorage.setItem("deck-web", on ? webUrl || "1" : ""); } catch { /* fine */ }
   syncSplit();
   fit?.fit();
-  syncHost();
+  if (sync || !on) syncHost();
 }
-async function openWeb(url) {
+function directWebFrame(url) {
+  return h("iframe", { src: url, title: url, referrerpolicy: "no-referrer",
+    sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
+    allow: "clipboard-write; fullscreen" });
+}
+async function openWeb(url, { showTerm = true } = {}) {
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
   try { new URL(url); } catch {
+    webUrl = "";
+    webFrame = null;
     $("#webbody").replaceChildren(h("p", { class: "hint" }, "Invalid address."));
+    syncHost();
     return;
   }
   webUrl = url;
   $("#webaddr").value = url;
   $("#webout").href = url;
-  if (!webOn || view !== "term") { setWeb(true); show("term"); } else setWeb(true);
+  if (!webOn || (showTerm && view !== "term")) { setWeb(true, { sync: false }); if (showTerm) show("term"); }
+  else setWeb(true, { sync: false });
   const body = $("#webbody");
-  if (deckHost) { body.replaceChildren(); requestAnimationFrame(() => syncHost(url)); return; }
-  body.replaceChildren(h("iframe", { src: url, title: url, referrerpolicy: "no-referrer",
-    sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
-    allow: "clipboard-write; fullscreen" }));
+  if (deckHost) { webFrame = null; body.replaceChildren(); requestAnimationFrame(() => syncHost(url)); return; }
+  if (isLocalWebUrl(url)) {
+    webReq++;
+    const frame = directWebFrame(url);
+    webFrame = frame;
+    body.replaceChildren(frame);
+    return;
+  }
+  const seq = ++webReq;
+  webFrame = null;
+  body.replaceChildren(h("p", { class: "hint" }, "Loading…"));
+  const probe = await api("GET", `/api/web/probe?url=${encodeURIComponent(url)}`).catch((e) => ({ frameable: false, error: e.message }));
+  if (seq !== webReq || !webOn) return;
+  const finalUrl = probe?.url || url;
+  webUrl = finalUrl;
+  $("#webaddr").value = finalUrl;
+  $("#webout").href = finalUrl;
+  try { localStorage.setItem("deck-web", webUrl || "1"); } catch { /* fine */ }
+  if (probe?.frameable) {
+    const frame = directWebFrame(finalUrl);
+    webFrame = frame;
+    body.replaceChildren(frame);
+    return;
+  }
+  const frame = h("iframe", {
+    src: `/api/web/proxy?url=${encodeURIComponent(finalUrl)}`,
+    title: finalUrl,
+    referrerpolicy: "no-referrer",
+    sandbox: "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox",
+  });
+  webFrame = frame;
+  const notice = h("div", { class: "webnotice" },
+    h("span", {}, "Proxied view (this site blocks direct framing)"),
+    h("a", { href: finalUrl, target: "_blank", rel: "noopener noreferrer" }, "Open tab ↗"));
+  body.replaceChildren(notice, frame);
 }
+window.addEventListener("message", (e) => {
+  if (!webFrame || e.source !== webFrame.contentWindow) return;
+  if (e.data?.type !== "deck-web-nav" || typeof e.data?.url !== "string") return;
+  try {
+    const u = new URL(e.data.url);
+    if (u.protocol === "http:" || u.protocol === "https:") openWeb(u.href);
+  } catch { /* ignore */ }
+});
 $("#webform").onsubmit = (e) => { e.preventDefault(); if ($("#webaddr").value.trim()) openWeb($("#webaddr").value.trim()); };
 $("#docreload").onclick = () => { if (reviewDoc) openDoc(reviewDoc, true); };
 $("#webreload").onclick = () => { if (webUrl) openWeb(webUrl); };
 document.addEventListener("click", (e) => {
   const a = webOn && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
-  if (!a || a.closest("#webpane") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;
+  if (!a || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;
   try { if (new URL(a.href).origin === location.origin) return; } catch { return; }
   e.preventDefault(); e.stopPropagation();
   openWeb(a.href);
@@ -138,8 +210,14 @@ async function docTabsRender(fresh = true) {
   $("#doctabs").replaceChildren(...docTabs.map((id) => {
     const it = items.find((x) => x?.id === id);
     return h("div", { class: `doctab${id === reviewDoc ? " on" : ""}`, title: docTitle(it) },
-      h("button", { type: "button", class: "doctabname", onclick: () => openDoc(id) }, docTitle(it)),
-      h("button", { type: "button", class: "doctabx", "aria-label": "Close", onclick: () => closeDoc(id) }, "×"));
+      h("button", { type: "button", class: "doctabname", onclick: (e) => {
+        if (id !== reviewDoc && docEditing && docDirty) {
+          if (!confirmTwice(e.currentTarget, "Discard?")) return;
+          docDirty = false;
+        }
+        openDoc(id);
+      } }, docTitle(it)),
+      h("button", { type: "button", class: "doctabx", "aria-label": "Close", onclick: (e) => closeDoc(id, e.currentTarget) }, "×"));
   }));
   if (!reviewDoc) {
     docRender++;
@@ -157,7 +235,8 @@ async function docTabsRender(fresh = true) {
   }
   return items;
 }
-function closeDoc(id) {
+function closeDoc(id, btn = null) {
+  if (reviewDoc === id && docEditing && docDirty && btn && !confirmTwice(btn, "Discard?")) return;
   docTabs = docTabs.filter((x) => x !== id);
   if (reviewDoc === id) {
     docEditing = false;
@@ -194,6 +273,7 @@ const docSrcLabel = () => {
 const frontMatterAsCode = (t) => t.replace(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/, "```yaml\n$1\n```\n");
 
 async function openDoc(id, fresh = false) {
+  if (docEditing && docDirty && (fresh || id !== reviewDoc) && !confirmTwice($("#docreload"), "Discard?")) return;
   const mine = ++docRender;
   reviewDoc = id;
   if (id && !docTabs.includes(id)) docTabs.push(id);
@@ -347,3 +427,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
 }, 0));
 
 export { docFileUrl, docTitle, openDoc, openLink, openSkillReview, openWeb, setReview, setReviewPane, setWeb, webOn };
+coreHooks.docDirty = () => docEditing && docDirty;

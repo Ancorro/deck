@@ -66,12 +66,27 @@ class Adapter:
             self.p.stdin.flush()
 
     def working(self, on: bool) -> None:
-        if on:
-            self._aborted = False
-        if on != self.busy:
-            self.busy = on
+        changed = False
+        drain = False
+        lock = getattr(self, "_hold_lock", None)
+        if lock is not None:
+            with lock:
+                if on:
+                    self._aborted = False
+                if on != self.busy:
+                    self.busy = on
+                    changed = True
+                    drain = not on and not getattr(self, "_aborted", False)
+        else:
+            if on:
+                self._aborted = False
+            if on != self.busy:
+                self.busy = on
+                changed = True
+                drain = not on and not getattr(self, "_aborted", False)
+        if changed:
             self.b.state("working" if on else "your_turn")
-            if not on and not getattr(self, "_aborted", False):
+            if drain:
                 self._drain_hold_next()
 
     def _drain_hold_next(self) -> None:
@@ -82,7 +97,14 @@ class Adapter:
             if not self._hold_queue:
                 return
             _, _, cmd = self._hold_queue.pop(0)
-        threading.Thread(target=self.command, args=(cmd,), daemon=True).start()
+
+        def run_cmd() -> None:
+            try:
+                self.command(cmd)
+            except (OSError, ValueError) as e:
+                self.b.note(f"Couldn't send queued message: {e}", err=True)
+
+        threading.Thread(target=run_cmd, daemon=True).start()
 
     def _flush_hold_now(self) -> bool:
         with self._hold_lock:
@@ -151,21 +173,10 @@ class Adapter:
         elif text and self.asking():
             self.command(c)
         elif c.get("t") == "abort":
-            self._aborted = True
+            with self._hold_lock:
+                self._aborted = True
+            self._drop_hold_queue()
             self.command(c)
-        elif text and self.busy:
-            qid = f"q-{time.monotonic_ns()}"
-            want_now = bool(c.get("now"))
-            from_meta = {"from": src} if AGENT_FROM.fullmatch(src) else {}
-            if self.NATIVE_QUEUE or want_now:
-                self.b.waiting.append((qid, text))
-                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": self.QUEUE_KEYS, **from_meta})
-                self.command(c)
-            else:
-                with self._hold_lock:
-                    self._hold_queue.append((qid, text, c))
-                self.b.waiting.append((qid, text))
-                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": ["sendnow", "edit"], **from_meta})
         elif c.get("t") == "sendnow":
             if not self._flush_hold_now():
                 self.send_now()
@@ -176,14 +187,36 @@ class Adapter:
             then, values = self.picks.pop(c["id"])
             self.b.answered(c["id"])
             v = c.get("value")
+            self.b.state("working" if self.busy else "your_turn")
             if v in values:
                 then(values[v])
+        elif text:
+            qid = f"q-{time.monotonic_ns()}"
+            want_now = bool(c.get("now"))
+            from_meta = {"from": src} if AGENT_FROM.fullmatch(src) else {}
+            native_busy = False
+            queued_hold = False
+            with self._hold_lock:
+                if self.busy:
+                    if self.NATIVE_QUEUE or want_now:
+                        native_busy = True
+                    else:
+                        self._hold_queue.append((qid, text, c))
+                        queued_hold = True
+            if native_busy:
+                with self.b.lock:
+                    self.b.waiting.append((qid, text))
+                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": self.QUEUE_KEYS, **from_meta})
+                self.command(c)
+            elif queued_hold:
+                with self.b.lock:
+                    self.b.waiting.append((qid, text))
+                self.b.emit({"t": "queued", "id": qid, "text": text, "keys": ["sendnow", "edit"], **from_meta})
             else:
-                self.b.state("your_turn")
+                if c.get("t") == "say":
+                    self.b.emit({"t": "queued", "id": qid, "text": text, "keys": [], **from_meta})
+                self.command(c)
         else:
-            if text and c.get("t") == "say":
-                self.b.emit({"t": "queued", "id": f"q-{time.monotonic_ns()}", "text": text, "keys": [],
-                             **({"from": src} if AGENT_FROM.fullmatch(src) else {})})
             self.command(c)
 
     QUEUE_KEYS: list[str] = []
@@ -383,11 +416,13 @@ class JsonRpcAdapter(Adapter):
 
     send = send_line
 
-    def rpc(self, obj: dict, then=None, *, prefix: str = ""):
+    def rpc(self, obj: dict, then=None, *, prefix: str = "", before_send=None):
         with self.nlock:
             self.n += 1
             rid = f"{prefix}{self.n}" if prefix else self.n
             self.pending[rid] = then
+        if before_send is not None:
+            before_send(rid)
         self.send({**obj, "id": rid})
         return rid
 

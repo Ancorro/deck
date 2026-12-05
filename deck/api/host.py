@@ -14,7 +14,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import agents, auth, config, logins, screen, sessions, settings, site
+from .. import agents, auth, config, logins, screen, sessions, settings, site, store
 from . import access, bad_request, read_json_obj, ws_pipe
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -206,18 +206,19 @@ def _load_models_disk() -> None:
             _models_cache[kind] = (float(ts), data, str(host))
 
 
-def _save_models_disk() -> None:
+def _models_cache_snapshot() -> dict:
+    return {
+        kind: {"at": ts, "data": data, "host": host}
+        for kind, (ts, data, host) in list(_models_cache.items())
+        if data
+    }
+
+
+def _save_models_disk(payload: dict) -> None:
     path = _models_cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            kind: {"at": ts, "data": data, "host": host}
-            for kind, (ts, data, host) in _models_cache.items()
-            if data
-        }
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        tmp.replace(path)
+        store.write_json(path, payload, indent=None, trailing_newline=False)
     except OSError:
         pass
 
@@ -234,7 +235,7 @@ def _refresh_local_models(kind: str) -> asyncio.Task:
             if data:
                 _models_cache[kind] = (now, data, config.HOST_NAME)
                 _models_empty_at.pop(kind, None)
-                await asyncio.to_thread(_save_models_disk)
+                await asyncio.to_thread(_save_models_disk, _models_cache_snapshot())
             else:
                 _models_empty_at[kind] = now
             return data
@@ -309,7 +310,7 @@ async def agent_models(request):
     if got:
         _, _, name, result = max(got, key=lambda g: g[:2])
         _models_cache[kind] = (time.time(), result, name)
-        await asyncio.to_thread(_save_models_disk)
+        await asyncio.to_thread(_save_models_disk, _models_cache_snapshot())
         return web.json_response({"data": result, "host": name})
     return web.json_response({"error": f"Could not load {kind} models on any host"}, status=503)
 
@@ -403,37 +404,9 @@ async def transcribe_ws(request):
         upstream = await request.app["peer_http"].ws_connect(url, timeout=ws_timeout, heartbeat=30.0)
     except (TimeoutError, OSError, aiohttp.ClientError) as e:
         return web.json_response({"error": f"streaming speech-to-text not reachable ({e.__class__.__name__})"}, status=502)
-    ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024)
+    ws = web.WebSocketResponse(max_msg_size=4 * 1024 * 1024, heartbeat=25)
     await ws.prepare(request)
-
-    async def c2u():
-        async for msg in ws:
-            if msg.type == aiohttp.WSMsgType.BINARY:
-                await upstream.send_bytes(msg.data)
-            elif msg.type == aiohttp.WSMsgType.TEXT:
-                await upstream.send_str(msg.data)
-            elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
-                break
-        await upstream.close()
-
-    async def u2c():
-        async for msg in upstream:
-            if msg.type == aiohttp.WSMsgType.TEXT:
-                await ws.send_str(msg.data)
-            elif msg.type == aiohttp.WSMsgType.BINARY:
-                await ws.send_bytes(msg.data)
-            elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
-                break
-        await ws.close()
-
-    try:
-        await asyncio.gather(c2u(), u2c(), return_exceptions=True)
-    finally:
-        if not upstream.closed:
-            await upstream.close()
-        if not ws.closed:
-            await ws.close()
-    return ws
+    return await ws_pipe(ws, upstream)
 
 
 async def transcribe(request):
@@ -575,7 +548,7 @@ async def phone_screen(request):
             else:
                 res = await asyncio.to_thread(screen.phone_screen, "off")
                 ps["seen"] = None
-    except (KeyError, ValueError, RuntimeError) as e:
+    except (KeyError, TypeError, ValueError, RuntimeError) as e:
         return bad_request(e)
     return web.json_response(res)
 
@@ -608,7 +581,7 @@ async def phone_windows(request):
     body = await read_json_obj(request)
     try:
         res = await asyncio.to_thread(screen.phone_screen, "move", int(body["hwnd"]), 1 if body.get("phone") else 0)
-    except (KeyError, ValueError, RuntimeError) as e:
+    except (KeyError, TypeError, ValueError, RuntimeError) as e:
         return bad_request(e)
     return web.json_response(res)
 

@@ -271,7 +271,10 @@ async def get_sessions(request):
 async def del_session(request):
     name = request.match_info["name"]
     await asyncio.to_thread(session_trash.keep, name)
-    await asyncio.to_thread(sessions.kill_session, name)
+    try:
+        await asyncio.to_thread(sessions.kill_session, name)
+    except ValueError as e:
+        return bad_request(e)
     poke(request.app)
     return web.json_response({"ok": True})
 
@@ -501,7 +504,7 @@ async def agent_session_send(request):
         raise web.HTTPConflict(text=f"{name} is waiting on the user's answer to a question: try again later\n")
     who = f"agent in {frm}" if frm else "another agent"
     if await asyncio.to_thread(sessions.is_chat, name):
-        await asyncio.to_thread(sessions.chat_command, name, {"t": "say", "text": text, "from": who})
+        await asyncio.to_thread(sessions.chat_command, name, {"t": "say", "text": text, "from": who, "now": True})
     else:
         await sessions.type_line(name, f"[from {who}, not the user] {text}")
     return web.Response(text=f"sent to {name}\n")

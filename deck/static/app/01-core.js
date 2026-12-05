@@ -178,12 +178,16 @@ let reloadTimer = 0;
 function reloadWhenIdle() {
   if (reloadTimer) return;
   reloadTimer = setInterval(() => {
-    if (document.visibilityState === "visible" && !$("#msg")?.value && !document.querySelector("dialog[open]")
+    if (document.visibilityState === "visible" && !$("#msg")?.value && !$("#chat2msg")?.value
+      && !document.querySelector("dialog[open]")
       && !coreHooks.hasAnyAttachments?.()
       && !$("#mic")?.classList.contains("on")
       && !$("#mic")?.classList.contains("busy")
+      && !$("#chat2mic")?.classList.contains("on")
+      && !$("#chat2mic")?.classList.contains("busy")
       && !coreHooks.isRenaming?.()
       && !document.querySelector("#chips input, #layouts input")
+      && !coreHooks.docDirty?.()
       && !coreHooks.codeDirty?.()) location.reload();
   }, 2000);
 }
@@ -237,9 +241,9 @@ function since(t) {
 }
 
 // Inline two-tap confirm (no browser dialogs).
-function confirmTwice(btn) {
+function confirmTwice(btn, label = "Tap again") {
   if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; return true; }
-  btn.dataset.label = btn.textContent; btn.dataset.armed = "1"; btn.textContent = "Tap again";
+  btn.dataset.label = btn.textContent; btn.dataset.armed = "1"; btn.textContent = label;
   setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; } }, 3000);
   return false;
 }

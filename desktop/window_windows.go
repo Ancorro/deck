@@ -182,6 +182,7 @@ func openWindow(url string) error {
 					destroyWindow.Call(child)
 				}
 				child, pane = 0, nil
+				pending, pendingURL = nil, ""
 				return
 			}
 			if pendingURL != "" {
@@ -198,6 +199,8 @@ func openWindow(url string) error {
 			}
 			hidden := pending != nil && pending.T == "hide"
 			pending, pendingURL = nil, ""
+			// Re-kick dispatchq in case Embed's inner Win32 loop consumed WM_APP without running queued Dispatch calls.
+			w.Dispatch(func() {})
 			if hidden {
 				return
 			}

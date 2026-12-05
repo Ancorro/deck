@@ -137,6 +137,7 @@ async def test_app_link_opens_the_apk_to_an_unpaired_browser_for_a_while(aiohttp
     monkeypatch.setattr(host_api, "STATIC", apk.parent)  # before make_app: the static route reads it then
     client = await aiohttp_client(server.make_app())
     assert (await client.get("/static/deck.apk")).status == 401
+    assert (await client.get("/static/DECK.APK")).status == 401
     assert (await client.get("/static/deck.apk?t=guess")).status == 401
     assert (await client.post("/api/app/link")).status == 401
     monkeypatch.setattr(access, "is_local", lambda r: True)  # a paired device (or this host's browser) asks

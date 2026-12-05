@@ -45,15 +45,18 @@ def chat_resume_at(path, log: str, seen: str) -> int:
 def _read_chat_delta(path, pos: int, buf: bytes) -> tuple[int, bytes, list[bytes]]:
     try:
         size = path.stat().st_size
-    except FileNotFoundError:
+    except OSError:
         return pos, buf, []
     if size < pos:
         pos, buf = 0, b""
     if size <= pos:
         return pos, buf, []
-    with open(path, "rb") as f:
-        f.seek(pos)
-        data = f.read(size - pos)
+    try:
+        with open(path, "rb") as f:
+            f.seek(pos)
+            data = f.read(size - pos)
+    except OSError:
+        return pos, buf, []
     pos += len(data)
     *lines, buf = (buf + data).split(b"\n")
     return pos, buf, lines
@@ -110,7 +113,7 @@ INLINE_MEDIA = re.compile(r"image/(png|jpeg|gif|webp|avif|bmp)|(audio|video)/[\w
 
 
 def chat_media_file(name: str, file: str):
-    if not name or name.startswith(".") or "/" in name or "\\" in name:
+    if not sessions.valid_session_name(name):
         return None
     if not re.fullmatch(r"\w[\w-]{0,119}(\.[A-Za-z0-9]{1,8})?", file):
         return None
@@ -182,7 +185,11 @@ async def terminal_input(name: str, m: dict, write, scrolled: list[bool] | None 
     elif m.get("t") == "scroll":
         if scrolled is not None:
             scrolled[0] = True
-        await asyncio.to_thread(scroll_terminal, name, int(m.get("lines", 0)))
+        try:
+            lines = int(m.get("lines", 0) or 0)
+        except (TypeError, ValueError):
+            lines = 0
+        await asyncio.to_thread(scroll_terminal, name, lines)
     elif m.get("t") == "prevprompt":
         if scrolled is not None:
             scrolled[0] = True
@@ -375,18 +382,21 @@ async def _terminal_windows(ws, name: str):
     resize_task = None
     first_timer = None
     closed = False
+    pty_lock = threading.Lock()
 
     def attach(rows: int, cols: int):
         nonlocal client
-        if closed:
-            return None
-        old = client
+        with pty_lock:
+            if closed:
+                return None
         p = PtyProcess.spawn([config.TMUX, "attach-session", "-t", f"={name}"], dimensions=(rows, cols),
                              env=dict(os.environ, TERM="xterm-256color"))
-        if closed:
-            detach(p)
-            return old
-        client = p
+        with pty_lock:
+            if closed:
+                detach(p)
+                return None
+            old = client
+            client = p
 
         def pump():
             asked = True
@@ -465,12 +475,13 @@ async def _terminal_windows(ws, name: str):
     try:
         await _ws_pty_loop(ws, name, out_q, on_resize, write, on_text)
     finally:
-        closed = True
+        with pty_lock:
+            closed = True
+            old, client = client, None
         if first_timer:
             first_timer.cancel()
         if resize_task and not resize_task.done():
             resize_task.cancel()
-        old, client = client, None
         if old:
             await loop.run_in_executor(None, detach, old)
     return ws

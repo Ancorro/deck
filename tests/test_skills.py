@@ -57,10 +57,10 @@ def test_notes_files_listed_and_restricted_to_agents_and_hosts(tmp_path):
     src.mkdir()
     notes = tmp_path / "notes"
     (notes / "hosts").mkdir(parents=True)
-    (notes / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
-    (notes / "hosts" / "alpha.md").write_text("# alpha\n", encoding="utf-8")
-    (notes / "hosts" / ".hidden.md").write_text("hidden\n", encoding="utf-8")
-    (notes / "secrets.enc.yaml").write_text("topsecret\n", encoding="utf-8")
+    (notes / "AGENTS.md").write_bytes(b"# rules\n")
+    (notes / "hosts" / "alpha.md").write_bytes(b"# alpha\n")
+    (notes / "hosts" / ".hidden.md").write_bytes(b"hidden\n")
+    (notes / "secrets.enc.yaml").write_bytes(b"topsecret\n")
     out = skills.listing(src, notes)
     assert out["notes"] == {"path": str(notes), "files": ["AGENTS.md", "hosts/alpha.md"]}
     assert skills.read("@notes/AGENTS.md", src, notes) == "# rules\n"
@@ -171,3 +171,29 @@ def test_disabled_skills_filtered_and_unlinked(tmp_path, monkeypatch):
     settings.save_settings({"disabled_skills": []})
     assert (claude_skills / "alpha").is_symlink()
     assert "alpha" in [s["name"] for s in skills.slash_skills(src)]
+
+
+def test_site_restore_triggers_apply_disabled_when_settings_restored(tmp_path, monkeypatch):
+    import io
+    import json
+    import tarfile
+
+    from deck import site
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(config, "DATA", data)
+    monkeypatch.setattr(site, "_state", {"role": "follower", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {}})
+    applied = []
+    monkeypatch.setattr(skills, "apply_disabled", lambda: applied.append(True))
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, raw in (("rev.txt", b"2"), ("settings.json", json.dumps({"disabled_skills": ["x"]}).encode("utf-8"))):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(raw)
+            tar.addfile(ti, io.BytesIO(raw))
+
+    site.restore(buf.getvalue())
+    assert applied == [True]
+

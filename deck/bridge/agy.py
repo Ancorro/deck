@@ -154,6 +154,7 @@ class Agy(JsonRpcAdapter):
     native /compact and Stop (`session/cancel`), context window usage, and full session history replay (`session/load`)."""
     YOLO = "--dangerously-skip-permissions"
     MODEL_IN_PROTOCOL = True
+    NATIVE_QUEUE = True
 
     @property
     def APP_DATA(self) -> Path:
@@ -414,11 +415,19 @@ class Agy(JsonRpcAdapter):
         def finish_ready():
             self.bar()
             self.usage()
+            first_msg = ""
+            extra_msgs: list[str] = []
             with self.qlock:
                 self.ready = True
-                queued, self.queue = self.queue, []
-                for text in queued:
-                    self.command({"t": "say", "text": text})
+                if self.queue:
+                    first_msg = self.queue[0]
+                    extra_msgs = self.queue[1:]
+                    self.queue = []
+            if first_msg:
+                self.command({"t": "say", "text": first_msg})
+            for extra in extra_msgs:
+                self.command({"t": "say", "text": extra})
+            with self.qlock:
                 idle = self.active_turns == 0 and not self.asks
             if idle and not self.quiz:
                 self.b.state("your_turn")
@@ -481,6 +490,7 @@ class Agy(JsonRpcAdapter):
             if err:
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 self.b.note(str(msg or "agy turn failed"), err=True)
+                self._drop_hold_queue()
                 with self.b.lock:
                     waiting, self.b.waiting = list(self.b.waiting), []
                 for qid, _ in waiting:
@@ -508,7 +518,14 @@ class Agy(JsonRpcAdapter):
             self._send_prompt(text)
         elif t == "abort" and self.busy and self.conv:
             if self.quiz:
-                self.quiz_drop(self.quiz["key"], "Cancelled")
+                then = self.quiz.get("then")
+                key = self.quiz["key"]
+                self.quiz_drop(key, "Cancelled")
+                if callable(then):
+                    try:
+                        then(None)
+                    except Exception:
+                        pass
             with self.qlock:
                 cancelled_asks = list(self.asks.items())
                 self.asks.clear()

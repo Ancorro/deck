@@ -661,6 +661,26 @@ def test_queued_initial_prompt_stays_working_until_turn_ends(agy):
     assert a.b.status["state"] == "your_turn"
 
 
+def test_agy_native_queue_dispatches_while_busy_and_abort_declines_quiz(agy):
+    assert Agy.NATIVE_QUEUE is True
+    ready_session(agy)
+    agy.working(True)
+    agy.handle({"t": "say", "text": "follow up while background task runs"})
+    prompts = [r for r in sent(agy) if r.get("method") == "session/prompt"]
+    assert len(prompts) == 1 and "follow up while background task runs" in prompts[0]["params"]["prompt"][0]["text"]
+    assert not agy._hold_queue
+
+    declined = []
+    agy.quiz = {
+        "key": "qz1", "aid": "qz1#0",
+        "qs": [{"question": "Q", "options": ["A"]}], "i": 0, "answers": [],
+        "then": lambda ans: declined.append(ans),
+    }
+    agy.command({"t": "abort"})
+    assert declined == [None]
+    assert agy.quiz is None
+
+
 def test_idle_session_ready_without_initial_prompt_emits_your_turn(agy):
     a = agy
     ready_session(a)

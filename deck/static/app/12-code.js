@@ -119,6 +119,8 @@ async function renderCodeTree(fresh = false) {
   box.replaceChildren(...list);
   box.scrollTop = keep;
 }
+const normDir = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+const fullCodePath = (root, rel) => `${normDir(root)}/${String(rel || "").replace(/^\/+/, "")}`;
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 $("#codetreeform").onsubmit = (e) => {
   e.preventDefault();
@@ -802,7 +804,7 @@ function renderGitPanel() {
           if (!confirmTwice(e.currentTarget, "Discard?")) return;
           gitAction(async () => {
             const r = await gitApi("POST", "/api/git/discard", { root: gitState.root, paths: [f.path] });
-            const openTab = codeTabs.find((x) => x.host === codeRoot.host && x.root === gitState.root && x.path === f.path);
+            const openTab = codeTabs.find((x) => x.host === codeRoot.host && fullCodePath(x.root, x.path) === fullCodePath(gitState.root, f.path));
             if (openTab) await reloadCodeTab(openTab).catch(() => {});
             return r;
           }, `Discarded ${f.path}`);
@@ -907,7 +909,8 @@ async function refreshCheckpoints() {
           if (!confirmTwice(e.currentTarget, "Restore?")) return;
           const r = await gitAction(() => gitApi("POST", "/api/git/checkpoints/restore", { root: gitState.root, ref: cp.ref }), `Restored checkpoint T${cp.turn}`);
           if (r) {
-            for (const t of codeTabs) if (t.host === codeRoot.host && t.root === gitState.root && !t.dirty) await reloadCodeTab(t).catch(() => {});
+            const gRoot = normDir(gitState.root);
+            for (const t of codeTabs) if (t.host === codeRoot.host && !t.dirty && (normDir(t.root) === gRoot || normDir(t.root).startsWith(`${gRoot}/`))) await reloadCodeTab(t).catch(() => {});
             refreshCheckpoints();
           }
         } }, "Restore"));

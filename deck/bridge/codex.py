@@ -122,16 +122,26 @@ class Codex(JsonRpcAdapter):
         self.instructions = ""
         if "--deck-context" in self.args:
             i = self.args.index("--deck-context")
-            self.instructions = Path(self.args[i + 1]).read_text(encoding="utf-8")
-            del self.args[i:i + 2]
+            if i + 1 < len(self.args):
+                try:
+                    self.instructions = Path(self.args[i + 1]).read_text(encoding="utf-8")
+                except OSError:
+                    self.instructions = ""
+                del self.args[i:i + 2]
         self.start([*util.resolve("codex"), "app-server", *self.args])
 
+    def _request_or_err(self, method: str, params: dict, then=None, *, on_error=None):
+        if on_error is not None and getattr(self.request, "__func__", None) is Codex.request:
+            return self.request(method, params, then, on_error=on_error)
+        return self.request(method, params, then)
+
     def request(self, method: str, params: dict, then=None, *, on_error=None):
-        rid = self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
-        if on_error is not None:
-            with self._btw_lock:
-                self._btw_err_cbs[rid] = on_error
-        return rid
+        def register_err(rid) -> None:
+            if on_error is not None:
+                with self._btw_lock:
+                    self._btw_err_cbs[rid] = on_error
+
+        return self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then, before_send=register_err)
 
     def run_btw(self, btw_id: str, question: str) -> None:
         """Answer /btw on an ephemeral forked Codex thread inside the active app-server."""
@@ -325,15 +335,22 @@ class Codex(JsonRpcAdapter):
                 if self._mode_override and self.mode in self.MODE_SPECS:
                     approval, _, sandbox_policy = self.MODE_SPECS[self.mode]
                     mode_params = {"approvalPolicy": approval, "sandboxPolicy": sandbox_policy}
-                self.request("turn/start", {"threadId": thread, "input": inp,
-                                            **({"model": self.model} if self.model else {}),
-                                            **({"effort": self.effort} if self.effort else {}),
-                                            **mode_params})
+                def on_start_err(msg: str) -> None:
+                    self.b.note(msg, err=True)
+                    if not self.turn:
+                        self.working(False)
+
+                self._request_or_err("turn/start", {"threadId": thread, "input": inp,
+                                                    **({"model": self.model} if self.model else {}),
+                                                    **({"effort": self.effort} if self.effort else {}),
+                                                    **mode_params}, on_error=on_start_err)
                 self.working(True)
         elif t == "abort" and self.turn:
             self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
         elif t == "abort" and self.busy:
             self.stop_pending = True
+            if not self.turn:
+                self.working(False)
         elif t == "answer":
             aid = c.get("id")
             with self._qlock:
@@ -486,9 +503,14 @@ class Codex(JsonRpcAdapter):
             return self.request("thread/goal/get", {"threadId": self.thread},
                                 lambda res: self.b.note(self.goal_text(res.get("goal")) or "No goal is currently set."))
         st = {"pause": "paused", "resume": "active"}.get(word)
-        self.request("thread/goal/set", {"threadId": self.thread, "origin": "user",
-                                         **({"status": st} if st else {"objective": arg, "status": "active"})},
-                     lambda res: self.set_goal(res.get("goal")))
+        def on_goal_err(msg: str) -> None:
+            self.b.note(msg, err=True)
+            if not self.turn:
+                self.working(False)
+
+        self._request_or_err("thread/goal/set", {"threadId": self.thread, "origin": "user",
+                                                 **({"status": st} if st else {"objective": arg, "status": "active"})},
+                             lambda res: self.set_goal(res.get("goal")), on_error=on_goal_err)
         if not st or st == "active":
             self.working(True)  # it starts on the goal at once
 

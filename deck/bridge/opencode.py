@@ -289,8 +289,14 @@ class OpenCode(Adapter):
             return
         if t == "message.updated":
             info = pr.get("info") or {}
-            if info.get("id"):
-                st["roles"][info["id"]] = info.get("role")
+            mid = info.get("id")
+            if mid:
+                st["roles"][mid] = info.get("role")
+                if info.get("role") == "assistant" and not st["text"]:
+                    for part in (st["parts"].get(mid) or {}).values():
+                        if part.get("type") == "text" and part.get("text"):
+                            st["text"] = str(part["text"])
+                            break
             if info.get("role") == "assistant" and info.get("error"):
                 err = info["error"]
                 if err.get("name") == "MessageAbortedError":
@@ -304,12 +310,12 @@ class OpenCode(Adapter):
             mid, pid = part.get("messageID"), part.get("id")
             if mid and pid:
                 st["parts"].setdefault(mid, {})[pid] = part
-            if st["roles"].get(mid) != "user" and part.get("type") == "text" and part.get("text") and not st["text"]:
+            if st["roles"].get(mid) == "assistant" and part.get("type") == "text" and part.get("text") and not st["text"]:
                 st["text"] = str(part["text"])
         elif t == "message.part.delta" and pr.get("field") == "text":
             mid, pid = pr.get("messageID"), pr.get("partID")
             kind = (st["parts"].get(mid, {}).get(pid) or {}).get("type")
-            if st["roles"].get(mid) != "user" and kind != "reasoning":
+            if st["roles"].get(mid) == "assistant" and kind != "reasoning":
                 delta = str(pr.get("delta") or "")
                 if delta:
                     st["text"] += delta
@@ -490,16 +496,28 @@ class OpenCode(Adapter):
                 if first:
                     self.command({"t": "say", "text": first})
                     first = ""
-            with events:
+            while True:
+                with events:
+                    try:
+                        for line in events:
+                            if line.startswith(b"data:"):
+                                try:
+                                    self.event(json.loads(line[5:]))
+                                except ValueError:
+                                    pass
+                                except (OSError, http.client.HTTPException) as e:
+                                    self.b.note(f"OpenCode request failed: {e}", err=True)
+                    except (OSError, http.client.HTTPException):  # stream dropped or server exited
+                        pass
+                if self.p.poll() is not None or self.restarting:
+                    break
+                time.sleep(0.5)
                 try:
-                    for line in events:
-                        if line.startswith(b"data:"):
-                            try:
-                                self.event(json.loads(line[5:]))
-                            except ValueError:
-                                pass
-                except (OSError, http.client.HTTPException):  # the server is gone (exited, or killed by /resume, /new)
-                    pass
+                    events = self._opener.open(self.base + "/event")
+                except (OSError, http.client.HTTPException):
+                    if self.p.poll() is not None or self.restarting:
+                        break
+                    continue
             code = self.p.wait()
             if not self.restarting:
                 return code

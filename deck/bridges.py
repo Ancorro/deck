@@ -177,14 +177,21 @@ def stop(name: str, wait: float = 5.0) -> None:
     process tree. Returns once its lock is free (a restart's new bridge rewrites the same event log)."""
     # Just started (a Kill right after Start or Restart): its bridge may not hold the lock yet. Wait for it to take
     # it or to end, so a running bridge is never left with no tab
+    def _genuine_start() -> bool:
+        m = meta(name)
+        started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
+        return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
+
     end = time.time() + 15
-    while not alive(name) and starting(name) and time.time() < end:
+    while not alive(name) and _genuine_start() and time.time() < end:
         time.sleep(0.1)
     if not alive(name):
         return
     from .sessions import chat_command  # the bridge reads its .in.jsonl
-    pid = int(meta(name).get("pid") or 0)
-    chat_command(name, {"t": "quit", **({"pid": pid} if pid else {})})
+    m = meta(name)
+    pid = int(m.get("pid") or 0)
+    is_wsl = bool(m.get("wsl")) or (bool(m.get("argv")) and any("wsl" in str(a).lower() for a in (m.get("argv") or [])[:1]))
+    chat_command(name, {"t": "quit", **({"pid": pid} if pid and not is_wsl else {})})
     end = time.time() + wait
     while time.time() < end and alive(name):
         time.sleep(0.1)

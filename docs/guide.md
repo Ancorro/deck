@@ -160,6 +160,8 @@ The right-hand Code sidebar also has a **Git** tab (`deck/git.py`, `deck/api/git
 
 Shows a web page beside the chat inside an iframe (or in the Deck app window `deck-app.exe`, a browser laid over the pane with the window's own logins). While it is open, links clicked anywhere in Deck open there (Ctrl, Cmd or Shift-click still opens a browser tab).
 
+In a regular browser, external sites that block cross-origin framing (`X-Frame-Options` or CSP `frame-ancestors`) are detected via `/api/web/probe` and rendered through Deck's authenticated `/api/web/proxy` inside an opaque `sandbox` iframe (with link clicks and `GET` forms navigating back through Web view, and **Open tab ↗** available when a site needs your browser's own cookies or logins). Local, private, and tailnet addresses always load directly without proxying.
+
 ## Sessions
 
 ### Names

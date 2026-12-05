@@ -47,6 +47,18 @@ def wsl_main(argv: list[str]) -> int:
         return 2
     agent, resume, first = rest[:3]
     extra = rest[rest.index("--") + 1:] if "--" in rest[3:] else []
+    conv_flags = {"--deck-context", "--append-system-prompt-file", "--computer-mcp", "-e"}
+    converted_extra: list[str] = []
+    idx = 0
+    while idx < len(extra):
+        tok = extra[idx]
+        converted_extra.append(tok)
+        if tok in conv_flags and idx + 1 < len(extra):
+            converted_extra.append(_win_to_wsl(extra[idx + 1]))
+            idx += 2
+            continue
+        idx += 1
+    extra = converted_extra
     wsl_bridge = _win_to_wsl(str(Path(__file__).resolve().parent.parent / "chat_bridge.py"))
     wsl_chat_dir = _win_to_wsl(chat_dir)
     # Run the real chat_bridge.py inside WSL login bash so Linux tools, Docker, rv-claude, and WSL paths work natively.
@@ -149,7 +161,13 @@ def main(argv: list[str]) -> int:
     while True:
         with cur_lock:
             adapter = cur[-1]
-        code = adapter.run(first)
+        try:
+            code = adapter.run(first)
+        except SystemExit as e:
+            b.note(str(e), err=True)
+            b.state("failed")
+            write_exit(1, lock_path)
+            return 1
         if b.switch_to is None:
             break
         # /resume or /new: the same agent again, on the chosen conversation (the page starts over at "clear")

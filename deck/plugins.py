@@ -386,14 +386,28 @@ class McpProcess:
                     if "error" in msg and msg["error"] is not None:
                         err = msg["error"]
                         if isinstance(err, dict):
-                            fut.set_exception(McpError(str(err.get("message") or err), int(err.get("code", -32000))))
+                            raw_code = err.get("code", -32000)
+                            try:
+                                code = int(raw_code) if raw_code is not None else -32000
+                            except (TypeError, ValueError):
+                                code = -32000
+                            fut.set_exception(McpError(str(err.get("message") or err), code))
                         else:
                             fut.set_exception(McpError(str(err)))
                     else:
                         fut.set_result(msg.get("result"))
         except asyncio.CancelledError:
             pass
+        except Exception as exc:
+            self.stderr_tail.append(str(exc))
         finally:
+            proc = self.proc
+            self.proc = None
+            if proc and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
             tail = " | ".join(self.stderr_tail[-3:])
             err = McpError(f"plugin server exited{': ' + tail if tail else ''}")
             for fut in list(self._pending.values()):
@@ -503,8 +517,12 @@ async def ensure_server(
             return proc, p
         proc = McpProcess(pid, sname, Path(p["_dir"]), servers[sname])
         await proc.start()
+        latest = get_plugin(pid, roots)
+        if latest is not None and not latest["enabled"]:
+            await proc.stop()
+            raise ValueError(f"plugin is disabled: {pid}")
         _PROCS[key] = proc
-        return proc, p
+        return proc, latest or p
 
 
 def _tool_ui_uri(tool: dict[str, Any]) -> str:
@@ -588,9 +606,10 @@ async def rpc_call(pid: str, method: str, params: dict[str, Any] | None = None,
 async def stop_plugin(pid: str) -> int:
     keys = [k for k in list(_PROCS) if k[0] == pid]
     for k in keys:
-        proc = _PROCS.pop(k, None)
-        if proc:
-            await proc.stop()
+        async with _lock_for(k):
+            proc = _PROCS.pop(k, None)
+            if proc:
+                await proc.stop()
     return len(keys)
 
 
@@ -607,6 +626,8 @@ async def idle_loop(_app) -> None:
         now = time.monotonic()
         stale = [k for k, p in list(_PROCS.items()) if not p.alive or (now - p.last_used) > IDLE_TIMEOUT]
         for k in stale:
-            proc = _PROCS.pop(k, None)
-            if proc:
-                await proc.stop()
+            async with _lock_for(k):
+                proc = _PROCS.get(k)
+                if proc and (not proc.alive or (time.monotonic() - proc.last_used) > IDLE_TIMEOUT):
+                    _PROCS.pop(k, None)
+                    await proc.stop()

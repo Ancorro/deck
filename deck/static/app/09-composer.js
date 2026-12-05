@@ -678,8 +678,12 @@ function openChat2Harness(btn) {
   const item = (label, fn) => h("button", { type: "button", onclick: () => { closeMenu(); fn(); } }, label);
   const rows = [
     item("Compact", () => { if (!sendToCtx(c, "/compact")) toast("Chat not connected yet"); }),
-    item("Resume", () => openMenu(Object.assign(document.createElement("button"), { _menuCtx: c, dataset: { cmd: "/resume" },
-      getBoundingClientRect: () => btn.getBoundingClientRect(), setAttribute: () => {}, closest: () => null }))),
+    item("Resume", () => {
+      const b = document.createElement("button");
+      b.dataset.cmd = "/resume";
+      Object.assign(b, { _menuCtx: c, getBoundingClientRect: () => btn.getBoundingClientRect(), closest: () => null });
+      openMenu(b);
+    }),
     item("New", () => { if (!sendToCtx(c, "/new")) toast("Chat not connected yet"); }),
   ];
   if (cur?.type === "opencode") rows.push(item("Sampling", () => openSamplingFor(target)));
@@ -854,7 +858,7 @@ function placeMenu() {
   if (!btn || !pop || !box) return;
   const b = btn.getBoundingClientRect(), o = box.getBoundingClientRect();
   const right = !!btn.closest?.(".mbr") && wide.matches, l = (b.left - o.left) / uiZoom(), r = (o.right - b.right) / uiZoom();
-  pop.style.left = right ? "auto" : `${l}px`;
+  pop.style.left = right ? "auto" : `${Math.max(0, l)}px`;
   pop.style.right = right ? `${Math.max(0, r)}px` : "auto";
   if (right) {
     const overL = (o.left - pop.getBoundingClientRect().left) / uiZoom();
@@ -1010,6 +1014,8 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     if (!$("#slashmenu")?.hidden || !$("#chat2slashmenu")?.hidden) { closeAllPalettes(); return; }
     if (menuReq) { closeMenu(); return; }
+    if (!$("#harness").hidden) { showHarness(false); return; }
+    if (document.querySelector("dialog[open]")) return;
     if (hasOpenBtw()) { dismissOpenBtw(); }
   }
 });
@@ -1118,7 +1124,8 @@ function mentionCandidates(targetSession, query) {
   return rows.slice(0, 24);
 }
 function withMentions(text, targetSession) {
-  if (!text || !text.trim() || text.trim().startsWith("/") || !targetSession) return text;
+  if (!text || !text.trim() || !targetSession) return text;
+  if (/^\/(?:btw|model|effort|thinking|mode|compact|resume|new|clear|planner|executor|orchestrator|orch|goal)(?:\s|$)/i.test(text.trim())) return text;
   const curHost = hostOf(targetSession) || HOME_HOST;
   const pool = sessions.filter((s) => s && !s.draft && !isDraft(s.name) && s.name !== targetSession);
   if (!pool.length) return text;
@@ -1429,6 +1436,8 @@ function editInBox(text) {
   msg.removeAttribute("inputmode");
   msg.focus();
   msg.setSelectionRange(msg.value.length, msg.value.length);
+  syncHasText();
+  updateSlash();
 }
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 $("#mic").title ||= "Dictate";
@@ -1583,6 +1592,7 @@ function bindDictation({ mic, msg, form, sendBtn: sBtn, getSession, onText }) {
           clearTimeout(sttFlushTimer);
           sttFlushTimer = 0;
           setMicBusy(false);
+          if (listening) { listening = false; mic.classList.remove("on"); }
         }
         closeStreamAudio();
       };
@@ -1932,6 +1942,7 @@ function attachQuote(item) {
   attachedItems = attachedItems.filter((a) => a.kind !== "quote");
   attachedItems.push(item);
   renderAttached();
+  syncHasText();
 }
 
 export {

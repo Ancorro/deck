@@ -385,11 +385,11 @@ async function openPluginApp(pid, { forceReload = false } = {}) {
     show("term");
     return;
   }
-  if (forceReload) {
+  const already = pluginsOn && activePluginId === p.key;
+  if (forceReload && !already) {
     activeIframeFor = "";
     activeIframe = null;
   }
-  const already = pluginsOn && activePluginId === p.key;
   setPlugins(true, p.key);
   show("term");
   if (already && forceReload) mountPluginApp(p.key, { forceReload: true });

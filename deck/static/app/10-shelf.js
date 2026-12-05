@@ -788,7 +788,9 @@ function boardCard(c) {
     body = [c.title ? h("div", { class: "boardh" }, c.title) : null, c.text ? md(c.text) : null];
   }
   if (c.text && kind !== "list" && kind !== "link") {
-    body[body.length - 1].onclick = (e) => { if (!e.target.closest("a")) boardRead(c); };
+    body[body.length - 1].onclick = (e) => {
+      if (!e.target.closest("a, button, summary, details") && window.getSelection()?.isCollapsed !== false) boardRead(c);
+    };
   }
   const remove = h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from Trash for 30 days)",
     onclick: async (e) => {

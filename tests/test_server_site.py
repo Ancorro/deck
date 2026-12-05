@@ -290,6 +290,48 @@ async def test_pair_claim_sets_secure_cookie_from_forwarded_client_host(node, mo
     assert "Secure" in r2.headers.get("Set-Cookie", "")
 
 
+async def test_follower_forwards_pair_start_and_plugin_toggle(node, monkeypatch):
+    from deck import plugins as plugin_mgr
+    client, _ = node
+    seen_req = []
+
+    class R:
+        def __init__(self, body: bytes):
+            self.status = 200
+            self.headers = {"Content-Type": "application/json"}
+            self._body = body
+        async def read(self): return self._body
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+    class HTTP:
+        async def close(self): pass
+        def request(self, method, url, **kw):
+            seen_req.append((method, url, kw.get("data")))
+            if url.endswith("/api/pair/start"):
+                return R(b'{"code": "9999", "expires": 300, "name": "writer-name"}')
+            return R(b'{"plugin": {"id": "alpha", "enabled": false}}')
+
+    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+                                                          {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
+    site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
+    monkeypatch.setattr(site, "above", lambda name="": ["w"])
+    await client.app["peer_http"].close()
+    client.app._state["peer_http"] = HTTP()
+
+    rp = await client.post("/api/pair/start")
+    assert rp.status == 200
+    pdata = await rp.json()
+    assert pdata["code"] == "9999" and pdata["name"] == config.HOST_NAME
+    assert any(u == "http://w/api/pair/start" for _, u, _ in seen_req)
+
+    monkeypatch.setattr(plugin_mgr, "get_plugin", lambda _pid: {"id": "alpha", "enabled": True})
+    rt = await client.post("/api/plugins/alpha/toggle", json={"enabled": False})
+    assert rt.status == 200
+    assert any(u == "http://w/api/plugins/alpha/toggle" for _, u, _ in seen_req)
+
+
+
 async def test_corrupt_snapshot_or_replay_tar_returns_400(node):
     client, _ = node
     r_snap = await client.post("/api/site/snapshot", data=b"not-a-gzip-tar", headers=HOST)

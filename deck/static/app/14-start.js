@@ -105,23 +105,6 @@ if ("serviceWorker" in navigator) {
 let lastView = "board", wantChat2 = false;
 try { lastView = localStorage.getItem("deck-view") || "board"; } catch { /* default */ }
 poll();
-try {
-  const was = localStorage.getItem("deck-review"), page = localStorage.getItem("deck-web");
-  const code = JSON.parse(localStorage.getItem("deck-code") || "null");
-  const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
-  if (code?.on && wide.matches) setCode(true);
-  else if (page && wide.matches) { setWeb(true); if (page !== "1") openWeb(page); }
-  else if (plug?.on || (was && wide.matches)) {
-    const pid = plug?.on ? (plug.id || "") : "shelf";
-    hostsReady.then(() => loadPlugins()).then(() => {
-      setPlugins(true, pid);
-      if (pid === "shelf" && was && was !== "1" && wide.matches) openDoc(was);
-      show("term");
-    });
-  } else if (localStorage.getItem("deck-chat2-open") === "1" && wide.matches && lastView === "term") {
-    wantChat2 = true;
-  }
-} catch { /* private mode */ }
 connectLive();
 setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);
 setInterval(() => { for (const el of document.querySelectorAll("[data-clock]")) el.textContent = clock(+el.dataset.clock); }, 1000);
@@ -148,7 +131,11 @@ function resumePage() {
     detach();
     restoreTerminal();
   }
-  if (view === "term" && chat2On && chat2Name) connectChat(chat2Name);
+  if (view === "term" && chat2On && chat2Name) {
+    const cv2 = chatCache.get(chat2Name);
+    if (cv2?.socket) { cv2.socket.onclose = null; cv2.socket.close(); cv2.socket = null; }
+    connectChat(chat2Name);
+  }
 }
 document.addEventListener("visibilitychange", resumePage);
 window.addEventListener("pageshow", resumePage);
@@ -158,6 +145,34 @@ window.addEventListener("online", resumePage);
   await prefsReady;
   setAttached(fullName(prefs[sessionKey()] || null));
   useDraft(attached);
+  const wantBoardOrScreen = wide.matches && (lastView === "screen" || lastView === "board");
+  if (!wantBoardOrScreen && wide.matches) {
+    try {
+      const was = localStorage.getItem("deck-review"), page = localStorage.getItem("deck-web");
+      const code = JSON.parse(localStorage.getItem("deck-code") || "null");
+      const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
+      if (code?.on) setCode(true);
+      else if (page) { setWeb(true, { sync: false }); if (page !== "1") openWeb(page, { showTerm: false }); }
+      else if (plug?.on || was) {
+        const pid = plug?.on ? (plug.id || "") : "shelf";
+        hostsReady.then(() => loadPlugins()).then(() => {
+          if (view !== "term") return;
+          setPlugins(true, pid);
+          if (pid === "shelf" && was && was !== "1") openDoc(was);
+        });
+      } else if (localStorage.getItem("deck-chat2-open") === "1" && lastView === "term") {
+        wantChat2 = true;
+      }
+    } catch { /* private mode */ }
+  } else if (!wide.matches && lastView !== "board") {
+    try {
+      const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
+      if (plug?.on) {
+        const pid = plug.id || "";
+        hostsReady.then(() => loadPlugins()).then(() => { if (view === "term") setPlugins(true, pid); });
+      }
+    } catch { /* private mode */ }
+  }
   if (lastView === "screen" && wide.matches) { setWeb(false); setReview(false); setCode(false); setBoard(false); setScreen(true); }
   else if (lastView === "board" && wide.matches) { setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(true); }
   if (lastView === "board" && !wide.matches) show("board", false); else show("term");

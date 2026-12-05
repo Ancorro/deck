@@ -232,6 +232,7 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
             bridges.stop(name)
             if not bridges.exists(name) or bridges.meta(name).get("swapping") != swap_gen:
                 return
+            store.write_json(config.CHAT_DIR / f"{name}.state", st, indent=None, trailing_newline=False)
             argv = build_argv(b)
             try:
                 pid = bridges.spawn(name, argv, cwd)
@@ -595,7 +596,7 @@ def run_files(name: str) -> list[dict]:
 
 def run_file(name: str, file: str) -> Path | None:
     """Session `name`'s offered file `file`, or None (gone, or a name that would leave its folder)."""
-    if not name or name.startswith(".") or "/" in name or "\\" in name or not RUN_FILE.fullmatch(file):
+    if not valid_session_name(name) or not RUN_FILE.fullmatch(file):
         return None
     f = config.run_files(name) / file
     return f if f.is_file() else None

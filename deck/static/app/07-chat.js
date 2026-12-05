@@ -277,6 +277,7 @@ function parkChat() {
 }
 function closeChatRecord(v) {
   clearTimeout(v.copyTimer);
+  clearTimeout(v.reconnectTimer);
   if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; }
   v.box.remove();
   v.stepsEl.remove();
@@ -284,7 +285,7 @@ function closeChatRecord(v) {
 }
 function evictChat(name) {
   if (chat2Name === name) {
-    chat2View = null;
+    detachChat2();
     chat2Name = "";
   }
   const v = chatCache.get(name);
@@ -545,7 +546,8 @@ function connectChat(name) {
     });
     return;
   }
-  clearTimeout(reconnectTimer);
+  if (v === chatView) clearTimeout(reconnectTimer);
+  else clearTimeout(v.reconnectTimer);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const more = v.log ? `&log=${v.log}&from=${v.seen}` : "";
   const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}?mode=chat${more}`);
@@ -569,7 +571,8 @@ function connectChat(name) {
     if (chatView === v && view === "term" && attached === name && document.visibilityState === "visible") {
       setReconnectTimer(setTimeout(() => restoreTerminal(), 1500));
     } else if (chat2View === v && chat2On && view === "term" && document.visibilityState === "visible") {
-      setTimeout(() => { if (chat2View === v && chat2On) connectChat(name); }, 1500);
+      clearTimeout(v.reconnectTimer);
+      v.reconnectTimer = setTimeout(() => { if (chat2View === v && chat2On) connectChat(name); }, 1500);
     }
   };
 }
@@ -878,10 +881,10 @@ function renderBtw(v) {
   el.classList.toggle("err", isErr);
   const nav = v.btws.length > 1 ? [
     h("span", { class: "btwnav" },
-      h("button", { type: "button", class: "btwnavbtn", disabled: idx <= 0, "aria-label": "Previous side question",
+      h("button", { type: "button", class: "btwnavbtn", disabled: idx <= 0 ? "" : null, "aria-label": "Previous side question",
         onclick: () => { v.btwIdx = Math.max(0, idx - 1); v.btws[v.btwIdx].dismissed = false; renderBtw(v); } }, "‹"),
       h("span", { class: "btwcount" }, `${idx + 1}/${v.btws.length}`),
-      h("button", { type: "button", class: "btwnavbtn", disabled: idx >= v.btws.length - 1, "aria-label": "Next side question",
+      h("button", { type: "button", class: "btwnavbtn", disabled: idx >= v.btws.length - 1 ? "" : null, "aria-label": "Next side question",
         onclick: () => { v.btwIdx = Math.min(v.btws.length - 1, idx + 1); v.btws[v.btwIdx].dismissed = false; renderBtw(v); } }, "›")),
   ] : [];
   const actBtn = working
@@ -1099,7 +1102,7 @@ function chatEvent(ev) {
     const keys = ev.keys === true ? ["sendnow", "edit"] : Array.isArray(ev.keys) ? ev.keys : [];
     const acts = [...keys.includes("sendnow") ? [act("Send now", () => v.socket.send(JSON.stringify({ t: "sendnow" })))] : [],
       ...ev.from || !keys.includes("edit") ? [] : [act("Edit", () => {
-        const texts = waiting().map((q) => (q.dataset.from ? `[from ${q.dataset.from}] ` : "") + (q.dataset.raw ?? q.firstChild.textContent));
+        const texts = waiting().map((q) => (q.dataset.from ? `[from ${q.dataset.from}] ` : "") + stripMentionNote(q.dataset.raw ?? q.firstChild.textContent));
         v.socket.send(JSON.stringify({ t: "unhold" }));
         if (v === chat2View && $("#chat2msg")) {
           const inp = $("#chat2msg");
@@ -1110,11 +1113,12 @@ function chatEvent(ev) {
         }
       })]];
     if (!acts.length) { acts.push(h("span", { class: "qnote" }, "Sending…")); if (!ev.from && sendNowNext?.name === v.name) sendNowNext = null; }
-    const flatQ = (s) => String(s || "").replace(/\s+/g, " ").trim(), qtxt = flatQ(ev.text);
-    for (const q of box.querySelectorAll('.csending[data-local="1"]')) if (flatQ(q.dataset.raw) === qtxt) q.remove();
+    const [qSaid, qRest] = splitAttached(stripMentionNote(ev.text));
+    const flatQ = (s) => String(s || "").replace(/\s+/g, " ").trim(), qtxt = flatQ(stripMentionNote(ev.text));
+    for (const q of box.querySelectorAll('.csending[data-local="1"]')) if (flatQ(stripMentionNote(q.dataset.raw)) === qtxt) q.remove();
     box.append(h("div", { class: `cmsg user cqueued csending${ev.from ? " cpeer" : ""}`, "data-id": ev.id,
       "data-raw": ev.text, ...(ev.from ? { "data-from": ev.from } : {}) },
-      h("span", {}, splitAttached(ev.text)[0]), attachedFold(splitAttached(ev.text)[1]), ev.from ? peerLine("From", ev.from) : "",
+      h("span", {}, qSaid), attachedFold(qRest), ev.from ? peerLine("From", ev.from) : "",
       h("div", { class: "qacts" }, ...acts)));
     if (!ev.from && keys.includes("sendnow") && sendNowNext?.name === v.name && Date.now() - sendNowNext.at < 10e3 && !chatBatch) { // after Ctrl+Enter
       sendNowNext = null;
@@ -1421,7 +1425,7 @@ function syncChat2Chips() {
 function syncChat2Picker() {
   const titleEl = $("#chat2title"), iconEl = $("#chat2icon"), swapBtn = $("#chat2swap");
   const list = chat2Candidates();
-  if (chat2On && chat2Name && !list.some((s) => s.name === chat2Name)) {
+  if (chat2On && (!chat2Name || !list.some((s) => s.name === chat2Name))) {
     const next = list.find((s) => s.name !== attached);
     if (next) return attachChat2(next.name);
     detachChat2();
@@ -1511,7 +1515,7 @@ $("#chat2titlebtn")?.addEventListener("click", (e) => {
       });
     }),
     item("+ New chat", () => openNew("", false, { pane: "chat2" })),
-  ]);
+  ], e.currentTarget);
 });
 $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
@@ -1531,8 +1535,7 @@ $("#chat2msg")?.addEventListener("keydown", (e) => {
 $("#chat2say")?.addEventListener("submit", (e) => {
   e.preventDefault();
   closeChat2Palette();
-  stopChat2Dictation();
-  useChat2Draft(null);
+  stopChat2Dictation(true);
   if (menuReq && menuReq.pop === $("#chat2msgmenu")) closeMenu();
   const form = e.currentTarget, inp = $("#chat2msg"), v = chat2View;
   const forceNow = !!form._sendNow;
@@ -1544,13 +1547,13 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed);
   if (btwMatch) {
     const q = (btwMatch[1] || "").trim();
-    inp.value = "";
-    keepChat2Draft();
-    sessionAttaches.delete(v.name);
-    renderChat2Attached();
-    fitMsg(inp);
-    syncChat2HasText();
     if (!q) {
+      inp.value = "";
+      keepChat2Draft();
+      sessionAttaches.delete(v.name);
+      renderChat2Attached();
+      fitMsg(inp);
+      syncChat2HasText();
       if (!reopenBtw(v)) toast("Usage: /btw <question>");
       inp.focus();
       return;
@@ -1561,6 +1564,12 @@ $("#chat2say")?.addEventListener("submit", (e) => {
     const payload = { t: "say", d: typed, via: VIA };
     if (v.socket?.readyState === 1) v.socket.send(JSON.stringify(payload));
     else if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
+    inp.value = "";
+    keepChat2Draft();
+    sessionAttaches.delete(v.name);
+    renderChat2Attached();
+    fitMsg(inp);
+    syncChat2HasText();
     inp.focus();
     return;
   }
@@ -1613,7 +1622,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   } else if (!queueChatPayload(v, payload)) {
     return toast("Chat not connected yet");
   }
-  setOptimisticWorking(v, true);
+  if (!typed.startsWith("/")) setOptimisticWorking(v, true);
   inp.value = "";
   keepChat2Draft();
   sessionAttaches.delete(v.name);

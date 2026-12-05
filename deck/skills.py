@@ -189,8 +189,16 @@ def _agent_skill_roots(home: Path | None = None) -> list[Path]:
     ]
 
 
+def _is_dir_link(p: Path) -> bool:
+    return p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
+
+
+def _is_junction(p: Path) -> bool:
+    return hasattr(p, "is_junction") and p.is_junction()
+
+
 def apply_disabled(src: Path | None = None, disabled: set[str] | None = None, home: Path | None = None) -> None:
-    """Unlink disabled skills (symlinks pointing into DECK_SKILLS) and relink enabled ones in agent skill folders."""
+    """Unlink disabled skills (symlinks or Windows junctions pointing into DECK_SKILLS) and relink enabled ones."""
     src = Path(src or config.SKILLS)
     if not src.is_dir():
         return
@@ -206,20 +214,28 @@ def apply_disabled(src: Path | None = None, disabled: set[str] | None = None, ho
         for name in names:
             link = root / name
             target = src / name
-            is_link = link.is_symlink()
+            is_link = _is_dir_link(link)
             if name in off:
                 if is_link:
                     try:
                         resolved = link.resolve()
                         if resolved == target.resolve() or src_res in resolved.parents:
-                            link.unlink()
+                            if _is_junction(link):
+                                link.rmdir()
+                            else:
+                                link.unlink()
                     except OSError:
                         pass
             elif not link.exists() and not is_link:
                 try:
                     os.symlink(str(target), str(link), target_is_directory=True)
                 except OSError:
-                    pass
+                    if config.WINDOWS:
+                        try:
+                            import _winapi
+                            _winapi.CreateJunction(str(target), str(link))
+                        except OSError:
+                            pass
 
 
 def listing(src: Path | None = None, notes: Path | None = None) -> dict:

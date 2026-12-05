@@ -177,6 +177,7 @@ class Pi(JsonRpcAdapter):
             self._btw_procs[btw_id] = entry
         parts: list[str] = []
         final_text, err_msg = "", ""
+        err_chunks, err_thread = util.start_stderr_collector(proc.stderr)
         try:
             for raw in proc.stdout:
                 line = raw.decode("utf-8", "replace").strip()
@@ -200,8 +201,8 @@ class Pi(JsonRpcAdapter):
                             final_text = txt
                         if msg.get("stopReason") == "error":
                             err_msg = str(msg.get("errorMessage") or "The model returned an error")
-            stderr = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
             code = proc.wait()
+            stderr = util.finish_stderr_collector(err_chunks, err_thread)
             with self._btw_lock:
                 aborted = bool(entry.get("aborted"))
             text = (final_text or "".join(parts)).strip()

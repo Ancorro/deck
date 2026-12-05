@@ -197,7 +197,7 @@ class Bridge:
         def snap():
             try:
                 from .. import git as deck_git
-                res = deck_git.maybe_checkpoint_cwd(root, sess, turn)
+                res = deck_git.maybe_checkpoint_cwd(root, sess, None)
                 if res and not self.closed:
                     self.emit({"t": "checkpoint", "ref": res["ref"], "turn": res["turn"]})
             except Exception:

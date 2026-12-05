@@ -707,8 +707,11 @@ class Claude(Adapter):
                 self.dialog = (*self.dialog, time.monotonic())  # gone for a full second, not one frame of a redraw
             elif time.monotonic() - self.dialog[2] > 1:
                 aid, self.dialog = self.dialog[0], None
-                if self.asks.pop(aid, None) is not None:
+                popped = self.asks.pop(aid, None) is not None
+                if popped:
                     self.b.answered(aid)
+        if not self.asking() and self.b.status.get("state") == "needs_you":
+            self.b.state("working" if self.busy else "your_turn")
 
     def record(self, ev: dict) -> None:
         """One transcript record."""
@@ -752,12 +755,16 @@ class Claude(Adapter):
                 if c.get("type") == "tool_result":
                     tid = c.get("tool_use_id")
                     self.b.tool_end(tid, util.text_of(c.get("content")), c.get("is_error"))
+                    answered_in_term = False
                     with self._state_lock:
                         self.open_q.pop(tid, None)
                         self.qstep.pop(tid, None)
                         for aid in [a for a, x in self.asks.items() if isinstance(x, dict) and x.get("q") == tid]:
                             del self.asks[aid]  # answered in the terminal, not with its buttons
                             self.b.answered(aid)
+                            answered_in_term = True
+                    if answered_in_term and not self.asking():
+                        self.b.state("working" if self.busy else "your_turn")
             texts = [content] if isinstance(content, str) else [c.get("text", "") for c in content or []
                                                                  if c.get("type") == "text"]
             for x in map(unpaste, texts):  # wrappers (system reminders, slash commands, hook output) the chat leaves out
@@ -864,9 +871,16 @@ class Claude(Adapter):
             qs, i = self.open_q[qid].get("questions") or [{}], self.qstep[qid]
             q, labels = qs[i], self.q_labels(qs[i])
             if v is None:
+                self.open_q.pop(qid, None)
                 self.qstep[qid] = len(qs)
                 self.write("\x1b")
-                return
+                need_restore = not (bool(self.open_q) or any(k.startswith(("perm-", "dlg-")) for k in self.asks))
+            else:
+                need_restore = False
+        if v is None:
+            if need_restore:
+                self.b.state("working" if self.busy else "your_turn")
+            return
         preview = self.has_previews(q)
         if isinstance(v, dict) and str(v.get("other", "")).strip() and preview:
             # no "Type something" row: "Chat about this" (below the options) ends the dialog with the picks so far,
@@ -1010,7 +1024,9 @@ class Claude(Adapter):
         if sid and (self.projects() / f"{sid}.jsonl").exists():
             argv.extend(["--resume", sid, "--fork-session"])
         pref_model = str(self.b.prefs.get("model") or "")
-        model = (pref_model if pref_model and pref_model != "default" else "") or self.model or self.default_model or ""
+        cur_model = "" if self.model in ("Claude", "default") else (self.model or "")
+        model = (pref_model if pref_model and pref_model != "default" else "") or cur_model or (
+            self.default_model if self.default_model != "default" else "") or ""
         if model:
             argv.extend(["--model", model])
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
@@ -1029,6 +1045,7 @@ class Claude(Adapter):
             self._btw_procs[btw_id] = entry
         parts: list[str] = []
         final_text, is_err = "", False
+        err_chunks, err_thread = util.start_stderr_collector(proc.stderr)
         try:
             try:
                 proc.stdin.write(btw_prompt(question).encode("utf-8"))
@@ -1062,8 +1079,8 @@ class Claude(Adapter):
                     if isinstance(ev.get("result"), str) and ev["result"]:
                         final_text = ev["result"]
                     is_err = bool(ev.get("is_error"))
-            stderr = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
             code = proc.wait()
+            stderr = util.finish_stderr_collector(err_chunks, err_thread)
             with self._btw_lock:
                 aborted = bool(entry.get("aborted"))
             text = (final_text or "".join(parts)).strip()

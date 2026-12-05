@@ -213,7 +213,8 @@ def import_opencode(f: Path, folder: str) -> None:
     exe = agents.find_binary("opencode")
     if not exe:
         raise ValueError(f"OpenCode isn't installed on {config.HOST_NAME}")
-    r = subprocess.run([exe, "import", str(f)], cwd=folder, capture_output=True, text=True, timeout=120, **config.OWN_CONSOLE)
+    r = subprocess.run([exe, "import", str(f)], cwd=folder, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120, **config.OWN_CONSOLE)
     if r.returncode != 0:
         raise ValueError(f"opencode import failed: {(r.stderr or r.stdout).strip()[-300:]}")
     f.unlink(missing_ok=True)

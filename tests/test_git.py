@@ -208,3 +208,23 @@ def test_file_diff_staged_deleted_and_nested_repo(tmp_path):
     assert diff_del_staged["base_text"] == "line 1\nline 2\n"
     assert diff_del_staged["text"] == ""
 
+
+def test_discard_symlink_only_removes_link_not_target(tmp_path):
+    repo = _init_repo(tmp_path / "symrepo")
+    target_dir = repo / "realdir"
+    target_dir.mkdir()
+    secret = target_dir / "keep.txt"
+    secret.write_text("important\n", encoding="utf-8")
+    link = repo / "dirlink"
+    try:
+        link.symlink_to(target_dir, target_is_directory=True)
+    except OSError:
+        # Windows without symlink privileges: test Windows directory junction instead.
+        import _winapi
+        _winapi.CreateJunction(str(target_dir), str(link))
+
+    git.discard(str(repo), ["dirlink"])
+    assert not link.exists() and not link.is_symlink()
+    assert target_dir.is_dir() and secret.read_text(encoding="utf-8") == "important\n"
+
+

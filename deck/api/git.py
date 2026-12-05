@@ -18,7 +18,7 @@ def _git_err(e: Exception) -> web.Response:
 async def git_status(request):
     try:
         return web.json_response(await asyncio.to_thread(git.repo_info, request.query.get("root", "")))
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -29,7 +29,7 @@ async def git_diff(request):
             git.file_diff, q.get("root", ""), q.get("path", ""), staged=q.get("staged") in ("1", "true"),
         )
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -41,7 +41,7 @@ async def git_stage(request):
             paths = [paths]
         out = await asyncio.to_thread(git.stage, str(b.get("root", "")), paths, all_=bool(b.get("all")))
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -53,7 +53,7 @@ async def git_unstage(request):
             paths = [paths]
         out = await asyncio.to_thread(git.unstage, str(b.get("root", "")), paths, all_=bool(b.get("all")))
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -65,7 +65,7 @@ async def git_discard(request):
             paths = [paths]
         out = await asyncio.to_thread(git.discard, str(b.get("root", "")), paths or [])
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -76,7 +76,7 @@ async def git_commit(request):
             git.commit, str(b.get("root", "")), str(b.get("message", "")), stage_all=bool(b.get("stage_all")),
         )
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -84,7 +84,7 @@ async def git_pull(request):
     b = await read_json_obj(request)
     try:
         return web.json_response(await asyncio.to_thread(git.pull, str(b.get("root", ""))))
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -97,7 +97,7 @@ async def git_push(request):
             confirm_public=bool(b.get("confirm_public")),
         )
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -109,7 +109,7 @@ async def git_pr(request):
             base=str(b.get("base", "")), draft=bool(b.get("draft")),
         )
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -118,7 +118,7 @@ async def git_checkpoints(request):
     try:
         items = await asyncio.to_thread(git.list_checkpoints, q.get("root", ""), q.get("session", ""))
         return web.json_response({"checkpoints": items})
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -133,7 +133,7 @@ async def git_create_checkpoint(request):
         if out is None:
             return bad_request("not a Git repository")
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
@@ -145,7 +145,7 @@ async def git_restore_checkpoint(request):
             paths = [paths]
         out = await asyncio.to_thread(git.restore_checkpoint, str(b.get("root", "")), str(b.get("ref", "")), paths=paths)
         return web.json_response(out)
-    except (OSError, ValueError, RuntimeError) as e:
+    except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 

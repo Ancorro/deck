@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 
 from aiohttp import web
 
@@ -35,7 +36,7 @@ async def toggle_plugin(request):
     if not p:
         return web.json_response({"error": f"plugin not found: {pid}"}, status=404)
     try:
-        settings.save_settings({"plugins": {pid: {"enabled": enabled}}})
+        await asyncio.to_thread(settings.save_settings, {"plugins": {pid: {"enabled": enabled}}})
     except ValueError as e:
         return bad_request(e)
     if not enabled:
@@ -64,8 +65,8 @@ async def plugin_ui(request):
     server_name = request.query.get("server") or None
     uri = request.query.get("uri") or None
     try:
-        html, _, _ = await mod.read_ui_html(pid, server_name=server_name, uri=uri)
-        return web.Response(text=html, content_type="text/html", charset="utf-8",
+        html_text, _, _ = await mod.read_ui_html(pid, server_name=server_name, uri=uri)
+        return web.Response(text=html_text, content_type="text/html", charset="utf-8",
                             headers={
                                 "Cache-Control": "no-store",
                                 "X-Frame-Options": "SAMEORIGIN",
@@ -74,8 +75,17 @@ async def plugin_ui(request):
     except ValueError as e:
         return bad_request(e)
     except (mod.McpError, OSError) as e:
-        return web.Response(text=f"<!doctype html><html><body><pre>{e}</pre></body></html>",
-                            content_type="text/html", status=502)
+        return web.Response(
+            text=f"<!doctype html><html><body><pre>{html.escape(str(e))}</pre></body></html>",
+            content_type="text/html",
+            status=502,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "SAMEORIGIN",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'self'",
+            },
+        )
 
 
 async def plugin_rpc(request):

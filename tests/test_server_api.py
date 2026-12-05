@@ -8,6 +8,7 @@ import pytest
 from deck import config, server, site
 from deck.api import ROUTE_MODULES
 from deck.api import host as host_api
+from deck.api import terminal as terminal_api
 
 
 @pytest.fixture
@@ -32,7 +33,12 @@ def test_every_route_module_registers_distinct_paths():
             key = (getattr(r, "method", "STATIC"), getattr(r, "path", None) or r.prefix)
             assert key not in seen, f"{m.__name__} and {seen[key]} both register {key}"
             seen[key] = m.__name__
-    assert ROUTE_MODULES[-1] is host_api  # its static route catches the rest of /static/
+    # host must precede terminal so literal /ws/transcribe isn't shadowed on aiohttp 3.8, and no module after
+    # host registers a conflicting /static route.
+    host_idx = ROUTE_MODULES.index(host_api)
+    assert host_idx < ROUTE_MODULES.index(terminal_api)
+    assert not any(key[0] == "STATIC" and str(key[1]).startswith("/static")
+                   for m in ROUTE_MODULES[host_idx + 1:] for key in seen if seen[key] == m.__name__)
 
 
 async def test_page_settings_and_script_answer(client):
@@ -152,8 +158,8 @@ async def test_skills_list_read_and_save(client, tmp_path, monkeypatch):
     assert (await client.put("/api/skills/file", json={"path": "../config.json", "text": "x"})).status == 400
     notes = tmp_path / "notes"
     notes.mkdir()
-    (notes / "AGENTS.md").write_text("# fleet rules\n", encoding="utf-8")
-    (notes / "secrets.enc.yaml").write_text("nope\n", encoding="utf-8")
+    (notes / "AGENTS.md").write_bytes(b"# fleet rules\n")
+    (notes / "secrets.enc.yaml").write_bytes(b"nope\n")
     monkeypatch.setattr(config, "NOTES", notes)
     got_notes = await (await client.get("/api/skills")).json()
     assert got_notes["notes"]["files"] == ["AGENTS.md"]
@@ -363,10 +369,37 @@ async def test_new_agent_accepts_model_effort_and_returns_row_and_swap_returns_r
     assert data["session"] == "deck-claude-instant"
     assert data["row"]["name"] == "deck-claude-instant" and data["row"]["type"] == "claude"
     assert started[0]["model"] == "sonnet" and started[0]["effort"] == "high" and started[0]["text"] == "hi"
-
     monkeypatch.setattr(bridges, "stop", lambda _n: None)
     monkeypatch.setattr(bridges, "spawn", lambda _n, _a, _c: 9999)
     r2 = await client.post("/api/sessions/deck-claude-instant/swap", json={"agent": "codex"})
     assert r2.status == 200
     swapped = await r2.json()
     assert swapped["ok"] and swapped["type"] == "codex" and swapped["row"]["type"] == "codex"
+
+
+async def test_agent_session_send_passes_now_and_plugin_ui_escapes_errors(client, monkeypatch):
+    from deck import plugins as plugin_mgr
+    from deck import sessions, settings
+
+    monkeypatch.setattr(settings, "settings", lambda: {**settings.load_settings(), "sessionagents": True})
+    monkeypatch.setattr(sessions, "session_exists", lambda _n: True)
+    monkeypatch.setattr(sessions, "session_meta", lambda _n: {"agent": "codex"})
+    monkeypatch.setattr(sessions, "list_sessions", lambda: [{"name": "s1", "state": "working"}])
+    monkeypatch.setattr(sessions, "is_chat", lambda _n: True)
+    cmds = []
+    monkeypatch.setattr(sessions, "chat_command", lambda n, c: cmds.append((n, c)))
+
+    r = await client.post("/api/agent/sessions/s1/send", json={"text": "ping", "from": "me/s0"})
+    assert r.status == 200
+    assert cmds == [("s1", {"t": "say", "text": "ping", "from": "agent in me/s0", "now": True})]
+
+    async def boom(*_a, **_kw):
+        raise plugin_mgr.McpError("bad <script>alert(1)</script>")
+
+    monkeypatch.setattr(plugin_mgr, "read_ui_html", boom)
+    err = await client.get("/api/plugins/demo/ui")
+    assert err.status == 502
+    assert err.headers.get("Content-Security-Policy") == "sandbox; default-src 'none'; frame-ancestors 'self'"
+    assert err.headers.get("X-Content-Type-Options") == "nosniff"
+    text = await err.text()
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text and "<script>alert" not in text

@@ -619,7 +619,7 @@ function renderTabTrash() {
   $("#tabtrashcount").textContent = String(trashItems.length);
   const emptyBtn = $("#tabtrashempty");
   emptyBtn.hidden = !trashItems.length;
-  emptyBtn.textContent = trashHost ? `Empty ${hostLabel(trashHost)}` : "Empty trash";
+  if (!emptyBtn.dataset.armed) emptyBtn.textContent = trashHost ? `Empty ${hostLabel(trashHost)}` : "Empty trash";
   const hostBar = $("#tabtrashhosts");
   hostBar.hidden = hosts.length < 2;
   if (hosts.length >= 2) {

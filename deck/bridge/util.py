@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
@@ -87,6 +88,30 @@ def kill_tree(p) -> None:
             p.wait(timeout=2)
         except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+def start_stderr_collector(stream) -> tuple[list[bytes], threading.Thread | None]:
+    """Drain a subprocess stderr pipe on a daemon thread so OS pipe buffers never deadlock stdout reads."""
+    chunks: list[bytes] = []
+    if stream is None:
+        return chunks, None
+
+    def drain() -> None:
+        try:
+            while chunk := stream.read(4096):
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            pass
+
+    t = threading.Thread(target=drain, daemon=True)
+    t.start()
+    return chunks, t
+
+
+def finish_stderr_collector(chunks: list[bytes], thread: threading.Thread | None) -> str:
+    if thread is not None:
+        thread.join(timeout=2)
+    return b"".join(chunks).decode("utf-8", "replace").strip()
 
 
 def windows_env() -> None:

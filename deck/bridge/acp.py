@@ -217,15 +217,16 @@ class Acp(JsonRpcAdapter):
             self.rpc_req("session/set_mode", {"sessionId": self.session_id, "modeId": self.mode})
         self._update_bar()
         self.ready.set()
-        self.working(False)
-        self._drain_queue()
+        if not self._drain_queue():
+            self.working(False)
 
-    def _drain_queue(self) -> None:
+    def _drain_queue(self) -> bool:
         with self.lock:
             if self.busy or not self.queue or not self.session_id:
-                return
+                return False
             text = self.queue.pop(0)
         self._send_prompt(text)
+        return True
 
     def _send_prompt(self, text: str) -> None:
         self.b.user(text)
@@ -267,7 +268,7 @@ class Acp(JsonRpcAdapter):
         if kind == "agent_message_chunk":
             self._append_chunk("text", _extract_text(u.get("content")))
         elif kind == "agent_thought_chunk":
-            self._append_chunk("thinking", _extract_text(u.get("content")))
+            self._append_chunk("think", _extract_text(u.get("content")))
         elif kind == "plan":
             entries = u.get("entries") or []
             self.b.steps(entries, msg_key=f"{self.turn_msg_key}-steps")
@@ -300,7 +301,7 @@ class Acp(JsonRpcAdapter):
                     (o for o in opts if "allow" in str(o.get("kind") or o.get("optionId") or "").lower()),
                     opts[0] if opts else None,
                 )
-                if allow:
+                if allow and allow.get("optionId") is not None:
                     self.reply_ok(rid, {"outcome": {"outcome": "selected", "optionId": allow["optionId"]}})
                 else:
                     self.reply_ok(rid, {"outcome": {"outcome": "cancelled"}})
@@ -451,6 +452,13 @@ class Acp(JsonRpcAdapter):
                 return
             self._send_prompt(text)
         elif t == "abort":
+            with self.lock:
+                cancelled = list(self.asks.items())
+                self.asks.clear()
+            for aid, (kind, rid, _) in cancelled:
+                if kind == "permission":
+                    self.reply_ok(rid, {"outcome": {"outcome": "cancelled"}})
+                self.b.answered(aid, "Cancelled")
             if self.session_id:
                 self.notify("session/cancel", {"sessionId": self.session_id})
         elif t == "answer":

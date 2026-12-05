@@ -315,3 +315,30 @@ def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):
     queued = next(e for e in evs if e["t"] == "queued")
     assert queued["keys"] == ["sendnow", "edit"]
     assert any(e["t"] == "unqueued" and e["id"] == queued["id"] for e in evs)
+
+
+def test_adapter_abort_clears_hold_queue_and_pick_restores_state(tmp_path, monkeypatch):
+    from deck.chat_bridge import Pi
+    monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
+    monkeypatch.setattr(Pi, "start", lambda *_: None)
+    b = Bridge(str(tmp_path), "pi-hold")
+    p = Pi(b, [], False, str(tmp_path))
+    sent = []
+    p.send = sent.append
+    p.working(True)
+    p.handle({"t": "say", "text": "held before abort"})
+    assert len(p._hold_queue) == 1
+    p.handle({"t": "abort"})
+    assert p._hold_queue == [] and b.waiting == []
+    p.working(False)
+    # Must NOT fire the aborted held message once idle.
+    assert not any(m.get("type") == "prompt" for m in sent)
+
+    picked = []
+    p.pick("Choice?", [("Alpha", "alpha")], lambda val: picked.append(val))
+    assert b.status["state"] == "needs_you"
+    aid = next(iter(p.picks))
+    p.handle({"t": "answer", "id": aid, "value": "Alpha"})
+    assert picked == ["alpha"]
+    assert b.status["state"] == "your_turn"
+    b.out.close()

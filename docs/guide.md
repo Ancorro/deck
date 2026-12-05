@@ -73,9 +73,8 @@ Contents, top to bottom:
 
 1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. Holding `+` (or right-clicking it on a PC) always opens the picker.
 2. **Session tabs**, oldest first. With more than one host, tabs are grouped under each host's name (this host first, "offline" when unreachable), each group with its own `+`.
-3. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
-
-Scripts live in the **Board** view (above the cards), with a collapsible **Scripts** bar and `+` (new script) shown when Settings → General → Advanced → Scripts is on or any script exists. See [Scripts](#scripts).
+3. **Scripts**: opens the **Scripts** modal (`#scriptsdlg`) with all script keys and **+ New script** (shown when Settings → General → Advanced → Scripts is on or any script exists; see [Scripts](#scripts)).
+4. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
 
 Tab appearance:
 

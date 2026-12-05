@@ -19,12 +19,14 @@ function importMap() {
   return JSON.parse(m[1]);
 }
 
-test('Code, Web, and Stream are separate view tabs between Chat and Board, with Scripts in Board', () => {
+test('Code, Web, and Stream are separate view tabs between Chat and Board, with Scripts above Trash', () => {
   assert.match(html, /data-view="term"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?<button data-view="web" id="webtab">[\s\S]*?<button data-view="screen" id="screentab"/);
   assert.doesNotMatch(html, /data-view="review"/);
   assert.match(html, /<section id="codepane" hidden>[\s\S]*?<div id="codetabs"><\/div>[\s\S]*?<div id="codebody">/);
   assert.match(html, /<section id="webpane" hidden>[\s\S]*?<form class="dochead" id="webform">/);
-  assert.match(html, /<section id="view-board"[\s\S]*?<section id="boardscripts"[\s\S]*?<div id="padbar">[\s\S]*?<div id="pad"><\/div>[\s\S]*?<div id="boardcards"/);
+  assert.match(html, /<aside id="padcol"[\s\S]*?<div id="chips"[\s\S]*?<div id="padscripts"[\s\S]*?<button[^>]+id="scriptsbtn"[\s\S]*?<div id="tabtrash"/);
+  assert.match(html, /<dialog id="scriptsdlg"[\s\S]*?<button[^>]+id="padadd"[\s\S]*?<div id="pad"><\/div>/);
+  assert.doesNotMatch(html, /id="boardscripts"/);
   assert.match(html, /<aside id="shelf"[\s\S]*?<\/aside>\s*<!-- Code view: the session's folder as a file tree[\s\S]*?<aside id="codetree" hidden>/);
   // the shelf makes way while Code is on; the tree stands in its column
   assert.match(css, /#app\.coding #shelf \{ display: none; \}/);

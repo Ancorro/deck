@@ -264,6 +264,8 @@
       <aside id="padcol" class="shut">
         <button type="button" id="padhead" class="colhead" aria-label="Show or hide the session column"><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
         <div id="chips" hidden></div>
+        <!-- Scripts button above Trash (04-pad.js): opens the Scripts modal (#scriptsdlg) -->
+        <div id="padscripts" hidden><button type="button" id="scriptsbtn" class="tabtrashbtn scriptsbtn" aria-label="Scripts" title="Scripts"><svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span class="ttlabel">Scripts</span><span id="scriptscount" class="ttcount" hidden>0</span></button></div>
         <!-- Closed agent chats (05-tabs.js loadTabTrash): opens the Trash modal -->
         <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Trash" title="Closed chats trash"></button></div>
       </aside>
@@ -488,11 +490,6 @@
       </div>
     </div>
     <div id="boardbody" class="boardbody">
-      <section id="boardscripts" class="boardscripts" aria-label="Scripts">
-        <div id="padbar"><button type="button" id="padfold" class="chfold" aria-label="Hide or show the scripts"><span class="chled"></span><span class="chname">Scripts</span><span class="fchev">›</span></button>
-          <button type="button" id="padadd" class="chnew" title="New script" aria-label="New script">+</button></div>
-        <div id="padslot"><div id="pad"></div></div>
-      </section>
       <div id="boardcards" class="boardcards"></div>
       <p id="boardempty" class="boardempty" hidden>Nothing here yet. Agents post cards with <code>POST /api/board</code>, or add one with + Card.</p>
     </div>
@@ -875,6 +872,17 @@
     <h2>Trash</h2>
     <p class="hint">Cards dropped here are kept 30 days.</p>
     <div id="boardbinlist" class="boardbinlist"></div>
+    <div class="row"><span></span><button class="primary">Close</button></div>
+  </form>
+</dialog>
+<dialog id="scriptsdlg" class="trashdlg scriptsdlg">
+  <form method="dialog">
+    <div class="trashhead">
+      <div class="trashtitle"><h2>Scripts</h2><span id="scriptsdlgcount" class="trashbadge">0</span></div>
+      <button type="button" id="padadd" class="ghost small" title="New script" aria-label="New script">+ New script</button>
+    </div>
+    <div id="padslot"><div id="pad"></div></div>
+    <p id="scriptsempty" class="hint trashempty" hidden>No scripts yet. Click + New script to add one.</p>
     <div class="row"><span></span><button class="primary">Close</button></div>
   </form>
 </dialog>

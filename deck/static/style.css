@@ -255,19 +255,15 @@ a { color: var(--link); }
 #padcol:not(.shut) { position: absolute; top: 0; left: 0; bottom: 0; z-index: 6; width: min(48%, 210px); margin: 0; border-radius: 0;
   box-shadow: inset -1px 0 0 var(--frame-line), 16px 0 40px #0006; cursor: default; }
 .termwrap:has(#padcol:not(.shut)) { padding-left: 19px; }
-/* Scripts live in Board (#boardscripts), above the cards: collapsible header + responsive key row */
-.boardscripts { margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid var(--pane-line); }
-.boardscripts.scriptshut #padslot, #padslot:not(:has(.cell)), .boardscripts.noscripts { display: none; }
-#padbar { flex: none; display: flex; align-items: center; gap: 7px; height: 28px; box-sizing: border-box; margin: 0 0 6px; padding: 0 2px; border-radius: var(--r-s);
-  background: none; color: var(--pane-text-3); font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
-#padbar .chled { flex: none; width: 0; height: 0; border-left: 7px solid var(--pane-text-3); border-top: 4.5px solid transparent; border-bottom: 4.5px solid transparent; }
+/* Scripts live in the left column above Trash (#padscripts) and open in a modal dialog (#scriptsdlg) */
 .chfold { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
 .chfold .fchev { flex: none; opacity: .6; transform: rotate(90deg); transition: transform var(--quick); }
-.boardscripts.scriptshut #padbar .fchev, .chiphost.shut .fchev { transform: none; }
+.chiphost.shut .fchev { transform: none; }
 .chnew { margin-left: auto; flex: none; min-width: 20px; height: 20px; padding: 0 4px; border-radius: var(--r-s); color: inherit;
   font: 500 var(--fs)/1 var(--ui); letter-spacing: 0; text-transform: none; opacity: .55; box-shadow: none; }
 .chnew:hover { opacity: 1; background: var(--wash); }
-#padslot { margin: 0; padding: 0; background: none; }
+#padslot { margin: 0; padding: 0; background: none; max-height: 50vh; overflow-y: auto; }
+#padslot:not(:has(.cell)) { display: none; }
 #pad { display: flex; flex-wrap: wrap; gap: 8px; }
 .cell { display: block; min-width: 0; }
 .cell .key { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
@@ -364,12 +360,19 @@ a { color: var(--link); }
 #chips .dropinto { box-shadow: inset 0 0 0 2px var(--accent) !important; }
 #padcol.shut .tabfolder { min-height: 30px; } /* as open: nothing moves */
 #padcol.shut .tabfolder .fchev { width: auto; }
-/* the session trash button at the column's foot + its modal (#tabtrashdlg) */
-#tabtrash { flex: none; padding: 8px; border-top: 1px solid var(--frame-line); color: var(--frame-text-3); font: 400 var(--fs-sm)/1.35 var(--ui); }
+/* the Scripts and Trash buttons at the column's foot + their modals (#scriptsdlg, #tabtrashdlg) */
+#padscripts, #tabtrash { flex: none; padding: 8px; border-top: 1px solid var(--frame-line); color: var(--frame-text-3); font: 400 var(--fs-sm)/1.35 var(--ui); }
+#padscripts:not([hidden]) { padding-bottom: 2px; }
+#padscripts:not([hidden]):has(+ #tabtrash[hidden]) { padding-bottom: 8px; }
+#padscripts:not([hidden]) + #tabtrash { padding-top: 2px; border-top: none; }
 .tabtrashbtn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--r-s); background: transparent; color: inherit; font: inherit; cursor: pointer; transition: background var(--quick), color var(--quick); }
 .tabtrashbtn:hover { background: var(--wash); color: var(--frame-text-2); }
+.scriptsbtn.lit { color: var(--frame-text); }
+.scriptsbtn.needs { color: var(--warn); }
 .tabtrashbtn .ttcount { min-width: 18px; padding: 1px 6px; border-radius: var(--r-pill); background: var(--frame-3); color: var(--frame-text-2); font: 600 var(--fs-sm)/1.3 var(--mono); font-variant-numeric: tabular-nums; }
-#padcol.shut #tabtrash { padding: 6px 5px; border-top-color: transparent; }
+#padcol.shut #padscripts, #padcol.shut #tabtrash { padding: 6px 5px; border-top-color: transparent; }
+#padcol.shut #padscripts:not([hidden]) { padding-bottom: 2px; }
+#padcol.shut #padscripts:not([hidden]) + #tabtrash { padding-top: 2px; }
 #padcol.shut .tabtrashbtn { padding: 0; position: relative; }
 #padcol.shut .tabtrashbtn .ttlabel { display: none; }
 #padcol.shut .tabtrashbtn .ttcount { position: absolute; top: 1px; right: 2px; min-width: 14px; padding: 0 3px; font-size: 9px; line-height: 1.35; }
@@ -414,7 +417,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   #padcol.shut .chip.tabfolder { height: 30px; min-height: 30px; }
   #padcol.shut .chip.on:not(.tabfolder) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint, var(--accent)) 35%, var(--frame-line)); }
   #padhead { font-size: var(--fs); }
-  #tabtrash { font-size: var(--fs-sm); }
+  #padscripts, #tabtrash { font-size: var(--fs-sm); }
   #padcol .key { font-size: var(--fs-sm); }
 }
 

@@ -253,7 +253,8 @@ function popMenu(x, y, items, owner = null) {
     if (!run.length) run();
   } }, text);
   const menu = h("div", { id: "tabmenu", class: "hpop tabmenu", role: "menu" }, ...items(item));
-  document.body.append(menu);
+  const openDlgs = document.querySelectorAll("dialog[open]");
+  (openDlgs[openDlgs.length - 1] || document.body).append(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8)) / uiZoom()}px`;
   menu.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8)) / uiZoom()}px`;

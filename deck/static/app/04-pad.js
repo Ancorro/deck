@@ -56,14 +56,35 @@ $("#padcol").addEventListener("click", (e) => {
   if ([$("#padcol"), $("#chips")].includes(e.target)) $("#padhead").click();
 });
 
-$("#padadd").onclick = () => openEdit(null);
+$("#padadd").onclick = () => {
+  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
+  openEdit(null);
+};
 function applyScriptShut() {
-  const host = $("#boardscripts") || $("#padcol");
-  host?.classList.toggle("scriptshut", !!prefs.scriptshut);
-  $("#padfold")?.setAttribute("aria-expanded", String(!prefs.scriptshut));
-  host?.classList.toggle("noscripts", !prefs.scripts && !buttons.length);
+  const box = $("#padscripts"), btn = $("#scriptsbtn"), cnt = $("#scriptscount"), dlgCnt = $("#scriptsdlgcount"), empty = $("#scriptsempty");
+  const show = Boolean(prefs.scripts || buttons.length);
+  if (box) box.hidden = !show;
+  if (cnt) { cnt.textContent = String(buttons.length); cnt.hidden = !buttons.length; }
+  if (dlgCnt) dlgCnt.textContent = String(buttons.length);
+  if (empty) empty.hidden = buttons.length > 0;
+  if (btn) {
+    const runs = buttons.map(runFor).filter(Boolean);
+    btn.classList.toggle("lit", runs.length > 0);
+    btn.classList.toggle("needs", runs.some((r) => r.state === "needs_you"));
+    btn.title = buttons.length ? `Scripts (${buttons.length})` : "Scripts";
+  }
 }
-$("#padfold").onclick = () => { saveState({ scriptshut: !prefs.scriptshut }); applyScriptShut(); };
+$("#scriptsbtn")?.addEventListener("click", () => {
+  const dlg = $("#scriptsdlg");
+  if (!dlg) return;
+  renderPad();
+  applyScriptShut();
+  dlg.showModal();
+  loadButtons();
+});
+$("#scriptsdlg")?.addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
 
 function renderPad() {
   if (padBusy) return;
@@ -74,9 +95,10 @@ function renderPad() {
     const run = runFor(b);
     return `${b.id}\t${b.type}\t${b.label}\t${run?.state || ""}\t${run?.created || ""}`;
   }).join("\n");
-  if (pad.dataset.key === k) return;
+  if (pad.dataset.key === k) { applyScriptShut(); return; }
   pad.dataset.key = k;
   pad.replaceChildren(...ordered.map(key));
+  applyScriptShut();
 }
 
 // Pad reorder via shared pointer drag.
@@ -141,6 +163,7 @@ async function press(b, el) {
   navigator.vibrate?.(12);
   el.classList.add("pressed");
   setTimeout(() => el.classList.remove("pressed"), 350);
+  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
   const run = runFor(b);
   if (run) return b.type === "shell" ? showRun(run.name, b.label) : openSession(run.name);
   if ((AGENT_NAME[b.type] && !b.text) || asksArg(b)) return openAsk(b);
@@ -348,6 +371,7 @@ $("#askform").onsubmit = async (ev) => {
 const dlg = $("#edit"), form = $("#editform");
 let editing = null;
 function openEdit(b) {
+  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
   editing = b;
   form.reset();
   $("#editerr").textContent = "";

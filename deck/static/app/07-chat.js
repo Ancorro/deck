@@ -9,7 +9,11 @@ import { closeAuxPanes, placeHarness, saveState, sessionKey, syncSplit } from ".
 import { materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
-import { editInBox, fillMenu, fitMsg, migrateComposerKey, renderAttached, sessionAttaches } from "./09-composer.js";
+import {
+  closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2PaletteKey, keepChat2Draft, migrateComposerKey,
+  renderAttached, renderChat2Attached, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft,
+  withAttachedFor, withMentions,
+} from "./09-composer.js";
 import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
 import { hostLabel } from "./13-settings.js";
@@ -72,8 +76,8 @@ function classifyStatus(ev, sessName = attached) {
   }
   return out;
 }
-let lastStatusInfo = null;
-const statusInfo = () => lastStatusInfo;
+let lastStatusInfo = null, lastChat2StatusInfo = null;
+const statusInfo = (v = null) => (v && v === chat2View ? lastChat2StatusInfo : lastStatusInfo);
 function prettyModelLabel(raw) {
   if (!raw) return "Model";
   const s = String(raw).trim();
@@ -122,55 +126,57 @@ function buildStatusItems(info) {
   }
   return items;
 }
-function renderStatusBar(ev) {
-  const bar = $("#agentbar");
-  const info = ev ? classifyStatus(ev) : null;
-  lastStatusInfo = info;
-  bar.dataset.model = info?.model || "";
+function applyStatusButtons(info, { msgbar, ring, target }) {
   const EFFORT = /^(?:off|minimal|low|medium|high|xhigh|max)$/i;
   const effortIdx = info ? info.other.findIndex((p) => EFFORT.test(p)) : -1;
   // Claude's bar names the effort as the model label's last word ("Opus 5.5 xhigh", deck/bridge/claude.py redraw)
   const modelWords = (info?.model || "").trim().split(/\s+/);
-  const isClaude = sessions.find((x) => x.name === attached)?.type === "claude";
+  const isClaude = sessions.find((x) => x.name === target)?.type === "claude";
   const inModel = isClaude && effortIdx < 0 && modelWords.length > 1 && EFFORT.test(modelWords.at(-1)) ? modelWords.at(-1) : "";
   const effortVal = effortIdx >= 0 ? info.other[effortIdx] : inModel;
-  const mBtn = $('.msgbar button[data-cmd="/model"]');
+  const mBtn = msgbar?.querySelector('button[data-cmd="/model"]');
   if (mBtn) {
     mBtn.dataset.raw = info?.model || "";
     mBtn.textContent = prettyModelLabel(inModel ? modelWords.slice(0, -1).join(" ") : info?.model || "");
     mBtn.title = info?.model ? `Model: ${info.model}` : "Choose model";
   }
   const EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
-  const eBtn = $('.msgbar button[data-cmd="/effort"]');
+  const eBtn = msgbar?.querySelector('button[data-cmd="/effort"]');
   if (eBtn) {
     eBtn.dataset.raw = effortVal || "";
     eBtn.textContent = EFFORT_LABELS[effortVal.toLowerCase()] || (effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort");
     eBtn.title = effortVal ? `Effort: ${eBtn.textContent}` : "Choose effort";
   }
-  const modeBtn = $('.msgbar button[data-cmd="/mode"]');
+  const modeBtn = msgbar?.querySelector('button[data-cmd="/mode"]');
   if (modeBtn) {
     modeBtn.textContent = info?.mode || "Mode";
     modeBtn.title = info?.mode ? `Permission mode: ${info.mode}` : "Choose permission mode";
   }
-  const ringBtn = $("#statusring");
-  if (ringBtn) {
+  if (ring) {
     const pct = parseContextPct(info?.context);
     const hasDetails = Boolean(info && (info.context.length || info.limits.length || info.cost.length || info.folder || info.host || info.other.some((v) => v !== effortVal)));
-    ringBtn.hidden = !hasDetails || prefs.statusbar === false;
-    if (!ringBtn.hidden) {
+    ring.hidden = !hasDetails || prefs.statusbar === false;
+    if (!ring.hidden) {
       const circ = 2 * Math.PI * 7.5;
       const fill = pct == null ? 0.08 : Math.max(0.04, pct / 100);
-      const fg = ringBtn.querySelector(".sring-fg");
+      const fg = ring.querySelector(".sring-fg");
       if (fg) {
         fg.style.strokeDasharray = `${circ.toFixed(2)}`;
         fg.style.strokeDashoffset = `${(circ * (1 - fill)).toFixed(2)}`;
       }
-      ringBtn.classList.toggle("warn", pct != null && pct >= 70 && pct < 90);
-      ringBtn.classList.toggle("danger", pct != null && pct >= 90);
+      ring.classList.toggle("warn", pct != null && pct >= 70 && pct < 90);
+      ring.classList.toggle("danger", pct != null && pct >= 90);
       const summary = [...(info.context || []), ...(info.limits || []), ...(info.cost || [])].join(" · ");
-      ringBtn.title = summary || "Context and usage";
+      ring.title = summary || "Context and usage";
     }
   }
+}
+function renderStatusBar(ev) {
+  const bar = $("#agentbar");
+  const info = ev ? classifyStatus(ev) : null;
+  lastStatusInfo = info;
+  bar.dataset.model = info?.model || "";
+  applyStatusButtons(info, { msgbar: $("#msgbar"), ring: $("#statusring"), target: attached });
   if (!info || prefs.statusbar === false) {
     bar.hidden = true;
     return placeHarness();
@@ -423,8 +429,9 @@ function renderDraftStatus(name) {
 }
 function showOptimisticSending(v, text) {
   if (!v || !text || text.trim().startsWith("/")) return null;
+  const [said, rest] = splitAttached(stripMentionNote(text));
   const el = h("div", { class: "cmsg user cqueued csending", "data-local": "1", "data-raw": text },
-    h("span", {}, splitAttached(text)[0]), attachedFold(splitAttached(text)[1]),
+    h("span", {}, said), attachedFold(rest),
     h("div", { class: "qacts" }, h("span", { class: "qnote" }, "Sending…")));
   v.box.append(el);
   if (chatView === v || chat2View === v) chatToEnd(v.box);
@@ -1134,7 +1141,7 @@ function sentTo(args, host) {
   return { to: `${m[1] ? safeDecode(m[1]) : host}/${safeDecode(m[2])}`, text };
 }
 function userBubble(text, ts, from = "") {
-  const t = text.trim(), [said, rest] = splitAttached(text);
+  const t = text.trim(), [said, rest] = splitAttached(stripMentionNote(text));
   if (/^\/[a-z][\w:-]*(\s[^\n]*)?$/i.test(t) || /^\[Request interrupted by user/.test(t)) {
     return h("div", { class: "cmsg user cslash" }, h("span", {}, t.startsWith("[") ? "Interrupted" : t),
       ts ? h("span", { class: "cts" }, `· ${stampTime(ts)}`) : "");
@@ -1171,6 +1178,8 @@ function foldable(body) {
   const s = getComputedStyle(body), line = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.5;
   return body.getBoundingClientRect().height / uiZoom() > 2.5 * line || !!body.parentElement.querySelector(".cattached");
 }
+const DECK_MENTION_NOTE = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
+const stripMentionNote = (s) => s.replace(DECK_MENTION_NOTE, "");
 const ATTACHED = "\n\n---\nAttached:\n\n", ATTACHED_HEAD = "---\nAttached:\n\n";
 function splitAttached(text) {
   if (text.startsWith(ATTACHED_HEAD)) return ["", text.slice(ATTACHED_HEAD.length).trim()];
@@ -1251,7 +1260,7 @@ function chat2Candidates() {
     .sort((a, b) => (a.host === HOME_HOST ? 0 : 1) - (b.host === HOME_HOST ? 0 : 1) || (b.created || 0) - (a.created || 0));
 }
 function syncChat2HasText() {
-  $("#chat2say")?.classList.toggle("has-text", Boolean($("#chat2msg")?.value.trim()));
+  $("#chat2say")?.classList.toggle("has-text", Boolean($("#chat2msg")?.value.trim() || (chat2Name && sessionAttaches.get(chat2Name)?.length)));
 }
 function syncChat2Working(v) {
   const working = Boolean(v?.working);
@@ -1260,14 +1269,29 @@ function syncChat2Working(v) {
   if (stop) stop.hidden = !working;
   say?.classList.toggle("working", working);
 }
-function renderChat2Status(ev) {
-  const bar = $("#chat2bar"), meta = $("#chat2meta");
-  if (!bar) return;
-  const info = ev && chat2View ? classifyStatus(ev, chat2View.name) : null;
-  if (meta) {
-    const bits = info ? [prettyModelLabel(info.model), info.host].filter((x) => x && x !== "Model") : [];
-    meta.textContent = bits.join(" · ");
+function syncChat2Toolbar() {
+  const msgbar = $("#chat2say .msgbar");
+  if (!msgbar) return;
+  const curType = sessions.find((x) => x.name === chat2Name)?.type || "";
+  const isAgy = curType === "agy";
+  const hasMode = Boolean(curType && curType !== "pi");
+  const isOrch = isAgy && !!chat2View?.orchestrator;
+  for (const b of msgbar.querySelectorAll(".chatonly:not(.statusring)")) {
+    b.hidden = !chat2View
+      || (b.classList.contains("agyonly") && !isAgy)
+      || (b.classList.contains("modeonly") && !hasMode)
+      || (b.classList.contains("orchonly") && !isOrch)
+      || (b.classList.contains("noorch") && isOrch);
   }
+}
+function renderChat2Status(ev) {
+  const bar = $("#chat2bar");
+  const info = ev && chat2View ? classifyStatus(ev, chat2View.name) : null;
+  lastChat2StatusInfo = info;
+  if (bar) bar.dataset.model = info?.model || "";
+  applyStatusButtons(info, { msgbar: $("#chat2say .msgbar"), ring: $("#chat2statusring"), target: chat2Name });
+  syncChat2Toolbar();
+  if (!bar) return;
   if (!info || prefs.statusbar === false) {
     bar.hidden = true;
     return;
@@ -1278,6 +1302,10 @@ function renderChat2Status(ev) {
 }
 function detachChat2() {
   if (!chat2View) return;
+  closeChat2Palette();
+  stopChat2Dictation();
+  useChat2Draft(null);
+  if (menuReq && menuReq.pop === $("#chat2msgmenu")) closeMenu();
   const v = chat2View;
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
   v.scroll = v.box.scrollTop;
@@ -1287,9 +1315,11 @@ function detachChat2() {
   v.btwEl.remove();
   if (v !== chatView) chatStack().append(v.box);
   chat2View = null;
+  lastChat2StatusInfo = null;
   syncToLatest2();
   syncChat2Working(null);
   renderChat2Status(null);
+  renderChat2Attached();
 }
 function attachChat2(name) {
   const pane = $("#chat2pane"), stack = $("#chat2stack"), body = $("#chat2body"), empty = $("#chat2empty"), say = $("#chat2say");
@@ -1319,6 +1349,8 @@ function attachChat2(name) {
     renderLiveSteps(v);
     renderBtw(v);
     syncChat2Working(v);
+    renderChat2Attached();
+    useChat2Draft(name);
     syncChat2HasText();
     renderChat2Status(v.lastStatus || null);
     if (empty) empty.hidden = true;
@@ -1444,8 +1476,9 @@ $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
   chat2View.socket.send(JSON.stringify({ t: "abort" }));
 });
-$("#chat2msg")?.addEventListener("input", (e) => { fitMsg(e.target); syncChat2HasText(); });
+$("#chat2msg")?.addEventListener("input", (e) => { fitMsg(e.target); syncChat2HasText(); updateChat2Palette(); });
 $("#chat2msg")?.addEventListener("keydown", (e) => {
+  if (handleChat2PaletteKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     const sendNow = e.ctrlKey || e.metaKey;
@@ -1456,15 +1489,24 @@ $("#chat2msg")?.addEventListener("keydown", (e) => {
 });
 $("#chat2say")?.addEventListener("submit", (e) => {
   e.preventDefault();
+  closeChat2Palette();
+  stopChat2Dictation();
+  useChat2Draft(null);
+  if (menuReq && menuReq.pop === $("#chat2msgmenu")) closeMenu();
   const form = e.currentTarget, inp = $("#chat2msg"), v = chat2View;
   const forceNow = !!form._sendNow;
   form._sendNow = false;
-  const text = (inp?.value || "").trim();
-  if (!text || !v) return;
-  const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(text);
+  if (!v) return;
+  if ((sessionAttaches.get(v.name) || []).some((a) => a.fixed)) return toast("Wait for files to finish uploading");
+  const typed = withAttachedFor(v.name, inp?.value || "").trim();
+  if (!typed) return;
+  const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed);
   if (btwMatch) {
     const q = (btwMatch[1] || "").trim();
     inp.value = "";
+    keepChat2Draft();
+    sessionAttaches.delete(v.name);
+    renderChat2Attached();
     fitMsg(inp);
     syncChat2HasText();
     if (!q) {
@@ -1475,7 +1517,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
     const s = sessions.find((x) => x.name === v.name);
     if (s?.offline) return toast("That host is offline");
     if (isDraft(v.name)) return toast("Send a first message before using /btw");
-    const payload = { t: "say", d: text, via: VIA };
+    const payload = { t: "say", d: typed, via: VIA };
     if (v.socket?.readyState === 1) v.socket.send(JSON.stringify(payload));
     else if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
     inp.focus();
@@ -1483,21 +1525,26 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   }
   const s = sessions.find((x) => x.name === v.name);
   if (s?.offline) return toast("That host is offline");
+  const text = withMentions(typed, v.name);
   const modeNow = prefs.sendmode === "now";
   const now = forceNow ? !modeNow : modeNow;
   if (isDraft(v.name)) {
     const d = getDraft(v.name);
+    const rawVal = inp.value;
     const restore = () => {
       if (chat2View === v && !inp.value) {
-        inp.value = text;
+        inp.value = rawVal;
         fitMsg(inp);
         syncChat2HasText();
       }
     };
     inp.value = "";
+    keepChat2Draft();
+    sessionAttaches.delete(v.name);
+    renderChat2Attached();
     fitMsg(inp);
     syncChat2HasText();
-    if (d?.committing || text.startsWith("/")) {
+    if (d?.committing || typed.startsWith("/")) {
       const payload = { t: "say", d: text, via: VIA, ...(now ? { now: true } : {}) };
       if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
       setOptimisticWorking(v, true);
@@ -1527,6 +1574,9 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   }
   setOptimisticWorking(v, true);
   inp.value = "";
+  keepChat2Draft();
+  sessionAttaches.delete(v.name);
+  renderChat2Attached();
   fitMsg(inp);
   syncChat2HasText();
   inp.focus();
@@ -1538,9 +1588,9 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, chat2Name, chatCache, chatShell, chatShown, connectChat, dismissBtw, dismissOpenBtw, evictChat,
+  attachChat, chat2Name, chat2View, chatCache, chatShell, chatShown, connectChat, dismissBtw, dismissOpenBtw, evictChat,
   flushChatOutbox, hasOpenBtw, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
-  queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, renderStatusBar, reopenBtw, sendNowNext, sendWaitingNow,
-  setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats,
-  syncChat2Picker, thinkBlock, toolArg,
+  queueChatPayload, refreshBars, refreshStatusBar, renderChat2Status, renderDraftStatus, renderStatusBar, reopenBtw,
+  sendNowNext, sendWaitingNow, setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending,
+  statusInfo, swapChats, syncChat2HasText, syncChat2Picker, syncChat2Toolbar, thinkBlock, toolArg,
 };

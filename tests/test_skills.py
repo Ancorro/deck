@@ -139,3 +139,35 @@ def test_pull_falls_back_to_git_when_fleet_sync_absent(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(work), "push", "-q"], check=True)
     assert skills.pull(clone / "skills") == "skills pull: pulled"
     assert (clone / "skills" / "demo" / "extra.md").read_text(encoding="utf-8") == "new"
+
+
+def test_disabled_skills_filtered_and_unlinked(tmp_path, monkeypatch):
+    from deck import settings
+    data = tmp_path / "data"
+    data.mkdir()
+    src = tmp_path / "skills"
+    _skill(src, "alpha")
+    _skill(src, "beta")
+    home = tmp_path / "home"
+    claude_skills = home / ".claude" / "skills"
+    claude_skills.mkdir(parents=True)
+    (claude_skills / "alpha").symlink_to(src / "alpha", target_is_directory=True)
+    (claude_skills / "beta").symlink_to(src / "beta", target_is_directory=True)
+
+    monkeypatch.setattr(config, "DATA", data)
+    monkeypatch.setattr(config, "SKILLS", src)
+    monkeypatch.setattr(config, "HOME", home)
+    monkeypatch.setattr(config, "NOTES", tmp_path / "notes")
+    settings.save_settings({"disabled_skills": ["alpha"]})
+
+    listed = {s["name"]: s for s in skills.listing(src)["skills"]}
+    assert listed["alpha"].get("disabled") is True
+    assert not listed["beta"].get("disabled")
+    slash = [s["name"] for s in skills.slash_skills(src)]
+    assert "alpha" not in slash and "beta" in slash
+    assert not (claude_skills / "alpha").exists() and not (claude_skills / "alpha").is_symlink()
+    assert (claude_skills / "beta").is_symlink()
+
+    settings.save_settings({"disabled_skills": []})
+    assert (claude_skills / "alpha").is_symlink()
+    assert "alpha" in [s["name"] for s in skills.slash_skills(src)]

@@ -1,15 +1,15 @@
 // ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
-  $, AGENT_NAME, api, attached, boardOn, chatView, copyText, h, hostOf, pluginsOn, prefs, realName,
-  renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
+  $, AGENT_NAME, api, attached, boardOn, chat2On, chatView, copyText, fit, h, hostOf, pluginsOn, popMenu, prefs,
+  realName, renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
 } from "./01-core.js";
 import { screenOn, show } from "./02-prefs.js";
 import { padOpen } from "./04-pad.js";
 import { openSession } from "./06-terminal.js";
-import { chatShell, toolArg } from "./07-chat.js";
+import { chat2Name, chatShell, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
-import { attachFromShelf } from "./09-composer.js";
-import { docFileUrl, docTitle, openDoc, openLink, setReview } from "./11-review.js";
+import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
+import { docFileUrl, docTitle, openDoc, openLink, openSkillReview, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
 function turnText(n, kind, v = chatView) {
@@ -170,6 +170,7 @@ function deckFold(key, cls, head, kids) {
 async function loadDeckFiles() {
   try { deckSkills = await api("GET", "/api/skills"); } catch { deckSkills = { skills: [], notes: { files: [] }, error: true }; }
   renderDeckFiles();
+  renderSkillShelf();
 }
 async function openSkillFile(path) {
   const id = `skill:${path}`;
@@ -191,12 +192,20 @@ function renderDeckFiles() {
     [deckSkills?.notes?.path ? h("div", { class: "dpath", title: deckSkills.notes.path }, shortPath(deckSkills.notes.path)) : null,
       ...(deckSkills?.error ? [h("div", { class: "dnone" }, "Couldn't read the notes folder")]
         : noteList.length ? noteList.map(noteFile) : deckSkills ? [h("div", { class: "dnone" }, "No AGENTS.md (DECK_NOTES)")] : [])]);
+  const disabledSet = new Set(prefs.disabled_skills || []);
+  const isSkillDisabled = (s) => disabledSet.has(s.name) || Boolean(s.disabled && !Array.isArray(prefs.disabled_skills));
   const list = deckSkills?.skills || [];
   const file = (s, f) => h("button", { type: "button", class: "dfile", title: `${s.name}/${f}`, onclick: () => openSkillFile(`${s.name}/${f}`) },
     h("span", { class: "dfdir" }, f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : ""), f.split("/").pop());
-  const skill = (s) => deckFold(`skill:${s.name}`, "dskill",
-    [h("span", { class: "dname" }, s.name), h("span", { class: "dcount" }, String(s.files.length))],
-    [s.description ? h("div", { class: "ddesc", title: s.description }, s.description) : null, ...s.files.map((f) => file(s, f))]);
+  const skill = (s) => {
+    const off = isSkillDisabled(s);
+    const el = deckFold(`skill:${s.name}`, `dskill${off ? " disabled" : ""}`,
+      [h("span", { class: "dname" }, s.name), off ? h("span", { class: "skbadge" }, "off") : null, h("span", { class: "dcount" }, String(s.files.length))],
+      [s.description ? h("div", { class: "ddesc", title: s.description }, s.description) : null, ...s.files.map((f) => file(s, f))]);
+    const mainPath = `${s.name}/${(s.files || []).includes("SKILL.md") ? "SKILL.md" : (s.files?.[0] || "SKILL.md")}`;
+    el.querySelector("summary")?.addEventListener("contextmenu", (e) => skillContextMenu(e, s, mainPath));
+    return el;
+  };
   const skills = deckFold("skills", "dsub",
     [h("span", { class: "dfoldname" }, "Skills"), h("span", { class: "dcount" }, deckSkills ? String(list.length) : "")],
     [deckSkills?.path ? h("div", { class: "dpath", title: deckSkills.path }, shortPath(deckSkills.path)) : null,
@@ -205,6 +214,182 @@ function renderDeckFiles() {
   const reload = h("button", { type: "button", class: "dreload", "aria-label": "Read again", title: "Read the folders again",
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); deckSkills = null; deckFilesOpen.add("deck"); loadDeckFiles(); } }, "↻");
   box.replaceChildren(deckFold("deck", "deckarea", [h("span", { class: "dglyph", "aria-hidden": "true" }), h("span", { class: "dtitle" }, "Deck files"), reload], [agents, skills]));
+}
+
+// ---- Skill shelf (#skillshelf, PC Chat view): drag a skill into either chat to insert /skill, double-click to view & edit ----
+let skillShelfOpen = false;
+try { skillShelfOpen = localStorage.getItem("deck-skill-shelf") === "open"; } catch { /* default shut */ }
+const skillShelfExpanded = new Set();
+let skillShelfQuery = "";
+const disabledSkillsSet = () => new Set(Array.isArray(prefs.disabled_skills) ? prefs.disabled_skills
+  : (deckSkills?.skills || []).filter((x) => x.disabled).map((x) => x.name));
+async function toggleSkillDisabled(name, disable) {
+  const cur = new Set(disabledSkillsSet());
+  if (disable) cur.add(name); else cur.delete(name);
+  const next = [...cur].sort();
+  if (deckSkills?.skills) {
+    for (const s of deckSkills.skills) if (s.name === name) s.disabled = disable;
+  }
+  invalidateSlashSkills();
+  try {
+    await saveSetting({ disabled_skills: next });
+    toast(disable ? `Disabled ${name}` : `Enabled ${name}`);
+  } catch (e) {
+    toast(e.message || "Could not update skill");
+  }
+  renderSkillShelf();
+  renderDeckFiles();
+}
+function skillContextMenu(e, s, filePath) {
+  e.preventDefault();
+  e.stopPropagation();
+  const off = disabledSkillsSet().has(s.name);
+  popMenu(e.clientX, e.clientY, (item) => [
+    ...(!off ? [
+      item(`Insert /${s.name} into chat`, () => insertSkillIntoChat(s.name, "main")),
+      ...(chat2On && chat2Name ? [item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2"))] : []),
+    ] : []),
+    item("Open & edit", () => (wide.matches ? openSkillReview(filePath) : openSkillFile(filePath))),
+    item(off ? "Enable" : "Disable", () => toggleSkillDisabled(s.name, !off)),
+  ]);
+}
+function renderSkillShelf() {
+  const aside = $("#skillshelf"), listEl = $("#skillshelflist");
+  if (!aside || !listEl) return;
+  aside.classList.toggle("shut", !skillShelfOpen);
+  if (skillShelfOpen && !deckSkills) {
+    listEl.replaceChildren(h("div", { class: "skempty" }, "Loading skills…"));
+    loadDeckFiles();
+    return;
+  }
+  const offSet = disabledSkillsSet();
+  const all = deckSkills?.skills || [];
+  const q = skillShelfQuery.trim().toLowerCase();
+  const matched = (q
+    ? all.filter((s) => `${s.name} ${s.description || ""} ${(s.files || []).join(" ")}`.toLowerCase().includes(q))
+    : [...all]).sort((a, b) => (offSet.has(a.name) ? 1 : 0) - (offSet.has(b.name) ? 1 : 0) || a.name.localeCompare(b.name));
+  if (deckSkills?.error) {
+    listEl.replaceChildren(h("div", { class: "skempty" }, "Couldn't read the skills folder"));
+    return;
+  }
+  if (!matched.length) {
+    listEl.replaceChildren(h("div", { class: "skempty" }, all.length ? "No matching skills" : "No skills (DECK_SKILLS)"));
+    return;
+  }
+  listEl.replaceChildren(...matched.map((s) => {
+    const off = offSet.has(s.name);
+    const files = s.files || ["SKILL.md"];
+    const hasExtra = files.length > 1;
+    const isOpen = skillShelfExpanded.has(s.name) || Boolean(q && files.some((f) => f.toLowerCase().includes(q)));
+    const mainPath = `${s.name}/${files.includes("SKILL.md") ? "SKILL.md" : files[0]}`;
+    const tog = h("button", {
+      type: "button",
+      class: `sktog${hasExtra ? "" : " empty"}`,
+      "aria-label": isOpen ? "Collapse files" : "Expand files",
+      "aria-expanded": String(isOpen),
+      onclick: (e) => {
+        e.stopPropagation();
+        if (skillShelfExpanded.has(s.name)) skillShelfExpanded.delete(s.name);
+        else skillShelfExpanded.add(s.name);
+        renderSkillShelf();
+      },
+    }, isOpen ? "▾" : "▸");
+    const row = h("div", {
+      class: "skrow",
+      "data-skill": s.name,
+      "data-path": mainPath,
+      title: `${s.name}${off ? " (disabled)" : ""}${s.description ? ` — ${s.description}` : ""}\nDrag to a chat to insert /${s.name}, double-click to view & edit, right-click for menu`,
+      ondblclick: (e) => {
+        if (e.target.closest(".sktog")) return;
+        e.preventDefault();
+        openSkillReview(mainPath);
+      },
+      oncontextmenu: (e) => skillContextMenu(e, s, mainPath),
+    },
+      tog,
+      h("span", { class: "skinfo" },
+        h("span", { class: "skheadrow" },
+          h("span", { class: "skname" }, s.name),
+          off ? h("span", { class: "skbadge" }, "disabled") : null),
+        s.description ? h("span", { class: "skdesc" }, s.description) : null));
+    const subFiles = isOpen && hasExtra
+      ? h("div", { class: "skfiles" }, ...files.map((f) => h("button", {
+        type: "button",
+        class: "skfile",
+        "data-skill": s.name,
+        "data-path": `${s.name}/${f}`,
+        title: `${s.name}/${f}\nDrag to a chat to insert /${s.name}, double-click to view & edit, right-click for menu`,
+        ondblclick: (e) => { e.preventDefault(); openSkillReview(`${s.name}/${f}`); },
+        oncontextmenu: (e) => skillContextMenu(e, s, `${s.name}/${f}`),
+      }, f)))
+      : null;
+    return h("div", { class: `skitem${off ? " disabled" : ""}`, "data-skill": s.name }, row, subFiles);
+  }));
+}
+$("#skillshelfhead")?.addEventListener("click", () => {
+  skillShelfOpen = !skillShelfOpen;
+  try { localStorage.setItem("deck-skill-shelf", skillShelfOpen ? "open" : "shut"); } catch { /* fine */ }
+  renderSkillShelf();
+  fit?.fit();
+});
+$("#skillshelfreload")?.addEventListener("click", () => {
+  deckSkills = null;
+  loadDeckFiles();
+});
+$("#skillshelfq")?.addEventListener("input", (e) => {
+  skillShelfQuery = e.target.value;
+  renderSkillShelf();
+});
+if ($("#skillshelflist")) {
+  const beginSkillDrag = (st) => {
+    st.el.classList.add("dragging");
+    st.ghost = h("div", { class: "shelfghost" }, `/${st.skill}`);
+    document.body.append(st.ghost);
+    navigator.vibrate?.(15);
+  };
+  startPointerDrag($("#skillshelflist"), {
+    holdMs: 300, dist: 6, waitMove: true,
+    allowClick: (t) => Boolean(t.closest?.(".sktog")),
+    onDown(e) {
+      const hit = e.target.closest?.(".skfile, .skrow");
+      if (!hit || e.target.closest?.(".sktog")) return null;
+      return { target: hit, el: hit.closest(".skitem") || hit, skill: hit.dataset.skill, path: hit.dataset.path, drop: null, ghost: null };
+    },
+    immediate: (_, e) => e.pointerType === "mouse",
+    onHold: beginSkillDrag,
+    onStart: beginSkillDrag,
+    onMove(st, e) {
+      st.ghost.style.transform = `translate(${e.clientX / uiZoom() + 12}px, ${e.clientY / uiZoom() - 14}px)`;
+      clearDropMarks();
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      if (under?.closest("#docpane")) {
+        st.drop = { reader: true };
+        $("#docpane").classList.add("dropchat");
+      } else if (under?.closest("#chat2pane")) {
+        st.drop = { chat: "chat2" };
+        $("#chat2pane").classList.add("dropchat");
+      } else if (under?.closest("#term.chat") && !under.closest("#skillshelf")) {
+        st.drop = { chat: "main" };
+        $("#term").classList.add("dropchat");
+      } else {
+        st.drop = null;
+      }
+    },
+    onCancel(st) {
+      st.el.classList.remove("dragging");
+      st.ghost?.remove();
+      clearDropMarks();
+    },
+    onEnd(st) {
+      st.el.classList.remove("dragging");
+      st.ghost?.remove();
+      clearDropMarks();
+      if (!st.moved || !st.drop) return;
+      if (st.drop.reader) openSkillReview(st.path);
+      else if (st.drop.chat) insertSkillIntoChat(st.skill, st.drop.chat);
+    },
+  });
+  renderSkillShelf();
 }
 
 const shortPath = (p) => (p || "").replace(/\\/g, "/").replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+|\/[a-z]\/Users\/[^/]+)(?=\/|$)/, "~")

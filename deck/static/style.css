@@ -1033,7 +1033,8 @@ div.cfile.err { color: var(--danger); }
 #msg::placeholder, #chat2msg::placeholder { color: var(--c-text-3); }
 .msgbar { display: none; }
 /* shelf items attached to the next message, one line each above the text */
-#attach { flex: none; display: flex; flex-direction: column; gap: 4px; max-height: calc(40vh / var(--uizoom, 1)); overflow-y: auto; padding: 5px 5px 0; scrollbar-width: none; }
+#attach, #chat2attach { flex: none; display: flex; flex-direction: column; gap: 4px; max-height: calc(40vh / var(--uizoom, 1)); overflow-y: auto; padding: 5px 5px 0; scrollbar-width: none; }
+#chat2attach[hidden] { display: none; }
 .att { border-radius: var(--r-s); background: none; box-shadow: inset 0 0 0 1px var(--c-line); }
 .atthead { display: flex; align-items: center; }
 .atttoggle { flex: 1; min-width: 0; padding: 5px 8px; color: var(--c-text); text-align: left; font: 500 var(--fs-chat-sm) var(--ui);
@@ -1081,17 +1082,17 @@ div.cfile.err { color: var(--danger); }
   #say .msgbar #statusring[hidden] { display: none; }
   .msgmenu { bottom: calc(100% + 6px); }
 }
-#statusring { display: inline-flex; align-items: center; justify-content: center; }
-#statusring[hidden] { display: none; }
+#statusring, #chat2statusring { display: inline-flex; align-items: center; justify-content: center; }
+#statusring[hidden], #chat2statusring[hidden] { display: none; }
 .sring { display: block; transform: rotate(-90deg); }
 .sring-bg { fill: none; stroke: var(--wash-2); stroke-width: 2.2; }
 .sring-fg { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 47.12; stroke-dashoffset: 42; transition: stroke-dashoffset .25s ease, stroke .2s ease; }
-#statusring.warn .sring-fg { stroke: var(--warn); }
-#statusring.danger .sring-fg { stroke: var(--danger); }
+.statusring.warn .sring-fg, #statusring.warn .sring-fg { stroke: var(--warn); }
+.statusring.danger .sring-fg, #statusring.danger .sring-fg { stroke: var(--danger); }
 .keybar .msgmenu { bottom: calc(100% + 4px); }
 
 /* ---- Auxiliary right workspace panes (PC): Review, Code, Web, Stream, Board, and Second Chat sit beside Chat with one shared divider ---- */
-#docpane, #docgrip, #codepane, #webpane, #codetree, #chat2pane, #chat2rail, .tabbar button[data-view=code], .tabbar button[data-view=web] { display: none; }
+#docpane, #docgrip, #codepane, #webpane, #codetree, #chat2pane, #chat2rail, #skillshelf, .tabbar button[data-view=code], .tabbar button[data-view=web] { display: none; }
 :where(html.pc) {
   .tabbar button[data-view=code], .tabbar button[data-view=web] { display: flex; }
   #app.review :is(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
@@ -1104,6 +1105,50 @@ div.cfile.err { color: var(--danger); }
   #chat2rail .chat2label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
   #chat2rail.dropchat { background: color-mix(in srgb, var(--accent) 14%, var(--frame)); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
   #chat2pane.dropchat { box-shadow: inset 0 0 0 2px var(--accent); }
+  /* Right-edge collapsible Skill shelf (#skillshelf) in Chat view (PC) */
+  #skillshelf:not([hidden]) { display: flex; flex: none; width: 256px; order: 5; margin: 0; flex-direction: column; min-height: 0;
+    background: var(--frame); color: var(--frame-text); box-shadow: inset 1px 0 0 var(--frame-line); }
+  #skillshelf.shut { width: 30px; color: var(--frame-text-3); }
+  #skillshelf:not(.shut) .shelflabel { display: none; }
+  #skillshelf:not(.shut) #skillshelfhead { border-bottom: 1px solid var(--frame-line); }
+  #skillshelf:not(.shut) #skillshelfhead .chev { transform: none; }
+  #skillshelf.shut #skillshelfhead { flex: 1; flex-direction: column; writing-mode: vertical-rl; gap: 8px; padding: 12px 0; height: auto; width: 100%; }
+  #skillshelf.shut #skillshelfhead:hover { background: var(--wash); color: var(--frame-text); }
+  #skillshelf.shut #skillshelfhead .chev { transform: rotate(180deg); }
+  #skillshelf.shut .shelflabel { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
+  #skillshelf.shut :is(#skillshelfrow, .skillshelfsearch, #skillshelflist) { display: none; }
+  .skillshelfrow { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--frame-line); }
+  .skillshelfsearch { flex: none; padding: 8px 10px 4px; }
+  #skillshelfq { width: 100%; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--frame-line); border-radius: var(--r-s);
+    background: var(--pane-2); color: var(--frame-text); font: 400 var(--fs-sm)/1.3 var(--ui); outline: none; }
+  #skillshelfq:focus { border-color: color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
+  .skillshelflist { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 10px; display: flex; flex-direction: column; gap: 2px; scrollbar-width: none; }
+  .skitem { display: flex; flex-direction: column; border-radius: var(--r-s); }
+  .skitem.dragging { opacity: .4; }
+  .skitem.disabled .skname, .skitem.disabled .skdesc { opacity: .52; }
+  .skitem.disabled .skname { text-decoration: line-through; }
+  .skheadrow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .skbadge { flex: none; padding: 1px 5px; border-radius: var(--r-xs); background: var(--wash-2); color: var(--frame-text-3); font: 500 11px/1.2 var(--ui); }
+  .dskill.disabled .dname { opacity: .55; text-decoration: line-through; }
+  .skrow { display: flex; align-items: flex-start; gap: 4px; padding: 6px 7px; border-radius: var(--r-s); cursor: grab; user-select: none; -webkit-user-select: none;
+    transition: background var(--quick); }
+  .skrow:hover { background: var(--wash); }
+  .skrow:active { cursor: grabbing; }
+  .sktog { flex: none; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 0; border-radius: var(--r-xs); background: transparent;
+    color: var(--frame-text-3); font: 400 11px/1 var(--ui); display: grid; place-items: center; cursor: pointer; }
+  .sktog:hover { background: var(--wash-2); color: var(--frame-text); }
+  .sktog.empty { visibility: hidden; pointer-events: none; }
+  .skinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .skname { font: 500 var(--fs-sm)/1.3 var(--mono); color: var(--frame-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .skdesc { font: 400 var(--fs-sm)/1.3 var(--ui); color: var(--frame-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .skfiles { display: flex; flex-direction: column; gap: 1px; padding: 0 0 4px 22px; }
+  .skfile { width: 100%; display: flex; align-items: baseline; padding: 4px 7px; border: 0; border-radius: var(--r-xs); background: transparent;
+    color: var(--frame-text-2); font: 400 var(--fs-sm)/1.3 var(--mono); text-align: left; cursor: grab; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .skfile:hover { background: var(--wash); color: var(--frame-text); }
+  .skempty { padding: 14px 8px; color: var(--frame-text-3); font: 400 var(--fs-sm)/1.4 var(--ui); text-align: center; }
+  #docbody:has(> .doceditor) { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .doceditor { flex: 1; width: 100%; min-height: 0; box-sizing: border-box; padding: 16px 20px; border: 0; outline: none; resize: none;
+    background: var(--pane); color: var(--pane-text); font: 400 calc(var(--fs-chat) * var(--doczoom, 1))/1.55 var(--mono); tab-size: 2; }
   /* Second chat pane (#chat2pane): slim clickable title bar (no native select), live chat log, and composer (matches #term.chat and #say) */
   .chat2head { flex: none; gap: 4px; padding: 4px 8px 4px 12px; font: 400 var(--fs)/1.4 var(--ui); background: var(--pane); box-shadow: inset 0 -1px 0 var(--pane-line); }
   .chat2titlebtn { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px; border-radius: var(--r-s);
@@ -1130,12 +1175,24 @@ div.cfile.err { color: var(--danger); }
     background: var(--ink); color: var(--paper); box-shadow: none; transition: filter var(--quick), opacity var(--quick); }
   #chat2pane > .chat2say .msgact button[type=submit]:hover { filter: brightness(1.08); }
   #chat2pane > .chat2say .msgact button[type=submit] svg { width: 14px; height: 14px; }
-  #chat2pane > .chat2say .chat2foot { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px;
-    font: 400 var(--fs)/1 var(--ui); color: var(--c-text-2); }
-  #chat2pane .chat2working { display: inline-flex; align-items: center; gap: 6px; color: var(--c-text-2); }
+  #chat2pane > .chat2say .msgbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 0 4px; min-height: 28px; }
+  #chat2pane > .chat2say .msgbar .mbl, #chat2pane > .chat2say .msgbar .mbr { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; display: flex; align-items: center; gap: 2px; }
+  #chat2pane > .chat2say .mbr { margin-left: auto; gap: 4px; }
+  #chat2pane > .chat2say .msgbar button { display: inline-flex; align-items: center; gap: 4px; width: auto; height: 26px; padding: 0 8px; border-radius: var(--r-s); font: 400 var(--fs)/1 var(--ui); background: none; color: var(--c-text-2);
+    box-shadow: none; transition: background var(--quick), color var(--quick); }
+  #chat2pane > .chat2say .msgbar button:hover, #chat2pane > .chat2say .msgbar button[aria-expanded=true] { background: var(--wash); color: var(--c-text); }
+  #chat2pane > .chat2say .msgbar .mbr button[data-cmd]::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 2px;
+    border-right: 1.4px solid currentColor; border-bottom: 1.4px solid currentColor; transform: rotate(45deg) translateY(-1.5px); opacity: .55; }
+  #chat2pane > .chat2say .msgbar .mbr button[data-cmd="/model"] { color: var(--c-text); }
+  #chat2pane > .chat2say .msgbar .mbr button[data-cmd="/mode"] { color: var(--c-text-2); font-weight: 400; }
+  #chat2pane > .chat2say .msgbar :is(#chat2mic, #chat2upbtn, #chat2harnessbtn, #chat2statusring) { width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: var(--r-s); background: transparent; color: var(--c-text-2); box-shadow: none; animation: none; }
+  #chat2pane > .chat2say .msgbar #chat2harnessbtn { font: 600 var(--fs-lg)/1 var(--ui); }
+  #chat2pane > .chat2say .msgbar #chat2mic.on { background: var(--accent); color: var(--on-accent); }
+  #chat2pane > .chat2say .msgbar #chat2mic.busy { opacity: .55; animation: mic 1.2s ease-in-out infinite; cursor: wait; }
+  #chat2pane > .chat2say .msgbar button[hidden] { display: none; }
+  #chat2pane .chat2working { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; font: 400 var(--fs)/1 var(--ui); color: var(--c-text-2); }
   #chat2pane .chat2working[hidden] { display: none; }
   #chat2pane .chat2working .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-  #chat2pane .chat2meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-3); }
   #chat2pane > .chat2agentbar { min-height: 0; margin: 2px 0 4px; padding: 0 var(--gutter); border-radius: 0; background: none; overflow: visible; }
   #chat2pane > .chat2agentbar .fpart { padding: 0; border: none; font-size: var(--fs-sm); line-height: 1.15; color: var(--pane-text-3); font-weight: 500; }
   .chip.on2 { background: color-mix(in srgb, var(--tint, var(--accent)) calc(var(--chip-tint) * 0.7), var(--frame-2)); box-shadow: inset -2px 0 0 var(--tint, var(--accent)); }

@@ -59,12 +59,13 @@ DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "
             "chattools": True,
             "thinkopen": False, "notesopen": False, "chatjump": True, "readernote": True,
             "sendmode": "queue", "padfullshut": False,
-            "git_checkpoints": False, "acp_command": "", "stt_model": "auto"}
+            "git_checkpoints": False, "acp_command": "", "stt_model": "auto", "disabled_skills": []}
 
 
 def settings() -> dict:
     """All settings with defaults filled in."""
-    s = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, "plugins": {}, **load_settings()}
+    s = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, "plugins": {},
+         "disabled_skills": [], **load_settings()}
     # layouts saved before a key was retired (the margins' widths) read without it
     known = lambda lay: {k: v for k, v in lay.items() if k in LAYOUT_FLAGS + LAYOUT_WIDTHS} if isinstance(lay, dict) else {}
     if "layout" in s:
@@ -282,6 +283,19 @@ def _save_settings_locked(raw: dict) -> dict:
             else:
                 raise ValueError("plugin entry must be {enabled: bool} or null")
         s["plugins"] = pmap
+    if "disabled_skills" in raw:  # skill names hidden from Deck / palette and unlinked from agent skill folders
+        if not isinstance(raw["disabled_skills"], list):
+            raise ValueError("disabled_skills must be a list of skill names")
+        seen_sk: set[str] = set()
+        out_sk: list[str] = []
+        for item in raw["disabled_skills"][:200]:
+            name = str(item or "").strip()
+            if not name or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name):
+                raise ValueError(f"invalid skill name: {item!r}")
+            if name not in seen_sk:
+                seen_sk.add(name)
+                out_sk.append(name)
+        s["disabled_skills"] = out_sk
     # Page state shared by every browser and the Deck app on this host, so each opens where the last one left off.
     if "tabfolders" in raw:  # folders in the tab list: [{id, title, open, tabs: session names}] (05-tabs.js renderChips)
         if not isinstance(raw["tabfolders"], list):
@@ -346,6 +360,12 @@ def _save_settings_locked(raw: dict) -> dict:
     from . import site
     if any(k not in site.PER_NODE for k in raw):
         site.note_write("settings.json")
+    if "disabled_skills" in raw:
+        try:
+            from . import skills as skills_mod
+            skills_mod.apply_disabled()
+        except Exception:
+            pass
     return s
 
 

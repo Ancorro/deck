@@ -275,6 +275,8 @@
           <div id="doctabs"></div>
           <button type="button" id="docreload" class="ghost small" hidden aria-label="Refresh" title="Refresh: show the document as saved now (an agent's edits)">↻</button>
           <button type="button" id="docsrc" class="ghost small" hidden>Source</button>
+          <button type="button" id="docedit" class="ghost small" hidden title="Edit this skill file">Edit</button>
+          <button type="button" id="docsave" class="primary small" hidden title="Save changes (Ctrl+S)">Save</button>
           <button type="button" id="docdl" class="ghost small" hidden title="Save this document's file (a PDF as the PDF)">Download</button>
           <label id="docsend" class="ghost small" title="Tell the agent which documents are open here, with your next message"><input type="checkbox" id="docsendon"> Tell agent</label>
           <span class="doczoom"><button type="button" id="doczoomout" class="ghost small" aria-label="Smaller">−</button><output id="doczoomval">100%</output><button type="button" id="doczoomin" class="ghost small" aria-label="Bigger">+</button></span>
@@ -333,6 +335,7 @@
         <form id="chat2say" class="composer chat2say" hidden>
           <div class="msgfield">
             <div class="msgpill">
+              <div id="chat2attach" hidden></div>
               <div class="msgrow">
                 <textarea id="chat2msg" rows="1" placeholder="Reply" autocomplete="off" autocorrect="on" autocapitalize="sentences" spellcheck="true"></textarea>
                 <span class="msgact">
@@ -341,9 +344,23 @@
                 </span>
               </div>
             </div>
-            <div class="chat2foot">
-              <span id="chat2working" class="chat2working" hidden><i class="dot" aria-hidden="true"></i> Working…</span>
-              <span id="chat2meta" class="chat2meta"></span>
+            <div id="chat2slashmenu" class="slashmenu" hidden role="listbox" aria-label="Slash commands, skills, and sessions"></div>
+            <div id="chat2msgmenu" class="msgmenu" hidden></div>
+            <div class="msgbar chat2msgbar">
+              <span class="mbl">
+                <button type="button" id="chat2upbtn" class="chatonly" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><input type="file" id="chat2upfile" hidden multiple>
+                <button type="button" id="chat2mic" aria-label="Dictate" title="Dictate" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg></button>
+                <button type="button" id="chat2harnessbtn" aria-label="Session actions" title="Session actions" aria-expanded="false">⋯</button>
+                <span id="chat2working" class="chat2working" hidden><i class="dot" aria-hidden="true"></i> Working…</span>
+              </span>
+              <span class="mbr">
+                <button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button>
+                <button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button>
+                <button type="button" data-cmd="/model" class="chatonly">Model</button>
+                <button type="button" data-cmd="/effort" class="chatonly noorch">Effort</button>
+                <button type="button" data-cmd="/mode" class="chatonly modeonly" hidden>Mode</button>
+                <button type="button" id="chat2statusring" class="chatonly statusring" hidden aria-label="Context and usage" title="Context and usage"><svg class="sring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle class="sring-bg" cx="10" cy="10" r="7.5"/><circle class="sring-fg" cx="10" cy="10" r="7.5"/></svg></button>
+              </span>
             </div>
           </div>
         </form>
@@ -410,9 +427,9 @@
           </div>
           <!-- PC: a clean utility row below the reply pill; 02-prefs.js placeHarness moves +, mic and Harness on the
                left and Model / Effort / Mode on the right. -->
-          <div id="slashmenu" class="slashmenu" hidden role="listbox" aria-label="Slash commands and skills"></div>
+          <div id="slashmenu" class="slashmenu" hidden role="listbox" aria-label="Slash commands, skills, and sessions"></div>
           <div id="msgmenu" class="msgmenu" hidden></div>
-          <div class="msgbar">
+          <div id="msgbar" class="msgbar">
             <span class="mbl"><button type="button" data-cmd="/resume">Resume</button></span>
             <span class="mbr"><button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/effort" class="chatonly noorch" hidden>Effort</button><button type="button" data-cmd="/mode" class="chatonly modeonly" hidden>Mode</button><button type="button" id="statusring" class="chatonly statusring" hidden aria-label="Context and usage" title="Context and usage"><svg class="sring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle class="sring-bg" cx="10" cy="10" r="7.5"/><circle class="sring-fg" cx="10" cy="10" r="7.5"/></svg></button></span>
           </div>
@@ -473,6 +490,20 @@
           <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
           <span class="chat2label">Split chat</span>
         </button>
+      </aside>
+      <!-- Right-edge collapsible Skill shelf in Chat view (PC): drag a skill into either chat to insert /skill,
+           double-click to view and edit in the second pane (#docpane) -->
+      <aside id="skillshelf" class="skillshelf shut" aria-label="Skills">
+        <button type="button" id="skillshelfhead" class="colhead" title="Collapse or expand Skills shelf" aria-label="Collapse or expand Skills shelf">
+          <span class="shelflabel">Skills</span>
+          <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <div id="skillshelfrow" class="skillshelfrow">
+          <span class="shelfrowname">Skills</span>
+          <button type="button" id="skillshelfreload" class="ghost small" aria-label="Reload skills" title="Reload skills">↻</button>
+        </div>
+        <div class="skillshelfsearch"><input id="skillshelfq" type="search" placeholder="Filter skills…" autocomplete="off" aria-label="Filter skills"></div>
+        <div id="skillshelflist" class="skillshelflist"></div>
       </aside>
     </div>
   </section>

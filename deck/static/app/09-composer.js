@@ -1,23 +1,44 @@
 // ---- the message box and its tools: slash keys and menus, Harness, Move host, Send, dictation,
 // drafts, and the shelf items attached to the next message ----
 import {
-  $, AGENTS, AGENT_NAME, AGENT_TYPES, api, attached, chatView, clearSessionPatch, codeOn, copyText,
+  $, AGENTS, AGENT_NAME, AGENT_TYPES, HOME_HOST, api, attached, chatView, clearSessionPatch, codeOn, copyText,
   getDraft, h, hostBase, hostOf, hostRow, isDraft, menuReq, menuSession, patchSession, poll, prefs, realName,
   renderList, reviewOn, sessions, setMenuReq, setMenuSession, toast, uiZoom, upsertSession, view, wide, ws,
 } from "./01-core.js";
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
 import { VIA, say } from "./06-terminal.js";
 import {
-  chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderDraftStatus, renderStatusBar,
-  reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
+  chat2Name, chat2View, chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderChat2Status,
+  renderDraftStatus, renderStatusBar, reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
+  syncChat2HasText,
 } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
-import { hostList, loadHosts } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts } from "./13-settings.js";
 
-function sendDraftCommand(target, text, { sendNow = false, onFail = null } = {}) {
-  const v = chatView;
+function paneCtx(isChat2 = false) {
+  return isChat2
+    ? { isChat2: true, name: chat2Name, view: chat2View, pop: $("#chat2msgmenu"), msgbar: $("#chat2say .msgbar"),
+      bar: $("#chat2bar"), box: $("#chat2msg"), slashPop: $("#chat2slashmenu"), upfile: $("#chat2upfile") }
+    : { isChat2: false, name: attached, view: chatView, pop: $("#msgmenu"), msgbar: $("#msgbar"),
+      bar: $("#agentbar"), box: $("#msg"), slashPop: $("#slashmenu"), upfile: $("#upfile") };
+}
+const ctxFromBtn = (btn) => paneCtx(Boolean(btn?.closest?.("#chat2say")));
+
+function sendToCtx(ctx, text) {
+  if (!ctx?.isChat2) {
+    if (chatView && isDraft(attached)) return sendDraftCommand(attached, text);
+    return say(text);
+  }
+  const target = ctx.name, v = ctx.view;
+  if (!target || !v) return false;
+  if (isDraft(target)) return sendDraftCommand(target, text, { view: v });
+  return queueChatPayload(v, { t: "say", d: text, via: VIA });
+}
+
+function sendDraftCommand(target, text, { sendNow = false, onFail = null, view: targetView = null } = {}) {
+  const v = targetView || chatView;
   if (!v || v.name !== target) return false;
   const payload = { t: "say", d: text, via: VIA, now: sendNow };
   if (!queueChatPayload(v, payload)) return false;
@@ -36,6 +57,14 @@ function sendDraftCommand(target, text, { sendNow = false, onFail = null } = {})
 
 for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar button[data-cmd]")) k.onclick = () => {
   showHarness(false);
+  const inChat2 = Boolean(k.closest("#chat2say"));
+  if (inChat2) {
+    const ctx = paneCtx(true);
+    if (menuReq?.btn === k) { closeMenu(); return; }
+    if (k.dataset.cmd === "/model") { openModelPicker(k, ctx); return; }
+    openMenu(k);
+    return;
+  }
   if (k.closest(".msgbar") && chatShell) {
     if (menuReq?.btn === k) { closeMenu(); return; }
     if (k.dataset.cmd === "/model") { openModelPicker(k); return; }
@@ -166,18 +195,21 @@ function cleanModelTitle(name) {
   if (!name) return "Default";
   return name.includes("/") ? name.split("/").slice(1).join("/") : name;
 }
-async function openModelPicker(btn) {
+async function openModelPicker(btn, ctx = null) {
   showHarness(false);
-  closeSlash();
+  closeAllPalettes();
   closeMenu();
-  if (!attached) { toast("No session open"); return; }
-  const rid = `mp${Date.now()}`, pop = $("#msgmenu");
-  const cur = sessions.find((x) => x.name === attached);
+  const c = ctx || ctxFromBtn(btn);
+  const target = c.name, v = c.view, pop = c.pop;
+  if (!target || !pop) { toast("No session open"); return; }
+  const rid = `mp${Date.now()}`;
+  const cur = sessions.find((x) => x.name === target);
   const curType = cur?.type || "";
-  const curModelRaw = ($('.msgbar button[data-cmd="/model"]')?.dataset.raw || $("#agentbar")?.dataset.model || "").toLowerCase();
-  const curEffortRaw = ($('.msgbar button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
-  const at = hostBase(hostOf(attached));
-  setMenuReq({ rid, btn }); setMenuSession(attached);
+  const curModelRaw = (c.msgbar?.querySelector('button[data-cmd="/model"]')?.dataset.raw || c.bar?.dataset.model || "").toLowerCase();
+  const curEffortRaw = (c.msgbar?.querySelector('button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
+  const at = hostBase(hostOf(target));
+  if (c.isChat2) { setMenuReq({ rid, btn, pop, view: v, target, isChat2: true }); setMenuSession(target); }
+  else { setMenuReq({ rid, btn }); setMenuSession(attached); }
   btn.setAttribute("aria-expanded", "true");
   pop.classList.add("mmpicker");
   const cached = getCachedProviders(at);
@@ -231,42 +263,45 @@ async function openModelPicker(btn) {
   const foot = h("div", { class: "mpfoot", hidden: "" });
   const pickModel = (prov, modelId) => {
     closeMenu();
-    const target = attached;
-    if (isDraft(target)) {
-      const d = getDraft(target);
+    const curTarget = c.isChat2 ? chat2Name : attached;
+    const curView = c.isChat2 ? chat2View : chatView;
+    const renderStatus = c.isChat2 ? renderChat2Status : renderStatusBar;
+    if (isDraft(curTarget)) {
+      const d = getDraft(curTarget);
       const baseLabel = AGENT_NAME[prov.id] || prov.name;
       const label = d?.computer ? (prov.id === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
-      patchSession(target, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
-      renderDraftStatus(target);
+      patchSession(curTarget, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
+      renderDraftStatus(curTarget);
       return;
     }
     if (prov.id === curType) {
       if (modelId) {
-        if (!say(`/model ${modelId}`)) toast("Chat not connected yet");
+        if (!sendToCtx({ ...c, name: curTarget, view: curView }, `/model ${modelId}`)) toast("Chat not connected yet");
       } else {
         openMenu(btn);
       }
       return;
     }
-    const prevStatus = chatView?.lastStatus || null;
+    const prevStatus = curView?.lastStatus || null;
     const newLabel = AGENT_NAME[prov.id] || prov.name;
-    patchSession(target, { type: prov.id, label: newLabel, state: "your_turn" });
-    if (chatView && chatView.name === target) {
-      setOptimisticWorking(chatView, false);
+    patchSession(curTarget, { type: prov.id, label: newLabel, state: "your_turn" });
+    if (curView && curView.name === curTarget) {
+      setOptimisticWorking(curView, false);
       const optStatus = { t: "status", parts: [modelId || newLabel] };
-      chatView.lastStatus = optStatus;
-      renderStatusBar(optStatus);
+      curView.lastStatus = optStatus;
+      renderStatus(optStatus);
     }
-    api("POST", `${at}/api/sessions/${encodeURIComponent(realName(target))}/swap`, { agent: prov.id, model: modelId || "" })
+    api("POST", `${at}/api/sessions/${encodeURIComponent(realName(curTarget))}/swap`, { agent: prov.id, model: modelId || "" })
       .then((res) => {
-        clearSessionPatch(target);
-        if (res?.row) upsertSession(res.row, hostOf(target));
+        clearSessionPatch(curTarget);
+        if (res?.row) upsertSession(res.row, hostOf(curTarget));
       })
       .catch((err) => {
-        clearSessionPatch(target);
-        if (chatView && chatView.name === target && prevStatus) {
-          chatView.lastStatus = prevStatus;
-          renderStatusBar(prevStatus);
+        clearSessionPatch(curTarget);
+        const liveView = c.isChat2 ? chat2View : chatView;
+        if (liveView && liveView.name === curTarget && prevStatus) {
+          liveView.lastStatus = prevStatus;
+          renderStatus(prevStatus);
         }
         toast(err.message || "Could not switch agent");
         poll();
@@ -497,21 +532,23 @@ async function openModelPicker(btn) {
     });
   }
 }
-function openStatusPopover(btn) {
+function openStatusPopover(btn, ctx = null) {
   if (menuReq?.btn === btn) { closeMenu(); return; }
   showHarness(false);
-  closeSlash();
+  closeAllPalettes();
   closeMenu();
-  const info = statusInfo();
-  if (!info) return;
-  const rid = `st${Date.now()}`, pop = $("#msgmenu");
-  setMenuReq({ rid, btn }); setMenuSession(attached);
+  const c = ctx || ctxFromBtn(btn);
+  const info = statusInfo(c.view);
+  if (!info || !c.pop) return;
+  const rid = `st${Date.now()}`, pop = c.pop;
+  if (c.isChat2) { setMenuReq({ rid, btn, pop, view: c.view, target: c.name, isChat2: true }); setMenuSession(c.name); }
+  else { setMenuReq({ rid, btn }); setMenuSession(attached); }
   btn.setAttribute("aria-expanded", "true");
   pop.classList.add("mmstatus");
   const pct = parseContextPct(info.context);
   const rows = [];
   if (info.context.length || pct != null) {
-    const label = info.context.map((c) => c.replace(/^(?:ctx|context)\s*/i, "")).join(" · ") || `${pct}% used`;
+    const label = info.context.map((x) => x.replace(/^(?:ctx|context)\s*/i, "")).join(" · ") || `${pct}% used`;
     rows.push(h("div", { class: "sthead" },
       h("span", { class: "stlabel" }, "Context"),
       h("span", { class: "stval" }, label)));
@@ -527,7 +564,7 @@ function openStatusPopover(btn) {
   if (extra.length) {
     rows.push(h("div", { class: "stmeta" }, ...extra.map((t) => h("span", { class: "stchip" }, t))));
   }
-  const effortRaw = ($('.msgbar button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
+  const effortRaw = (c.msgbar?.querySelector('button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
   const rest = [
     ...(info.folder ? [info.folder] : []),
     ...(info.host ? [info.host] : []),
@@ -542,32 +579,33 @@ function openStatusPopover(btn) {
       class: "stbtn",
       onclick: () => {
         closeMenu();
-        if (chatView && isDraft(attached)) {
-          if (!sendDraftCommand(attached, "/compact")) toast("Chat not connected yet");
-          return;
-        }
-        if (!say("/compact")) toast("Chat not connected yet");
+        if (!sendToCtx(c, "/compact")) toast("Chat not connected yet");
       },
     }, "Compact")));
   pop.replaceChildren(...rows);
   pop.hidden = false;
   placeMenu();
 }
-$("#statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget));
-async function openAttachPicker(btn) {
+$("#statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget, paneCtx(false)));
+$("#chat2statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget, paneCtx(true)));
+async function openAttachPicker(btn, ctx = null) {
   if (menuReq?.btn === btn) { closeMenu(); return; }
   showHarness(false);
-  closeSlash();
+  closeAllPalettes();
   closeMenu();
-  const rid = `ap${Date.now()}`, pop = $("#msgmenu");
-  setMenuReq({ rid, btn }); setMenuSession(attached);
+  const c = ctx || ctxFromBtn(btn);
+  const target = c.name, pop = c.pop;
+  if (!target || !pop) return;
+  const rid = `ap${Date.now()}`;
+  if (c.isChat2) { setMenuReq({ rid, btn, pop, view: c.view, target, isChat2: true }); setMenuSession(target); }
+  else { setMenuReq({ rid, btn }); setMenuSession(attached); }
   btn.setAttribute("aria-expanded", "true");
   let shelfExpanded = false, query = "", shelfLoading = false;
   const shelfWrap = h("div", { class: "mmlist", hidden: "" });
   const uploadBtn = h("button", {
     type: "button",
     class: "mmitem mmaction",
-    onclick: () => { closeMenu(); $("#upfile").click(); },
+    onclick: () => { closeMenu(); c.upfile?.click(); },
   }, h("span", { class: "mmitemname" }, "Upload files from device…"));
   const shelfBtn = h("button", {
     type: "button",
@@ -600,17 +638,18 @@ async function openAttachPicker(btn) {
     const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
     const q = query.trim().toLowerCase();
     const matched = q ? items.filter((it) => `${it.title || ""} ${it.file?.name || ""} ${it.url || ""}`.toLowerCase().includes(q)) : items;
+    const curAttaches = c.isChat2 ? (sessionAttaches.get(target) || []) : attachedItems;
     const rows = [];
     if (!matched.length) {
       rows.push(h("div", { class: "mmnote" }, items.length ? "No matching shelf items" : "Shelf is empty"));
     } else {
       for (const it of matched.slice(0, 40)) {
-        const added = attachedItems.some((a) => a.id === it.id);
+        const added = curAttaches.some((a) => a.id === it.id);
         const title = it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
         rows.push(h("button", {
           type: "button",
           class: `mmitem${added ? " added" : ""}`,
-          onclick: () => { attachFromShelf(it.id); renderShelf(); toast(`Attached: ${title}`); },
+          onclick: () => { attachFromShelf(it.id, target); renderShelf(); toast(`Attached: ${title}`); },
         }, h("span", { class: "mmitemname" }, `${kindIcon(it)} ${title}`), added ? h("span", { class: "mmbadge" }, "added") : ""));
       }
     }
@@ -624,6 +663,39 @@ async function openAttachPicker(btn) {
   pop.hidden = false;
   placeMenu();
 }
+function openChat2Harness(btn) {
+  if (menuReq?.btn === btn) { closeMenu(); return; }
+  showHarness(false);
+  closeAllPalettes();
+  closeMenu();
+  const c = paneCtx(true);
+  const target = c.name, pop = c.pop;
+  if (!target || !pop) return;
+  const cur = sessions.find((x) => x.name === target);
+  const rid = `h2${Date.now()}`;
+  setMenuReq({ rid, btn, pop, view: c.view, target, isChat2: true }); setMenuSession(target);
+  btn.setAttribute("aria-expanded", "true");
+  const item = (label, fn) => h("button", { type: "button", onclick: () => { closeMenu(); fn(); } }, label);
+  const rows = [
+    item("Compact", () => { if (!sendToCtx(c, "/compact")) toast("Chat not connected yet"); }),
+    item("Resume", () => openMenu(Object.assign(document.createElement("button"), { _menuCtx: c, dataset: { cmd: "/resume" },
+      getBoundingClientRect: () => btn.getBoundingClientRect(), setAttribute: () => {}, closest: () => null }))),
+    item("New", () => { if (!sendToCtx(c, "/new")) toast("Chat not connected yet"); }),
+  ];
+  if (cur?.type === "opencode") rows.push(item("Sampling", () => openSamplingFor(target)));
+  rows.push(
+    item("Project", () => openProjectFor(target)),
+    item("Restart", () => restartSession(target)),
+    item("Copy text", () => copySessionText(target)),
+  );
+  if (cur && cur.chat && AGENT_TYPES.includes(cur.type) && cur.type !== "agy") {
+    rows.push(item("Move host", () => openMoveHostFor(target)));
+  }
+  pop.replaceChildren(...rows);
+  pop.hidden = false;
+  placeMenu();
+}
+$("#chat2harnessbtn")?.addEventListener("click", (e) => openChat2Harness(e.currentTarget));
 const menuCache = new Map();
 const pendingMenuPicks = new Map();
 const MENU_CACHE_KEY = "deck-menu-cache";
@@ -633,11 +705,11 @@ function readStoredMenus() {
     return raw && typeof raw === "object" ? raw : {};
   } catch { return {}; }
 }
-function menuCacheKey(btn) {
+function menuCacheKey(btn, target = attached) {
   const cmd = btn?.dataset?.cmd || "";
-  if (cmd === "/resume") return `resume|${attached || ""}`;
-  const cur = sessions.find((x) => x.name === attached);
-  return `${hostOf(attached) || "local"}|${cur?.type || ""}|${cmd}`;
+  if (cmd === "/resume") return `resume|${target || ""}`;
+  const cur = sessions.find((x) => x.name === target);
+  return `${hostOf(target) || "local"}|${cur?.type || ""}|${cmd}`;
 }
 function getCachedMenu(key) {
   let hit = menuCache.get(key);
@@ -672,10 +744,11 @@ function renderMenuOptions(pop, req, title, options) {
   pop.replaceChildren(
     ...(title ? [h("div", { class: "mmtitle" }, title)] : []),
     ...options.map((o) => h("button", { type: "button", onclick: () => {
+      const targetView = req.view || chatView;
       if (req.liveId) {
-        if (!queueChatPayload(chatView, { t: "answer", id: req.liveId, value: o })) return toast("Chat not connected yet");
+        if (!queueChatPayload(targetView, { t: "answer", id: req.liveId, value: o })) return toast("Chat not connected yet");
       } else {
-        pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, at: Date.now() });
+        pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, view: targetView, at: Date.now() });
       }
       closeMenu();
     } }, o.trim())),
@@ -686,14 +759,18 @@ function openMenu(btn) {
   showHarness(false);
   closeSlash();
   closeMenu();
+  const ctx = btn?._menuCtx || (btn?.closest?.("#chat2say") ? paneCtx(true) : null);
   const cmd = btn?.dataset?.cmd || "";
-  if (isDraft(attached)) {
-    if (cmd === "/model") { openModelPicker(btn); return; }
+  const target = ctx?.name ?? attached;
+  const v = ctx?.view ?? chatView;
+  const pop = ctx?.pop ?? $("#msgmenu");
+  const isChat2 = Boolean(ctx?.isChat2);
+  if (isDraft(target)) {
+    if (cmd === "/model") { openModelPicker(btn, ctx); return; }
     if (cmd === "/effort" || cmd === "/thinking") {
-      const d = getDraft(attached);
-      const pop = $("#msgmenu");
-      const req = { rid: `dm${Date.now()}`, btn, cacheKey: "", liveId: null, answered: true };
-      setMenuReq(req); setMenuSession(attached);
+      const d = getDraft(target);
+      const req = { rid: `dm${Date.now()}`, btn, pop, view: v, target, isChat2, cacheKey: "", liveId: null, answered: true };
+      setMenuReq(req); setMenuSession(target);
       btn.setAttribute("aria-expanded", "true");
       pop.dataset.sig = "";
       const levels = AGENTS.find((a) => a.id === d?.type)?.effort || [];
@@ -701,8 +778,8 @@ function openMenu(btn) {
         pop.replaceChildren(
           h("div", { class: "mmtitle" }, "Effort"),
           ...levels.map((lvl) => h("button", { type: "button", onclick: () => {
-            patchSession(attached, { effort: lvl });
-            renderDraftStatus(attached);
+            patchSession(target, { effort: lvl });
+            renderDraftStatus(target);
             closeMenu();
           } }, lvl)),
         );
@@ -714,13 +791,11 @@ function openMenu(btn) {
       return;
     }
   }
-  const target = attached;
-  const rid = `m${Date.now()}`, pop = $("#msgmenu");
+  const rid = `m${Date.now()}`;
   const payload = { t: "menu", text: cmd, rid };
-  const v = chatView;
   if (!queueChatPayload(v, payload)) { toast("Chat not connected yet"); return; }
-  const cacheKey = menuCacheKey(btn);
-  const req = { rid, btn, cacheKey, liveId: null, answered: false };
+  const cacheKey = menuCacheKey(btn, target);
+  const req = { rid, btn, pop, view: v, target, isChat2, cacheKey, liveId: null, answered: false };
   setMenuReq(req); setMenuSession(target);
   btn.setAttribute("aria-expanded", "true");
   pop.dataset.sig = "";
@@ -755,15 +830,16 @@ function fillMenu(ev) {
   if (pending) {
     pendingMenuPicks.delete(ev.rid);
     if (pending.cacheKey && ev.options?.length) saveCachedMenu(pending.cacheKey, ev.title || "", ev.options);
-    if (ev.id && ev.options?.length && ws?.readyState === 1) {
+    const sock = pending.view?.socket || ws;
+    if (ev.id && ev.options?.length && sock?.readyState === 1) {
       const exact = ev.options.find((o) => o === pending.value) || ev.options.find((o) => o.trim() === pending.value.trim());
-      if (exact) ws.send(JSON.stringify({ t: "answer", id: ev.id, value: exact }));
+      if (exact) sock.send(JSON.stringify({ t: "answer", id: ev.id, value: exact }));
     }
   }
   if (!menuReq || menuReq.rid !== ev.rid) return;
   menuReq.answered = true;
   menuReq.liveId = ev.id || null;
-  const pop = $("#msgmenu");
+  const pop = menuReq.pop || $("#msgmenu");
   if (ev.options?.length) {
     if (menuReq.cacheKey) saveCachedMenu(menuReq.cacheKey, ev.title || "", ev.options);
     renderMenuOptions(pop, menuReq, ev.title || "", ev.options);
@@ -774,10 +850,10 @@ function fillMenu(ev) {
   }
 }
 function placeMenu() {
-  const { btn } = menuReq || {}, pop = $("#msgmenu"), box = pop.parentElement;
-  if (!btn) return;
+  const { btn, pop: reqPop } = menuReq || {}, pop = reqPop || $("#msgmenu"), box = pop?.parentElement;
+  if (!btn || !pop || !box) return;
   const b = btn.getBoundingClientRect(), o = box.getBoundingClientRect();
-  const right = !!btn.closest(".mbr") && wide.matches, l = (b.left - o.left) / uiZoom(), r = (o.right - b.right) / uiZoom();
+  const right = !!btn.closest?.(".mbr") && wide.matches, l = (b.left - o.left) / uiZoom(), r = (o.right - b.right) / uiZoom();
   pop.style.left = right ? "auto" : `${l}px`;
   pop.style.right = right ? `${Math.max(0, r)}px` : "auto";
   if (right) {
@@ -789,10 +865,12 @@ function placeMenu() {
   }
 }
 function closeMenu() {
-  const pop = $("#msgmenu");
-  pop.hidden = true;
-  pop.classList.remove("mmwide", "mmpicker", "mmstatus");
-  menuReq?.btn.setAttribute("aria-expanded", "false");
+  for (const pop of [menuReq?.pop, $("#msgmenu"), $("#chat2msgmenu")]) {
+    if (!pop) continue;
+    pop.hidden = true;
+    pop.classList.remove("mmwide", "mmpicker", "mmstatus");
+  }
+  menuReq?.btn?.setAttribute?.("aria-expanded", "false");
   setMenuReq(null);
 }
 function showHarness(on) {
@@ -813,18 +891,20 @@ function showHarness(on) {
   $("#harnessbtn").setAttribute("aria-expanded", on);
 }
 $("#harnessbtn").onclick = () => showHarness($("#harness").hidden);
-$("#sampling").onclick = async () => {
+async function openSamplingFor(target) {
   showHarness(false);
-  const at = hostBase(hostOf(attached)), f = $("#sampform").elements;
+  if (!target) return;
+  const at = hostBase(hostOf(target)), f = $("#sampform").elements;
   $("#samperr").textContent = "";
-  $("#samphost").textContent = hostOf(attached);
+  $("#samphost").textContent = hostOf(target);
   try {
     const { sampling = {} } = await api("GET", `${at}/api/settings`);
     for (const a of ["plan", "build"]) for (const k of ["temperature", "top_p", "top_k"]) f[`${a}-${k}`].value = sampling[a]?.[k] ?? "";
   } catch (err) { toast(err.message); return; }
   $("#sampdlg").dataset.at = at;
   $("#sampdlg").showModal();
-};
+}
+$("#sampling").onclick = () => openSamplingFor(attached);
 $("#sampform").addEventListener("change", async (e) => {
   const [agent, k] = e.target.name.split("-");
   $("#samperr").textContent = "";
@@ -834,16 +914,17 @@ $("#sampform").addEventListener("change", async (e) => {
 });
 $("#sampform").onsubmit = (e) => { e.preventDefault(); document.activeElement?.blur(); };
 $("#sampclose").onclick = () => $("#sampdlg").close();
-$("#projectbtn").onclick = () => {
+function openProjectFor(target) {
   showHarness(false);
-  if (!attached) return;
+  if (!target) return;
   const known = new Set([...sessions.map((s) => s.project), ...shelfLive.filter((x) => x.main).map((x) => x.project)].filter(Boolean));
   $("#projlist").replaceChildren(...[...known].sort().map((p) => h("option", { value: p })));
-  $("#projform").elements.project.value = sessions.find((x) => x.name === attached)?.project || "";
+  $("#projform").elements.project.value = sessions.find((x) => x.name === target)?.project || "";
   $("#projerr").textContent = "";
-  $("#projdlg").dataset.name = attached;
+  $("#projdlg").dataset.name = target;
   $("#projdlg").showModal();
-};
+}
+$("#projectbtn").onclick = () => openProjectFor(attached);
 async function saveProject(value) {
   const target = $("#projdlg").dataset.name;
   const v = value.trim(), body = /^([~/]|[A-Za-z]:[\\/])/.test(v) ? { folder: v } : { project: v };
@@ -863,37 +944,41 @@ $("#projreset").onclick = () => saveProject("");
 $("#projclose").onclick = () => $("#projdlg").close();
 
 // ---- Harness actions ----
-$("#restartagent").onclick = async () => {
+async function restartSession(target) {
   showHarness(false);
-  if (!attached) return toast("No session open");
-  if (isDraft(attached)) return toast("Send a message first to start this chat");
-  try { await api("POST", `/api/sessions/${encodeURIComponent(attached)}/restart`); toast("Restarting…"); }
+  if (!target) return toast("No session open");
+  if (isDraft(target)) return toast("Send a message first to start this chat");
+  try { await api("POST", `/api/sessions/${encodeURIComponent(target)}/restart`); toast("Restarting…"); }
   catch (e) { toast(e.message); }
-};
-$("#copytext").onclick = async () => {
+}
+async function copySessionText(target) {
   showHarness(false);
-  if (!attached) return toast("No session open");
-  if (isDraft(attached)) return toast("Nothing in this chat yet");
+  if (!target) return toast("No session open");
+  if (isDraft(target)) return toast("Nothing in this chat yet");
   try {
-    const { text } = await api("GET", `/api/sessions/${encodeURIComponent(attached)}/text`);
+    const { text } = await api("GET", `/api/sessions/${encodeURIComponent(target)}/text`);
     const body = $("#copybody");
     body.value = text;
     $("#copy").showModal();
     body.scrollTop = body.scrollHeight;
   } catch (e) { toast(e.message); }
-};
-$("#movesess").onclick = async () => {
+}
+async function openMoveHostFor(target) {
   showHarness(false);
-  const s = sessions.find((x) => x.name === attached);
+  const s = sessions.find((x) => x.name === target);
   if (s?.draft) return toast("Send a first message before moving hosts");
   if (!s || !s.chat || !AGENT_TYPES.includes(s.type) || s.type === "agy") return toast("Move host works in agent chats (except Gemini)");
   await loadHosts();
   const others = hostList.filter((x) => x.name !== s.host);
-  renderList($("#movelist"), others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => moveTo(x.name) })), "No other hosts.");
+  $("#movehost").dataset.name = target;
+  renderList($("#movelist"), others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => moveTo(x.name, target) })), "No other hosts.");
   $("#movehost").showModal();
-};
-async function moveTo(host) {
-  const name = attached;
+}
+$("#restartagent").onclick = () => restartSession(attached);
+$("#copytext").onclick = () => copySessionText(attached);
+$("#movesess").onclick = () => openMoveHostFor(attached);
+async function moveTo(host, target = $("#movehost").dataset.name || attached) {
+  const name = target;
   $("#movelist").replaceChildren(h("p", { class: "hint" }, `Moving to ${host}…`));
   try {
     const r = await api("POST", `/api/sessions/${encodeURIComponent(name)}/move`, { host });
@@ -917,18 +1002,19 @@ $("#copyall").onclick = async () => {
 };
 document.addEventListener("pointerdown", (ev) => {
   if (!$("#harness").hidden && !ev.target.closest("#harness, #harnessbtn")) showHarness(false);
-  if (menuReq && !ev.target.closest("#msgmenu, .msgbar button[data-cmd], #upbtn, #statusring")) closeMenu();
-  if (!$("#slashmenu")?.hidden && !ev.target.closest("#slashmenu, #msg")) closeSlash();
+  if (menuReq && !ev.target.closest("#msgmenu, #chat2msgmenu, .msgbar button[data-cmd], #upbtn, #chat2upbtn, #statusring, #chat2statusring, #chat2harnessbtn")) closeMenu();
+  if (!$("#slashmenu")?.hidden && !ev.target.closest("#slashmenu, #msg")) closePalette("main");
+  if (!$("#chat2slashmenu")?.hidden && !ev.target.closest("#chat2slashmenu, #chat2msg")) closePalette("chat2");
 });
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
-    if (!$("#slashmenu")?.hidden) { closeSlash(); return; }
+    if (!$("#slashmenu")?.hidden || !$("#chat2slashmenu")?.hidden) { closeAllPalettes(); return; }
     if (menuReq) { closeMenu(); return; }
     if (hasOpenBtw()) { dismissOpenBtw(); }
   }
 });
 
-// ---- / slash commands & skills palette ----
+// ---- / slash commands, skills & @ session mentions palette ----
 const SLASH_SKILLS_KEY = "deck-slash-skills";
 const SLASH_COMMANDS = [
   { name: "btw", desc: "Ask a quick side question without adding to chat history" },
@@ -952,11 +1038,19 @@ const SLASH_COMMANDS = [
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
   { name: "orchestrator", desc: "Inspect or toggle Orchestrator mode", agents: ["agy"] },
 ];
-let slashSkills = [], slashLoadedAt = 0, slashItems = [], slashIdx = 0, slashInflight = null;
+let slashSkills = [], slashLoadedAt = 0, slashInflight = null;
+const paletteState = {
+  main: { mode: "", items: [], idx: 0, range: null },
+  chat2: { mode: "", items: [], idx: 0, range: null },
+};
 try {
   const cached = JSON.parse(localStorage.getItem(SLASH_SKILLS_KEY) || "null");
   if (Array.isArray(cached)) slashSkills = cached;
 } catch { /* defaults */ }
+function invalidateSlashSkills() {
+  slashLoadedAt = 0;
+  try { localStorage.removeItem(SLASH_SKILLS_KEY); } catch { /* private mode */ }
+}
 function refreshSlashSkills() {
   if (slashInflight || Date.now() - slashLoadedAt < 60e3) return slashInflight;
   slashInflight = api("GET", "/api/skills?all=1").then((res) => {
@@ -964,27 +1058,130 @@ function refreshSlashSkills() {
       slashSkills = res.skills;
       slashLoadedAt = Date.now();
       try { localStorage.setItem(SLASH_SKILLS_KEY, JSON.stringify(slashSkills)); } catch { /* private mode */ }
-      if (!$("#slashmenu")?.hidden) updateSlash();
+      if (!$("#slashmenu")?.hidden || (document.activeElement === $("#msg") && $("#msg")?.value.startsWith("/"))) updatePalette("main");
+      if (!$("#chat2slashmenu")?.hidden || (document.activeElement === $("#chat2msg") && $("#chat2msg")?.value.startsWith("/"))) updatePalette("chat2");
     }
   }).catch(() => {}).finally(() => { slashInflight = null; });
   return slashInflight;
 }
-function closeSlash() {
-  const pop = $("#slashmenu");
-  if (pop) pop.hidden = true;
-  slashItems = [];
-  slashIdx = 0;
+function paletteCtx(key = "main") {
+  return key === "chat2"
+    ? { key: "chat2", box: $("#chat2msg"), pop: $("#chat2slashmenu"), msgbar: $("#chat2say .msgbar"),
+      target: chat2Name, active: Boolean(chat2View), sync: syncChat2HasText }
+    : { key: "main", box: $("#msg"), pop: $("#slashmenu"), msgbar: $("#msgbar"),
+      target: attached, active: Boolean(chatView), sync: syncHasText };
 }
-function applySlashItem(item, { openPop = false } = {}) {
-  const box = $("#msg");
-  closeSlash();
+function closePalette(key = "main") {
+  const { pop } = paletteCtx(key);
+  if (pop) pop.hidden = true;
+  paletteState[key] = { mode: "", items: [], idx: 0, range: null };
+}
+function closeAllPalettes() { closePalette("main"); closePalette("chat2"); }
+function closeSlash() { closePalette("main"); }
+function closeChat2Palette() { closePalette("chat2"); }
+function findMentionQuery(val, caret) {
+  const head = val.slice(0, caret);
+  const m = /(?:^|[\s(\[])@([^\s@]*)$/.exec(head);
+  if (!m) return null;
+  return { q: m[1], start: caret - m[1].length - 1, end: caret };
+}
+function mentionHandle(s, curHost) {
+  const r = realName(s.name);
+  return s.host && curHost && s.host !== curHost ? `${s.host}/${r}` : r;
+}
+function mentionCandidates(targetSession, query) {
+  const q = (query || "").toLowerCase();
+  const curHost = hostOf(targetSession || "") || HOME_HOST;
+  const list = sessions.filter((s) => s && !s.draft && !isDraft(s.name) && s.name !== targetSession);
+  const multiHost = new Set(list.map((s) => s.host)).size > 1;
+  const rows = [];
+  for (const s of list) {
+    const handle = mentionHandle(s, curHost);
+    const title = s.title || s.label || handle;
+    const folder = (s.project || s.cwd || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+    const agent = AGENT_NAME[s.type] || s.type || "";
+    const hLabel = s.host ? hostLabel(s.host) : "";
+    const hay = `${handle} ${realName(s.name)} ${s.name} ${title} ${s.label || ""} ${s.type || ""} ${agent} ${s.host || ""} ${hLabel} ${folder}`.toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    const prefix = handle.toLowerCase().startsWith(q) || title.toLowerCase().startsWith(q) ? 0 : 1;
+    const liveRank = s.offline ? 2 : s.running ? 0 : 1;
+    const typeRank = s.type === "terminal" ? 1 : 0;
+    const hostRank = s.host === curHost ? 0 : 1;
+    const desc = folder && !title.toLowerCase().includes(folder.toLowerCase()) ? `${title} · ${folder}` : title;
+    const meta = [agent, multiHost ? hLabel : "", s.offline ? "offline" : s.state === "working" ? "working" : ""].filter(Boolean).join(" · ");
+    rows.push({ kind: "session", session: s, name: handle, handle, desc, source: meta, _r: [liveRank, typeRank, prefix, hostRank, -(s.created || 0)] });
+  }
+  rows.sort((a, b) => {
+    for (let i = 0; i < a._r.length; i++) if (a._r[i] !== b._r[i]) return a._r[i] - b._r[i];
+    return a.handle.localeCompare(b.handle);
+  });
+  return rows.slice(0, 24);
+}
+function withMentions(text, targetSession) {
+  if (!text || !text.trim() || text.trim().startsWith("/") || !targetSession) return text;
+  const curHost = hostOf(targetSession) || HOME_HOST;
+  const pool = sessions.filter((s) => s && !s.draft && !isDraft(s.name) && s.name !== targetSession);
+  if (!pool.length) return text;
+  const re = /(?:^|[\s(\[])@([^\s@,;:!?)}\]]+)/g;
+  const found = [];
+  const seen = new Set();
+  for (const m of text.matchAll(re)) {
+    const token = m[1], low = token.toLowerCase();
+    let hit = pool.find((s) => s.name === token)
+      || pool.find((s) => s.host === curHost && realName(s.name) === token)
+      || pool.find((s) => s.name.toLowerCase() === low)
+      || pool.find((s) => s.host === curHost && realName(s.name).toLowerCase() === low);
+    if (!hit) {
+      const any = pool.filter((s) => realName(s.name).toLowerCase() === low);
+      if (any.length === 1) hit = any[0];
+    }
+    if (hit && !seen.has(hit.name)) {
+      seen.add(hit.name);
+      found.push({ token, session: hit });
+    }
+  }
+  if (!found.length) return text;
+  const parts = found.map(({ token, session: s }) => {
+    const rname = realName(s.name);
+    const sameHost = hostOf(s.name) === curHost;
+    const apiPath = sameHost ? `/api/agent/sessions/${rname}` : `/peer/${s.host}/api/agent/sessions/${rname}`;
+    const title = (s.title || s.label || rname).replace(/[\r\n]+/g, " ").replace(/"/g, "'");
+    const folder = s.project || s.cwd || "";
+    const state = s.offline ? "offline" : (s.state || (s.running ? "running" : "idle"));
+    const routes = s.type === "terminal"
+      ? `read GET ${apiPath}`
+      : `read GET ${apiPath}, send POST ${apiPath}/send`;
+    return `@${token} -> "${title}" (${s.type}, ${state}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
+  });
+  const gate = prefs.sessionagents ? "" : '; note: "Agents can see sessions" is off in Deck Settings';
+  return `${text.trim()}\n\n[Deck: mentioned sessions: ${parts.join("; ")}${gate}]`;
+}
+function applyPaletteItem(key, item, { openPop = false } = {}) {
+  const { box, msgbar, sync } = paletteCtx(key);
+  const st = paletteState[key];
+  const range = st.range;
+  closePalette(key);
   if (!item || !box) return;
-  if (openPop && item.menu && chatShell) {
-    const btn = document.querySelector(`.msgbar button[data-cmd="/${item.name}"]`);
+  if (item.kind === "session" && range) {
+    const before = box.value.slice(0, range.start);
+    const after = box.value.slice(range.end);
+    const sep = after.startsWith(" ") ? "" : " ";
+    box.value = `${before}@${item.handle}${sep}${after}`;
+    box.focus();
+    const pos = before.length + 1 + item.handle.length + 1;
+    box.setSelectionRange(pos, pos);
+    fitMsg(box);
+    sync();
+    if (key === "chat2") keepChat2Draft(); else keepDraft();
+    return;
+  }
+  if (openPop && item.menu && (key === "chat2" ? chat2View : chatShell)) {
+    const btn = msgbar?.querySelector(`button[data-cmd="/${item.name}"]`);
     if (btn && !btn.hidden) {
       box.value = "";
       fitMsg(box);
-      syncHasText();
+      sync();
+      if (key === "chat2") keepChat2Draft(); else keepDraft();
       btn.click();
       return;
     }
@@ -995,64 +1192,143 @@ function applySlashItem(item, { openPop = false } = {}) {
   const pos = item.name.length + 2;
   box.setSelectionRange(pos, pos);
   fitMsg(box);
-  syncHasText();
+  sync();
+  if (key === "chat2") keepChat2Draft(); else keepDraft();
 }
-function renderSlash(cmds, skills) {
-  const pop = $("#slashmenu");
+function applySlashItem(item, opts = {}) { return applyPaletteItem("main", item, opts); }
+function renderPalette(key, groups, { mode, range = null }) {
+  const { pop } = paletteCtx(key);
   if (!pop) return;
-  slashItems = [...cmds, ...skills];
-  if (!slashItems.length) { closeSlash(); return; }
-  if (slashIdx >= slashItems.length) slashIdx = 0;
+  const items = groups.flatMap((g) => g.list);
+  if (!items.length) { closePalette(key); return; }
+  const st = paletteState[key];
+  st.mode = mode;
+  st.items = items;
+  st.range = range;
+  if (st.idx >= items.length) st.idx = 0;
   const nodes = [];
   let flatIdx = 0;
-  const addGroup = (label, list) => {
-    if (!list.length) return;
+  for (const { label, list, prefix } of groups) {
+    if (!list.length) continue;
     nodes.push(h("div", { class: "slashsec" }, label));
     for (const item of list) {
       const idx = flatIdx++;
       nodes.push(h("button", {
         type: "button",
         role: "option",
-        class: `slashrow${idx === slashIdx ? " on" : ""}`,
-        "aria-selected": String(idx === slashIdx),
+        class: `slashrow${idx === st.idx ? " on" : ""}`,
+        "aria-selected": String(idx === st.idx),
         onmousedown: (e) => e.preventDefault(),
-        onclick: () => applySlashItem(item, { openPop: true }),
+        onclick: () => applyPaletteItem(key, item, { openPop: true }),
       },
-        h("span", { class: "slashcmd" }, `/${item.name}`),
+        h("span", { class: "slashcmd" }, `${prefix}${item.name}`),
         h("span", { class: "slashdesc" }, item.desc || item.description || ""),
         item.source ? h("span", { class: "slashsrc" }, item.source) : ""));
     }
-  };
-  addGroup("Commands", cmds);
-  addGroup("Skills", skills);
+  }
   pop.replaceChildren(...nodes);
-  showHarness(false);
+  if (key === "main") showHarness(false);
   closeMenu();
   pop.hidden = false;
   pop.querySelector(".slashrow.on")?.scrollIntoView({ block: "nearest" });
 }
-function updateSlash() {
-  const box = $("#msg");
-  if (!box || !chatView) { closeSlash(); return; }
+function updatePalette(key = "main") {
+  const { box, target, active } = paletteCtx(key);
+  if (!box || !active) { closePalette(key); return; }
   const val = box.value;
   const caret = box.selectionStart ?? val.length;
   const head = val.slice(0, caret);
-  const m = /^\/([a-z0-9_-]*)$/i.exec(head);
-  if (!m) { closeSlash(); return; }
-  refreshSlashSkills();
-  const q = m[1].toLowerCase();
-  const curType = sessions.find((x) => x.name === attached)?.type || "";
-  const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
-  const rank = (it) => (it.name.toLowerCase().startsWith(q) ? 0 : 1);
-  const cmds = SLASH_COMMANDS
-    .filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c))
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  const skills = slashSkills
-    .filter((s) => !cmds.some((c) => c.name === s.name) && match(s))
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
-    .slice(0, 24);
-  slashIdx = 0;
-  renderSlash(cmds, skills);
+  const sm = /^\/([a-z0-9_-]*)$/i.exec(head);
+  if (sm) {
+    refreshSlashSkills();
+    const q = sm[1].toLowerCase();
+    const curType = sessions.find((x) => x.name === target)?.type || "";
+    const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
+    const rank = (it) => (it.name.toLowerCase().startsWith(q) ? 0 : 1);
+    const cmds = SLASH_COMMANDS
+      .filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c))
+      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    const disabled = new Set(prefs.disabled_skills || []);
+    const skills = slashSkills
+      .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && match(s))
+      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+      .slice(0, 24);
+    paletteState[key].idx = 0;
+    renderPalette(key, [
+      { label: "Commands", list: cmds, prefix: "/" },
+      { label: "Skills", list: skills, prefix: "/" },
+    ], { mode: "slash" });
+    return;
+  }
+  const mm = findMentionQuery(val, caret);
+  if (mm) {
+    const list = mentionCandidates(target, mm.q);
+    paletteState[key].idx = 0;
+    renderPalette(key, [{ label: "Sessions", list, prefix: "@" }], { mode: "mention", range: mm });
+    return;
+  }
+  closePalette(key);
+}
+function handlePaletteKey(key, ev) {
+  const { pop } = paletteCtx(key);
+  const st = paletteState[key];
+  if (!pop || pop.hidden || !st.items.length) return false;
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    st.idx = (st.idx + (ev.key === "ArrowDown" ? 1 : st.items.length - 1)) % st.items.length;
+    const rows = [...pop.querySelectorAll(".slashrow")];
+    rows.forEach((r, i) => { r.classList.toggle("on", i === st.idx); r.setAttribute("aria-selected", String(i === st.idx)); });
+    rows[st.idx]?.scrollIntoView({ block: "nearest" });
+    return true;
+  }
+  if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey)) {
+    ev.preventDefault();
+    applyPaletteItem(key, st.items[st.idx], { openPop: ev.key === "Enter" });
+    return true;
+  }
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    closePalette(key);
+    return true;
+  }
+  return false;
+}
+function updateSlash() { return updatePalette("main"); }
+function updateChat2Palette() { return updatePalette("chat2"); }
+function handleChat2PaletteKey(ev) { return handlePaletteKey("chat2", ev); }
+function insertSkillIntoChat(skillName, pane = "main") {
+  const isChat2 = pane === "chat2";
+  const box = isChat2 ? $("#chat2msg") : $("#msg");
+  const active = isChat2 ? Boolean(chat2View && chat2Name) : Boolean(chatView && attached);
+  if (!box || !active) { toast("Open a chat first"); return false; }
+  const token = `/${skillName}`;
+  const val = box.value;
+  const focused = document.activeElement === box;
+  if (!val.trim()) {
+    box.value = `${token} `;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  } else if (focused) {
+    const start = box.selectionStart ?? val.length;
+    const end = box.selectionEnd ?? start;
+    const before = val.slice(0, start), after = val.slice(end);
+    const lead = before && !/\s$/.test(before) ? " " : "";
+    const trail = after.startsWith(" ") ? "" : " ";
+    box.value = `${before}${lead}${token}${trail}${after}`;
+    const pos = before.length + lead.length + token.length + 1;
+    box.focus();
+    box.setSelectionRange(pos, pos);
+  } else {
+    const lead = /\s$/.test(val) ? "" : " ";
+    box.value = `${val}${lead}${token} `;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+  fitMsg(box);
+  if (isChat2) { closeChat2Palette(); syncChat2HasText(); keepChat2Draft(); }
+  else { closeSlash(); syncHasText(); keepDraft(); }
+  toast(`Inserted ${token}`);
+  return true;
 }
 $("#msg")?.addEventListener("input", updateSlash);
 
@@ -1105,7 +1381,7 @@ function submitMsg({ forceSendNow = null } = {}) {
     syncHasText();
     return true;
   }
-  const text = withReader(typed);
+  const text = chatView ? withMentions(withReader(typed), target) : withReader(typed);
   const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
   if (chatView && isDraft(target)) {
     const rawMsg = msg.value;
@@ -1158,257 +1434,259 @@ const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 $("#mic").title ||= "Dictate";
 const Dictation = window.Capacitor?.Plugins?.Dictation;
 const sepBase = (s) => s ? (/\s$/.test(s) ? s : `${s} `) : "";
-if (Dictation) {
-  const mic = $("#mic"), msg = $("#msg");
-  let listening = false, base = "", done = "", targetSession = null;
-  const put = (partial) => {
-    if (draftFor !== targetSession) return;
-    msg.value = base + [done, partial].filter(Boolean).join(" ");
-    fitMsg(msg);
-  };
-  const start = () => {
-    targetSession = draftFor;
-    base = sepBase(msg.value); done = "";
-    Dictation.start({ language: navigator.language || "en-US" }).catch((e) => { toast(`Mic: ${e.message}`); stop(); });
-  };
-  const stop = () => {
-    if (!listening) return;
-    listening = false; mic.classList.remove("on");
-    Dictation.stop().catch(() => {});
-  };
-  stopDictation = stop;
-  Dictation.addListener("partial", ({ text }) => { if (listening) put(text); });
-  Dictation.addListener("segment", ({ text }) => {
-    if (!listening || !text) return;
-    done = [done, text].filter(Boolean).join(" ");
-    put("");
-  });
-  Dictation.addListener("end", () => { if (listening) start(); });
-  Dictation.addListener("error", ({ code, message }) => {
-    if (!listening) return;
-    if (code === 6 || code === 7) { start(); return; }
-    toast(`Mic: ${message}`); stop();
-  });
-  mic.hidden = false;
-  mic.onclick = () => {
-    if (listening) { stop(); return; }
-    listening = true; mic.classList.add("on"); start();
-  };
-  $("#say").addEventListener("submit", stop);
-  sendBtn.addEventListener("pointerup", stop);
-} else if (Speech || navigator.mediaDevices?.getUserMedia) {
-  const mic = $("#mic"), msg = $("#msg");
-  let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
-  let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null, sttFlushTimer = 0;
-  const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
-  const sttModelQs = () => {
-    const m = (prefs.stt_model || "").trim();
-    return m && m !== "auto" ? `?model=${encodeURIComponent(m)}` : "";
-  };
-  const setMicBusy = (busy) => {
-    mic.classList.toggle("busy", busy);
-    mic.disabled = busy;
-    mic.title = busy ? "Transcribing…" : "Dictate";
-  };
-  const closeStreamAudio = () => {
-    try { sttProc?.disconnect(); } catch { /* ok */ }
-    sttProc = null;
-    try { sttGain?.disconnect(); } catch { /* ok */ }
-    sttGain = null;
-    try { sttCtx?.close(); } catch { /* ok */ }
-    sttCtx = null;
-    if (sttStream) { sttStream.getTracks().forEach((t) => t.stop()); sttStream = null; }
-  };
-  const downsample16k = (input, fromRate) => {
-    const outRate = 16000;
-    if (fromRate === outRate) {
-      const pcm = new Int16Array(input.length);
-      for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
-      return pcm;
-    }
-    const ratio = fromRate / outRate, len = Math.max(1, Math.floor(input.length / ratio));
-    const pcm = new Int16Array(len);
-    for (let i = 0; i < len; i++) {
-      const pos = i * ratio;
-      const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const s0 = input[idx] || 0;
-      const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
-      const s = s0 + (s1 - s0) * frac;
-      pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
-    }
-    return pcm;
-  };
-  const streamRecord = async () => {
-    const tok = ++whisperSeq, targetSession = draftFor;
-    let committed = sepBase(msg.value);
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
-    } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
-    if (!listening || tok !== whisperSeq || draftFor !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
-    sttStream = stream;
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
-    sttWs = sock;
-    let opened = false;
-    sock.onopen = () => {
-      if (!listening || tok !== whisperSeq || draftFor !== targetSession) { sock.close(); closeStreamAudio(); return; }
-      opened = true;
-      const AC = window.AudioContext || window.webkitAudioContext;
-      try { sttCtx = new AC({ sampleRate: 16000 }); } catch { sttCtx = new AC(); }
-      if (sttCtx.state === "suspended") sttCtx.resume().catch(() => {});
-      const src = sttCtx.createMediaStreamSource(stream);
-      sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
-      sttGain = sttCtx.createGain();
-      sttGain.gain.value = 0;
-      sttProc.onaudioprocess = (ev) => {
-        if (!listening || sock.readyState !== 1) return;
-        const pcm = downsample16k(ev.inputBuffer.getChannelData(0), sttCtx.sampleRate);
-        sock.send(pcm.buffer);
-      };
-      src.connect(sttProc);
-      sttProc.connect(sttGain);
-      sttGain.connect(sttCtx.destination);
-    };
-    sock.onmessage = (ev) => {
-      if (tok !== whisperSeq || draftFor !== targetSession) return;
-      let d;
-      try { d = JSON.parse(ev.data); } catch { return; }
-      if (d.error) { setMicBusy(false); toast(`STT: ${d.error}`); stop(); return; }
-      if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
-      const txt = (d.text || "").trim();
-      if (!txt) return;
-      msg.value = committed + txt;
+let stopChat2Dictation = () => {};
+const allDictationStoppers = [];
+function stopOtherDictations(except) {
+  for (const fn of allDictationStoppers) if (fn !== except) fn(true);
+}
+function bindDictation({ mic, msg, form, sendBtn: sBtn, getSession, onText }) {
+  if (!mic || !msg) return () => {};
+  mic.title ||= "Dictate";
+  let stopper = () => {};
+  if (Dictation) {
+    let listening = false, base = "", done = "", targetSession = null;
+    const put = (partial) => {
+      if (getSession() !== targetSession) return;
+      msg.value = base + [done, partial].filter(Boolean).join(" ");
       fitMsg(msg);
-      syncHasText();
-      if (d.final) committed = sepBase(msg.value);
+      onText();
     };
-    sock.onerror = () => {
-      if (!opened && listening && tok === whisperSeq && draftFor === targetSession) {
-        // Upstream doesn't support live WebSocket streaming (e.g. POST-only WhisperWriter): fall back cleanly.
+    const start = () => {
+      targetSession = getSession();
+      base = sepBase(msg.value); done = "";
+      Dictation.start({ language: navigator.language || "en-US" }).catch((e) => { toast(`Mic: ${e.message}`); stop(); });
+    };
+    const stop = () => {
+      if (!listening) return;
+      listening = false; mic.classList.remove("on");
+      Dictation.stop().catch(() => {});
+    };
+    stopper = stop;
+    Dictation.addListener("partial", ({ text }) => { if (listening) put(text); });
+    Dictation.addListener("segment", ({ text }) => {
+      if (!listening || !text) return;
+      done = [done, text].filter(Boolean).join(" ");
+      put("");
+    });
+    Dictation.addListener("end", () => { if (listening) start(); });
+    Dictation.addListener("error", ({ code, message }) => {
+      if (!listening) return;
+      if (code === 6 || code === 7) { start(); return; }
+      toast(`Mic: ${message}`); stop();
+    });
+    mic.hidden = false;
+    mic.onclick = () => {
+      if (listening) { stop(); return; }
+      stopOtherDictations(stopper);
+      listening = true; mic.classList.add("on"); start();
+    };
+    form?.addEventListener("submit", () => stop());
+    sBtn?.addEventListener("pointerup", () => stop());
+  } else if (Speech || navigator.mediaDevices?.getUserMedia) {
+    let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
+    let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null, sttFlushTimer = 0;
+    const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+    const sttModelQs = () => {
+      const m = (prefs.stt_model || "").trim();
+      return m && m !== "auto" ? `?model=${encodeURIComponent(m)}` : "";
+    };
+    const setMicBusy = (busy) => {
+      mic.classList.toggle("busy", busy);
+      mic.disabled = busy;
+      mic.title = busy ? "Transcribing…" : "Dictate";
+    };
+    const closeStreamAudio = () => {
+      try { sttProc?.disconnect(); } catch { /* ok */ }
+      sttProc = null;
+      try { sttGain?.disconnect(); } catch { /* ok */ }
+      sttGain = null;
+      try { sttCtx?.close(); } catch { /* ok */ }
+      sttCtx = null;
+      if (sttStream) { sttStream.getTracks().forEach((t) => t.stop()); sttStream = null; }
+    };
+    const downsample16k = (input, fromRate) => {
+      const outRate = 16000;
+      if (fromRate === outRate) {
+        const pcm = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
+        return pcm;
+      }
+      const ratio = fromRate / outRate, len = Math.max(1, Math.floor(input.length / ratio));
+      const pcm = new Int16Array(len);
+      for (let i = 0; i < len; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const s0 = input[idx] || 0;
+        const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
+        const s = s0 + (s1 - s0) * frac;
+        pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+      }
+      return pcm;
+    };
+    const streamRecord = async () => {
+      const tok = ++whisperSeq, targetSession = getSession();
+      let committed = sepBase(msg.value);
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+      } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
+      if (!listening || tok !== whisperSeq || getSession() !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
+      sttStream = stream;
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
+      sttWs = sock;
+      let opened = false;
+      sock.onopen = () => {
+        if (!listening || tok !== whisperSeq || getSession() !== targetSession) { sock.close(); closeStreamAudio(); return; }
+        opened = true;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        try { sttCtx = new AC({ sampleRate: 16000 }); } catch { sttCtx = new AC(); }
+        if (sttCtx.state === "suspended") sttCtx.resume().catch(() => {});
+        const src = sttCtx.createMediaStreamSource(stream);
+        sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
+        sttGain = sttCtx.createGain();
+        sttGain.gain.value = 0;
+        sttProc.onaudioprocess = (ev) => {
+          if (!listening || sock.readyState !== 1) return;
+          const pcm = downsample16k(ev.inputBuffer.getChannelData(0), sttCtx.sampleRate);
+          sock.send(pcm.buffer);
+        };
+        src.connect(sttProc);
+        sttProc.connect(sttGain);
+        sttGain.connect(sttCtx.destination);
+      };
+      sock.onmessage = (ev) => {
+        if (tok !== whisperSeq || getSession() !== targetSession) return;
+        let d;
+        try { d = JSON.parse(ev.data); } catch { return; }
+        if (d.error) { setMicBusy(false); toast(`STT: ${d.error}`); stop(); return; }
+        if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
+        const txt = (d.text || "").trim();
+        if (!txt) return;
+        msg.value = committed + txt;
+        fitMsg(msg);
+        onText();
+        if (d.final) committed = sepBase(msg.value);
+      };
+      sock.onerror = () => {
+        if (!opened && listening && tok === whisperSeq && getSession() === targetSession) {
+          // Upstream doesn't support live WebSocket streaming (e.g. POST-only WhisperWriter): fall back cleanly.
+          sttWs = null;
+          closeStreamAudio();
+          record();
+        }
+      };
+      sock.onclose = () => {
+        if (sttWs === sock) sttWs = null;
+        if (tok === whisperSeq) {
+          clearTimeout(sttFlushTimer);
+          sttFlushTimer = 0;
+          setMicBusy(false);
+        }
+        closeStreamAudio();
+      };
+    };
+    const record = async () => {
+      const tok = ++whisperSeq, targetSession = getSession();
+      const base = sepBase(msg.value);
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+      } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
+      if (!listening || tok !== whisperSeq || getSession() !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
+      const chunks = [];
+      media = new MediaRecorder(stream);
+      media.ondataavailable = (ev) => chunks.push(ev.data);
+      media.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        media = null;
+        if (!keep || tok !== whisperSeq || getSession() !== targetSession) return;
+        setMicBusy(true);
+        try {
+          const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(data.error || r.statusText);
+          const text = (data.text || "").trim();
+          if (text && tok === whisperSeq && getSession() === targetSession) {
+            msg.value = sepBase(msg.value.startsWith(base) ? msg.value : base) + text;
+            fitMsg(msg);
+            onText();
+          }
+        } catch (e) { toast(`Voice: ${e.message}`); }
+        finally { if (tok === whisperSeq) setMicBusy(false); }
+      };
+      media.start();
+    };
+    const stop = (send) => {
+      listening = false; mic.classList.remove("on"); rec?.stop();
+      keep = send !== true;
+      if (!keep) { ++whisperSeq; setMicBusy(false); }
+      if (media?.state === "recording") media.stop();
+      if (sttWs) {
+        const sock = sttWs;
         sttWs = null;
         closeStreamAudio();
-        record();
-      }
-    };
-    sock.onclose = () => {
-      if (sttWs === sock) sttWs = null;
-      if (tok === whisperSeq) {
-        clearTimeout(sttFlushTimer);
-        sttFlushTimer = 0;
-        setMicBusy(false);
-      }
-      closeStreamAudio();
-    };
-  };
-  const record = async () => {
-    const tok = ++whisperSeq, targetSession = draftFor;
-    const base = sepBase(msg.value);
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
-    } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
-    if (!listening || tok !== whisperSeq || draftFor !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
-    const chunks = [];
-    media = new MediaRecorder(stream);
-    media.ondataavailable = (ev) => chunks.push(ev.data);
-    media.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
-      media = null;
-      if (!keep || tok !== whisperSeq || draftFor !== targetSession) return;
-      setMicBusy(true);
-      try {
-        const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.error || r.statusText);
-        const text = (data.text || "").trim();
-        if (text && tok === whisperSeq && draftFor === targetSession) {
-          msg.value = sepBase(msg.value.startsWith(base) ? msg.value : base) + text;
-          fitMsg(msg);
-          syncHasText();
-        }
-      } catch (e) { toast(`Voice: ${e.message}`); }
-      finally { if (tok === whisperSeq) setMicBusy(false); }
-    };
-    media.start();
-  };
-  const stop = (send) => {
-    listening = false; mic.classList.remove("on"); rec?.stop();
-    keep = send !== true;
-    if (!keep) { ++whisperSeq; setMicBusy(false); }
-    if (media?.state === "recording") media.stop();
-    if (sttWs) {
-      const sock = sttWs;
-      sttWs = null;
-      closeStreamAudio();
-      if (keep && sock.readyState === 1) {
-        setMicBusy(true);
-        try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
-        clearTimeout(sttFlushTimer);
-        sttFlushTimer = setTimeout(() => {
+        if (keep && sock.readyState === 1) {
+          setMicBusy(true);
+          try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
+          clearTimeout(sttFlushTimer);
+          sttFlushTimer = setTimeout(() => {
+            try { sock.close(); } catch { /* ok */ }
+            setMicBusy(false);
+          }, 45000);
+        } else {
           try { sock.close(); } catch { /* ok */ }
           setMicBusy(false);
-        }, 45000);
+        }
       } else {
-        try { sock.close(); } catch { /* ok */ }
-        setMicBusy(false);
+        closeStreamAudio();
       }
-    } else {
-      closeStreamAudio();
-    }
-  };
-  stopDictation = stop;
-  const listen = () => {
-    const targetSession = draftFor, base = sepBase(msg.value);
-    rec = new Speech();
-    rec.lang = navigator.language || "en-US";
-    rec.continuous = false;
-    rec.interimResults = true;
-    rec.onresult = (ev) => {
-      if (!listening || draftFor !== targetSession) return;
-      msg.value = base + ev.results[ev.results.length - 1][0].transcript.trim();
-      fitMsg(msg);
-      syncHasText();
     };
-    rec.onerror = (ev) => {
-      if (ev.error === "no-speech" || ev.error === "aborted") return;
-      toast(`Mic: ${ev.error}`); stop();
+    stopper = stop;
+    const listen = () => {
+      const targetSession = getSession(), base = sepBase(msg.value);
+      rec = new Speech();
+      rec.lang = navigator.language || "en-US";
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.onresult = (ev) => {
+        if (!listening || getSession() !== targetSession) return;
+        msg.value = base + ev.results[ev.results.length - 1][0].transcript.trim();
+        fitMsg(msg);
+        onText();
+      };
+      rec.onerror = (ev) => {
+        if (ev.error === "no-speech" || ev.error === "aborted") return;
+        toast(`Mic: ${ev.error}`); stop();
+      };
+      rec.onend = () => { rec = null; if (listening) listen(); };
+      try { rec.start(); } catch (e) { toast(e.message); stop(); }
     };
-    rec.onend = () => { rec = null; if (listening) listen(); };
-    try { rec.start(); } catch (e) { toast(e.message); stop(); }
-  };
-  mic.hidden = false;
-  mic.onclick = () => {
-    if (listening) { stop(); return; }
-    if (!prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
-    listening = true; mic.classList.add("on");
-    if (prefs.transcribe) streamRecord(); else listen();
-  };
-  $("#say").addEventListener("submit", () => stop(true));
-  sendBtn.addEventListener("pointerup", () => stop(true));
-}
-$("#msg").addEventListener("keydown", (ev) => {
-  if (!$("#slashmenu")?.hidden && slashItems.length) {
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      ev.preventDefault();
-      slashIdx = (slashIdx + (ev.key === "ArrowDown" ? 1 : slashItems.length - 1)) % slashItems.length;
-      const rows = [...$("#slashmenu").querySelectorAll(".slashrow")];
-      rows.forEach((r, i) => { r.classList.toggle("on", i === slashIdx); r.setAttribute("aria-selected", String(i === slashIdx)); });
-      rows[slashIdx]?.scrollIntoView({ block: "nearest" });
-      return;
-    }
-    if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey)) {
-      ev.preventDefault();
-      applySlashItem(slashItems[slashIdx], { openPop: ev.key === "Enter" });
-      return;
-    }
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      closeSlash();
-      return;
-    }
+    mic.hidden = false;
+    mic.onclick = () => {
+      if (listening) { stop(); return; }
+      if (!prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
+      stopOtherDictations(stopper);
+      listening = true; mic.classList.add("on");
+      if (prefs.transcribe) streamRecord(); else listen();
+    };
+    form?.addEventListener("submit", () => stop(true));
+    sBtn?.addEventListener("pointerup", () => stop(true));
   }
+  allDictationStoppers.push(stopper);
+  return stopper;
+}
+stopDictation = bindDictation({
+  mic: $("#mic"), msg: $("#msg"), form: $("#say"), sendBtn,
+  getSession: () => draftFor, onText: () => { syncHasText(); keepDraft(); },
+});
+stopChat2Dictation = bindDictation({
+  mic: $("#chat2mic"), msg: $("#chat2msg"), form: $("#chat2say"), sendBtn: $("#chat2say button[type=submit]"),
+  getSession: () => chat2Name, onText: () => { syncChat2HasText(); keepChat2Draft(); },
+});
+$("#msg").addEventListener("keydown", (ev) => {
+  if (handlePaletteKey("main", ev)) return;
   if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
   if (chatView && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
@@ -1428,16 +1706,27 @@ function fitMsg(m) {
   m.style.height = `${Math.min(m.scrollHeight, max)}px`;
   m.style.overflowY = m.scrollHeight > max ? "auto" : "hidden";
 }
-let drafts = {}, draftFor = null, draftTimer;
+let drafts = {}, draftFor = null, draftTimer, chat2DraftFor = null, chat2DraftTimer;
 try { drafts = JSON.parse(localStorage.getItem("deck-drafts") || "{}") || {}; } catch { /* none */ }
 for (const [k, d] of Object.entries(drafts)) if (!(d?.at > Date.now() - 30 * 86400e3)) delete drafts[k];
+function saveDraftsStore() {
+  try { localStorage.setItem("deck-drafts", JSON.stringify(drafts)); } catch { /* this visit only */ }
+}
 function keepDraft() {
   clearTimeout(draftTimer);
   if (!draftFor) return;
-  const v = $("#msg").value;
+  const v = $("#msg")?.value ?? "";
   if (v.trim()) drafts[draftFor] = { text: v, at: Date.now() }; else delete drafts[draftFor];
-  try { localStorage.setItem("deck-drafts", JSON.stringify(drafts)); } catch { /* this visit only */ }
+  saveDraftsStore();
 }
+function keepChat2Draft() {
+  clearTimeout(chat2DraftTimer);
+  if (!chat2DraftFor) return;
+  const v = $("#chat2msg")?.value ?? "";
+  if (v.trim()) drafts[chat2DraftFor] = { text: v, at: Date.now() }; else delete drafts[chat2DraftFor];
+  saveDraftsStore();
+}
+function keepAllDrafts() { keepDraft(); keepChat2Draft(); }
 const sessionAttaches = new Map();
 let attachedItems = [];
 const hasAnyAttachments = () => attachedItems.length > 0 || [...sessionAttaches.values()].some((a) => a.length > 0);
@@ -1453,6 +1742,7 @@ function migrateComposerKey(oldName, newName) {
     sessionAttaches.delete(oldName);
   }
   if (draftFor === oldName) draftFor = newName;
+  if (typeof chat2DraftFor !== "undefined" && chat2DraftFor === oldName) chat2DraftFor = newName;
   if (menuSession === oldName) setMenuSession(newName);
 }
 function useDraft(name) {
@@ -1469,9 +1759,26 @@ function useDraft(name) {
   msg.value = (name && drafts[name]?.text) || "";
   fitMsg(msg);
   renderAttached();
+  syncHasText();
 }
-$("#msg").oninput = (ev) => { fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 400); };
-addEventListener("pagehide", keepDraft);
+function useChat2Draft(name) {
+  if (name === chat2DraftFor) return;
+  stopChat2Dictation(true);
+  keepChat2Draft();
+  chat2DraftFor = name || null;
+  const msg = $("#chat2msg");
+  if (!msg) return;
+  msg.value = (name && drafts[name]?.text) || "";
+  fitMsg(msg);
+  syncChat2HasText();
+}
+$("#msg").oninput = (ev) => { fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
+$("#msg").addEventListener("blur", keepDraft);
+$("#chat2msg")?.addEventListener("input", () => { clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
+$("#chat2msg")?.addEventListener("blur", keepChat2Draft);
+addEventListener("pagehide", keepAllDrafts);
+addEventListener("beforeunload", keepAllDrafts);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keepAllDrafts(); });
 
 const readerSent = new Map();
 function withReader(text) {
@@ -1487,20 +1794,25 @@ function withReader(text) {
 }
 
 const attachBox = $("#attach");
-function attachFromShelf(id) {
+function attachFromShelf(id, targetName = attached) {
   const it = shelfLive.find((x) => x.id === id);
   if (!it) return;
+  const isMain = !targetName || targetName === attached;
+  const list = isMain ? attachedItems : (sessionAttaches.get(targetName) || []);
+  if (!isMain && !sessionAttaches.has(targetName)) sessionAttaches.set(targetName, list);
   const add = it.kind === "folder" ? shelfLive.filter((x) => x.folder === id) : [it];
-  for (const x of add) if (!attachedItems.some((a) => a.id === x.id)) {
+  for (const x of add) if (!list.some((a) => a.id === x.id)) {
     const a = { ...x, open: false };
-    attachedItems.push(a);
+    list.push(a);
     if (x.cut) fullItem(x).then((f) => { a.text = f.text; delete a.cut; });
   }
-  renderAttached();
+  if (isMain) { renderAttached(); syncHasText(); }
+  else if (targetName === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
 }
-async function uploadToChat(files) {
-  let name = attached;
-  if (!name || !chatView) return toast("Open a chat first");
+async function uploadToChat(files, targetName = attached) {
+  const isMain = !targetName || targetName === attached;
+  let name = targetName;
+  if (!name || (isMain ? !chatView : !chat2View)) return toast("Open a chat first");
   if (isDraft(name)) {
     const real = await materializeDraft(name, { text: "" });
     if (!real) return;
@@ -1512,7 +1824,8 @@ async function uploadToChat(files) {
     const list = name === attached ? attachedItems : (sessionAttaches.get(name) || []);
     if (name !== attached) sessionAttaches.set(name, list);
     list.push(row);
-    if (name === attached) renderAttached();
+    if (name === attached) { renderAttached(); syncHasText(); }
+    else if (name === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
     try {
       const out = await api("POST", `/api/sessions/${encodeURIComponent(name)}/upload?name=${encodeURIComponent(f.name)}`, f);
       Object.assign(row, { title: out.name, fixed: false,
@@ -1523,7 +1836,8 @@ async function uploadToChat(files) {
       if (idx >= 0) cur.splice(idx, 1);
       toast(`${f.name}: ${e.message || "upload failed"}`);
     }
-    if (name === attached) renderAttached();
+    if (name === attached) { renderAttached(); syncHasText(); }
+    else if (name === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
   }
 }
 function pastedFiles(dt) {
@@ -1535,12 +1849,19 @@ function pastedFiles(dt) {
 }
 document.addEventListener("paste", (e) => {
   const files = pastedFiles(e.clipboardData);
+  if (files.length && view === "term" && e.target.closest?.("#chat2pane") && chat2View && chat2Name && !e.target.closest?.("dialog")) {
+    e.preventDefault();
+    uploadToChat(files, chat2Name);
+    return;
+  }
   if (!files.length || !chatView || view !== "term" || e.target.closest?.("dialog, #shelf, #docpane, #codepane, #webpane")) return;
   e.preventDefault();
   uploadToChat(files);
 });
-$("#upbtn").onclick = (e) => openAttachPicker(e.currentTarget);
+$("#upbtn").onclick = (e) => openAttachPicker(e.currentTarget, paneCtx(false));
 $("#upfile").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files); };
+$("#chat2upbtn")?.addEventListener("click", (e) => openAttachPicker(e.currentTarget, paneCtx(true)));
+$("#chat2upfile")?.addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files, chat2Name); });
 const hasFiles = (e) => e.dataTransfer?.types.includes("Files") && $("#term").classList.contains("chat");
 $("#term").addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); $("#term").classList.add("dropchat"); } });
 $("#term").addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#term").classList.remove("dropchat"); });
@@ -1550,35 +1871,56 @@ $("#term").addEventListener("drop", (e) => {
   $("#term").classList.remove("dropchat");
   uploadToChat([...e.dataTransfer.files]);
 });
+const hasChat2Files = (e) => e.dataTransfer?.types.includes("Files") && Boolean(chat2View && chat2Name);
+$("#chat2pane")?.addEventListener("dragover", (e) => { if (hasChat2Files(e)) { e.preventDefault(); $("#chat2pane").classList.add("dropchat"); } });
+$("#chat2pane")?.addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#chat2pane").classList.remove("dropchat"); });
+$("#chat2pane")?.addEventListener("drop", (e) => {
+  if (!hasChat2Files(e)) return;
+  e.preventDefault();
+  $("#chat2pane").classList.remove("dropchat");
+  uploadToChat([...e.dataTransfer.files], chat2Name);
+});
 
-function renderAttached() {
-  attachBox.hidden = !attachedItems.length;
-  attachBox.replaceChildren(...attachedItems.map((it, i) => {
+function renderAttachList(box, items, redraw) {
+  if (!box) return;
+  box.hidden = !items.length;
+  box.replaceChildren(...items.map((it, i) => {
     const body = h("div", { class: "cprose attbody" });
     if (it.open) body.innerHTML = chatMarkdown(it.text);
     return h("div", { class: `att${it.open ? " open" : ""}` },
       h("div", { class: "atthead" },
-        h("button", { type: "button", class: "atttoggle", onclick: () => { it.open = !it.open; renderAttached(); } },
+        h("button", { type: "button", class: "atttoggle", onclick: () => { it.open = !it.open; redraw(); } },
           h("span", { class: `shelfkind k-${it.kind}` }, { nl: "NL", doc: "Doc", quote: "Quote", link: "Link", upload: "File" }[it.kind] || "Turn"), " ",
           it.title || it.text.split("\n")[0].slice(0, 120)),
-        it.fixed ? null : h("button", { type: "button", class: "attx", "aria-label": "Remove", onclick: () => { attachedItems.splice(i, 1); renderAttached(); } }, "×")),
+        it.fixed ? null : h("button", { type: "button", class: "attx", "aria-label": "Remove", onclick: () => { items.splice(i, 1); redraw(); } }, "×")),
       it.open ? body : null);
   }));
 }
-function withAttached(text) {
-  if (!chatView) return text;
-  const items = attachedItems;
+function renderAttached() { renderAttachList(attachBox, attachedItems, () => { renderAttached(); syncHasText(); }); }
+function renderChat2Attached() {
+  const items = chat2Name ? (sessionAttaches.get(chat2Name) || []) : [];
+  renderAttachList($("#chat2attach"), items, () => { renderChat2Attached(); syncChat2HasText(); });
+}
+function withAttachedItems(text, items, target) {
   if (!items.length) return text;
-  const parts = items.map((it, i) => it.kind === "doc" ? docPart(it, i)
+  const parts = items.map((it, i) => it.kind === "doc" ? docPart(it, i, target)
     : it.kind === "link" ? `## ${i + 1}. Pinned page: ${it.title}\n\n${it.url}${it.text ? `\n\n${it.text}` : ""}`
     : it.kind === "upload" ? `## ${i + 1}. File: ${it.title}\n\n${it.text}`
     : it.kind === "quote" ? `## ${i + 1}. Highlighted in ${it.from}\n\n${it.text.split("\n").map((l) => `> ${l}`).join("\n")}`
     : `## ${i + 1}. ${it.title || "Saved " + (it.kind === "nl" ? "reply" : "turn")}\n\n${it.text}`);
   return `${text.trim()}\n\n---\nAttached:\n\n${parts.join("\n\n")}`.trim();
 }
-function docPart(it, i) {
+function withAttached(text) {
+  if (!chatView) return text;
+  return withAttachedItems(text, attachedItems, attached);
+}
+function withAttachedFor(name, text) {
+  const items = name === attached ? attachedItems : (sessionAttaches.get(name) || []);
+  return withAttachedItems(text, items, name);
+}
+function docPart(it, i, target = attached) {
   const head = `## ${i + 1}. Document: ${it.title || it.file?.name || "untitled"}`;
-  if (it.file && attached && hostOf(attached) === it.file.host) {
+  if (it.file && target && hostOf(target) === it.file.host) {
     return it.file.linked
       ? `${head}\n\nThe file: ${it.file.path}`
       : `${head}\n\nThe file: ${it.file.path}\nIts text: ${it.file.path}.txt`;
@@ -1593,6 +1935,8 @@ function attachQuote(item) {
 }
 
 export {
-  attachFromShelf, attachQuote, closeMenu, editInBox, fillMenu, fitMsg, hasAnyAttachments,
-  migrateComposerKey, preloadModels, renderAttached, sessionAttaches, useDraft,
+  attachFromShelf, attachQuote, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2PaletteKey,
+  hasAnyAttachments, insertSkillIntoChat, invalidateSlashSkills, keepChat2Draft, migrateComposerKey, preloadModels,
+  renderAttached, renderChat2Attached, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft,
+  useDraft, withAttachedFor, withMentions,
 };

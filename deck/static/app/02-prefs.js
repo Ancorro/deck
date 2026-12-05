@@ -133,6 +133,8 @@ function show(v, connect = true) {
 let screenOn = false, screenAuto = false, screenFor = "", screenDismissed = "";
 function syncSplit() {
   $("#app").classList.toggle("review", reviewOn || webOn || codeOn || pluginsOn || chat2On || ((screenOn || boardOn) && wide.matches));
+  const sk = $("#skillshelf");
+  if (sk) sk.hidden = !wide.matches || codeOn || pluginsOn || screenOn || boardOn || webOn;
 }
 function closeAuxPanes() {
   if (webOn) setWeb(false);
@@ -207,6 +209,7 @@ $(".tabbar").addEventListener("click", (e) => {
   }
   if (["term", "code", "web", "screen", "board"].includes(v)) {
     setWeb(v === "web"); setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
+    if (v === "term" && reviewOn) setReview(false);
     if (v !== "term" && chat2On) coreHooks.setChat2?.(false);
   }
   show("term");
@@ -387,11 +390,11 @@ function placeHarness() {
   const before = (ref, node) => { if (ref.previousElementSibling !== node) ref.before(node); };
   const send = $("#say button[type=submit]");
   if (wide.matches && !$("#say").hidden) {
-    append($("#say .msgfield"), $("#msgmenu"), $(".msgbar"));
+    append($("#say .msgfield"), $("#msgmenu"), $("#msgbar"));
     prepend($("#say .mbl"), $("#upbtn"), $("#mic"), $("#harnessbtn"));
     append($("#say .msgact"), send);
   } else {
-    prepend($(".keybar .keys"), $("#harnessbtn"), $(".msgbar"));
+    prepend($(".keybar .keys"), $("#harnessbtn"), $("#msgbar"));
     append($(".keybar"), $("#msgmenu"));
     append($("#say .msgside"), $("#upbtn"), $("#mic"));
     append($("#say"), send);
@@ -420,7 +423,7 @@ function placeHarness() {
   const isAgy = curType === "agy";
   const hasMode = Boolean(curType && curType !== "pi");
   const isOrch = isAgy && !!chatView?.orchestrator;
-  for (const b of document.querySelectorAll("#say .chatonly, .msgbar .chatonly, #upbtn")) {
+  for (const b of document.querySelectorAll("#say .chatonly, #msgbar .chatonly, #upbtn")) {
     b.hidden = !isChat
       || (b.classList.contains("agyonly") && !isAgy)
       || (b.classList.contains("modeonly") && !hasMode)
@@ -428,7 +431,7 @@ function placeHarness() {
       || (b.classList.contains("noorch") && isOrch);
   }
   // another session: its menu goes; settings reload on same session keeps it open.
-  if (menuReq && menuSession !== attached) closeMenu();
+  if (menuReq && !menuReq.isChat2 && menuSession !== attached) closeMenu();
 }
 wide.addEventListener("change", placeHarness);
 

@@ -431,8 +431,8 @@ $("#bugcancel").onclick = () => bug.close();
 $("#bugform").onsubmit = async (ev) => {
   ev.preventDefault();
   try {
-    const { session } = await api("POST", "/api/bug", { report: $("#bugtext").value.trim() });
-    bug.close(); await poll(); openSession(session);
+    await api("POST", "/api/bug", { report: $("#bugtext").value.trim() });
+    bug.close(); toast("Bug fixer started"); poll();
   } catch (e) { $("#bugerr").textContent = e.message; }
 };
 

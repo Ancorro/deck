@@ -171,13 +171,65 @@ def _notes_files(notes: Path) -> list[str]:
     return files
 
 
+def disabled_set() -> set[str]:
+    """Skill names disabled in Deck settings."""
+    from . import settings
+    return {str(x).strip() for x in (settings.settings().get("disabled_skills") or ()) if str(x).strip()}
+
+
+def _agent_skill_roots(home: Path | None = None) -> list[Path]:
+    h = Path(home or config.HOME)
+    return [
+        h / ".claude" / "skills",
+        h / ".agents" / "skills",
+        h / ".codex" / "skills",
+        h / ".gemini" / "config" / "skills",
+        h / ".cursor" / "skills",
+        h / ".config" / "opencode" / "skills",
+    ]
+
+
+def apply_disabled(src: Path | None = None, disabled: set[str] | None = None, home: Path | None = None) -> None:
+    """Unlink disabled skills (symlinks pointing into DECK_SKILLS) and relink enabled ones in agent skill folders."""
+    src = Path(src or config.SKILLS)
+    if not src.is_dir():
+        return
+    try:
+        src_res = src.resolve()
+    except OSError:
+        return
+    off = disabled_set() if disabled is None else set(disabled)
+    names = skill_names(src)
+    for root in _agent_skill_roots(home):
+        if not root.is_dir():
+            continue
+        for name in names:
+            link = root / name
+            target = src / name
+            is_link = link.is_symlink()
+            if name in off:
+                if is_link:
+                    try:
+                        resolved = link.resolve()
+                        if resolved == target.resolve() or src_res in resolved.parents:
+                            link.unlink()
+                    except OSError:
+                        pass
+            elif not link.exists() and not is_link:
+                try:
+                    os.symlink(str(target), str(link), target_is_directory=True)
+                except OSError:
+                    pass
+
+
 def listing(src: Path | None = None, notes: Path | None = None) -> dict:
     src = Path(src or config.SKILLS)
     notes_dir = Path(notes or config.NOTES)
+    off = disabled_set()
     return {
         "path": str(src),
         "skills": [{"name": n, "description": _description(src / n / "SKILL.md"),
-                    "files": _text_files(src / n)} for n in skill_names(src)],
+                    "files": _text_files(src / n), **({"disabled": True} if n in off else {})} for n in skill_names(src)],
         "notes": {"path": str(notes_dir), "files": _notes_files(notes_dir)},
     }
 
@@ -185,9 +237,12 @@ def listing(src: Path | None = None, notes: Path | None = None) -> dict:
 def slash_skills(src: Path | None = None) -> list[dict]:
     """Skills for Chat's / palette: DECK_SKILLS plus skills shipped by enabled plugins, deduplicated by name."""
     src = Path(src or config.SKILLS)
+    off = disabled_set()
     seen: set[str] = set()
     out: list[dict] = []
     for n in skill_names(src):
+        if n in off:
+            continue
         seen.add(n)
         out.append({"name": n, "description": _description(src / n / "SKILL.md"), "source": ""})
     try:
@@ -202,12 +257,12 @@ def slash_skills(src: Path | None = None) -> list[dict]:
             sdir = pdir / "skills"
             if not sdir.is_dir():
                 continue
-            if (sdir / "SKILL.md").is_file() and p["id"] not in seen:
+            if (sdir / "SKILL.md").is_file() and p["id"] not in seen and p["id"] not in off:
                 seen.add(p["id"])
                 out.append({"name": p["id"], "description": _description(sdir / "SKILL.md"),
                             "source": p.get("displayName") or p["id"]})
             for child in sorted(sdir.iterdir()):
-                if child.is_dir() and (child / "SKILL.md").is_file() and child.name not in seen:
+                if child.is_dir() and (child / "SKILL.md").is_file() and child.name not in seen and child.name not in off:
                     seen.add(child.name)
                     out.append({"name": child.name, "description": _description(child / "SKILL.md"),
                                 "source": p.get("displayName") or p["id"]})

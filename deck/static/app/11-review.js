@@ -1,5 +1,5 @@
 // ---- Web (PC): a web page beside the chat, in the reader's place ----
-import { $, HOME_HOST, api, boardOn, chat2On, codeOn, coreHooks, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
+import { $, HOME_HOST, api, boardOn, chat2On, codeOn, confirmTwice, coreHooks, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachQuote } from "./09-composer.js";
@@ -67,7 +67,7 @@ document.addEventListener("click", (e) => {
 const openLink = (url) => webOn ? openWeb(url) : window.open(url, "_blank", "noopener");
 
 // ---- Review (PC): read-only document view beside the chat ----
-let reviewDoc = "", docBodyDoc = "", docRender = 0, docTabs = [], reviewCur = null;
+let reviewDoc = "", docBodyDoc = "", docRender = 0, docTabs = [], reviewCur = null, docEditing = false, docDirty = false;
 try { docTabs = JSON.parse(localStorage.getItem("deck-review-tabs") || "[]"); } catch { /* none */ }
 const docTitle = (it) => it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
 function saveReview() {
@@ -89,9 +89,24 @@ function setReview(on) {
     setPlugins(true, "shelf");
     return;
   }
+  docEditing = false;
+  docDirty = false;
   setReviewPane(false);
   syncSplit();
   fit?.fit();
+}
+function openSkillReview(path) {
+  if (webOn) setWeb(false);
+  if (codeOn) setCode(false);
+  if (pluginsOn) setPlugins(false);
+  if (screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
+  if (boardOn) setBoard(false);
+  if (chat2On) coreHooks.setChat2?.(false);
+  setReviewPane(true);
+  syncSplit();
+  fit?.fit();
+  show("term");
+  return openDoc(`skill:${path}`, true);
 }
 
 // Skill files ("skill:<skill>/<path>") as read-only Review tabs.
@@ -134,6 +149,10 @@ async function docTabsRender(fresh = true) {
     $("#docdl").hidden = true;
     $("#docreload").hidden = true;
     $("#docsrc").hidden = true;
+    if ($("#docedit")) $("#docedit").hidden = true;
+    if ($("#docsave")) $("#docsave").hidden = true;
+    docEditing = false;
+    docDirty = false;
     $("#docbody").replaceChildren(h("p", { class: "hint" }, "Drag something from the shelf here, or drop a PDF or text file."));
   }
   return items;
@@ -141,8 +160,15 @@ async function docTabsRender(fresh = true) {
 function closeDoc(id) {
   docTabs = docTabs.filter((x) => x !== id);
   if (reviewDoc === id) {
+    docEditing = false;
+    docDirty = false;
     reviewDoc = docTabs.at(-1) || "";
     if (reviewDoc) return openDoc(reviewDoc);
+    if (!pluginsOn && reviewOn) {
+      saveReview();
+      setReview(false);
+      return;
+    }
   }
   docTabsRender();
 }
@@ -183,15 +209,74 @@ async function openDoc(id, fresh = false) {
   const switching = docBodyDoc !== id;
   docBodyDoc = id;
   reviewCur = it;
+  docEditing = false;
+  docDirty = false;
   watchLinked(it);
   const md = it.kind !== "doc" || /\.(md|markdown)$/i.test(it.title || "") || it.file?.type === "text/markdown";
+  const editBtn = $("#docedit"), saveBtn = $("#docsave");
   const text = () => {
+    docEditing = false;
+    docDirty = false;
     $("#docsrc").hidden = !md;
+    if (editBtn) { editBtn.hidden = !it.skill; editBtn.textContent = "Edit"; }
+    if (saveBtn) { saveBtn.hidden = true; saveBtn.disabled = true; }
     body.replaceChildren(md && !docSource
       ? Object.assign(h("div", { class: "cprose" }), { innerHTML: chatMarkdown(frontMatterAsCode(it.text)) })
       : h("pre", { class: "doctext" }, it.text));
     if (switching) body.scrollTop = 0;
   };
+  const enterEdit = () => {
+    if (!it.skill) return;
+    clearDocWatch();
+    docEditing = true;
+    docDirty = false;
+    $("#docsrc").hidden = true;
+    if (editBtn) { editBtn.hidden = false; editBtn.textContent = "Preview"; }
+    const ta = h("textarea", { class: "doceditor", spellcheck: "false", "aria-label": `Edit ${docTitle(it)}` });
+    ta.value = it.text || "";
+    const save = async () => {
+      if (!saveBtn || saveBtn.disabled) return;
+      saveBtn.disabled = true;
+      try {
+        await api("PUT", "/api/skills/file", { path: it.skill, text: ta.value });
+        it.text = ta.value;
+        skillDocs.set(id, it);
+        docDirty = false;
+        toast("Saved");
+      } catch (err) {
+        saveBtn.disabled = false;
+        toast(err.message || "Could not save skill file");
+      }
+    };
+    if (saveBtn) {
+      saveBtn.hidden = false;
+      saveBtn.disabled = true;
+      saveBtn.onclick = save;
+    }
+    ta.addEventListener("input", () => {
+      docDirty = ta.value !== (it.text || "");
+      if (saveBtn) saveBtn.disabled = !docDirty;
+    });
+    ta.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        save();
+      }
+    });
+    body.replaceChildren(ta);
+    ta.focus();
+  };
+  if (editBtn) {
+    editBtn.hidden = !it.skill;
+    editBtn.textContent = "Edit";
+    editBtn.onclick = () => {
+      if (!docEditing) { enterEdit(); return; }
+      if (docDirty && !confirmTwice(editBtn, "Discard?")) return;
+      text();
+      watchLinked(it);
+    };
+  }
+  if (saveBtn) { saveBtn.hidden = true; saveBtn.disabled = true; }
   $("#docsrc").hidden = true;
   docSrcLabel();
   $("#docsrc").onclick = () => {
@@ -253,6 +338,7 @@ for (const [btn, by] of [["#doczoomout", -1], ["#doczoomin", 1]]) $(btn).onclick
   $("#docbody").style.setProperty("--doczoom", docZoom);
 };
 $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
+  if (docEditing) return;
   const sel = getSelection(), q = sel?.toString().trim();
   if (!q || q.length < 3 || !$("#docbody").contains(sel.anchorNode)) return;
   const doc = $("#doctabs .doctab.on")?.title || "the document";
@@ -260,4 +346,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, openDoc, openLink, openWeb, setReview, setReviewPane, setWeb, webOn };
+export { docFileUrl, docTitle, openDoc, openLink, openSkillReview, openWeb, setReview, setReviewPane, setWeb, webOn };

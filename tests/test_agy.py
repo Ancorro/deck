@@ -399,6 +399,40 @@ def test_mode_switch_in_place_and_restarts_when_leaving_yolo(agy):
     assert not a.yolo and a.restarting and killed
 
 
+def test_agy_auto_mode_stays_non_yolo_and_prompts_while_yolo_is_separate(agy):
+    a = agy
+    ready_session(a)
+    killed = []
+    a.kill = lambda: killed.append(True)
+
+    # Switching from YOLO to "auto" restarts without --dangerously-skip-permissions and sets ACP mode "auto".
+    a.yolo = True
+    a.slash_mode("auto")
+    assert a.mode == "auto" and not a.yolo and a.restarting and killed
+    assert a.b.prefs["mode"] == "auto" and a.b.prefs["yolo"] is False
+
+    # In "auto" mode, Deck must NOT silently auto-approve irreversible permission prompts from agy.
+    a.restarting = False
+    a.active_turns = 1
+    a.event({
+        "jsonrpc": "2.0", "id": "p-irrev", "method": "session/request_permission",
+        "params": {
+            "sessionId": "session-1",
+            "toolCall": {"name": "run_command", "title": "rm -rf /tmp/x", "rawInput": {"CommandLine": "rm -rf /tmp/x"}},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}],
+        },
+    })
+    assert any(e["t"] == "ask" and "rm -rf /tmp/x" in e["title"] for e in events(a))
+
+    # Explicit "yolo" switches out of plan mode (sending modeId="default") and enables auto-approval.
+    a.current_mode = "plan"
+    a.slash_mode("yolo")
+    assert a.yolo and a.mode == "yolo"
+    assert sent(a)[-1]["method"] == "session/set_mode"
+    assert sent(a)[-1]["params"] == {"sessionId": "session-1", "modeId": "default"}
+
+
 def test_compact_runs_natively_in_place(agy):
     a = agy
     ready_session(a)

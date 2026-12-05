@@ -264,6 +264,27 @@ class Claude(Adapter):
     HOOKS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Notification", "PreToolUse")
     STOP_WAIT = 10.0  # seconds after the Stop hook to wait for the turn's turn_duration record
     EFFORTS = ("low", "medium", "high", "xhigh", "max")
+    MODES = (
+        ("Ask before tools", "default"),
+        ("Accept edits", "acceptEdits"),
+        ("Auto", "auto"),
+        ("Plan", "plan"),
+        ("Don't ask", "dontAsk"),
+        ("Skip permissions (YOLO)", "bypassPermissions"),
+    )
+    VALID_MODES = {v for _, v in MODES}
+    MODE_ALIASES = {
+        "ask": "default",
+        "manual": "default",
+        "accept-edits": "acceptEdits",
+        "acceptedits": "acceptEdits",
+        "edits": "acceptEdits",
+        "dont-ask": "dontAsk",
+        "dontask": "dontAsk",
+        "yolo": "bypassPermissions",
+        "bypass": "bypassPermissions",
+        "bypasspermissions": "bypassPermissions",
+    }
     _state_lock = threading.RLock()
     _cache_lock = threading.Lock()
     _settings_cache: dict = {"key": None, "data": {}}
@@ -288,7 +309,13 @@ class Claude(Adapter):
         self.prompt_lines, self.cancelled_at = 1, None
         self.stopping = None  # when the Stop hook came, while its turn_duration record is awaited: see hook()
         self.ready = False  # its input box hasn't shown yet (wait_ready)
+        self.restarting = False
         pr = b.prefs
+        if "yolo" in pr:
+            self.yolo = bool(pr["yolo"])
+        saved_mode = pr.get("mode") if pr.get("mode") in self.VALID_MODES else ""
+        if saved_mode:
+            self.yolo = saved_mode == "bypassPermissions"
         if "--effort" in self.args:  # Deck's Settings default: this session's own /effort pick wins over it
             i = self.args.index("--effort")
             default, self.args[i:i + 2] = self.args[i + 1:i + 2] or [""], []
@@ -306,17 +333,26 @@ class Claude(Adapter):
         hooks = {e: [{**({"matcher": "AskUserQuestion"} if e == "PreToolUse" else {}),
                       "hooks": [{"type": "command", "command": hook_cmd}]}] for e in self.HOOKS}
         line = {"type": "command", "command": status_cmd}
-        own = b.prev_resume if resume else ""
+        self._hooks_settings = json.dumps({"hooks": hooks, "statusLine": line})
+        self._bin_name = getattr(b, "custom_bin", "") or "claude"
+        self.argv = self._build_argv()
+
+    def _build_argv(self, resume_id: str = "") -> list[str]:
+        pr = self.b.prefs
+        own = resume_id or (self.b.prev_resume if self.resume else "")
         if own and not (self.projects() / f"{own}.jsonl").exists():  # nothing was said in it, or it's gone: a new one
             own, self.resume = "", False
         conv = ["--resume", own] if own else ["--continue"] if self.resume else []
         model = pr.get("model") or self.default_model
-        bin_name = getattr(b, "custom_bin", "") or "claude"
-        self.argv = [*util.resolve(bin_name), "--settings", json.dumps({"hooks": hooks, "statusLine": line}), *conv,
-                     *([self.YOLO] if self.yolo else []), *self.args,
-                     *(["--model", model] if model else []),
-                     *(["--effort", self.effort] if self.effort else []),
-                     *(["--permission-mode", pr["mode"]] if pr.get("mode") else [])]
+        saved_mode = pr.get("mode") if pr.get("mode") in self.VALID_MODES else ""
+        mode = saved_mode or ("bypassPermissions" if self.yolo else "default")
+        # Always pass an explicit --permission-mode when not bypassing so a host's ~/.claude/settings.json
+        # defaultMode (e.g. bypassPermissions) cannot silently bypass Deck's non-YOLO sessions.
+        perm = [self.YOLO] if mode == "bypassPermissions" else ["--permission-mode", mode]
+        return [*util.resolve(self._bin_name), "--settings", self._hooks_settings, *conv,
+                *perm, *self.args,
+                *(["--model", model] if model else []),
+                *(["--effort", self.effort] if self.effort else [])]
 
     # ---- its terminal ----
     def write(self, s: str) -> None:
@@ -525,6 +561,22 @@ class Claude(Adapter):
             self.b.pref(effort=arg)
             self.type(f"/effort {arg}")
             self.redraw()
+
+    def slash_mode(self, arg: str) -> None:
+        raw = arg.strip()
+        norm = raw if raw in self.VALID_MODES else self.MODE_ALIASES.get(raw.lower(), "")
+        if not norm:
+            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
+        self.mode = norm
+        self.yolo = norm == "bypassPermissions"
+        self.b.pref(mode=norm, yolo=self.yolo)
+        self.redraw(mode=norm)
+        self.b.note(f"Mode: {norm}")
+        self.restart()
+
+    def restart(self) -> None:
+        self.restarting = True
+        self.kill()
 
     def keys(self, keys: list[str]) -> None:
         for i, k in enumerate(keys):
@@ -740,6 +792,9 @@ class Claude(Adapter):
             self.b.note("Conversation compacted")
         elif t == "permission-mode" and ev.get("permissionMode"):
             self.mode = ev["permissionMode"]
+            if self.fresh(ev) and self.mode in self.VALID_MODES and hasattr(self.b, "pref"):
+                self.yolo = self.mode == "bypassPermissions"
+                self.b.pref(mode=self.mode, yolo=self.yolo)
         elif t in ("custom-title", "ai-title"):
             self.b.name(ev.get("customTitle") or ev.get("aiTitle") or "")
 
@@ -898,36 +953,54 @@ class Claude(Adapter):
         # The model it starts on: the session's pick, else the --model it is given (Deck's Default model), else the
         # host's own. The settings file's alone showed a host default it was not running (one host: "fable" for opus)
         flag = self.argv[self.argv.index("--model") + 1] if "--model" in self.argv[:-1] else ""
+        saved_mode = self.b.prefs.get("mode") if self.b.prefs.get("mode") in self.VALID_MODES else ""
         self.redraw(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude",
-                    self.b.prefs.get("mode") or ("bypassPermissions" if self.yolo else "default"))
+                    saved_mode or ("bypassPermissions" if self.yolo else "default"))
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
         clean = getattr(self.b, "clean", False)
-        needs_stamp = first and not clean and not first.startswith("/") and not STAMP.match(first)
-        stamped = stamp_text(first) if needs_stamp else first
-        # Through cmd.exe (a .cmd shim, e.g. one that injects a token) an argument ends at its first newline and loses
-        # % and ^: a multi-line first message (the bug button's report) arrived as its first line. Typed instead.
-        typed = stamped if stamped and via_cmd(self.argv) else ""
-        self.p = Term([*self.argv, *([stamped] if stamped and not typed else [])], self.cwd, env)
-        if first:
-            self.busy = True
-            self.b.state("working")
-        else:
-            self.b.state("your_turn")
-        out = threading.Thread(target=self.pump, daemon=True)
-        out.start()
-        if typed:
-            threading.Thread(target=self.type, args=(typed,), daemon=True).start()
-        while out.is_alive():
-            hooks, self.hooks_pos = self.follow(self.hooks_path, self.hooks_pos)
-            for h in hooks:
-                self.hook(h)
-            recs = self.read_transcript()
-            self.dialog_gone()
-            if self.stopping is not None and time.monotonic() - self.stopping > self.STOP_WAIT:
-                self.working(False)  # Stop came but no turn_duration record: it ends anyway
-            if not (hooks or recs):
-                time.sleep(0.2)
-        return self.p.wait()
+        while True:
+            needs_stamp = first and not clean and not first.startswith("/") and not STAMP.match(first)
+            stamped = stamp_text(first) if needs_stamp else first
+            # Through cmd.exe (a .cmd shim, e.g. one that injects a token) an argument ends at its first newline and loses
+            # % and ^: a multi-line first message (the bug button's report) arrived as its first line. Typed instead.
+            typed = stamped if stamped and via_cmd(self.argv) else ""
+            self.p = Term([*self.argv, *([stamped] if stamped and not typed else [])], self.cwd, env)
+            if first:
+                self.busy = True
+                self.b.state("working")
+            else:
+                self.b.state("your_turn")
+            out = threading.Thread(target=self.pump, daemon=True)
+            out.start()
+            if typed:
+                threading.Thread(target=self.type, args=(typed,), daemon=True).start()
+            while out.is_alive():
+                hooks, self.hooks_pos = self.follow(self.hooks_path, self.hooks_pos)
+                for h in hooks:
+                    self.hook(h)
+                recs = self.read_transcript()
+                self.dialog_gone()
+                if self.stopping is not None and time.monotonic() - self.stopping > self.STOP_WAIT:
+                    self.working(False)  # Stop came but no turn_duration record: it ends anyway
+                if not (hooks or recs):
+                    time.sleep(0.2)
+            code = self.p.wait()
+            if not getattr(self, "restarting", False):
+                return code
+            self.restarting = False
+            first = ""
+            self.ready = False
+            self.reading = True
+            self.trust_asked = False
+            self.screen = ""
+            self.stopping = None
+            self.dialog = None
+            with self.grid_lock:
+                self.grid = Screen(Term.ROWS, Term.COLS)
+            self.working(False)
+            resume_id = self.b.status.get("resume") or self.b.prev_resume
+            self.resume = bool(resume_id)
+            self.argv = self._build_argv(resume_id=resume_id)
 
     def kill(self) -> None:
         if self.p is not None:

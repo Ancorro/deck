@@ -337,3 +337,33 @@ def test_late_end_turn_assistant_record_does_not_rearm_working(tmp_path, monkeyp
     c.read_transcript()
     assert not c.busy and b.status["state"] == "your_turn"
     b.out.close()
+
+
+def test_claude_non_yolo_passes_explicit_permission_mode_and_slash_mode_switches_cleanly(tmp_path, monkeypatch):
+    monkeypatch.setattr(util, "resolve", lambda _: ["claude"])
+    b = chat_bridge.Bridge(str(tmp_path), "perm-test")
+    # Non-YOLO explicitly passes --permission-mode default so ~/.claude/settings.json cannot bypass permissions.
+    c = chat_bridge.Claude(b, [], False, str(tmp_path))
+    assert "--dangerously-skip-permissions" not in c.argv
+    assert c.argv[c.argv.index("--permission-mode") + 1] == "default"
+
+    # YOLO passes --dangerously-skip-permissions without a conflicting --permission-mode flag.
+    c_yolo = chat_bridge.Claude(b, ["--dangerously-skip-permissions"], False, str(tmp_path))
+    assert "--dangerously-skip-permissions" in c_yolo.argv
+    assert "--permission-mode" not in c_yolo.argv
+
+    # Switching from YOLO to plan persists prefs, clears yolo, triggers restart, and omits --dangerously-skip-permissions.
+    killed = []
+    c_yolo.kill = lambda: killed.append(True)
+    c_yolo.slash_mode("plan")
+    assert not c_yolo.yolo and c_yolo.mode == "plan" and c_yolo.restarting and killed
+    assert b.prefs == {"mode": "plan", "yolo": False}
+    rebuilt = c_yolo._build_argv()
+    assert "--dangerously-skip-permissions" not in rebuilt
+    assert rebuilt[rebuilt.index("--permission-mode") + 1] == "plan"
+
+    # Fresh transcript permission-mode record also persists to prefs.
+    c_yolo.quiet = 0
+    c_yolo.record({"type": "permission-mode", "permissionMode": "acceptEdits", "timestamp": "2999-01-01T00:00:00Z"})
+    assert b.prefs == {"mode": "acceptEdits", "yolo": False}
+    b.out.close()

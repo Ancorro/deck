@@ -279,3 +279,24 @@ def test_background_swap_returns_immediately_and_preserves_mid_swap_messages(tmp
         assert [c["text"] for c in cmds if c.get("t") == "say"] == ["during swap"]
     finally:
         b.out.close()
+
+
+def test_swap_agent_clears_saved_prefs_so_modes_do_not_leak_across_agents(tmp_path, monkeypatch):
+    name = "deck-swap-prefs"
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    bridges.store.write_json(bridges._path(name, ".json"), {
+        "name": name, "type": "agy", "cwd": str(tmp_path), "yolo": False, "pid": 1111,
+    }, indent=None)
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    (config.CHAT_DIR / f"{name}.state").write_text(json.dumps({
+        "state": "your_turn",
+        "resume": "agy-conv",
+        "prefs": {"mode": "accept-edits", "model": "gemini-4-neon", "effort": "high", "yolo": False, "orchestrator": {"planner": "p"}},
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(bridges, "stop", lambda _n: None)
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: 2222)
+    sessions.swap_agent(name, "claude", model="opus", background=False)
+    st = sessions.chat_state(name)
+    assert "resume" not in st
+    assert st.get("prefs") == {}

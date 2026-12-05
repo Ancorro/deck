@@ -73,6 +73,27 @@ class Codex(JsonRpcAdapter):
     YOLO = "--dangerously-bypass-approvals-and-sandbox"
 
     MODEL_IN_PROTOCOL = True
+    MODES = (
+        ("Read-only (ask)", "read-only"),
+        ("Workspace write (ask)", "workspace-write"),
+        ("Workspace write (auto)", "auto"),
+        ("Skip permissions (YOLO)", "yolo"),
+    )
+    MODE_SPECS = {
+        "read-only": ("on-request", "read-only", {"type": "readOnly"}),
+        "workspace-write": ("on-request", "workspace-write", {"type": "workspaceWrite"}),
+        "auto": ("never", "workspace-write", {"type": "workspaceWrite"}),
+        "yolo": ("never", "danger-full-access", {"type": "dangerFullAccess"}),
+    }
+    MODE_ALIASES = {
+        "ask": "workspace-write",
+        "default": "workspace-write",
+        "readonly": "read-only",
+        "plan": "read-only",
+        "bypass": "yolo",
+        "bypasspermissions": "yolo",
+        "danger-full-access": "yolo",
+    }
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -84,6 +105,13 @@ class Codex(JsonRpcAdapter):
         self.usage, self.limits, self.outputs, self._out_at = {}, {}, {}, {}
         self.model = self.b.prefs.get("model") or self.default_model
         self.effort = self.b.prefs.get("effort")  # /model, /effort: sent with each turn
+        if "yolo" in self.b.prefs:
+            self.yolo = bool(self.b.prefs["yolo"])
+        saved_mode = self.b.prefs.get("mode")
+        self.mode = saved_mode if saved_mode in self.MODE_SPECS else ""
+        if self.mode:
+            self.yolo = self.mode == "yolo"
+        self._mode_override = False
         self.fresh = False  # already fell back to a new thread
         self.instructions = ""
         if "--deck-context" in self.args:
@@ -96,8 +124,13 @@ class Codex(JsonRpcAdapter):
         self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
 
     def policy(self) -> dict:
-        policy = {"approvalPolicy": "never", "sandbox": "danger-full-access"} if self.yolo else \
-            {"approvalPolicy": "on-request", "sandbox": "workspace-write"}
+        if self.mode in self.MODE_SPECS:
+            approval, sandbox, _ = self.MODE_SPECS[self.mode]
+            policy = {"approvalPolicy": approval, "sandbox": sandbox}
+        elif self.yolo:
+            policy = {"approvalPolicy": "never", "sandbox": "danger-full-access"}
+        else:
+            policy = {"approvalPolicy": "on-request", "sandbox": "workspace-write"}
         return {**policy, **({"developerInstructions": self.instructions} if self.instructions else {})}
 
     def bar(self) -> None:
@@ -114,7 +147,7 @@ class Codex(JsonRpcAdapter):
             label = f"{minutes // 1440}d" if minutes and minutes % 1440 == 0 else \
                 f"{minutes // 60}h" if minutes and minutes % 60 == 0 else f"{minutes}m" if minutes else key
             parts.append(f"{label} {limit['usedPercent']}% used")
-        self.b.bar(*parts, *([self.goal] if self.goal else []), self.parts[2])
+        self.b.bar(*parts, *([self.goal] if self.goal else []), mode=self.parts[2])
 
     def rate_limits(self, res: dict) -> None:
         # Rolling updates are sparse: unavailable metadata doesn't erase the previous snapshot.
@@ -136,9 +169,14 @@ class Codex(JsonRpcAdapter):
             if self.turn:  # typed while working: steers the running turn
                 self.request("turn/steer", {"threadId": thread, "expectedTurnId": self.turn, "input": inp})
             else:
+                mode_params = {}
+                if self._mode_override and self.mode in self.MODE_SPECS:
+                    approval, _, sandbox_policy = self.MODE_SPECS[self.mode]
+                    mode_params = {"approvalPolicy": approval, "sandboxPolicy": sandbox_policy}
                 self.request("turn/start", {"threadId": thread, "input": inp,
                                             **({"model": self.model} if self.model else {}),
-                                            **({"effort": self.effort} if self.effort else {})})
+                                            **({"effort": self.effort} if self.effort else {}),
+                                            **mode_params})
                 self.working(True)
         elif t == "abort" and self.turn:
             self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
@@ -224,9 +262,9 @@ class Codex(JsonRpcAdapter):
         tid = th.get("id")
         if tid:
             self.b.save(resume=tid)
-        self.parts = [self.model or res.get("model"), self.effort or res.get("reasoningEffort"),
-                      "yolo" if self.yolo else
-                      res.get("sandbox", {}).get("type") if isinstance(res.get("sandbox"), dict) else res.get("sandbox")]
+        sandbox = res.get("sandbox", {}).get("type") if isinstance(res.get("sandbox"), dict) else res.get("sandbox")
+        mode = self.mode or ("yolo" if self.yolo else sandbox or "workspace-write")
+        self.parts = [self.model or res.get("model"), self.effort or res.get("reasoningEffort"), mode]
         self.bar()
         if not self.parts[1]:  # the model's own default: Codex leaves it out, so the bar showed no effort
             def default(res):
@@ -330,6 +368,20 @@ class Codex(JsonRpcAdapter):
         self.b.pref(effort=effort)
         self.bar()
         self.b.note(f"Effort: {effort} (from the next message)")
+        self.b.state("your_turn")
+
+    def slash_mode(self, arg: str) -> None:
+        raw = arg.strip().lower()
+        norm = raw if raw in self.MODE_SPECS else self.MODE_ALIASES.get(raw, "")
+        if not norm:
+            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
+        self.mode = norm
+        self.yolo = norm == "yolo"
+        self._mode_override = True
+        self.b.pref(mode=norm, yolo=self.yolo)
+        self.parts[2] = norm
+        self.bar()
+        self.b.note(f"Mode: {norm} (from the next message)")
         self.b.state("your_turn")
 
     def slash_effort(self, arg: str) -> None:
@@ -487,6 +539,8 @@ class Codex(JsonRpcAdapter):
                 then(ev.get("result") or {})
 
     def run(self, first: str) -> int:
+        self.parts = [self.model or "", self.effort or "", self.mode or ("yolo" if self.yolo else "workspace-write")]
+        self.bar()
         self.request("initialize", {"clientInfo": {"name": "deck", "title": "Deck", "version": "1"}}, self.started)
         if first:
             self.queue.append(first)

@@ -42,6 +42,13 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 - Added an ORX-inspired grouped provider/model picker (`GET /api/models`) with disk + `localStorage` stale-while-revalidate caching, startup prewarming, live search, manual refresh (`↻`), and in-session agent swapping (`POST /api/sessions/{name}/swap`), plus a `+` attachment picker to choose files/items directly from Shelf or upload from device.
 
 ### Fixes
+- Fixed permission modes across all agent bridges and exposed the **Mode** button and `/mode` switcher for Claude, Codex, OpenCode, Gemini (`agy`), and generic ACP (all agents except Pi):
+  - **Gemini (`agy`)**: separated `auto` ("Auto (safe commands)", which still prompts on irreversible actions) from `yolo` ("Skip permissions (YOLO)"), and ensured switching into `yolo` leaves `plan` mode.
+  - **Claude Code**: non-YOLO sessions now explicitly pass `--permission-mode default` so host `defaultMode: "bypassPermissions"` settings cannot silently bypass Deck; added live `/mode` (`default`, `acceptEdits`, `auto`, `plan`, `dontAsk`, `bypassPermissions`) with clean in-place restart and transcript mode persistence without conflicting `--dangerously-skip-permissions`.
+  - **Codex**: added live `/mode` (`read-only`, `workspace-write`, `auto`, `yolo`) applying per-turn `approvalPolicy` and `sandboxPolicy` overrides and emitting the mode chip in the `mode` slot.
+  - **OpenCode**: non-YOLO sessions now merge `bash: "ask"` and `edit: "ask"` into `OPENCODE_CONFIG_CONTENT` so workspace edits and shell commands prompt instead of auto-allowing; added `/mode` (`ask`, `accept-edits`, `plan`, `yolo`) and `/plan` switching OpenCode's `plan` agent, and fixed the status-bar `mode` slot.
+  - **Generic ACP**: switching `/mode` now clears `yolo` and `allow_all` so stricter modes prompt as expected, and offers an explicit YOLO option alongside agent-advertised modes.
+  - **Agent swap**: `swap_agent` now clears saved `prefs` (`model`, `effort`, `mode`, `orchestrator`, `yolo`) when changing agent type so incompatible mode names do not leak across bridges.
 - Chat tool cards and notes-file detection now read `agy` 1.5.22+'s capitalized `Edits` array (`Target`/`Replacement` hunks) as red/green diffs instead of a raw JSON row, and `agy` multi-edit permission cards show the tool kind and edit count.
 
 ## 0.7.0 (2026-12-01)

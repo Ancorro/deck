@@ -416,11 +416,14 @@ function placeHarness() {
   }
   if ($("#say").hidden) append($(".keys .kright"), $("#upbtn"));
   const isChat = $("#term").classList.contains("chat");
-  const isAgy = sessions.find((s) => s.name === attached)?.type === "agy";
+  const curType = sessions.find((s) => s.name === attached)?.type || "";
+  const isAgy = curType === "agy";
+  const hasMode = Boolean(curType && curType !== "pi");
   const isOrch = isAgy && !!chatView?.orchestrator;
   for (const b of document.querySelectorAll("#say .chatonly, .msgbar .chatonly, #upbtn")) {
     b.hidden = !isChat
       || (b.classList.contains("agyonly") && !isAgy)
+      || (b.classList.contains("modeonly") && !hasMode)
       || (b.classList.contains("orchonly") && !isOrch)
       || (b.classList.contains("noorch") && isOrch);
   }

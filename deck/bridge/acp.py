@@ -92,6 +92,10 @@ class Acp(JsonRpcAdapter):
         self.session_id = self.b.prev_resume if self.resume else ""
         self.model = self.b.prefs.get("model") or self.default_model or ""
         self.mode = self.b.prefs.get("mode") or ""
+        if "yolo" in self.b.prefs:
+            self.yolo = bool(self.b.prefs["yolo"])
+        if self.mode == "yolo":
+            self.yolo = True
         self.allow_all = False
         self.cmd_str = self._pop_flag("--acp-cmd") or os.environ.get("DECK_ACP_CMD", "").strip()
         self.context_file = self._pop_flag("--deck-context")
@@ -150,7 +154,7 @@ class Acp(JsonRpcAdapter):
     def _update_bar(self) -> None:
         label = Path(_split_cmd(self.cmd_str)[0]).stem if _split_cmd(self.cmd_str) else "ACP"
         parts = [self.model or label]
-        self.b.bar(*parts, mode=self.mode)
+        self.b.bar(*parts, mode="yolo" if self.yolo else (self.mode or "ask"))
 
     def run(self, first: str) -> int:
         argv = self._resolve_argv()
@@ -208,7 +212,7 @@ class Acp(JsonRpcAdapter):
                 self.mode = str(modes["currentModeId"])
         if self.model and any(m.get("modelId") == self.model for m in self.available_models):
             self.rpc_req("session/set_model", {"sessionId": self.session_id, "modelId": self.model})
-        if self.mode and any(m.get("id") == self.mode for m in self.available_modes):
+        if self.mode and self.mode != "yolo" and any(m.get("id") == self.mode for m in self.available_modes):
             self.rpc_req("session/set_mode", {"sessionId": self.session_id, "modeId": self.mode})
         self._update_bar()
         self.ready.set()
@@ -410,17 +414,40 @@ class Acp(JsonRpcAdapter):
         self._update_bar()
 
     def slash_mode(self, arg: str) -> None:
-        if not self.available_modes:
-            self.b.note("This ACP agent did not advertise selectable modes")
-            return
+        choices = [(str(m.get("name") or m.get("id")), str(m.get("id"))) for m in self.available_modes if m.get("id")]
+        if not choices:
+            choices = [("Ask before tools", "ask")]
+        if not any(cid == "yolo" for _, cid in choices):
+            choices.append(("Skip permissions (YOLO)", "yolo"))
         if arg:
-            self._set_mode(arg)
-            return
-        self.pick("Mode", [(str(m.get("name") or m.get("id")), str(m.get("id"))) for m in self.available_modes], self._set_mode)
+            raw = arg.strip()
+            low = raw.lower()
+            if low in ("yolo", "bypass", "bypasspermissions"):
+                self._set_mode("yolo")
+                return
+            match = next((cid for name, cid in choices if low in (cid.lower(), name.lower())), "")
+            if match:
+                self._set_mode(match)
+                return
+            if self.available_modes:
+                self._set_mode(raw)
+                return
+        self.pick("Permission mode", choices, self._set_mode)
 
     def _set_mode(self, mid: str) -> None:
-        self.mode = str(mid)
-        self.b.pref(mode=self.mode)
-        if self.session_id:
+        mid = str(mid)
+        self.allow_all = False
+        if mid == "yolo":
+            self.yolo = True
+            self.mode = "yolo"
+            self.b.pref(mode="yolo", yolo=True)
+            self._update_bar()
+            self.b.note("Mode: yolo")
+            return
+        self.yolo = False
+        self.mode = "" if mid == "ask" and not self.available_modes else mid
+        self.b.pref(mode=self.mode, yolo=False)
+        if self.session_id and self.mode and any(m.get("id") == self.mode for m in self.available_modes):
             self.rpc_req("session/set_mode", {"sessionId": self.session_id, "modeId": self.mode})
         self._update_bar()
+        self.b.note(f"Mode: {self.mode or 'ask'}")

@@ -147,7 +147,10 @@ function renderStatusBar(ev) {
     eBtn.title = effortVal ? `Effort: ${eBtn.textContent}` : "Choose effort";
   }
   const modeBtn = $('.msgbar button[data-cmd="/mode"]');
-  if (modeBtn) modeBtn.textContent = info?.mode || "Mode";
+  if (modeBtn) {
+    modeBtn.textContent = info?.mode || "Mode";
+    modeBtn.title = info?.mode ? `Permission mode: ${info.mode}` : "Choose permission mode";
+  }
   const ringBtn = $("#statusring");
   if (ringBtn) {
     const pct = parseContextPct(info?.context);

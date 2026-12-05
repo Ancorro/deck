@@ -295,7 +295,7 @@ class Agy(JsonRpcAdapter):
                             self.bar()
                     calls.append(("session/set_config_option",
                                   {"sessionId": self.conv, "configId": "thought_level", "value": want_effort}, on_effort))
-            want_mode = self.mode if self.mode in ("accept-edits", "auto", "plan") else ("" if self.yolo else "default")
+            want_mode = "default" if self.yolo else (self.mode if self.mode in ("accept-edits", "auto", "plan") else "default")
             if want_mode and want_mode != self.current_mode:
                 def on_mode(_res, err):
                     if not err:
@@ -538,14 +538,18 @@ class Agy(JsonRpcAdapter):
 
         self.request("session/list", {"cwd": self.cwd}, then)
 
+    MODE_ALIASES = {"default": "ask", "bypass": "yolo", "bypasspermissions": "yolo"}
+
     def slash_mode(self, arg: str) -> None:
         modes = [("Ask before tools", "ask"), ("Accept edits", "accept-edits"),
-                 ("Auto approve tools", "auto"), ("Plan", "plan")]
-        if arg not in {value for _, value in modes}:
+                 ("Auto (safe commands)", "auto"), ("Plan", "plan"), ("Skip permissions (YOLO)", "yolo")]
+        norm = self.MODE_ALIASES.get(arg.strip().lower(), arg.strip().lower()) if arg else ""
+        if norm not in {value for _, value in modes}:
             return self.pick("Agent mode", modes, self.slash_mode)
+        arg = norm
         was_yolo = self.yolo
         self.mode = "" if arg == "ask" else arg
-        self.yolo = arg == "auto"
+        self.yolo = arg == "yolo"
         self.allow_all = False
         self.b.pref(mode=self.mode, yolo=self.yolo)
         # Switching out of --dangerously-skip-permissions requires restarting agy acp without the flag.
@@ -554,7 +558,7 @@ class Agy(JsonRpcAdapter):
             self.b.note(f"Mode: {arg}")
             self.restart()
             return
-        mode_id = "default" if arg == "ask" else arg
+        mode_id = "default" if arg in ("ask", "yolo") else arg
         self.current_mode = mode_id
         if self.ready and self.conv:
             def on_mode(_res, err):

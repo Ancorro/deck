@@ -799,10 +799,12 @@ function showHarness(on) {
   if (on) { closeMenu(); closeSlash(); }
   const cur = sessions.find((x) => x.name === attached);
   const isAgy = cur?.type === "agy";
+  const hasMode = Boolean(cur?.type && cur.type !== "pi");
   const isOrch = isAgy && !!chatView?.orchestrator;
   for (const b of document.querySelectorAll("#harness .chatonly")) {
     b.hidden = !chatView
       || (b.classList.contains("agyonly") && !isAgy)
+      || (b.classList.contains("modeonly") && !hasMode)
       || (b.classList.contains("orchonly") && !isOrch)
       || (b.classList.contains("noorch") && isOrch);
   }
@@ -929,7 +931,7 @@ const SLASH_COMMANDS = [
   { name: "model", desc: "Switch model or agent", menu: true },
   { name: "effort", desc: "Set reasoning effort", agents: ["claude", "codex", "agy", "opencode"], menu: true },
   { name: "thinking", desc: "Set thinking level", agents: ["pi"], menu: true },
-  { name: "mode", desc: "Switch permission or interaction mode", agents: ["agy", "acp"], menu: true },
+  { name: "mode", desc: "Switch permission or interaction mode", agents: ["agy", "claude", "codex", "opencode", "acp"], menu: true },
   { name: "compact", desc: "Compact conversation context" },
   { name: "resume", desc: "Resume an earlier conversation", menu: true },
   { name: "new", desc: "Start a fresh conversation in this tab" },

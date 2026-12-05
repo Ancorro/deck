@@ -194,13 +194,18 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
         in_pos = in_path.stat().st_size
     except OSError:
         in_pos = 0
-    # Reset resume/session id when switching to a different agent CLI; keep chat log intact.
+    # Reset resume/session id and agent-specific saved prefs when switching to a different agent CLI; keep chat log intact.
     st = chat_state(name)
     if agent != old_type:
         for k in ("resume", "thread", "conv", "session_id", "orchestrator", "planner", "executor", "effort", "mode"):
             st.pop(k, None)
+        if isinstance(st.get("prefs"), dict):
+            for k in ("model", "effort", "mode", "orchestrator", "yolo"):
+                st["prefs"].pop(k, None)
     if model:
         st["model"] = model
+        if isinstance(st.get("prefs"), dict):
+            st["prefs"].pop("model", None)
     elif agent != old_type:
         st.pop("model", None)
     st["state"] = "your_turn"

@@ -197,6 +197,32 @@ def test_codex_yolo_policy_and_dev_instructions(offline, bridge, tmp_path):
     assert c.policy() == {"approvalPolicy": "never", "sandbox": "danger-full-access", "developerInstructions": "Deck note"}
 
 
+def test_codex_slash_mode_overrides_turn_policy_and_persists(codex):
+    codex.thread = "th1"
+    codex.slash_mode("read-only")
+    assert codex.mode == "read-only" and not codex.yolo
+    assert codex.b.prefs == {"mode": "read-only", "yolo": False}
+    assert codex.policy() == {"approvalPolicy": "on-request", "sandbox": "read-only"}
+    codex.command({"t": "say", "text": "inspect repo"})
+    p = sent(codex)[-1]["params"]
+    assert p["approvalPolicy"] == "on-request" and p["sandboxPolicy"] == {"type": "readOnly"}
+
+    codex.slash_mode("auto")
+    assert codex.mode == "auto" and not codex.yolo
+    assert codex.policy() == {"approvalPolicy": "never", "sandbox": "workspace-write"}
+    codex.command({"t": "say", "text": "run tests"})
+    p = sent(codex)[-1]["params"]
+    assert p["approvalPolicy"] == "never" and p["sandboxPolicy"] == {"type": "workspaceWrite"}
+
+    codex.slash_mode("yolo")
+    assert codex.mode == "yolo" and codex.yolo
+    assert codex.policy() == {"approvalPolicy": "never", "sandbox": "danger-full-access"}
+    codex.command({"t": "say", "text": "deploy"})
+    p = sent(codex)[-1]["params"]
+    assert p["approvalPolicy"] == "never" and p["sandboxPolicy"] == {"type": "dangerFullAccess"}
+    assert any(e.get("t") == "status" and e.get("mode") == "yolo" for e in events(codex.b))
+
+
 @pytest.mark.parametrize("choice,decision", [("Allow", "accept"), ("Allow for session", "acceptForSession"),
                                              ("Deny", "decline")])
 def test_codex_approvals(codex, choice, decision):
@@ -320,6 +346,44 @@ def test_opencode_permissions_ask_or_auto_allow(opencode):
     assert opencode.calls[-1] == ("POST", "/session/ses1/permissions/per2", {"response": "once"})
     opencode.event({"type": "permission.asked", "properties": {"id": "per3", "sessionID": "other"}})
     assert opencode.calls[-1][1].endswith("per2")  # another session's: not ours to answer
+
+
+def test_opencode_non_yolo_injects_ask_permissions_and_supports_mode_and_plan(offline, bridge, tmp_path, monkeypatch):
+    seen_envs = []
+    monkeypatch.setattr(opencode_mod.subprocess, "Popen", lambda argv, **k: seen_envs.append(k.get("env")) or Proc())
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps({"instructions": ["ctx.md"], "permission": {"read": {"*.env": "deny"}}}))
+    o = OpenCode(bridge, [], False, str(tmp_path))
+    assert o.mode == "ask" and not o.yolo
+    cfg = json.loads(seen_envs[-1]["OPENCODE_CONFIG_CONTENT"])
+    assert cfg["instructions"] == ["ctx.md"]
+    assert cfg["permission"] == {"read": {"*.env": "deny"}, "bash": "ask", "edit": "ask"}
+
+    o.calls = []
+    o.http = lambda method, path, body=None, timeout=30: o.calls.append((method, path, body))
+    killed = []
+    o.kill = lambda: killed.append(True)
+    o.sid = "ses1"
+
+    # /plan switches to OpenCode's plan agent and sends any inline prompt in plan mode.
+    o.slash_plan("outline the refactor")
+    assert o.mode == "plan" and o.agent == "plan" and not o.yolo and killed
+    assert o.b.prefs == {"mode": "plan", "yolo": False}
+    assert o.queue[-1] == {"t": "say", "text": "outline the refactor"}
+
+    # Switching from plan to accept-edits sets agent back to build and updates permissions to bash=ask, edit=allow.
+    o.restarting = False
+    o.sid = "ses1"
+    o.slash_mode("accept-edits")
+    assert o.mode == "accept-edits" and o.agent == "build" and not o.yolo
+    cfg2 = json.loads(o._serve_env()["OPENCODE_CONFIG_CONTENT"])
+    assert cfg2["permission"]["bash"] == "ask" and cfg2["permission"]["edit"] == "allow"
+    o.sid = "ses1"
+    o.command({"t": "say", "text": "apply it"})
+    assert o.calls[-1][2]["agent"] == "build"
+
+    # YOLO mode does not inject permission overrides.
+    o.slash_mode("yolo")
+    assert o.mode == "yolo" and o.yolo and o._serve_env() is None
 
 
 def test_opencode_question_tool_reply_and_reject(opencode):

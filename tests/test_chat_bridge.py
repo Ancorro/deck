@@ -84,7 +84,8 @@ def test_resume_and_codex_events(tmp_path, monkeypatch):
     assert not c.asks
     b2.out.close()
     events = [json.loads(line) for line in (tmp_path / "s.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert any(e.get("parts") == ["model", "low", "Context 25% used", "5h 12% used", "7d 34% used", "yolo"] for e in events)
+    assert any(e.get("parts") == ["model", "low", "Context 25% used", "5h 12% used", "7d 34% used"] and e.get("mode") == "yolo"
+               for e in events)
     assert [e["blocks"][0]["text"] for e in events if e.get("m") == "plan-turn"] == ["- Working: Inspect", "- Done: Inspect"]
     assert [e["out"] for e in events if e.get("t") == "tool_end" and e["id"] == "cmd"][-1] == "authoritative"
     assert any(e.get("t") == "answered" and e["id"] == "codex-42" for e in events)
@@ -253,17 +254,18 @@ def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar():
     from deck import chat_bridge
     c = chat_bridge.Codex.__new__(chat_bridge.Codex)
     sent, bars, notes, states = [], [], [], []
-    c.b = type("B", (), {"bar": lambda self, *p, **k: bars.append(p), "note": lambda self, t, err=False: notes.append(t),
+    c.b = type("B", (), {"bar": lambda self, *p, **k: bars.append((p, k.get("mode", ""))),
+                         "note": lambda self, t, err=False: notes.append(t),
                          "state": lambda self, s: states.append(s)})()
     c.request = lambda m, p, then=None: sent.append((m, p)) or (then and then({"goal": {"objective": p.get("objective", "x"), "status": p["status"]}}))
     c.thread, c.goal, c.busy, c.parts, c.usage, c.limits = "t1", "", False, ["gpt", "high", ""], {}, {}
     c.slash_goal("raise coverage")
     assert sent[-1] == ("thread/goal/set", {"threadId": "t1", "origin": "user", "objective": "raise coverage", "status": "active"})
-    assert bars[-1] == ("gpt", "high", "Goal: raise coverage", "") and c.busy
+    assert bars[-1] == (("gpt", "high", "Goal: raise coverage"), "") and c.busy
     c.slash_goal("pause")
     assert sent[-1][1]["status"] == "paused" and "objective" not in sent[-1][1]
     c.event({"method": "thread/goal/updated", "params": {"threadId": "t1", "goal": {"objective": "raise coverage", "status": "complete"}}})
-    assert bars[-1] == ("gpt", "high", "") and notes == ["Goal met"]
+    assert bars[-1] == (("gpt", "high"), "") and notes == ["Goal met"]
     c.slash_goal("clear")
     assert sent[-1] == ("thread/goal/clear", {"threadId": "t1", "origin": "user"})
 
@@ -273,15 +275,15 @@ def test_opencode_bar_shows_the_sessions_cost():
     from deck import chat_bridge
     c = chat_bridge.OpenCode.__new__(chat_bridge.OpenCode)
     bars = []
-    c.b = type("B", (), {"bar": lambda self, *p, mode="": bars.append(tuple(x for x in p if x))})()  # as Bridge.bar
+    c.b = type("B", (), {"bar": lambda self, *p, mode="": bars.append((tuple(x for x in p if x), mode))})()  # as Bridge.bar
     c.roles, c.used, c.costs, c.yolo, c.shown = {}, {}, {}, False, ["", "", ""]
     reply = {"role": "assistant", "providerID": "openrouter", "modelID": "kimi", "agent": "build"}
     c.message_info({**reply, "id": "a", "cost": 0})
-    assert bars[-1] == ("kimi", "build")
+    assert bars[-1] == (("kimi",), "build")
     c.message_info({**reply, "id": "a", "cost": 0.01})
     c.message_info({**reply, "id": "a", "cost": 0.02})
     c.message_info({**reply, "id": "b", "cost": 0.0345})
-    assert bars[-1] == ("kimi", "$0.05", "build")
+    assert bars[-1] == (("kimi", "$0.05"), "build")
 
 
 def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):

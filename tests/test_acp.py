@@ -103,3 +103,32 @@ def test_acp_interactive_permission_card_and_binary_discovery(tmp_path, monkeypa
 
     monkeypatch.setattr(settings, "load_settings", lambda: {"acp_command": f'"{Path(sys.executable).as_posix()}" -c "pass"'})
     assert Path(agents.find_binary("acp")).resolve() == Path(sys.executable).resolve()
+
+
+def test_acp_slash_mode_clears_yolo_and_allow_all(tmp_path):
+    b = Bridge(str(tmp_path / "chat3"), "acp-mode")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--yolo"], False, str(tmp_path))
+    sent = []
+    a.send = lambda obj: sent.append(obj)
+    a.session_id = "acp-sess-99"
+    a.available_modes = [{"id": "ask", "name": "Ask"}, {"id": "plan", "name": "Plan"}]
+    a.allow_all = True
+    assert a.yolo is True
+
+    # Switching to a stricter mode must disable yolo and allow_all so subsequent requests prompt.
+    a.slash_mode("plan")
+    assert a.yolo is False and a.allow_all is False and a.mode == "plan"
+    assert b.prefs["mode"] == "plan" and b.prefs["yolo"] is False
+    assert sent[-1]["method"] == "session/set_mode"
+    assert sent[-1]["params"] == {"sessionId": "acp-sess-99", "modeId": "plan"}
+
+    a.event({
+        "jsonrpc": "2.0", "id": "p3", "method": "session/request_permission",
+        "params": {"toolCall": {"title": "Run shell"}, "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"}]},
+    })
+    assert a.asking() is True
+
+    # Switching back to YOLO re-enables auto-approval.
+    a.slash_mode("yolo")
+    assert a.yolo is True and a.mode == "yolo" and b.prefs["yolo"] is True
+    b.out.close()

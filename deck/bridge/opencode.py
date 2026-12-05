@@ -40,13 +40,29 @@ class OpenCode(Adapter):
     YOLO = "--auto"
 
     MODEL_IN_PROTOCOL = True
+    MODES = (
+        ("Ask before tools", "ask"),
+        ("Accept edits", "accept-edits"),
+        ("Plan", "plan"),
+        ("Skip permissions (YOLO)", "yolo"),
+    )
+    MODE_SPECS = {
+        "ask": ("build", {"bash": "ask", "edit": "ask"}),
+        "accept-edits": ("build", {"bash": "ask", "edit": "allow"}),
+        "plan": ("plan", {"bash": "ask"}),
+        "yolo": ("build", None),
+    }
+    MODE_ALIASES = {
+        "default": "ask",
+        "build": "ask",
+        "edits": "accept-edits",
+        "acceptedits": "accept-edits",
+        "bypass": "yolo",
+        "bypasspermissions": "yolo",
+    }
 
     def __init__(self, *a):
         super().__init__(*a)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
-        self.base = f"http://127.0.0.1:{self.port}"
         self.sid, self.roles, self.parts, self.users = None, {}, {}, set()
         self.queue, self._qlock = [], threading.RLock()
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -56,12 +72,47 @@ class OpenCode(Adapter):
         default = {"providerID": provider, "modelID": model} if model else None
         self.model = self.b.prefs.get("model") or default  # /model's pick: {providerID, modelID}, sent with each prompt
         self.variant = self.b.prefs.get("effort")  # /effort's pick: the model's variant (OpenCode's effort), likewise
+        if "yolo" in self.b.prefs:
+            self.yolo = bool(self.b.prefs["yolo"])
+        saved_mode = self.b.prefs.get("mode")
+        self.mode = saved_mode if saved_mode in self.MODE_SPECS else ("yolo" if self.yolo else "ask")
+        self.yolo = self.mode == "yolo"
+        self.agent = "plan" if self.mode == "plan" else ""
+        self.restarting = False
         self.used = {}  # the model of the latest reply: what /compact summarizes with
         self.said, self.resent = "", 0.0  # the last message sent; when it went again without sampling settings
         self.shown = ["", "", ""]  # the bar: model, variant, mode
         self.costs = {}  # each reply's cost in dollars, by message id: the bar's session cost chip
+        self._spawn_server()
+
+    def _serve_env(self) -> dict | None:
+        """Merge Deck's permission rules for the active mode into OPENCODE_CONFIG_CONTENT."""
+        perms = self.MODE_SPECS.get(self.mode, ("build", None))[1]
+        if perms is None or (getattr(self.b, "clean", False) and "mode" not in self.b.prefs):
+            return None
+        env = dict(os.environ)
+        raw = env.get("OPENCODE_CONFIG_CONTENT") or ""
+        try:
+            cfg = json.loads(raw) if raw.strip() else {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+        except ValueError:
+            cfg = {}
+        existing = cfg.get("permission")
+        merged = {**(existing if isinstance(existing, dict) else {}), **perms}
+        cfg["permission"] = merged
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(cfg)
+        return env
+
+    def _spawn_server(self) -> None:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.base = f"http://127.0.0.1:{self.port}"
         argv = [*util.resolve("opencode"), "serve", "--hostname", "127.0.0.1", "--port", str(self.port), *self.args]
+        env = self._serve_env()
         self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, cwd=self.cwd,
+                                  **({"env": env} if env is not None else {}),
                                   start_new_session=not util.WINDOWS, **util.SUBPROCESS_KW)
 
     def http(self, method: str, path: str, body=None, timeout: float = 30):
@@ -86,7 +137,8 @@ class OpenCode(Adapter):
             self.said = str(c["text"])
             self.http("POST", f"/session/{sid}/prompt_async", {"parts": [{"type": "text", "text": str(c["text"])}],
                                                                 **({"model": self.model} if self.model else {}),
-                                                                **({"variant": self.variant} if self.variant else {})})
+                                                                **({"variant": self.variant} if self.variant else {}),
+                                                                **({"agent": self.agent} if self.agent else {})})
             self.working(True)
         elif t == "abort":
             self.http("POST", f"/session/{sid}/abort", {})
@@ -142,8 +194,10 @@ class OpenCode(Adapter):
                     self._archived_cost += self.costs.pop(old_k)
                 self.costs[mid] = info["cost"]
             if not info.get("summary"):  # a /compact summary's agent ("compaction") isn't the session's mode
-                self.shown = [info.get("modelID"), info.get("variant"),
-                              "yolo" if self.yolo else info.get("agent") or info.get("mode")]
+                mode = getattr(self, "mode", "") or ("yolo" if self.yolo else info.get("agent") or info.get("mode"))
+                if not self.yolo and info.get("agent") == "plan":
+                    mode = "plan"
+                self.shown = [info.get("modelID"), info.get("variant"), mode]
             self.bar()
             if (info.get("error") or {}).get("name") == "MessageAbortedError":
                 self.b.note("Stopped")
@@ -156,7 +210,7 @@ class OpenCode(Adapter):
     def bar(self) -> None:
         """Model, variant, the session's cost so far (none while it's $0: free models), mode."""
         cost = getattr(self, "_archived_cost", 0.0) + sum(self.costs.values())
-        self.b.bar(*self.shown[:2], f"${cost:.2f}" if cost >= 0.005 else "", self.shown[2])
+        self.b.bar(*self.shown[:2], f"${cost:.2f}" if cost >= 0.005 else "", mode=self.shown[2])
 
     def event(self, ev: dict) -> None:
         t, pr = ev.get("type"), ev.get("properties") or {}
@@ -260,64 +314,82 @@ class OpenCode(Adapter):
         if self.model:  # this session's own picks
             model = "/".join((self.model.get("providerID", ""), self.model.get("modelID", "")))
             variant = self.last_variant(model)
-        self.shown = [model or "OpenCode", self.variant or variant, "yolo" if self.yolo else "build"]
+        self.shown = [model or "OpenCode", self.variant or variant, self.mode]
         self.bar()  # its replies correct it
-        for _ in range(240):  # the server takes a few seconds to come up
-            if self.p.poll() is not None:
-                return self.p.returncode
-            try:
-                sessions = self.http("GET", "/session?" + urllib.parse.urlencode({"directory": self.cwd}))
-                break
-            except urllib.error.HTTPError as e:  # it's up but refuses (e.g. a bad OPENCODE_CONFIG_CONTENT): say why
-                self.b.note(f"OpenCode's server: {e.code} {e.read().decode(errors='replace')[:500]}", err=True)
+        while True:
+            for _ in range(240):  # the server takes a few seconds to come up
+                if self.p.poll() is not None:
+                    return self.p.returncode
+                try:
+                    sessions = self.http("GET", "/session?" + urllib.parse.urlencode({"directory": self.cwd}))
+                    break
+                except urllib.error.HTTPError as e:  # it's up but refuses (e.g. a bad OPENCODE_CONFIG_CONTENT): say why
+                    self.b.note(f"OpenCode's server: {e.code} {e.read().decode(errors='replace')[:500]}", err=True)
+                    self.p.kill()
+                    return 1
+                except OSError:  # not listening yet
+                    time.sleep(0.25)
+            else:
+                self.b.note("OpenCode's server didn't start", err=True)
                 self.p.kill()
                 return 1
-            except OSError:  # not listening yet
-                time.sleep(0.25)
-        else:
-            self.b.note("OpenCode's server didn't start", err=True)
-            self.p.kill()
-            return 1
-        mine = sorted((s for s in sessions or [] if not s.get("parentID")), key=lambda s: (s.get("time") or {}).get("updated", 0))
-        own = None
-        if self.resume and self.b.prev_resume:  # this session's own conversation; else the folder's newest
-            try:
-                own = self.http("GET", f"/session/{urllib.parse.quote(self.b.prev_resume, safe='')}")
-            except urllib.error.HTTPError:
-                pass  # deleted
-        own = own or (mine[-1] if self.resume and mine else None)
-        if own:
-            sid = own["id"]
-            self.b.name(own.get("title", "") if not own.get("title", "").startswith("New session") else "")
-            for m in self.http("GET", f"/session/{urllib.parse.quote(str(sid), safe='')}/message") or []:
-                self.message_info(m.get("info") or {})
-                for p in m.get("parts") or []:
-                    self.part(p)
-        else:
-            sid = self.http("POST", "/session", {})["id"]
-        self.b.save(resume=sid)
-        self.b.state("your_turn")
-        self._export_dirty = True
-        with self._qlock:
-            self.sid = sid
-            self.save_export()
-            events = self._opener.open(self.base + "/event")  # subscribed before the first message goes
-            queued, self.queue = self.queue, []
-            for q in queued:
-                self.command(q)
-            if first:
-                self.command({"t": "say", "text": first})
-        with events:
-            try:
-                for line in events:
-                    if line.startswith(b"data:"):
-                        try:
-                            self.event(json.loads(line[5:]))
-                        except ValueError:
-                            pass
-            except (OSError, http.client.HTTPException):  # the server is gone (exited, or killed by /resume, /new)
-                pass
-        return self.p.wait()
+            mine = sorted((s for s in sessions or [] if not s.get("parentID")),
+                          key=lambda s: (s.get("time") or {}).get("updated", 0))
+            own = None
+            if self.resume and self.b.prev_resume:  # this session's own conversation; else the folder's newest
+                try:
+                    own = self.http("GET", f"/session/{urllib.parse.quote(self.b.prev_resume, safe='')}")
+                except urllib.error.HTTPError:
+                    pass  # deleted
+            own = own or (mine[-1] if self.resume and mine else None)
+            if own:
+                sid = own["id"]
+                self.b.name(own.get("title", "") if not own.get("title", "").startswith("New session") else "")
+                for m in self.http("GET", f"/session/{urllib.parse.quote(str(sid), safe='')}/message") or []:
+                    self.message_info(m.get("info") or {})
+                    for p in m.get("parts") or []:
+                        self.part(p)
+            else:
+                sid = self.http("POST", "/session", {})["id"]
+            self.b.save(resume=sid)
+            self.b.state("your_turn")
+            self._export_dirty = True
+            with self._qlock:
+                self.sid = sid
+                self.save_export()
+                events = self._opener.open(self.base + "/event")  # subscribed before the first message goes
+                queued, self.queue = self.queue, []
+                for q in queued:
+                    self.command(q)
+                if first:
+                    self.command({"t": "say", "text": first})
+                    first = ""
+            with events:
+                try:
+                    for line in events:
+                        if line.startswith(b"data:"):
+                            try:
+                                self.event(json.loads(line[5:]))
+                            except ValueError:
+                                pass
+                except (OSError, http.client.HTTPException):  # the server is gone (exited, or killed by /resume, /new)
+                    pass
+            code = self.p.wait()
+            if not self.restarting:
+                return code
+            self.restarting = False
+            self.working(False)
+            with self._qlock:
+                self.b.prev_resume = self.b.status.get("resume") or self.b.prev_resume
+                self.resume = bool(self.b.prev_resume)
+                self.sid = None
+                self.roles, self.parts, self.users = {}, {}, set()
+            with self.b.lock:
+                self.b.out.flush()
+                self.b.out.close()
+                self.b.out = open(self.b.out_path, "w", encoding="utf-8")
+            self.b.emit({"t": "clear", "log": time.time_ns()})
+            self._spawn_server()
 
     def save_export(self) -> None:
         """The conversation as `opencode export` writes it, next to the chat's log: what Move host and the other hosts'
@@ -386,6 +458,40 @@ class OpenCode(Adapter):
         self.bar()
         self.b.note(f"Effort: {variant} (from the next message)")
         self.b.state("your_turn")
+
+    def restart(self) -> None:
+        with self._qlock:
+            self.sid = None
+        self.restarting = True
+        self.kill()
+
+    def slash_mode(self, arg: str) -> None:
+        raw = arg.strip().lower()
+        norm = raw if raw in self.MODE_SPECS else self.MODE_ALIASES.get(raw, "")
+        if not norm:
+            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
+        old_agent, old_perms = self.MODE_SPECS.get(self.mode, ("build", None))
+        new_agent, new_perms = self.MODE_SPECS[norm]
+        self.mode = norm
+        self.yolo = norm == "yolo"
+        if new_agent == "plan":
+            self.agent = "plan"
+        elif old_agent == "plan" or self.agent == "plan":
+            self.agent = "build"
+        self.b.pref(mode=norm, yolo=self.yolo)
+        self.shown[2] = norm
+        self.bar()
+        self.b.note(f"Mode: {norm}")
+        if old_perms != new_perms:
+            self.restart()
+        else:
+            self.b.state("your_turn")
+
+    def slash_plan(self, arg: str) -> None:
+        if self.mode != "plan":
+            self.slash_mode("plan")
+        if arg:
+            self.command({"t": "say", "text": arg})
 
     def slash_effort(self, arg: str) -> None:
         """/effort [variant]: the variants (effort levels) of the model in use."""

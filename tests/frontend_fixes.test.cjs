@@ -386,3 +386,21 @@ test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits 
   assert.equal(ctx.notesChange({ Path: 'C:\\Users\\u\\Desktop\\projects\\infra\\AGENTS.md', Edits: payload.Edits }), true);
   assert.equal(ctx.notesChange(payload), false);
 });
+
+test('Mode button and /mode slash command are enabled for all permission-capable agents except pi', () => {
+  const html = read('deck/static/index.html');
+  const prefs = read('deck/static/app/02-prefs.js');
+  const composer = read('deck/static/app/09-composer.js');
+  const chat = read('deck/static/app/07-chat.js');
+
+  assert.match(html, /button type="button" data-cmd="\/mode" class="chatonly modeonly"/);
+  assert.doesNotMatch(html, /data-cmd="\/mode"[^>]*agyonly/);
+  assert.match(prefs, /const hasMode = Boolean\(curType && curType !== "pi"\);/);
+  assert.match(prefs, /b\.classList\.contains\("modeonly"\) && !hasMode/);
+  assert.match(composer, /const hasMode = Boolean\(cur\?\.type && cur\.type !== "pi"\);/);
+  assert.match(composer, /name: "mode", desc: "Switch permission or interaction mode", agents: \["agy", "claude", "codex", "opencode", "acp"\], menu: true/);
+  assert.match(chat, /"accept-edits": "Accept edits"/);
+  assert.match(chat, /"workspace-write": "Workspace write"/);
+  assert.match(chat, /"read-only": "Read-only"/);
+  assert.match(chat, /default: "Ask"/);
+});

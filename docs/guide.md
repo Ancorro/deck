@@ -121,14 +121,14 @@ A script hands files to the device that pressed its key through the folder in `$
 
 **Key row** (phone, or PC with the message box off): Harness, Esc, Tab, ⇧Tab, ^C, ↑ ↓ ← →, ⏎. Settings → Appearance → Quick keys picks which show (`hidekeys`).
 
-**Message box**: type and Send (adds Enter). One tap on Send submits on finger lift and closes the keyboard. Text is kept if the terminal is disconnected. With a keyboard, Enter sends and Shift+Enter inserts a newline. In a chat, Ctrl+Enter (Cmd+Enter on a Mac) sends the waiting messages now, as their Send now does, with the box's text if any. On a PC the box is a compact bar with Harness and Resume on the left, and Mode (agy chats), Model, Effort (chats), `+` (attach files, chats), mic and Send on the right. On a phone `+` sits left of the box. Settings → Appearance → Message box off hides it; phones then type straight into the terminal.
+**Message box**: type and Send (adds Enter). One tap on Send submits on finger lift and closes the keyboard. Text is kept if the terminal is disconnected. With a keyboard, Enter sends and Shift+Enter inserts a newline. In a chat, Ctrl+Enter (Cmd+Enter on a Mac) sends the waiting messages now, as their Send now does, with the box's text if any. On a PC the box is a compact bar with Harness and Resume on the left, and Model, Effort, Mode (all chats except Pi), `+` (attach files, chats), mic and Send on the right. On a phone `+` sits left of the box. Settings → Appearance → Message box off hides it; phones then type straight into the terminal.
 
 **Harness** pop-up:
 
 | Item | Where | Effect |
 |---|---|---|
 | Compact, Resume | All agents | Types `/compact` or `/resume` + Enter (chats: the bridge's own call) |
-| New, Model, Effort | Chats | `/new`, `/model`, `/effort` |
+| New, Model, Effort, Mode | Chats | `/new`, `/model`, `/effort`, `/mode` (Mode on all agents except Pi) |
 | Sampling | OpenCode | See [OpenCode](#opencode) |
 | Project | All | Sets the session's project (see [Projects](#projects)) |
 | Restart | Agents | Relaunches the agent in its folder with the same YOLO (skip permissions) setting, continuing its conversation (see [Restart](#restart)) |
@@ -205,7 +205,7 @@ Settings that affect chats: Jump to newest replies (`chatjump`: returning to a c
 
 Naming: a chat is named by the agent (Claude, OpenCode, Pi) or, until then, by its first message (Codex never names one). Renaming the tab renames the conversation in the agent's own lists.
 
-Slash commands: the bridge turns `/compact`, `/resume`, `/new`, `/model` and `/effort` into each agent's own call and passes other slash commands to the agent. Resume lists this folder's past conversations; the picked one continues in the same chat. A session's Model, Effort and mode (Claude's `/mode`; agy's Mode button) choices persist across Restart, Resume and New.
+Slash commands: the bridge turns `/compact`, `/resume`, `/new`, `/model`, `/effort` and `/mode` into each agent's own call and passes other slash commands to the agent. Resume lists this folder's past conversations; the picked one continues in the same chat. A session's Model, Effort and Mode choices persist across Restart, Resume and New (all permission-capable agents: Claude, Codex, OpenCode, agy and ACP; Pi has no permission modes).
 
 Claude chats: the bridge types into Claude's terminal only once its input box has shown (up to 90 s at start), and after a `/model` or `/effort` waits for its reply (up to 20 s) before typing the next line. Lines sent while Claude is still starting wait their turn; Stop ends the wait. Typed earlier, Claude took them all as one input.
 

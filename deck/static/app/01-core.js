@@ -388,6 +388,7 @@ function startPointerDrag(box, opts) {
 const draftSessions = new Map();
 const pendingDeletes = new Map();
 const pendingPatches = new Map();
+const pendingUpserts = new Map();
 let serverSessions = [], draftSeq = 0;
 function isDraft(name) { return Boolean(name && draftSessions.has(fullName(name))); }
 function getDraft(name) { return name ? (draftSessions.get(fullName(name)) || null) : null; }
@@ -395,11 +396,18 @@ function composeSessions(list) {
   const now = Date.now();
   for (const [k, exp] of pendingDeletes) if (exp <= now) pendingDeletes.delete(k);
   for (const [k, entry] of pendingPatches) if (entry.until <= now) pendingPatches.delete(k);
-  const out = [];
+  for (const [k, entry] of pendingUpserts) if (entry.until <= now) pendingUpserts.delete(k);
+  const out = [], seen = new Set();
   for (const s of list) {
+    seen.add(s.name);
     if (pendingDeletes.has(s.name)) continue;
     const p = pendingPatches.get(s.name);
     out.push(p ? { ...s, ...p.patch } : s);
+  }
+  for (const [k, entry] of pendingUpserts) {
+    if (seen.has(k) || pendingDeletes.has(k)) continue;
+    const p = pendingPatches.get(k);
+    out.push(p ? { ...entry.item, ...p.patch } : entry.item);
   }
   for (const d of draftSessions.values()) out.push(d);
   return out;
@@ -425,15 +433,16 @@ function createDraft({ host = "", type = "claude", computer = false, worktree = 
   syncLocalSessions();
   return draft;
 }
-function dropDraft(name) {
+function dropDraft(name, sync = true) {
   const key = fullName(name);
   if (!draftSessions.delete(key)) return false;
-  syncLocalSessions();
+  if (sync) syncLocalSessions();
   return true;
 }
 function markPendingDelete(name, ttlMs = 8000) {
   const key = fullName(name);
   pendingDeletes.set(key, Date.now() + ttlMs);
+  pendingUpserts.delete(key);
   serverSessions = serverSessions.filter((s) => s.name !== key);
   syncLocalSessions();
 }
@@ -456,18 +465,20 @@ function clearSessionPatch(name) {
   const key = fullName(name);
   if (pendingPatches.delete(key)) syncLocalSessions();
 }
-function upsertSession(row, host = HOME_HOST) {
+function upsertSession(row, host = HOME_HOST, ttlMs = 8000) {
   if (!row || !row.name) return;
   const targetHost = row.host || host || HOME_HOST;
   const name = row.name.includes("/") ? row.name : `${targetHost}/${row.name}`;
   const item = { ...row, name, host: targetHost, deck: row.deck !== false, offline: false };
   pendingDeletes.delete(name);
+  pendingUpserts.set(name, { item, until: Date.now() + ttlMs });
   const idx = serverSessions.findIndex((s) => s.name === name);
   if (idx >= 0) serverSessions = [...serverSessions.slice(0, idx), item, ...serverSessions.slice(idx + 1)];
   else serverSessions = [...serverSessions, item];
   syncLocalSessions();
 }
 function shown(list) {
+  for (const s of list) pendingUpserts.delete(s.name);
   serverSessions = list;
   sessions = composeSessions(list);
   coreHooks.onSessions?.(sessions, syncSeen);

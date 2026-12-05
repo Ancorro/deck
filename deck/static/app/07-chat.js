@@ -523,8 +523,12 @@ function migrateDraftChat(draftName, realFull, row) {
     saveChat2State();
   }
   migrateComposerKey(draftName, realFull);
-  dropDraft(draftName);
-  if (row) upsertSession(row, hostOf(realFull));
+  if (row) {
+    dropDraft(draftName, false);
+    upsertSession(row, hostOf(realFull));
+  } else {
+    dropDraft(draftName);
+  }
   if (wasAttached || wasRight || v?.outbox?.length) connectChat(realFull);
   if (wasRight) syncChat2Picker();
   return v;

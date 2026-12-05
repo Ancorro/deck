@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Fixed PC Split Chat (`#chat2pane`) jumping off a newly created session when sending its first message: `migrateDraftChat()` now replaces the draft with the real session atomically before running session sync (`dropDraft(..., false)` followed by `upsertSession()`), and `upsertSession()` keeps a short TTL-guarded `pendingUpserts` entry so a stale `/api/sessions/stream` snapshot cannot temporarily drop the new session and kick the right pane to another chat.
 - Narrowed the expanded PC session column (`#padcol`) to `200px` (~80% of the previous `252px`, and `min(200px, 34vw)` on narrow PC windows) and updated single-pane chat centering (`--padw`) to match.
 - Added framing-bypass fallback for **Web view** in PC browsers (`/api/web/probe` + `/api/web/proxy`): external sites that block framing (such as GitHub) now render inside an opaque sandboxed iframe (`X-Frame-Options: SAMEORIGIN`, no `allow-same-origin`, SSRF-hardened global-IP + redirect + pinned-DNS validation) with in-pane link/form navigation and an **Open tab ↗** link, while local/tailnet pages still load directly.
 - Fixed hanging user messages and session-to-session messages: enabled `NATIVE_QUEUE = True` on Gemini (`agy`) so busy background-task sessions no longer hold messages in Deck's local hold queue waiting for **Send now**, and passed `"now": True` from `POST /api/agent/sessions/{name}/send` so inter-session messages dispatch immediately to busy agents.

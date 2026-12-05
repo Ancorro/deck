@@ -23,7 +23,7 @@ function loadCoreHelpers() {
     coreHooks: { onSessions: () => {}, remoteHost: () => 'desk' },
     fullName: (n) => (!n || n.includes('/') ? n : `cloud/${n}`),
     render: () => { renders++; },
-    Map, Date, Math, Object, Boolean, Array,
+    Map, Set, Date, Math, Object, Boolean, Array,
   };
   vm.createContext(ctx);
   vm.runInContext(
@@ -298,6 +298,111 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   assert.equal(savedRight, 1);
   assert.equal(syncedRight, 1);
   assert.deepEqual(connected, ['cloud/deck-claude-2', 'cloud/deck-codex-3']);
+});
+
+test('split-view right-pane draft stays attached through migrateDraftChat and stale session snapshots', () => {
+  const coreStart = coreSrc.indexOf('const draftSessions = new Map();');
+  const coreEnd = coreSrc.indexOf('async function poll()', coreStart);
+  const coreBlock = coreSrc.slice(coreStart, coreEnd);
+
+  const migStart = chatSrc.indexOf('function migrateDraftChat(');
+  const migEnd = chatSrc.indexOf('function connectChat(', migStart);
+  const migBlock = chatSrc.slice(migStart, migEnd);
+
+  const candStart = chatSrc.indexOf('function chat2Candidates(');
+  const candEnd = chatSrc.indexOf('function syncChat2HasText(', candStart);
+  const candBlock = chatSrc.slice(candStart, candEnd);
+
+  const syncStart = chatSrc.indexOf('function syncChat2Picker(');
+  const syncEnd = chatSrc.indexOf('function setChat2(', syncStart);
+  const syncBlock = chatSrc.slice(syncStart, syncEnd);
+
+  for (const extraChats of [[{ name: 'cloud/other', host: 'cloud', chat: true, running: true, title: 'Other', created: 2 }], []]) {
+    const attachedCalls = [], connected = [];
+    let detached = 0;
+    const baseSessions = [
+      { name: 'cloud/left', host: 'cloud', chat: true, running: true, title: 'Left', created: 1 },
+      ...extraChats,
+    ];
+    const titleEl = { textContent: '' };
+    const ctx = {
+      HOME_HOST: 'cloud',
+      AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
+      prefs: { hosting: true },
+      sessions: [],
+      syncSeen: '1',
+      attached: 'cloud/left',
+      chat2On: true,
+      chat2Name: '',
+      chat2View: null,
+      chatCache: new Map(),
+      coreHooks: { onSessions: () => ctx.syncChat2Picker(), remoteHost: () => 'desk' },
+      fullName: (n) => (!n || n.includes('/') ? n : `cloud/${n}`),
+      hostOf: (n) => (n.includes('/') ? n.slice(0, n.indexOf('/')) : 'cloud'),
+      hostLabel: (h) => h,
+      tint: () => '#ff6a33',
+      icon: () => '✳',
+      ICON: { computer: '▭' },
+      $: (sel) => (sel === '#chat2title' ? titleEl : null),
+      render: () => {},
+      setAttached: (n) => { ctx.attached = n; },
+      saveState: () => {},
+      sessionKey: () => 'deck-session',
+      saveChat2State: () => {},
+      migrateComposerKey: () => {},
+      syncChat2Chips: () => {},
+      attachChat2: (n) => { attachedCalls.push(n); ctx.chat2Name = n; },
+      detachChat2: () => { detached++; ctx.chat2View = null; },
+      connectChat: (n) => connected.push(n),
+      Map, Set, Date, Math, Object, Boolean, Array,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      `${coreBlock}\n${migBlock}\n${candBlock}\n${syncBlock}\n` +
+      'this.createDraft = createDraft; this.shown = shown; this.markPendingDelete = markPendingDelete; ' +
+      'this.migrateDraftChat = migrateDraftChat; this.syncChat2Picker = syncChat2Picker; ' +
+      'this.getSessions = () => sessions;',
+      ctx,
+    );
+
+    ctx.shown(baseSessions);
+    const draft = ctx.createDraft({ host: 'cloud', type: 'claude' });
+    const rightView = { name: draft.name, outbox: [], restored: false };
+    ctx.chatCache.set(draft.name, rightView);
+    ctx.chat2Name = draft.name;
+    ctx.chat2View = rightView;
+    ctx.syncChat2Picker();
+    assert.equal(ctx.chat2Name, draft.name);
+    attachedCalls.length = 0;
+    detached = 0;
+
+    // Sending first message materializes the draft into a real session: must stay on it.
+    ctx.migrateDraftChat(draft.name, 'cloud/deck-claude-new', {
+      name: 'deck-claude-new', chat: true, running: true, title: 'New session', created: 10,
+    });
+    assert.equal(ctx.chat2Name, 'cloud/deck-claude-new');
+    assert.equal(ctx.chat2View, rightView);
+    assert.equal(detached, 0);
+    assert.deepEqual(attachedCalls, []);
+    assert.deepEqual(connected, ['cloud/deck-claude-new']);
+    assert.equal(ctx.getSessions().some((s) => s.name === draft.name), false);
+    assert.equal(ctx.getSessions().some((s) => s.name === 'cloud/deck-claude-new'), true);
+
+    // A stale server snapshot arriving before the backend stream includes the new session must not kick chat2 off it.
+    ctx.shown(baseSessions);
+    assert.equal(ctx.chat2Name, 'cloud/deck-claude-new');
+    assert.equal(detached, 0);
+    assert.deepEqual(attachedCalls, []);
+
+    // Once the server snapshot includes the new session, its authoritative row takes over and deletion works immediately.
+    ctx.shown([
+      ...baseSessions,
+      { name: 'cloud/deck-claude-new', host: 'cloud', chat: true, running: true, title: 'Server title', created: 10 },
+    ]);
+    assert.equal(ctx.getSessions().find((s) => s.name === 'cloud/deck-claude-new')?.title, 'Server title');
+    ctx.markPendingDelete('cloud/deck-claude-new');
+    assert.equal(ctx.getSessions().some((s) => s.name === 'cloud/deck-claude-new'), false);
+  }
 });
 
 test('chat menus are mutually exclusive, right-aligned menus clamp left overflow, and tabMenu includes Restart', () => {

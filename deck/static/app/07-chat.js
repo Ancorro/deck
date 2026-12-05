@@ -33,13 +33,23 @@ function fullStatusPart(p) {
 const STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"];
 const MODE_LABELS = {
   bypassPermissions: "Bypass permissions",
-  acceptEdits: "Accept edits",
   bypass: "Bypass permissions",
-  edits: "Accept edits",
+  "danger-full-access": "Skip permissions",
   yolo: "Skip permissions",
+  acceptEdits: "Accept edits",
+  "accept-edits": "Accept edits",
+  edits: "Accept edits",
+  auto: "Auto",
   ask: "Ask",
+  manual: "Ask",
+  "on-request": "Ask",
+  untrusted: "Ask all",
+  "workspace-write": "Workspace write",
+  "read-only": "Read-only",
+  dontAsk: "Don't ask",
+  build: "Build",
   plan: "Plan",
-  default: "",
+  default: "Ask",
 };
 function classifyStatus(ev, sessName = attached) {
   const rawParts = ev.parts || [];
@@ -397,7 +407,8 @@ function renderDraftStatus(name) {
   if (!d) return;
   const v = chatCache.get(name);
   const label = d.model || AGENT_NAME[d.type] || d.type;
-  const ev = { t: "status", parts: [label, ...(d.effort ? [d.effort] : [])] };
+  const ev = { t: "status", parts: [label, ...(d.effort ? [d.effort] : [])],
+    ...(d.type && d.type !== "pi" ? { mode: prefs.yolo ? "yolo" : "ask" } : {}) };
   if (v) v.lastStatus = ev;
   if (chatView && chatView.name === name) renderStatusBar(ev);
 }
@@ -1106,7 +1117,8 @@ function saveChat2State() {
   } catch { /* fine */ }
 }
 function chat2Candidates() {
-  return sessions.filter((s) => s.chat && !s.draft);
+  return sessions.filter((s) => s.chat && !s.draft && !s.offline && (s.running || s.name === attached || s.name === chat2Name))
+    .sort((a, b) => (a.host === HOME_HOST ? 0 : 1) - (b.host === HOME_HOST ? 0 : 1) || (b.created || 0) - (a.created || 0));
 }
 function syncChat2HasText() {
   $("#chat2say")?.classList.toggle("has-text", Boolean($("#chat2msg")?.value.trim()));

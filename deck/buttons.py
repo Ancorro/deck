@@ -131,14 +131,14 @@ BUG_PROMPT = """You are Deck's bug fixer, in Deck's own checkout. The user press
 {report}
 
 Read ./AGENTS.md first and follow it. Find the cause, fix it, add a regression test where practical, run the tests,
-check it on a test Deck, then commit locally (only push and run `deploy/update-all` when several commits have
-accumulated, the update is large, or the user asks). If the report is
+check it on a test Deck, run the secret-check script (`repo-guard.sh`), then commit, push, and run `deploy/update-all`.
+If the report is
 unclear, ask one short question first. Reply at the end in a few lines: what was wrong and what changed."""
 
 
 def bug_button(report: str, agent: str | None = None) -> dict:
-    """The header's bug button: a session on the Default agent in this checkout that fixes the report and
-    commits it locally (BUG_PROMPT: a push and deploy only after several commits, a large update, or when asked)."""
+    """The header's bug button: a session on the Default agent in this checkout that fixes the report, runs the
+    secret-check script, pushes, and runs `deploy/update-all`."""
     report = report.strip()
     if not report:
         raise ValueError("describe the bug")

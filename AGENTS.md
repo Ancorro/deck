@@ -34,9 +34,9 @@ planned).
 - **A PC has a Deck app window, and the browser still works** (user 2026-11-14: "make a deck native app again"; it
   replaces 2026-10-18's "i dont want a window for deck on pc"). `deck-app.exe` (Windows) shows the same page as the
   browser; nothing may work only in the window. Web pages beside a chat go in the Web pane.
-- **Batch pushes.** Commit locally after testing; do not push or run `deploy/update-all` unless several commits have
-  accumulated or the update is large, or the user asks (user 2026-12-02: "dont push unless several commits or large
-  update to deck").
+- **Push after secret checks.** After testing and verifying locally, run the repository secret check script
+  (`repo-guard.sh`) cleanly before pushing and running `deploy/update-all` (user 2026-12-04: "You can change the rules
+  so that pushing Deck is okay, as long as we do the The script to check for secrets").
 
 ## Running inside Deck
 

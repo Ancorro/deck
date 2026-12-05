@@ -105,6 +105,10 @@ class Codex(JsonRpcAdapter):
         self.parts = ["", "", ""]  # the bar: model, effort, mode
         self.goal = ""  # the bar's Goal chip (set_goal)
         self.usage, self.limits, self.outputs, self._out_at = {}, {}, {}, {}
+        self._limits_at = 0.0
+        self._limits_ts = 0.0
+        self._limits_mtime = 0.0
+        self._limits_cache_path = self.b.out_path.parent / ".codex-limits.json"
         self.model = self.b.prefs.get("model") or self.default_model
         self.effort = self.b.prefs.get("effort")  # /model, /effort: sent with each turn
         if "yolo" in self.b.prefs:
@@ -246,7 +250,36 @@ class Codex(JsonRpcAdapter):
             policy = {"approvalPolicy": "on-request", "sandbox": "workspace-write"}
         return {**policy, **({"developerInstructions": self.instructions} if self.instructions else {})}
 
+    def _sync_cached_limits(self) -> None:
+        try:
+            st = self._limits_cache_path.stat()
+            if st.st_mtime == self._limits_mtime:
+                return
+            data = json.loads(self._limits_cache_path.read_text(encoding="utf-8"))
+            ts = float(data.get("ts") or 0.0)
+            lim = data.get("limits")
+            if isinstance(lim, dict) and ts > self._limits_ts:
+                self._limits_mtime = st.st_mtime
+                self._limits_ts = ts
+                self._limits_at = max(self._limits_at, ts)
+                self.limits.update({k: v for k, v in lim.items() if v is not None})
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _write_cached_limits(self, ts: float) -> None:
+        tmp = self._limits_cache_path.with_name(f".codex-limits.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"ts": ts, "limits": self.limits}), encoding="utf-8")
+            os.replace(tmp, self._limits_cache_path)
+            self._limits_mtime = self._limits_cache_path.stat().st_mtime
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def bar(self) -> None:
+        self._sync_cached_limits()
         parts = self.parts[:2]
         window = self.usage.get("modelContextWindow")
         used = (self.usage.get("last") or {}).get("totalTokens")
@@ -264,7 +297,13 @@ class Codex(JsonRpcAdapter):
 
     def rate_limits(self, res: dict) -> None:
         # Rolling updates are sparse: unavailable metadata doesn't erase the previous snapshot.
-        self.limits.update({k: v for k, v in (res.get("rateLimits") or {}).items() if v is not None})
+        fresh = {k: v for k, v in (res.get("rateLimits") or {}).items() if v is not None}
+        if fresh:
+            self.limits.update(fresh)
+            now = time.time()
+            self._limits_at = now
+            self._limits_ts = now
+            self._write_cached_limits(now)
         self.bar()
 
     def command(self, c: dict) -> None:
@@ -586,6 +625,9 @@ class Codex(JsonRpcAdapter):
                 elif turn.get("status") == "failed":
                     self.b.note(((turn.get("error") or {}).get("message")) or "The turn failed", err=True)
                 self.working(False)
+                if time.time() - self._limits_at >= 60.0:
+                    self._limits_at = time.time()
+                    self.request("account/rateLimits/read", {}, self.rate_limits)
             elif method in ("item/started", "item/completed"):
                 self.item(params.get("item") or {}, done=method == "item/completed")
             elif method in ("item/agentMessage/delta", "item/plan/delta"):

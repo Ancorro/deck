@@ -25,10 +25,11 @@ function fullStatusPart(p) {
   const s = String(p || "").trim();
   if (!s) return "";
   if ((m = s.match(/^ctx\b(.*)$/i))) return `Context${m[1]}`;
-  if ((m = s.match(/^(\S+\s+)?5h\b(.*)$/i))) return `${m[1] || ""}5-hour${m[2]}`;
-  if ((m = s.match(/^(\S+\s+)?(?:wk|7d)\b(.*)$/i))) return `${m[1] || ""}Weekly${m[2]}`;
-  if ((m = s.match(/^(\S+\s+)?(\d+)d\b(.*)$/i))) return `${m[1] || ""}${m[2]}-day${m[3]}`;
-  if ((m = s.match(/^(\S+\s+)?(\d+)h\b(.*)$/i))) return `${m[1] || ""}${m[2]}-hour${m[3]}`;
+  const withUsed = (tail) => /^\s*\d+%$/.test(tail) ? `${tail} used` : tail;
+  if ((m = s.match(/^(\S+\s+)?5h\b(.*)$/i))) return `${m[1] || ""}5-hour${withUsed(m[2])}`;
+  if ((m = s.match(/^(\S+\s+)?(?:wk|7d)\b(.*)$/i))) return `${m[1] || ""}Weekly${withUsed(m[2])}`;
+  if ((m = s.match(/^(\S+\s+)?(\d+)d\b(.*)$/i))) return `${m[1] || ""}${m[2]}-day${withUsed(m[3])}`;
+  if ((m = s.match(/^(\S+\s+)?(\d+)h\b(.*)$/i))) return `${m[1] || ""}${m[2]}-hour${withUsed(m[3])}`;
   if ((m = s.match(/^plan:\s*(.+)$/i))) return `Planner: ${m[1]}`;
   if ((m = s.match(/^exec:\s*(.+)$/i))) return `Executor: ${m[1]}`;
   if (/^med$/i.test(s)) return "Medium";
@@ -56,11 +57,43 @@ const MODE_LABELS = {
   plan: "Plan",
   default: "Ask",
 };
+const latestAgentLimits = new Map();
+function limitBucketKey(sessName, model, limits) {
+  const s = sessName && sessions.find((x) => x.name === sessName);
+  const kind = s?.type || "";
+  if (!kind) return "";
+  if (kind === "agy") {
+    if (limits?.some((x) => /^(?:gemini|claude|gpt)\s/i.test(x))) return "";
+    const m = String(model || "").toLowerCase();
+    if (/\b(?:claude|opus|sonnet|haiku|gpt)\b/.test(m)) return "agy:3p";
+    if (/\b(?:gemini|orchestrator|neon|carbon|hydrogen|argon)\b/.test(m)) return "agy:gemini";
+    return "";
+  }
+  if (kind === "claude" || kind === "codex") return kind;
+  return "";
+}
+function syncLatestLimits(ev, sessName, model, limits) {
+  const key = limitBucketKey(sessName, model, limits);
+  if (!key) return { limits, updated: false, key: "" };
+  const ts = Number(ev?.ts) || 0;
+  const prev = latestAgentLimits.get(key);
+  if (limits.length) {
+    if (!prev || ts >= prev.ts) {
+      const changed = !prev || ts > prev.ts || prev.limits.join("|") !== limits.join("|");
+      latestAgentLimits.set(key, { ts, limits: [...limits] });
+      return { limits, updated: changed, key };
+    }
+    if (prev.ts > ts) return { limits: [...prev.limits], updated: false, key };
+  } else if (prev && prev.ts >= ts) {
+    return { limits: [...prev.limits], updated: false, key };
+  }
+  return { limits, updated: false, key };
+}
 function classifyStatus(ev, sessName = attached) {
   const rawParts = ev.parts || [];
   const parts = rawParts.map((p, i) => i === 0 ? String(p || "") : fullStatusPart(p));
   const mode = MODE_LABELS[ev.mode] ?? (ev.mode || "");
-  const out = { model: parts[0] || "", context: [], limits: [], cost: [], other: [], mode, folder: "", host: "" };
+  const out = { model: parts[0] || "", context: [], limits: [], cost: [], other: [], mode, folder: "", host: "", limitKey: "", limitsUpdated: false };
   for (const p of parts.slice(1)) {
     if (!p) continue;
     if (/^(?:ctx|context)\b/i.test(p)) out.context.push(p);
@@ -68,6 +101,10 @@ function classifyStatus(ev, sessName = attached) {
     else if (/^\$\d/.test(p)) out.cost.push(p);
     else out.other.push(p);
   }
+  const synced = syncLatestLimits(ev, sessName, out.model, out.limits);
+  out.limits = synced.limits;
+  out.limitKey = synced.key;
+  out.limitsUpdated = synced.updated;
   const s = sessName && sessions.find((x) => x.name === sessName);
   if (s) {
     out.host = s.host ? hostLabel(s.host) : "";
@@ -1012,8 +1049,12 @@ function chatEvent(ev) {
   else if (ev.t === "status") {
     v.lastStatus = ev;
     v.orchestrator = !!ev.orchestrator;
-    if (v === chatShown()) renderStatusBar(ev);
+    const info = classifyStatus(ev, v.name);
+    const shown = chatShown();
+    if (v === shown) renderStatusBar(ev);
+    else if (!chatBatch && info.limitsUpdated && shown?.lastStatus && lastStatusInfo?.limitKey === info.limitKey) renderStatusBar(shown.lastStatus);
     if (v === chat2View) renderChat2Status(ev);
+    else if (!chatBatch && info.limitsUpdated && chat2View?.lastStatus && lastChat2StatusInfo?.limitKey === info.limitKey) renderChat2Status(chat2View.lastStatus);
   }
   else if (ev.t === "note") {
     if (ev.err) chatFailure(v, ev.text);

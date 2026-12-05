@@ -72,6 +72,29 @@ def test_hooks_statusline_uses_current_usage_and_pct_fallback(tmp_path, monkeypa
     assert hooks_mod.statusline_main(str(tmp_path), "s2") == 0
     assert "ctx 10% 20k/200k" in capsys.readouterr().out.strip()
 
+    # Rate limits include explicit "% used" and preserve 5h if a later statusline omits five_hour
+    monkeypatch.setattr(
+        sys, "stdin",
+        type("S", (), {"buffer": type("B", (), {"read": lambda self: json.dumps({
+            "context_window": {"used_percentage": 12, "context_window_size": 200_000},
+            "rate_limits": {"five_hour": {"used_percentage": 16.4}, "seven_day": {"used_percentage": 24.1}},
+        }).encode()})()})(),
+    )
+    assert hooks_mod.statusline_main(str(tmp_path), "s3") == 0
+    out3 = capsys.readouterr().out.strip()
+    assert "5h 16% used" in out3 and "wk 24% used" in out3
+
+    monkeypatch.setattr(
+        sys, "stdin",
+        type("S", (), {"buffer": type("B", (), {"read": lambda self: json.dumps({
+            "context_window": {"used_percentage": 14, "context_window_size": 200_000},
+            "rate_limits": {"seven_day": {"used_percentage": 25.0}},
+        }).encode()})()})(),
+    )
+    assert hooks_mod.statusline_main(str(tmp_path), "s3") == 0
+    out4 = capsys.readouterr().out.strip()
+    assert "5h 16% used" in out4 and "wk 25% used" in out4
+
 
 def test_opencode_queues_commands_before_sid_is_ready(tmp_path, monkeypatch):
     b = Bridge(str(tmp_path), "oc")

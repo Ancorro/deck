@@ -1,8 +1,53 @@
 """What Claude Code's hooks and status line hand the bridge (chat_bridge.py hook / statusline <chat dir> <session>):
 appended to the session's files for the Claude adapter to read."""
 import json
+import os
 import sys
+import time
 from pathlib import Path
+
+_LIMIT_WINDOWS = (("five_hour", "5h", 5 * 3600), ("seven_day", "wk", 7 * 86400))
+
+
+def _merge_claude_limits(folder: Path, raw_limits: dict) -> dict[str, int]:
+    """Merge non-null Claude rate_limits with the host's recent cache so omitted windows (e.g. 5h) don't drop."""
+    cache_path = folder / ".claude-limits.json"
+    now = time.time()
+    cached: dict = {}
+    try:
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            cached = loaded
+    except (OSError, ValueError):
+        pass
+    changed = False
+    out: dict[str, int] = {}
+    for key, _name, max_age in _LIMIT_WINDOWS:
+        pct = ((raw_limits or {}).get(key) or {}).get("used_percentage")
+        if pct is not None:
+            try:
+                val = max(0, min(100, round(float(pct))))
+            except (TypeError, ValueError):
+                val = None
+            if val is not None:
+                cached[key] = {"pct": val, "ts": now}
+                out[key] = val
+                changed = True
+                continue
+        prev = cached.get(key)
+        if isinstance(prev, dict) and prev.get("pct") is not None and now - float(prev.get("ts") or 0.0) < max_age:
+            out[key] = int(prev["pct"])
+    if changed:
+        tmp = cache_path.with_name(f".claude-limits.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(cached), encoding="utf-8")
+            os.replace(tmp, cache_path)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return out
 
 
 def hook_main(folder: str, session: str) -> int:
@@ -40,10 +85,10 @@ def statusline_main(folder: str, session: str) -> int:
         else:
             used = cw.get("total_input_tokens")
         parts.append(f"ctx {cw['used_percentage']}%" + (f" {k(used)}/{k(size)}" if used is not None and size else ""))
-    for key, name in (("five_hour", "5h"), ("seven_day", "wk")):
-        pct = ((d.get("rate_limits") or {}).get(key) or {}).get("used_percentage")
-        if pct is not None:
-            parts.append(f"{name} {round(pct)}%")
+    merged_limits = _merge_claude_limits(Path(folder), d.get("rate_limits") or {})
+    for key, name, _max_age in _LIMIT_WINDOWS:
+        if key in merged_limits:
+            parts.append(f"{name} {merged_limits[key]}% used")
     print(" · ".join(parts))
     last = Path(folder) / f"{session}.statusline"
     line = json.dumps({"hook_event_name": "DeckStatus", "parts": parts})

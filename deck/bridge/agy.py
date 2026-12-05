@@ -21,11 +21,56 @@ INFO_COMMANDS = {
 }
 RESET_WORDS = {"reset", "default", "clear", "none"}
 _GENERIC_MODEL_TOKENS = {"gemini", "claude", "gpt", "pro", "orchestrator", "low", "medium", "high", "xhigh", "max", "minimal"}
+USAGE_TTL = 60.0
 
 
 def _model_tokens(mid: str) -> list[str]:
     return [t for t in (mid or "").lower().split("-")
             if t and t not in _GENERIC_MODEL_TOKENS and not re.fullmatch(r"\d+(?:\.\d+)*", t)]
+
+
+def _match_usage_groups(model: str, groups: list[dict]) -> list[dict]:
+    """Match an agy model id (including orchestrator-* and 3P models) to its /usage quota group."""
+    if not groups:
+        return []
+    m = (model or "").lower()
+    spec = set(_model_tokens(model or ""))
+    prefix = m.split("-", 1)[0] if m else ""
+
+    def tokens_of(g: dict) -> set[str]:
+        hay = f"{g.get('name') or ''} {g.get('description') or ''}".lower()
+        return set(re.findall(r"[a-z0-9]+", hay))
+
+    if spec:
+        spec_hits = [g for g in groups if spec & tokens_of(g)]
+        if spec_hits:
+            return spec_hits
+    if prefix:
+        pref_hits = [g for g in groups if prefix in tokens_of(g)]
+        if pref_hits:
+            return pref_hits
+    return list(groups)
+
+
+def _format_usage_chips(model: str, groups: list[dict]) -> list[str]:
+    selected = _match_usage_groups(model, groups)
+    chips = []
+    multi = len(selected) > 1
+    for g in selected:
+        gname = str(g.get("name") or "").strip()
+        tag = f"{gname.split()[0].lower()} " if multi and gname else ""
+        for k in sorted(g.get("buckets") or [], key=lambda k: k.get("window") != "5h"):
+            rem = k.get("remaining_fraction")
+            if rem is None:
+                continue
+            try:
+                frac = max(0.0, min(1.0, float(rem)))
+            except (TypeError, ValueError):
+                continue
+            win = {"5h": "5h", "weekly": "wk"}.get(k.get("window"), k.get("window") or "")
+            pct = round(100 * (1.0 - frac))
+            chips.append(f"{tag}{win} {pct}% used")
+    return chips
 
 
 def _load_computer_mcp(path: str) -> list[dict]:
@@ -177,6 +222,11 @@ class Agy(JsonRpcAdapter):
         self.ctx_size: int | None = None
         self.limits: list[str] = []
         self.limits_at = 0.0
+        self._usage_groups: list[dict] = []
+        self._usage_ts = 0.0
+        self._usage_mtime = 0.0
+        self._usage_fetching = False
+        self._usage_cache_path = self.b.out_path.parent / ".agy-usage.json"
         self.restarting = False
         self.spawn()
 
@@ -806,6 +856,8 @@ class Agy(JsonRpcAdapter):
             if maybe_eff and base in live_ids:
                 model, eff = base, maybe_eff
         self.model, self.limits_at = model, 0.0
+        if self._usage_groups:
+            self.limits = _format_usage_chips(self.model, self._usage_groups)
         self.b.pref(model=model)
         if self.ready and self.conv:
             def on_model(res, err):
@@ -827,6 +879,7 @@ class Agy(JsonRpcAdapter):
         self.kill()
 
     def bar(self) -> None:
+        self._sync_cached_usage()
         parts = [self.model or "agy default"]
         if self.is_orchestrator():
             if self.orch_planner:
@@ -847,11 +900,62 @@ class Agy(JsonRpcAdapter):
             mode = "ask"
         self.b.bar(*parts, mode=mode, orchestrator=self.is_orchestrator())
 
-    def usage(self) -> None:
-        """Plan limits from agy's /usage (5h and weekly quota chips), at most once a minute."""
-        if time.time() - self.limits_at < 60:
+    def _read_usage_cache(self) -> tuple[float, list[dict]]:
+        try:
+            st = self._usage_cache_path.stat()
+            if st.st_mtime == self._usage_mtime and self._usage_groups:
+                return self._usage_ts, self._usage_groups
+            data = json.loads(self._usage_cache_path.read_text(encoding="utf-8"))
+            ts = float(data.get("ts") or 0.0)
+            groups = data.get("groups")
+            if isinstance(groups, list) and groups:
+                self._usage_mtime = st.st_mtime
+                return ts, groups
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return 0.0, []
+
+    def _write_usage_cache(self, ts: float, groups: list[dict]) -> None:
+        tmp = self._usage_cache_path.with_name(f".agy-usage.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps({"ts": ts, "groups": groups}), encoding="utf-8")
+            os.replace(tmp, self._usage_cache_path)
+            self._usage_mtime = self._usage_cache_path.stat().st_mtime
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _sync_cached_usage(self) -> bool:
+        ts, groups = self._read_usage_cache()
+        if not groups or ts <= self._usage_ts:
+            return False
+        self._usage_ts = ts
+        self._usage_groups = groups
+        self.limits_at = max(self.limits_at, ts)
+        self.limits = _format_usage_chips(self.model, groups)
+        return True
+
+    def usage(self, *, force: bool = False) -> None:
+        """Plan limits from agy's /usage (5h and weekly), shared across sessions and refreshed at most once a minute."""
+        now = time.time()
+        ts, cached = self._read_usage_cache()
+        if cached and not force and now - ts < USAGE_TTL:
+            self._usage_ts = ts
+            self._usage_groups = cached
+            self.limits_at = ts
+            chips = _format_usage_chips(self.model, cached)
+            if chips != self.limits:
+                self.limits = chips
+                self.bar()
             return
-        self.limits_at = time.time()
+        if not force and now - self.limits_at < USAGE_TTL:
+            return
+        if self._usage_fetching:
+            return
+        self._usage_fetching = True
+        self.limits_at = now
 
         def go():
             try:
@@ -861,22 +965,16 @@ class Agy(JsonRpcAdapter):
                 groups = (json.loads(out).get("command") or {}).get("data", {}).get("groups") or []
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                 return
-            m = self.model.lower()
-            spec = set(_model_tokens(self.model))
-            prefix = m.split("-", 1)[0] if m else ""
-            spec_hits = [g for g in groups if any(t in str(g.get("name", "")).lower() for t in spec)] if spec else []
-            matched = spec_hits or ([g for g in groups if prefix and prefix in str(g.get("name", "")).lower()] if prefix else [])
-            selected = matched or groups
-            chips = []
-            multi = len(selected) > 1
-            for g in selected:
-                gname = str(g.get("name") or "").strip()
-                tag = f"{gname.split()[0].lower()} " if multi and gname else ""
-                for k in sorted(g.get("buckets") or [], key=lambda k: k.get("window") != "5h"):
-                    if k.get("remaining_fraction") is not None:
-                        win = {"5h": "5h", "weekly": "wk"}.get(k.get("window"), k.get("window") or "")
-                        chips.append(f"{tag}{win} {round(100 * (1 - k['remaining_fraction']))}%")
-            self.limits = chips
+            finally:
+                self._usage_fetching = False
+            if not isinstance(groups, list) or not groups:
+                return
+            fetched_at = time.time()
+            self._usage_ts = fetched_at
+            self._usage_groups = groups
+            self.limits_at = fetched_at
+            self._write_usage_cache(fetched_at, groups)
+            self.limits = _format_usage_chips(self.model, groups)
             self.bar()
         threading.Thread(target=go, daemon=True).start()
 
@@ -935,6 +1033,8 @@ class Agy(JsonRpcAdapter):
             if u.get("size") is not None:
                 self.ctx_size = int(u["size"])
             self.bar()
+            if time.time() - self.limits_at >= USAGE_TTL:
+                self.usage()
         elif kind == "session_info_update":
             if u.get("title"):
                 self.b.name(str(u["title"]))

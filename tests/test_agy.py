@@ -499,6 +499,70 @@ def test_agy_key_launches_chat_with_deck_context_and_supports_xhigh(tmp_path, mo
     assert (tmp_path / "agy-test-context.md").read_text(encoding="utf-8").strip() == "Deck context"
 
 
+def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, monkeypatch):
+    from deck.bridge import agy as agy_mod
+
+    groups = [
+        {
+            "name": "Gemini Models",
+            "description": "Models within this group: Gemini 4 Neon, Orchestrator (Neon), Orchestrator (Argon)",
+            "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.27},
+                {"window": "5h", "remaining_fraction": 0.78},
+            ],
+        },
+        {
+            "name": "Claude and GPT models",
+            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+            "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.90},
+                {"window": "5h", "remaining_fraction": 1.0},
+            ],
+        },
+    ]
+    assert agy_mod._format_usage_chips("gemini-4-neon", groups) == ["5h 22% used", "wk 73% used"]
+    assert agy_mod._format_usage_chips("orchestrator-neon", groups) == ["5h 22% used", "wk 73% used"]
+    assert agy_mod._format_usage_chips("claude-opus-5-5", groups) == ["5h 0% used", "wk 10% used"]
+
+    # Shared host cache lets a second session adopt fresh usage without running agy /usage again
+    monkeypatch.setattr(Agy, "spawn", lambda self: None)
+    calls = []
+
+    class FakeProc:
+        stdout = json.dumps({"command": {"data": {"groups": groups}}})
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return FakeProc()
+
+    monkeypatch.setattr(agy_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(agy_mod.util, "resolve", lambda cmd: [cmd])
+
+    class SyncThread:
+        def __init__(self, target, daemon=True):
+            self._t = target
+
+        def start(self):
+            self._t()
+
+    monkeypatch.setattr(agy_mod.threading, "Thread", SyncThread)
+
+    b1 = Bridge(str(tmp_path), "agy-u1")
+    a1 = Agy(b1, ["--model", "orchestrator-neon"], False, str(tmp_path))
+    a1.usage()
+    assert len(calls) == 1
+    assert a1.limits == ["5h 22% used", "wk 73% used"]
+
+    b2 = Bridge(str(tmp_path), "agy-u2")
+    a2 = Agy(b2, ["--model", "claude-opus-5-5"], False, str(tmp_path))
+    a2.usage()
+    assert len(calls) == 1  # served from shared .agy-usage.json
+    assert a2.limits == ["5h 0% used", "wk 10% used"]
+    b1.out.close()
+    b2.out.close()
+
+
+
 def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch):
     agy.busy, agy.conv = True, "c1"
     agy.asks["acp-perm-1"] = (99, {"Allow": "opt-allow"})

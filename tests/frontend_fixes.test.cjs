@@ -240,8 +240,25 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   assert.equal(bar.hidden, false, 'status line must remain visible on PC chats');
   assert.equal(ring.hidden, false);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
-  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12%', 'Weekly 30%', 'deck', 'desktop']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12% used', 'Weekly 30% used', 'deck', 'desktop']);
 
+  // Newer quota limits from a sibling session of the same agent/pool supersede stale cached limits
+  ctx.sessions.push(
+    { name: 'workstation/g1', host: 'workstation', type: 'agy', project: '/p/a' },
+    { name: 'workstation/g2', host: 'workstation', type: 'agy', project: '/p/b' },
+    { name: 'workstation/c1', host: 'workstation', type: 'agy', project: '/p/c' },
+  );
+  ctx.attached = 'workstation/g1';
+  ctx.renderStatusBar({ t: 'status', ts: 2000, parts: ['gemini-4-neon', 'high', 'Context 10% used', '5h 23% used', 'wk 73% used'], mode: 'yolo' });
+  ctx.attached = 'workstation/g2';
+  ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['orchestrator-neon', 'Context 30% used', '5h 15%', 'wk 71%'], mode: 'yolo' });
+  assert.deepEqual(bar.kids.map((k) => k.text), ['orchestrator-neon', 'Context 30% used', '5-hour 23% used', 'Weekly 73% used', 'b', 'desktop']);
+  // Separate 3P Claude/GPT quota pool in agy is not overwritten by Gemini limits
+  ctx.attached = 'workstation/c1';
+  ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['claude-opus-5-5', 'Context 5% used', '5h 0% used', 'wk 10% used'], mode: 'yolo' });
+  assert.deepEqual(bar.kids.map((k) => k.text), ['claude-opus-5-5', 'Context 5% used', '5-hour 0% used', 'Weekly 10% used', 'c', 'desktop']);
+
+  ctx.attached = 'workstation/deck';
   ctx.prefs.statusfmt = '[{host}] {folder} · {model} · {cost}';
   ctx.renderStatusBar(ev);
   assert.equal(bar.hidden, false);

@@ -1,7 +1,7 @@
 // ---- the tab column: every host's sessions as tabs (folders, drag to arrange, rename, menus), + for a new
 // session, the trash of closed chats ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, HOME_HOST, ICON, agentsOn, api, attached, clearPendingDelete,
+  $, AGENT_NAME, AGENT_TYPES, HOME_HOST, ICON, agentsOn, api, attached, chat2On, clearPendingDelete,
   clearSessionPatch, confirmTwice, createDraft, dropDraft, fullName, getDraft, h, hostBase,
   hostOf, hostRow, hostsSeen, icon, isDraft, markPendingDelete, patchSession, poll, popMenu,
   prefs, sessions, setAttached, startPointerDrag, tint, toast, trashIcon, upsertSession, wide,
@@ -9,7 +9,10 @@ import {
 import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
-import { chatCache, evictChat, migrateDraftChat, openChat2, setOptimisticWorking, showOptimisticSending, syncChat2Picker } from "./07-chat.js";
+import {
+  attachChat2, chat2Focus, chat2Name, chatCache, evictChat, focusChatPane, migrateDraftChat, openChat2,
+  setOptimisticWorking, showOptimisticSending, swapChats, syncChat2Picker,
+} from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { hostLabel, hostList } from "./13-settings.js";
 
@@ -41,6 +44,7 @@ function renderChips() {
       if (b) { b.className = cls(s); b.title = title(s); }
     }
     for (const f of folders) { const b = box.querySelector(`.tabfolder[data-folder="${CSS.escape(f.id)}"]`); if (b) b.className = fcls(f); }
+    syncChat2Picker();
     return;
   }
   const prevCount = +(box.dataset.count ?? -1);
@@ -48,7 +52,7 @@ function renderChips() {
   box.dataset.count = String(order.length);
   box.dataset.key = key;
   const chip = (s) => h("button", {
-    class: cls(s), title: title(s), "data-name": s.name, onclick: () => tapChip(s.name),
+    class: cls(s), title: title(s), "data-name": s.name, onclick: (e) => tapChip(s.name, e),
     style: `--tint: ${tint(s.name)}`,
   }, h("span", { class: "cicon tinted", title: s.label }, s.type === "terminal" ? "$" : s.computer ? ICON.computer : icon(s.type)), h("span", { class: "cidle" }),
     h("span", { class: "ctext" }, h("span", { class: "csub" }, h("span", {}, s.title || s.label))));
@@ -156,12 +160,18 @@ function arrangeTabs(on) {
   if (done) { done.textContent = on ? "Done" : "+"; done.setAttribute("aria-label", on ? "Done arranging" : "New session"); done.title = on ? "Done arranging" : "New session"; }
 }
 
-// Drag a tab via shared pointer-drag helper; preserves collapsed/offline hosts' tabOrder entries.
+const clearPaneDrop = () => {
+  for (const id of ["#term", "#chat2pane", "#chat2rail"]) $(id)?.classList.remove("dropchat");
+};
+// Drag a tab via shared pointer-drag helper; preserves collapsed/offline hosts' tabOrder entries and supports
+// dragging a live chat tab out of the sidebar onto the left pane, right pane, or right-edge Split Chat rail.
 startPointerDrag($("#chips"), {
   holdMs: 400, dist: 6, waitMove: true,
   onDown(e) {
     const c = e.target.closest(".chip[data-name]");
-    return c ? { target: c, c, into: null } : null;
+    if (!c) return null;
+    const s = sessions.find((x) => x.name === c.dataset.name);
+    return { target: c, c, into: null, dropPane: null, isLiveChat: Boolean(s?.chat && !s.draft && !s.offline) };
   },
   immediate: (_, e) => e.pointerType === "mouse" || $("#chips").classList.contains("arranging"),
   onHold(st) {
@@ -175,7 +185,28 @@ startPointerDrag($("#chips"), {
     try { st.c.setPointerCapture?.(st.pid); } catch { /* fine */ }
   },
   onMove(st, e) {
-    const box = $("#chips"), r = st.c.getBoundingClientRect();
+    const box = $("#chips"), bx = box.getBoundingClientRect();
+    if (wide.matches && st.isLiveChat && e.clientX > bx.right + 16) {
+      box.querySelector(".dropinto")?.classList.remove("dropinto");
+      st.into = null;
+      clearPaneDrop();
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      if (hit?.closest("#chat2rail")) {
+        st.dropPane = "right";
+        $("#chat2rail")?.classList.add("dropchat");
+      } else if (hit?.closest("#chat2pane")) {
+        st.dropPane = "right";
+        $("#chat2pane")?.classList.add("dropchat");
+      } else if (chat2On && hit?.closest("#screencol")) {
+        st.dropPane = "left";
+        $("#term")?.classList.add("dropchat");
+      } else {
+        st.dropPane = null;
+      }
+      return;
+    }
+    if (st.dropPane) { st.dropPane = null; clearPaneDrop(); }
+    const r = st.c.getBoundingClientRect();
     const over = document.elementFromPoint(r.left + r.width / 2, e.clientY)?.closest("#chips .chip[data-name], #chips .tabfolder");
     box.querySelector(".dropinto")?.classList.remove("dropinto");
     st.into = null;
@@ -187,12 +218,12 @@ startPointerDrag($("#chips"), {
         try { st.c.setPointerCapture?.(st.pid); } catch { /* restore capture */ }
       }
     }
-    const bx = box.getBoundingClientRect();
     if (e.clientY < bx.top + 24) box.scrollTop -= 12; else if (e.clientY > bx.bottom - 24) box.scrollTop += 12;
   },
   onCancel(st) {
     st.c.classList.remove("lifted");
     $("#chips").querySelector(".dropinto")?.classList.remove("dropinto");
+    clearPaneDrop();
     tabDrag = false;
     $("#chips").dataset.key = "";
     renderChips();
@@ -201,6 +232,20 @@ startPointerDrag($("#chips"), {
     const box = $("#chips");
     st.c.classList.remove("lifted");
     box.querySelector(".dropinto")?.classList.remove("dropinto");
+    clearPaneDrop();
+    if (st.dropPane) {
+      const name = st.c.dataset.name, side = st.dropPane;
+      tabDrag = false;
+      box.dataset.key = "";
+      renderChips();
+      if (side === "right") { openChat2(name); focusChatPane("right"); }
+      else {
+        focusChatPane("left");
+        if (name === chat2Name) swapChats();
+        else if (name !== attached) openSession(name);
+      }
+      return;
+    }
     const menu = st.held && !st.moved ? { name: st.c.dataset.name, x: st.x, y: st.y } : null;
     if (st.moved) {
       const name = st.c.dataset.name, into = st.into;
@@ -239,10 +284,33 @@ $("#chips").addEventListener("contextmenu", (e) => {
   if (!window.matchMedia("(pointer: coarse)").matches) tabMenu(chip, e.clientX, e.clientY);
 });
 
-function tapChip(name) {
-  const off = sessions.find((s) => s.name === name && s.offline);
-  if (off) return toast(`${off.host} is offline: its chats wait there till it's back`);
+function tapChip(name, ev = null) {
+  const s = sessions.find((x) => x.name === name);
+  if (s?.offline) return toast(`${s.host} is offline: its chats wait there till it's back`);
   if (padOpen && !wide.matches) $("#padhead").click();
+  const isLiveChat = Boolean(s?.chat && !s.draft);
+  if (wide.matches && ev?.shiftKey && isLiveChat) {
+    if (name === attached && chat2On && chat2Name) return swapChats();
+    if (name !== attached) { openChat2(name); focusChatPane("right"); return; }
+  }
+  if (chat2On && wide.matches) {
+    if (name === attached) {
+      focusChatPane("left");
+      $("#msg")?.focus();
+      return;
+    }
+    if (name === chat2Name) {
+      focusChatPane("right");
+      $("#chat2msg")?.focus();
+      return;
+    }
+    if (chat2Focus() === "right" && isLiveChat) {
+      attachChat2(name);
+      focusChatPane("right");
+      return;
+    }
+    focusChatPane("left");
+  }
   if (name !== attached) openSession(name);
 }
 

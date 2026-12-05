@@ -1,8 +1,9 @@
 // ---- chat sessions: agents run under the bridge (deck/bridge/); the page shows its events as a chat ----
 import {
-  $, AGENT_NAME, HOME_HOST, api, attached, chat2On, chatView, dropDraft, fit, getDraft, h, hostBase, hostOf,
-  hostsSeen, isDraft, menuReq, prefs, reconnectTimer, registerCoreHooks, route, sessions, setAttached, setChat2On,
-  setChatNames, setChatView, setReconnectTimer, setWs, term, toast, uiZoom, upsertSession, view, wide, ws, wsPath,
+  $, AGENT_NAME, HOME_HOST, ICON, api, attached, chat2On, chatView, dropDraft, fit, getDraft, h, hostBase, hostOf,
+  hostsSeen, icon, isDraft, menuReq, popMenu, prefs, reconnectTimer, registerCoreHooks, route, sessions, setAttached,
+  setChat2On, setChatNames, setChatView, setReconnectTimer, setWs, term, tint, toast, uiZoom, upsertSession, view,
+  wide, ws, wsPath,
 } from "./01-core.js";
 import { closeAuxPanes, placeHarness, saveState, sessionKey, syncSplit } from "./02-prefs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
@@ -176,8 +177,9 @@ function refreshStatusBar() {
 
 const chatCache = new Map(), CHAT_KEEP = 4;
 let chatShell = false;
-let chat2View = null, chat2Name = "";
+let chat2View = null, chat2Name = "", chat2Active = "left", swappingChats = false;
 const CHAT2_OPEN_KEY = "deck-chat2-open", CHAT2_SESS_KEY = "deck-chat2-session";
+const chat2Focus = () => (chat2On ? chat2Active : "left");
 function cancelChatScroll(box) {
   if (box._scrollRaf) { cancelAnimationFrame(box._scrollRaf); box._scrollRaf = 0; }
   box._scrollTarget = null;
@@ -329,7 +331,7 @@ function attachChat(name) {
     restore();
     syncToLatest();
     requestAnimationFrame(() => { if (chatView === v) restore(); });
-    if (chat2On && !chat2Name && prevLeft && prevLeft !== name && !isDraft(prevLeft) && sessions.some((s) => s.name === prevLeft && s.chat)) {
+    if (chat2On && !swappingChats && !chat2Name && prevLeft && prevLeft !== name && !isDraft(prevLeft) && sessions.some((s) => s.name === prevLeft && s.chat)) {
       attachChat2(prevLeft);
     } else if (chat2On) {
       syncChat2Picker();
@@ -1187,16 +1189,28 @@ function attachChat2(name) {
   syncChat2Picker();
   saveChat2State();
 }
+function syncChat2Chips() {
+  for (const el of document.querySelectorAll("#chips .chip[data-name]")) {
+    const n = el.dataset.name;
+    const isRight = chat2On && Boolean(chat2Name) && n === chat2Name;
+    const isLeft = chat2On && Boolean(attached) && n === attached;
+    el.classList.toggle("on2", isRight);
+    if (isLeft) el.dataset.pane = "L";
+    else if (isRight) el.dataset.pane = "R";
+    else delete el.dataset.pane;
+    el.classList.toggle("pane-focus", chat2On && ((chat2Active === "right" && isRight) || (chat2Active === "left" && isLeft)));
+  }
+}
+function focusChatPane(side) {
+  chat2Active = chat2On && side === "right" ? "right" : "left";
+  $("#app")?.classList.toggle("chat2split", Boolean(chat2On));
+  $("#screencol")?.classList.toggle("activepane", Boolean(chat2On) && chat2Active === "left");
+  $("#chat2pane")?.classList.toggle("activepane", Boolean(chat2On) && chat2Active === "right");
+  syncChat2Chips();
+}
 function syncChat2Picker() {
-  const sel = $("#chat2pick"), swapBtn = $("#chat2swap");
-  if (!sel) return;
+  const titleEl = $("#chat2title"), iconEl = $("#chat2icon"), swapBtn = $("#chat2swap");
   const list = chat2Candidates();
-  const multiHost = new Set(list.map((s) => s.host)).size > 1;
-  const label = (s) => `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${s.name === attached ? " (left)" : ""}`;
-  sel.replaceChildren(
-    ...(list.length ? [] : [h("option", { value: "" }, "No other chats")]),
-    ...list.map((s) => h("option", { value: s.name }, label(s))),
-  );
   if (chat2On && chat2Name && !list.some((s) => s.name === chat2Name)) {
     const next = list.find((s) => s.name !== attached);
     if (next) return attachChat2(next.name);
@@ -1205,12 +1219,23 @@ function syncChat2Picker() {
     if ($("#chat2empty")) $("#chat2empty").hidden = false;
     if ($("#chat2say")) $("#chat2say").hidden = true;
   }
-  if (chat2Name && list.some((s) => s.name === chat2Name)) sel.value = chat2Name;
-  else if (list.length) sel.value = list.find((s) => s.name !== attached)?.name || list[0].name;
-  if (swapBtn) swapBtn.disabled = !chat2Name || !attached || chat2Name === attached;
-  for (const el of document.querySelectorAll("#chips .chip")) {
-    el.classList.toggle("on2", chat2On && Boolean(chat2Name) && el.dataset.name === chat2Name);
+  const cur = chat2Name ? list.find((s) => s.name === chat2Name) : null;
+  const multiHost = new Set(list.map((s) => s.host)).size > 1;
+  if (titleEl) {
+    titleEl.textContent = cur
+      ? `${cur.title || cur.label}${multiHost ? ` · ${hostLabel(cur.host)}` : ""}`
+      : (list.length ? "Pick a chat" : "No other chats");
   }
+  if (iconEl) {
+    if (cur) {
+      iconEl.style.setProperty("--tint", tint(cur.name));
+      iconEl.replaceChildren(cur.type === "terminal" ? "$" : cur.computer ? ICON.computer : icon(cur.type));
+    } else {
+      iconEl.replaceChildren();
+    }
+  }
+  if (swapBtn) swapBtn.disabled = !chat2Name || !attached || chat2Name === attached;
+  syncChat2Chips();
 }
 function setChat2(on, pickName = "") {
   if (on && !wide.matches) return;
@@ -1225,8 +1250,10 @@ function setChat2(on, pickName = "") {
     const target = [pickName, chat2Name, saved].find((n) => n && n !== attached && cands.some((s) => s.name === n))
       || cands.find((s) => s.name !== attached)?.name || "";
     attachChat2(target);
+    focusChatPane("right");
   } else {
     detachChat2();
+    focusChatPane("left");
     syncChat2Picker();
     saveChat2State();
   }
@@ -1245,22 +1272,42 @@ function openChat2(name) {
 }
 function swapChats() {
   if (!chat2On || !chat2Name || !attached || chat2Name === attached) return;
-  const left = attached, right = chat2Name;
-  detachChat2();
-  chat2Name = "";
-  openSession(right);
+  const left = attached, right = chat2Name, prevFocus = chat2Active;
+  swappingChats = true;
+  try {
+    detachChat2();
+    chat2Name = "";
+    openSession(right);
+  } finally {
+    swappingChats = false;
+  }
   if (!isDraft(left) && sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
+  focusChatPane(prevFocus);
 }
 
 $("#chat2head")?.addEventListener("click", () => setChat2(true));
 $("#chat2close")?.addEventListener("click", () => setChat2(false));
 $("#chat2swap")?.addEventListener("click", () => swapChats());
-$("#chat2pick")?.addEventListener("change", (e) => {
-  const val = e.target.value;
-  if (!val) return;
-  if (val === attached) swapChats();
-  else attachChat2(val);
+$("#chat2titlebtn")?.addEventListener("click", (e) => {
+  focusChatPane("right");
+  const list = chat2Candidates();
+  if (!list.length) return toast("No other chats open");
+  const r = e.currentTarget.getBoundingClientRect();
+  const multiHost = new Set(list.map((s) => s.host)).size > 1;
+  popMenu(r.left, r.bottom + 4, (item) => list.map((s) => {
+    const tag = s.name === chat2Name ? " ✓" : s.name === attached ? " (left)" : "";
+    const label = `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${tag}`;
+    return item(label, () => {
+      if (s.name === attached) swapChats();
+      else attachChat2(s.name);
+      focusChatPane("right");
+    });
+  }));
 });
+for (const ev of ["pointerdown", "focusin"]) {
+  $("#screencol")?.addEventListener(ev, () => { if (chat2On && chat2Active !== "left") focusChatPane("left"); }, true);
+  $("#chat2pane")?.addEventListener(ev, () => { if (chat2On && chat2Active !== "right") focusChatPane("right"); }, true);
+}
 $("#chat2stop")?.addEventListener("click", () => {
   if (chat2View?.socket?.readyState !== 1) return toast("Chat not connected yet");
   chat2View.socket.send(JSON.stringify({ t: "abort" }));
@@ -1307,8 +1354,9 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, chat2Name, chatCache, chatShell, chatShown, connectChat, evictChat, flushChatOutbox, migrateDraftChat, noteChats,
-  openChat2, parkChat, parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus,
-  renderStatusBar, sendNowNext, sendWaitingNow, setChat2, setChatShell, setOptimisticWorking, setSendNowNext,
-  showOptimisticSending, statusInfo, swapChats, syncChat2Picker, thinkBlock, toolArg,
+  attachChat, attachChat2, chat2Focus, chat2Name, chatCache, chatShell, chatShown, connectChat, evictChat,
+  flushChatOutbox, focusChatPane, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
+  queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, renderStatusBar, sendNowNext, sendWaitingNow,
+  setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats,
+  syncChat2Picker, thinkBlock, toolArg,
 };

@@ -1037,13 +1037,23 @@ div.cfile.err { color: var(--danger); }
   #chat2rail #chat2head { flex: 1; flex-direction: column; writing-mode: vertical-rl; gap: 8px; padding: 12px 0; height: auto; width: 100%; }
   #chat2rail #chat2head:hover { background: var(--wash); color: var(--frame-text); }
   #chat2rail .chat2label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
-  #chat2rail.dropchat, #chat2pane.dropchat { box-shadow: inset 2px 0 0 var(--accent); }
-  /* Second chat pane (#chat2pane): header picker, live chat log, and composer (matches #term.chat and #say) */
-  .chat2head { flex: none; gap: 6px; padding: 5px 10px; font: 400 var(--fs)/1.4 var(--ui); background: var(--pane); }
-  .chat2pick { flex: 1 1 auto; min-width: 0; height: 28px; padding: 2px 8px; border: none; border-radius: var(--r-s);
-    background: var(--pane-2); color: var(--pane-text); box-shadow: inset 0 0 0 1px var(--pane-line);
-    font: 500 var(--fs-sm)/1.2 var(--ui); outline: none; cursor: pointer; }
-  .chat2pick:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--pane-line)); }
+  #chat2rail.dropchat { background: color-mix(in srgb, var(--accent) 14%, var(--frame)); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+  #chat2pane.dropchat { box-shadow: inset 0 0 0 2px var(--accent); }
+  /* Focused pane indicator while Split Chat is open: sidebar tab clicks target the focused pane */
+  #app.chat2split #screencol, #app.chat2split #chat2pane { position: relative; }
+  #app.chat2split #screencol::before, #app.chat2split #chat2pane::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5;
+    background: transparent; pointer-events: none; transition: background var(--quick);
+  }
+  #app.chat2split #screencol.activepane::before, #app.chat2split #chat2pane.activepane::before { background: var(--accent); }
+  /* Second chat pane (#chat2pane): slim clickable title bar (no native select), live chat log, and composer (matches #term.chat and #say) */
+  .chat2head { flex: none; gap: 4px; padding: 4px 8px 4px 12px; font: 400 var(--fs)/1.4 var(--ui); background: var(--pane); box-shadow: inset 0 -1px 0 var(--pane-line); }
+  .chat2titlebtn { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px; border-radius: var(--r-s);
+    color: var(--pane-text); text-align: left; font: 500 var(--fs-sm)/1.2 var(--ui); transition: background var(--quick); }
+  .chat2titlebtn:hover { background: var(--wash); }
+  .chat2icon { flex: none; display: inline-flex; align-items: center; color: var(--tint, var(--pane-text-2)); }
+  .chat2icon svg { width: 14px; height: 14px; }
+  .chat2title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chat2body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
   .chat2stack { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); position: relative; overflow: hidden; }
   .chat2stack > .chatlog { grid-area: 1 / 1; min-height: 0; padding: 12px var(--gutter) 12px; }
@@ -1069,7 +1079,12 @@ div.cfile.err { color: var(--danger); }
   #chat2pane .chat2meta { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-3); }
   #chat2pane > .chat2agentbar { min-height: 0; margin: 2px 0 4px; padding: 0 var(--gutter); border-radius: 0; background: none; overflow: visible; }
   #chat2pane > .chat2agentbar .fpart { padding: 0; border: none; font-size: var(--fs-sm); line-height: 1.15; color: var(--pane-text-3); font-weight: 500; }
-  .chip.on2 { box-shadow: inset -2px 0 0 var(--accent); }
+  .chip.on2 { background: color-mix(in srgb, var(--tint, var(--accent)) calc(var(--chip-tint) * 0.7), var(--frame-2)); box-shadow: inset -2px 0 0 var(--tint, var(--accent)); }
+  .chip[data-pane]::after { content: attr(data-pane); flex: none; margin-left: auto; padding: 1px 5px; border-radius: var(--r-xs);
+    font: 600 10px/1.2 var(--mono); letter-spacing: .02em; background: var(--wash-2); color: var(--frame-text-2); }
+  .chip.pane-focus[data-pane]::after { background: var(--accent); color: var(--on-accent); }
+  #padcol.shut .chip[data-pane]::after { display: none; }
+  #padcol.shut .chip.on2 { box-shadow: inset -2px 0 0 var(--tint, var(--accent)); }
   /* Code: the file tree takes the shelf's place; Shelf & Review plugin: #docpane (order 2) + #shelf (order 3) */
   #app.coding #shelf { display: none; }
   #app.coding #codetree:not([hidden]) { display: flex; order: 3; }

@@ -314,13 +314,16 @@
       <!-- Two-chat view (PC): second live chat pane expanded from the right-edge thin column (#chat2rail) -->
       <section id="chat2pane" hidden>
         <div class="dochead chat2head">
-          <select id="chat2pick" class="chat2pick" aria-label="Second chat session"></select>
+          <button type="button" id="chat2titlebtn" class="chat2titlebtn" title="Switch right-pane chat (or click this pane and pick from the sidebar)" aria-label="Switch right-pane chat">
+            <span id="chat2icon" class="chat2icon" aria-hidden="true"></span>
+            <span id="chat2title" class="chat2title">Second chat</span>
+          </button>
           <button type="button" id="chat2swap" class="ghost small" title="Swap left and right chats" aria-label="Swap left and right chats">⇄</button>
           <button type="button" id="chat2close" class="ghost small" title="Collapse second chat" aria-label="Collapse second chat">›</button>
         </div>
         <div id="chat2body" class="chat2body">
           <div id="chat2stack" class="chat2stack"></div>
-          <div id="chat2empty" class="chat2empty" hidden><p class="hint">Pick a chat above, or right-click any chat tab → Open in right pane.</p></div>
+          <div id="chat2empty" class="chat2empty" hidden><p class="hint">Click this pane and pick a chat from the sidebar, or drag any chat tab here.</p></div>
         </div>
         <form id="chat2say" class="composer chat2say" hidden>
           <div class="msgfield">

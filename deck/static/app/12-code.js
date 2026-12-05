@@ -926,4 +926,4 @@ $("#gitsnapbtn").onclick = async (e) => {
 };
 $("#gitchecks").addEventListener("toggle", () => { if ($("#gitchecks").open) refreshCheckpoints(); });
 
-export { codeDirty, codeFollow, codeRetheme, codeShown, codeTabs, refreshGit, setCode };
+export { codeDirty, codeFollow, codeRetheme, codeShown, codeTabs, openCodeFile, refreshGit, setCode };

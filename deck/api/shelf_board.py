@@ -301,6 +301,34 @@ async def code_save(request):
     return web.json_response(out)
 
 
+async def file_info(request):
+    try:
+        _, info = await asyncio.to_thread(code.resolve_file, request.query.get("path", ""))
+        return web.json_response(info)
+    except (OSError, ValueError) as e:
+        return _code_err(e)
+
+
+async def get_local_file(request):
+    try:
+        f, info = await asyncio.to_thread(code.resolve_file, request.query.get("path", ""))
+    except (OSError, ValueError) as e:
+        return _code_err(e)
+    ctype = info["type"]
+    want_dl = request.query.get("download") == "1"
+    inline = (not want_dl) and info["inline"]
+    fname = re.sub(r"[^\w .,()+-]", "_", info["name"])[:150] or "file"
+    csp = "default-src 'none'; object-src 'self'" if inline and ctype == "application/pdf" else "sandbox; default-src 'none'"
+    headers = {
+        "Content-Type": ctype if inline else "application/octet-stream",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": csp,
+        "Cache-Control": "no-cache",
+        "Content-Disposition": "inline" if inline else f'attachment; filename="{fname}"',
+    }
+    return web.FileResponse(f, headers=headers)
+
+
 def routes() -> list:
     return [
         web.get("/api/shelf", get_shelf),
@@ -332,4 +360,6 @@ def routes() -> list:
         web.get("/api/code/file", code_file),
         web.get("/api/code/stat", code_stat),
         web.put("/api/code/file", code_save),
+        web.get("/api/file/info", file_info),
+        web.get("/api/file", get_local_file),
     ]

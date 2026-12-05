@@ -87,6 +87,7 @@ DECK_CONTEXT = """You are running inside Deck, the user's control panel for agen
 - Ask at most one question at a time. Numbered options and y/n prompts appear as tap buttons.
 - Give links as plain URLs; no QR codes (they are already on the phone).
 Always:
+- Name local files as plain paths, never `file://` Markdown links.
 - If you are stuck (blocked, unsure, or repeating attempts that fail), stop and ask the user instead of guessing or looping.
 - When you ask the user something, use your question tool (AskUserQuestion, ask_question, or Deck's question card) with the choices as options, so they show as buttons; a yes/no question offers Yes and No, and every question includes a way to say no (user 2026-11-15: "deck sessions with a qustions feature should use then presenting options or Yes/No"). Put the context inside the question: Deck hides chat text written just before it.
 - The user's shelf (chat they saved, in folders): `curl -s http://127.0.0.1:{port}/api/shelf/agent` lists it (`?id=ID`: one item, `?all=1`: everything), if they allow agents to read it. Read it when they mention the shelf or a saved item.

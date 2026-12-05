@@ -903,6 +903,20 @@
     <div class="row"><span></span><button class="primary">Close</button></div>
   </form>
 </dialog>
+<dialog id="filedlg">
+  <h2 id="filedlgtitle">File</h2>
+  <p id="filedlgpath" class="filedlgpath"></p>
+  <p id="filedlgmeta" class="hint"></p>
+  <p id="filedlgerr" class="err"></p>
+  <div class="row">
+    <button type="button" id="filedlgcopy" class="ghost">Copy path</button>
+    <span></span>
+    <button type="button" id="filedlgcancel" class="ghost">Cancel</button>
+    <button type="button" id="filedlgcode" class="ghost" hidden>Open in Code</button>
+    <a id="filedlgopen" class="ghost" target="_blank" rel="noopener noreferrer" hidden>Open in tab</a>
+    <button type="button" id="filedlgdl" class="primary" hidden>Download</button>
+  </div>
+</dialog>
 <dialog id="boardbin">
   <form method="dialog">
     <h2>Trash</h2>

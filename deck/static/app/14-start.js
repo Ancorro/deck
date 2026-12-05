@@ -1,7 +1,7 @@
 // ---- start: what runs once the whole script is in ----
 import {
-  $, HOME_HOST, api, attached, chat2On, chatView, codeOn, clock, connectLive, dropLive, fullName,
-  liveOn, poll, prefs, registerCoreHooks, sessions, setAttached, setWs, toast, view, wide, ws,
+  $, HOME_HOST, api, attached, chat2On, chatView, codeOn, clock, connectLive, copyText, dropLive, fullName,
+  hostBase, hostOf, liveOn, poll, prefs, registerCoreHooks, sessions, setAttached, setWs, toast, view, wide, ws,
 } from "./01-core.js";
 import { applyPrefs, computerScreen, loadPrefs, sessionKey, setBoard, setScreen, show } from "./02-prefs.js";
 import { showPairGate } from "./03-pairing.js";
@@ -10,9 +10,9 @@ import { renaming, renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
 import { chat2Name, chatCache, chatShell, connectChat, noteChats, pruneChatCopies, setChat2, syncChat2Picker } from "./07-chat.js";
 import { hasAnyAttachments, preloadModels, useDraft } from "./09-composer.js";
-import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
+import { loadBoard, loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
 import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
-import { codeDirty, codeFollow, setCode } from "./12-code.js";
+import { codeDirty, codeFollow, openCodeFile, setCode } from "./12-code.js";
 import { hostList, loadHosts, renderLogins, saveSetting } from "./13-settings.js";
 import { loadPlugins, setPlugins } from "./13-plugins.js";
 
@@ -99,6 +99,109 @@ for (const [btn, hosting] of [["#hostaskyes", true], ["#hostaskno", false]]) $(b
 };
 $("#loginaskdone").onclick = () => $("#loginask").close();
 $("#hostask").addEventListener("cancel", (e) => e.preventDefault());
+
+// ---- local file links (file://): always ask in a modal dialog before opening or downloading ----
+let fileDlgSeq = 0;
+function fmtFileSize(n) {
+  if (typeof n !== "number" || n < 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+function fileTypeLabel(info) {
+  if (info.type === "application/pdf") return "PDF";
+  if (info.type?.startsWith("image/")) return "Image";
+  if (info.text) return "Text";
+  return info.type && info.type !== "application/octet-stream" ? info.type : "";
+}
+async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } = {}) {
+  const dlg = $("#filedlg");
+  if (!dlg || !path) return;
+  const seq = ++fileDlgSeq;
+  const baseName = path.split(/[\\/]/).filter(Boolean).pop() || "File";
+  const dlBtn = $("#filedlgdl"), openLink = $("#filedlgopen"), codeBtn = $("#filedlgcode");
+  $("#filedlgtitle").textContent = line ? `${baseName}:${line}` : baseName;
+  $("#filedlgpath").textContent = path;
+  $("#filedlgmeta").textContent = `Checking on ${host}…`;
+  $("#filedlgerr").textContent = "";
+  dlBtn.hidden = true; dlBtn.disabled = false; dlBtn.textContent = "Download";
+  openLink.hidden = true; openLink.removeAttribute("href");
+  codeBtn.hidden = true;
+  $("#filedlgcopy").onclick = () => copyText(path).then(() => toast("Copied path")).catch(() => toast("Copy failed"));
+  $("#filedlgcancel").onclick = () => dlg.close();
+  if (!dlg.open) dlg.showModal();
+  try {
+    const info = await api("GET", `${hostBase(host)}/api/file/info?path=${encodeURIComponent(path)}`);
+    if (seq !== fileDlgSeq || !dlg.open) return;
+    const summary = [fileTypeLabel(info), fmtFileSize(info.size), `on ${host}`].filter(Boolean).join(" · ");
+    $("#filedlgmeta").textContent = `${summary} — open or download this file?`;
+    const viewUrl = `${hostBase(host)}/api/file?path=${encodeURIComponent(info.path)}`;
+    const dlUrl = `${viewUrl}&download=1`;
+    if (info.text && wide.matches) {
+      codeBtn.hidden = false;
+      codeBtn.onclick = () => {
+        dlg.close();
+        let root = info.dir, rel = info.name;
+        const norm = folder ? folder.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+        if (norm && info.path.toLowerCase().startsWith(`${norm.toLowerCase()}/`)) {
+          root = norm;
+          rel = info.path.slice(norm.length + 1);
+        }
+        if (view !== "term") show("term");
+        if (!codeOn) setCode(true);
+        openCodeFile(host, root, rel, line);
+      };
+    }
+    if (info.inline) {
+      openLink.href = viewUrl;
+      openLink.hidden = false;
+      openLink.onclick = () => dlg.close();
+    }
+    dlBtn.hidden = false;
+    dlBtn.onclick = async () => {
+      if (window.Capacitor?.Plugins?.Filesystem) {
+        dlBtn.disabled = true;
+        dlBtn.textContent = "Downloading…";
+        try {
+          const r = await fetch(dlUrl);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const where = await saveFile(await r.blob(), info.name);
+          dlg.close();
+          if (where) toast(`Saved to ${where}`);
+        } catch (err) {
+          $("#filedlgerr").textContent = err.message || "Download failed";
+        } finally {
+          dlBtn.disabled = false;
+          dlBtn.textContent = "Download";
+        }
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = dlUrl;
+      a.download = info.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      dlg.close();
+    };
+  } catch (err) {
+    if (seq !== fileDlgSeq || !dlg.open) return;
+    $("#filedlgmeta").textContent = `on ${host}`;
+    $("#filedlgerr").textContent = err.message || "File not found";
+  }
+}
+$("#filedlg")?.addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest?.(".cfilelink");
+  if (!btn) return;
+  const path = btn.dataset.filePath || "";
+  if (!path) return;
+  const line = parseInt(btn.dataset.fileLine || "0", 10) || 0;
+  const sessName = btn.closest("#chat2pane") && chat2Name ? chat2Name : attached;
+  const host = sessName ? hostOf(sessName) : HOME_HOST;
+  const folder = sessName ? (sessions.find((s) => s.name === sessName)?.folder || "") : "";
+  openFileDialog(path, { host, line, folder });
+});
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }

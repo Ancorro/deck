@@ -263,3 +263,49 @@ test('live Markdown mode avoids premature Mermaid and unclosed LaTeX rendering w
   assert.match(closedLatex, /clatexview/);
   assert.match(closedLatex, /<span class="katex">x\^2<\/span>/);
 });
+
+test('file:// Markdown links and bare file:// URLs decode into clickable dialog buttons without raw href or XSS', () => {
+  const md = loadMarkdown();
+
+  const winPdf = md('[Revision - Final (diff).pdf](file:///C:/Users/alice/work/Revision%20-%20Final%20%28diff%29.pdf)');
+  assert.doesNotMatch(winPdf, /href=/, 'must not emit a raw file:// anchor');
+  assert.match(winPdf, /<button type="button" class="cfilelink"/);
+  assert.match(winPdf, /data-file-path="C:\/Users\/alice\/work\/Revision - Final \(diff\)\.pdf"/);
+  assert.match(winPdf, /title="C:\/Users\/alice\/work\/Revision - Final \(diff\)\.pdf"/);
+  assert.match(winPdf, />Revision - Final \(diff\)\.pdf<\/button>/);
+
+  const withLine = md('[notes.md](file:///C:/Users/alice/work/notes.md#L10-L20)');
+  assert.match(withLine, /data-file-path="C:\/Users\/alice\/work\/notes\.md"/);
+  assert.match(withLine, /data-file-line="10"/);
+  assert.match(withLine, /title="C:\/Users\/alice\/work\/notes\.md:10"/);
+
+  const posix = md('[report](file:///home/user/my%20report.pdf)');
+  assert.match(posix, /data-file-path="\/home\/user\/my report\.pdf"/);
+
+  const localhostFile = md('[log](file://localhost/var/log/app.log#L7)');
+  assert.match(localhostFile, /data-file-path="\/var\/log\/app\.log"/);
+  assert.match(localhostFile, /data-file-line="7"/);
+
+  const bare = md('See file:///C:/Users/alice/work/Revision%20-%20Final%20%28diff%29.pdf for details.');
+  assert.match(bare, /class="cfilelink"/);
+  assert.match(bare, /data-file-path="C:\/Users\/alice\/work\/Revision - Final \(diff\)\.pdf"/);
+  assert.match(bare, />Revision - Final \(diff\)\.pdf<\/button>/);
+
+  const codeQuoted = md('Avoid `file:///C:/Users/alice/work/a.pdf` in replies.');
+  assert.doesNotMatch(codeQuoted, /cfilelink/);
+  assert.match(codeQuoted, /<code>file:\/\/\/C:\/Users\/alice\/work\/a\.pdf<\/code>/);
+
+  const xss = md('[bad](file:///C:/tmp/%22onclick=%22alert(1)%3Cimg%3E)');
+  assert.match(xss, /class="cfilelink"/);
+  assert.doesNotMatch(xss, /onclick="alert/);
+  assert.match(xss, /&quot;onclick=&quot;alert\(1\)&lt;img&gt;/);
+});
+
+test('local file links open the confirmation dialog before any download', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
+  const startSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/14-start.js'), 'utf8');
+  assert.match(html, /<dialog id="filedlg">[\s\S]*id="filedlgdl"[\s\S]*Download[\s\S]*<\/dialog>/);
+  assert.match(startSrc, /e\.target\.closest\?\.\("\.cfilelink"\)[\s\S]*openFileDialog\(/);
+  assert.match(startSrc, /function openFileDialog[\s\S]*dlg\.showModal\(\)[\s\S]*\/api\/file\/info\?path=/);
+  assert.match(startSrc, /dlBtn\.onclick\s*=\s*async/);
+});

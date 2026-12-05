@@ -135,3 +135,65 @@ def test_a_reported_folder_is_the_sessions_tree_root(monkeypatch, tmp_path):
     assert updates["folder"] is None and updates["project"] is None
     assert sessions.work_folder("/c/Users/x/repo") == ("C:/Users/x/repo" if config.WINDOWS else "/c/Users/x/repo")
     assert sessions.work_folder("") == ""
+
+
+async def test_local_file_info_and_safe_download_headers(client, repo):
+    pdf = repo / "Revision - Final (diff).pdf"
+    pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
+    svg = repo / "icon.svg"
+    svg.write_text("<svg onload='alert(1)'></svg>", encoding="utf-8")
+
+    # PDF info: safe inline, not UTF-8 text
+    r = await client.get("/api/file/info", params={"path": str(pdf)})
+    assert r.status == 200
+    info = await r.json()
+    assert info["name"] == "Revision - Final (diff).pdf"
+    assert info["type"] == "application/pdf"
+    assert info["inline"] is True
+    assert info["text"] is False
+    assert info["size"] == len(pdf.read_bytes())
+
+    # PDF inline vs explicit ?download=1
+    r_inline = await client.get("/api/file", params={"path": str(pdf)})
+    assert r_inline.status == 200
+    assert r_inline.content_type == "application/pdf"
+    assert r_inline.headers["Content-Disposition"] == "inline"
+    assert r_inline.headers["X-Content-Type-Options"] == "nosniff"
+    assert "default-src 'none'" in r_inline.headers["Content-Security-Policy"]
+    assert await r_inline.read() == pdf.read_bytes()
+
+    r_dl = await client.get("/api/file", params={"path": str(pdf), "download": "1"})
+    assert r_dl.status == 200
+    assert r_dl.content_type == "application/octet-stream"
+    assert r_dl.headers["Content-Disposition"] == 'attachment; filename="Revision - Final (diff).pdf"'
+    assert "sandbox; default-src 'none'" in r_dl.headers["Content-Security-Policy"]
+
+    # HTML and SVG are NEVER served inline from Deck's origin
+    for name in ("page.html", "icon.svg"):
+        f = repo / name
+        fi = await (await client.get("/api/file/info", params={"path": str(f)})).json()
+        assert fi["inline"] is False and fi["text"] is True
+        rf = await client.get("/api/file", params={"path": str(f)})
+        assert rf.status == 200
+        assert rf.content_type == "application/octet-stream"
+        assert rf.headers["Content-Disposition"].startswith("attachment;")
+        assert "sandbox; default-src 'none'" in rf.headers["Content-Security-Policy"]
+        assert rf.headers["X-Content-Type-Options"] == "nosniff"
+
+    # PNG is safe inline, binary (not text)
+    png_info = await (await client.get("/api/file/info", params={"path": str(repo / "logo.png")})).json()
+    assert png_info["inline"] is True and png_info["text"] is False
+
+    # Validation errors: relative path (400), directory (403), missing file (404)
+    assert (await client.get("/api/file/info", params={"path": "relative/file.pdf"})).status == 400
+    assert (await client.get("/api/file/info", params={"path": str(repo)})).status == 403
+    assert (await client.get("/api/file/info", params={"path": str(repo / "missing.pdf")})).status == 404
+    assert (await client.get("/api/file", params={"path": str(repo / "missing.pdf")})).status == 404
+
+
+async def test_local_file_routes_require_pairing_over_tunnel(client, repo, monkeypatch):
+    monkeypatch.setattr(access, "via_tunnel", lambda r: True)
+    monkeypatch.setattr(access, "is_local", lambda r: False)
+    for route in ("/api/file/info", "/api/file"):
+        r = await client.get(route, params={"path": str(repo / "README.md")})
+        assert r.status == 401, route

@@ -10,7 +10,9 @@ Files come back as JSON text only, never as raw bytes from Deck's origin: an HTM
 run with the page's rights (a shell). Saves name the version they started from (sha256 of the bytes read) and are
 refused when the file changed since (an agent wrote it), so an edit never silently overwrites an agent's."""
 import hashlib
+import mimetypes
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -163,3 +165,83 @@ def write(root: str, rel: str, text: str, base: str | None, eol: str = "", bom: 
     store.write_bytes(p, data, mode=mode)
     st = p.stat()
     return {"path": rel.replace("\\", "/").lstrip("/"), "version": version(data), "mtime": st.st_mtime, "size": st.st_size}
+
+
+_SAFE_FILE_INLINE = frozenset({
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "image/bmp",
+})
+
+
+def is_safe_inline(ctype: str) -> bool:
+    """MIME types safe to show inline from Deck's origin under a sandboxed CSP (never HTML, SVG, XML, or scripts)."""
+    return (ctype or "").split(";")[0].strip().lower() in _SAFE_FILE_INLINE
+
+
+def _utf8_prefix_ok(sample: bytes) -> bool:
+    for trim in (1, 2, 3):
+        if len(sample) > trim:
+            try:
+                sample[:-trim].decode("utf-8")
+                return True
+            except UnicodeDecodeError:
+                pass
+    return False
+
+
+def resolve_file(path: str) -> tuple[Path, dict]:
+    """Resolve an absolute local file path and return (resolved_path, metadata) for /api/file and /api/file/info."""
+    raw = str(path or "").strip()
+    if not raw:
+        raise ValueError("no file path")
+    if "\x00" in raw:
+        raise ValueError("invalid file path")
+    if config.WINDOWS and re.match(r"^/[A-Za-z]:[\\/]", raw):
+        raw = raw[1:]
+    p = native(raw)
+    if not p.is_absolute():
+        raise ValueError(f"not a full path: {path}")
+    resolved = p.resolve()
+    try:
+        st = resolved.stat()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"file not found: {resolved.name}") from None
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(f"that path is a folder: {resolved.name}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"not a regular file: {resolved.name}")
+    ctype = (mimetypes.guess_type(resolved.name)[0] or "application/octet-stream").split(";")[0].strip().lower()
+    binary_mime = ctype != "image/svg+xml" and (
+        ctype == "application/pdf"
+        or ctype.startswith(("image/", "audio/", "video/", "application/vnd.", "application/zip"))
+    )
+    is_text = False
+    if not binary_mime and st.st_size <= MAX_BYTES:
+        try:
+            with resolved.open("rb") as fh:
+                sample = fh.read(8192)
+            if b"\x00" not in sample:
+                try:
+                    sample.decode("utf-8")
+                    is_text = True
+                except UnicodeDecodeError:
+                    is_text = len(sample) == 8192 and _utf8_prefix_ok(sample)
+        except OSError:
+            pass
+    return resolved, {
+        "path": resolved.as_posix(),
+        "dir": resolved.parent.as_posix(),
+        "name": resolved.name,
+        "size": st.st_size,
+        "type": ctype,
+        "inline": is_safe_inline(ctype),
+        "text": is_text,
+    }

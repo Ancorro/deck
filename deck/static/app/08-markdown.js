@@ -157,6 +157,32 @@ function mdListItem(sp, bullet, txt, num = false) {
   const indent = Math.min(Math.floor(sp.replace(/\t/g, "  ").length / 2), 4);
   return `<span class="cli"${indent ? ` data-indent="${indent}"` : ""}><span class="cbul${num ? " cnum" : ""}">${bullet}</span><span class="clitxt">${txt}</span></span>`;
 }
+function parseFileUrl(rawUrl) {
+  const unesc = String(rawUrl || "").replace(/&amp;/g, "&");
+  if (!/^file:\/\//i.test(unesc)) return null;
+  let body = unesc.slice(7), line = 0;
+  const hashIdx = body.indexOf("#");
+  if (hashIdx >= 0) {
+    const frag = body.slice(hashIdx + 1);
+    body = body.slice(0, hashIdx);
+    const lm = frag.match(/^L(\d+)/i);
+    if (lm) line = parseInt(lm[1], 10) || 0;
+  }
+  const qIdx = body.indexOf("?");
+  if (qIdx >= 0) body = body.slice(0, qIdx);
+  if (/^localhost\//i.test(body)) body = body.slice(9);
+  else if (!body.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(body)) body = `//${body}`;
+  let decoded = body;
+  try { decoded = decodeURIComponent(body); } catch { /* keep raw */ }
+  if (/^\/[A-Za-z]:[\\/]/.test(decoded)) decoded = decoded.slice(1);
+  if (!decoded || decoded === "/" || decoded === "//") return null;
+  return { path: decoded, line };
+}
+function fileLinkHtml(labelHtml, parsed) {
+  const lineAttr = parsed.line ? ` data-file-line="${parsed.line}"` : "";
+  const tip = parsed.line ? `${parsed.path}:${parsed.line}` : parsed.path;
+  return `<button type="button" class="cfilelink" data-file-path="${mdEsc(parsed.path)}"${lineAttr} title="${mdEsc(tip)}">${labelHtml}</button>`;
+}
 function mdInline(t) {
   const kept = [], keep = (html) => `\u0001${kept.push(html) - 1}\u0001`;
   const back = (s) => s.replace(/\u0001(\d+)\u0001/g, (_, n) => back(kept[n]));
@@ -176,8 +202,20 @@ function mdInline(t) {
   return back(lines(style(mdEsc(t)
     .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`))
     .replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*)\)/g,
-      (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">${style(label)}</a>`)))
+      (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">${style(label)}</a>`))
+    .replace(/\[([^\]\n]+)\]\((?:&lt;(file:\/\/(?:(?!&gt;)[^\n])+)&gt;|(file:\/\/[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*))\)/gi,
+      (all, label, angleUrl, plainUrl) => {
+        const parsed = parseFileUrl(angleUrl || plainUrl);
+        return parsed ? keep(fileLinkHtml(style(label), parsed)) : all;
+      }))
     .replace(/(https?:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
+    .replace(/(file:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/gi,
+      (all) => {
+        const parsed = parseFileUrl(all);
+        if (!parsed) return all;
+        const base = parsed.path.split(/[\\/]/).filter(Boolean).pop() || parsed.path;
+        return keep(fileLinkHtml(mdEsc(parsed.line ? `${base}:${parsed.line}` : base), parsed));
+      })
     .replace(/(?:^&gt; ?.*(?:\n|$))+/gm, (q) => `<blockquote>${lines(q.replace(/\n$/, "").replace(/^&gt; ?/gm, ""))}</blockquote>`)));
 }
 function mdTables(text, inline) {
@@ -263,4 +301,4 @@ if (typeof document !== "undefined") {
   });
 }
 
-export { chatMarkdown, renderMermaid, rethemeMermaid };
+export { chatMarkdown, parseFileUrl, renderMermaid, rethemeMermaid };

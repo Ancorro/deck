@@ -1,6 +1,6 @@
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
+  $, HOME_HOST, api, boardOn, chat2On, codeOn, coreHooks, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
@@ -281,6 +281,7 @@ function setPlugins(on, pid = "") {
   if (on && codeOn) setCode(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
+  if (on && chat2On) coreHooks.setChat2?.(false);
   $("#app").classList.toggle("plugging", on);
   if (!on) {
     setReviewPane(false);

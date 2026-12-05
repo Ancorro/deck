@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added a PC **Two-chat view** expanded from a thin right-edge **Split chat** column (`#chat2rail`) in Chat view (`#chat2pane`, resizable with `#docgrip`), with a live second chat stream, session picker, **⇄** left/right swap, composer, Stop button, status line, right-click tab **Open in right pane**, and collapse back to the right edge.
 - Added **AGENTS** (`AGENTS.md` and `hosts/*.md` from `DECK_NOTES`) to **Deck files** at the top of the Shelf (opening live in Review), and updated `DECK_CONTEXT` so agents do not save, pin, or link deliverables to the shelf by default.
 - Fixed the top-left Deck header name and LED showing the follower host's alias instead of the active site host (`GET /api/site` writer), and restored the chat status line (`#agentbar`) under the message box on PC browsers so `Show status line`, `Status line items`, and `Status line format` work on PC as well as phones.
 - Fixed Gemini (`agy`) sessions started with an initial prompt immediately flipping from `working` to `your_turn` on startup (`finish_ready()` now only emits `your_turn` when no turn is active).

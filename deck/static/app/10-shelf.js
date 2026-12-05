@@ -12,8 +12,8 @@ import { attachFromShelf } from "./09-composer.js";
 import { docFileUrl, docTitle, openDoc, openLink, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
-function turnText(n, kind) {
-  const box = chatView.box, out = [], nl = kind === "nl";
+function turnText(n, kind, v = chatView) {
+  const box = v.box, out = [], nl = kind === "nl";
   let head = box.querySelector(`.cturn[data-for="${n}"]`)?.previousElementSibling;
   while (head && !head.matches(".cmsg.user")) head = head.previousElementSibling;
   const asked = head?.querySelector("span")?.textContent || "";
@@ -23,7 +23,7 @@ function turnText(n, kind) {
       for (const b of el.blocks) {
         if (b.kind === "text" && b.text?.trim()) out.push(b.text.trim());
         else if (b.kind === "tool" && !nl) {
-          const o = chatView.tools.get(b.id)?.querySelector(".cout"), res = (o?.dataset.raw ?? o?.textContent ?? "").trim();
+          const o = v.tools.get(b.id)?.querySelector(".cout"), res = (o?.dataset.raw ?? o?.textContent ?? "").trim();
           out.push(`**${b.name}** \`${toolArg(b.args || {}).replace(/`/g, "'").slice(0, 300)}\`` +
             (res ? `\n\`\`\`\n${res.length > 4000 ? `${res.slice(0, 4000)}\n…` : res}\n\`\`\`` : ""));
         }
@@ -36,11 +36,11 @@ function turnText(n, kind) {
   }
   return { text: out.join("\n\n"), title: asked.split("\n")[0].slice(0, 120) };
 }
-async function saveTurn(n, kind, btn) {
-  const { text, title } = turnText(n, kind);
+async function saveTurn(n, kind, btn, v = chatView) {
+  const { text, title } = turnText(n, kind, v);
   try {
-    const model = $("#agentbar")?.dataset.model || $("#agentbar .model")?.textContent || "";
-    await api("POST", "/api/shelf", { kind, text, title, session: chatView.name, model });
+    const model = (v === chatView ? ($("#agentbar")?.dataset.model || $("#agentbar .model")?.textContent) : (v?.lastStatus?.parts?.[0])) || "";
+    await api("POST", "/api/shelf", { kind, text, title, session: v.name, model });
     btn.textContent = "Saved ✓";
     loadShelf();
   } catch (e) { btn.textContent = `Failed: ${e.message}`; }

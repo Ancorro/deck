@@ -1,6 +1,6 @@
 // ---- Code (PC): the chat on the left, a code editor on the right, and a file tree in the shelf's place ----
 import {
-  $, HOME_HOST, api, attached, boardOn, codeOn, confirmTwice, fit, h, hostBase, hostOf,
+  $, HOME_HOST, api, attached, boardOn, chat2On, codeOn, confirmTwice, coreHooks, fit, h, hostBase, hostOf,
   pluginsOn, reviewOn, sessions, setCodeOn, shownTheme, toast, view,
 } from "./01-core.js";
 import { screenOn, setBoard, setScreen, syncSplit } from "./02-prefs.js";
@@ -38,6 +38,7 @@ function setCode(on) {
   if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
+  if (on && chat2On) coreHooks.setChat2?.(false);
   syncSplit();
   $("#app").classList.toggle("coding", on);
   $("#codepane").hidden = !on;

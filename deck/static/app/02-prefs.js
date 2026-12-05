@@ -1,8 +1,8 @@
 // ---- prefs: the settings that shape this page (theme, font, columns), cached in localStorage so they apply
 // before the server answers; the page's views (Board, Terminal, Review, Code, Web, Screen) and the PC's column layout ----
 import {
-  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, attached, boardOn, chatView, codeOn, confirmTwice,
-  fit, font, fontKey, h, menuReq, menuSession, pluginsOn, popMenu, prefs, render, reviewOn, sessions,
+  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, attached, boardOn, chat2On, chatView, codeOn, confirmTwice,
+  coreHooks, fit, font, fontKey, h, menuReq, menuSession, pluginsOn, popMenu, prefs, render, reviewOn, sessions,
   setBoardOn, setPrefs, setView, shownTheme, sysDark, term, termFont, uiKey, uiText, uiTextKey, uiZoom, view, wide,
 } from "./01-core.js";
 import { applyScriptShut } from "./04-pad.js";
@@ -131,7 +131,15 @@ function show(v, connect = true) {
 }
 let screenOn = false, screenAuto = false, screenFor = "", screenDismissed = "";
 function syncSplit() {
-  $("#app").classList.toggle("review", reviewOn || webOn || codeOn || pluginsOn || ((screenOn || boardOn) && wide.matches));
+  $("#app").classList.toggle("review", reviewOn || webOn || codeOn || pluginsOn || chat2On || ((screenOn || boardOn) && wide.matches));
+}
+function closeAuxPanes() {
+  if (webOn) setWeb(false);
+  if (reviewOn) setReview(false);
+  if (codeOn) setCode(false);
+  if (pluginsOn) setPlugins(false);
+  if (screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
+  if (boardOn) setBoard(false);
 }
 function setBoard(on) {
   setBoardOn(on);
@@ -139,6 +147,7 @@ function setBoard(on) {
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
+  if (on && chat2On) coreHooks.setChat2?.(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (wide.matches) $("#view-board").hidden = !on;
   syncSplit();
@@ -152,6 +161,7 @@ function setScreen(on) {
   if (on && reviewOn) setReview(false);
   if (on && codeOn) setCode(false);
   if (on && pluginsOn) setPlugins(false);
+  if (on && chat2On) coreHooks.setChat2?.(false);
   if (on && boardOn) setBoard(false);
   $("#view-screen").hidden = !on;
   $("#screengrip").hidden = !on || wide.matches;
@@ -162,7 +172,7 @@ function setScreen(on) {
 function computerScreen() {
   const s = view === "term" && attached ? sessions.find((x) => x.name === attached) : null;
   if (s?.computer && screenDismissed !== s.name) {
-    if (!screenOn) { setWeb(false); setReview(false); setCode(false); setPlugins(false); setBoard(false); setScreen(true); screenAuto = true; }
+    if (!screenOn) { setWeb(false); setReview(false); setCode(false); setPlugins(false); setBoard(false); if (chat2On) coreHooks.setChat2?.(false); setScreen(true); screenAuto = true; }
     if (screenFor !== s.name && window.deckScreen) { screenFor = s.name; window.deckScreen.follow(s.host, true); }
   } else {
     screenFor = "";
@@ -189,12 +199,14 @@ $(".tabbar").addEventListener("click", (e) => {
   }
   if (v.startsWith("plugin:")) {
     setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(false);
+    if (chat2On) coreHooks.setChat2?.(false);
     setPlugins(true, v.slice(7));
     show("term");
     return;
   }
   if (["term", "code", "web", "screen", "board"].includes(v)) {
     setWeb(v === "web"); setCode(v === "code"); setPlugins(false); setScreen(v === "screen"); setBoard(v === "board");
+    if (v !== "term" && chat2On) coreHooks.setChat2?.(false);
   }
   show("term");
 });
@@ -345,7 +357,7 @@ $("#layoutbtn").onclick = (e) => {
   makeSplitter($("#docgrip"), {
     init() { try { const f = +localStorage.getItem("deck-review-split"); if (f > 0.15 && f < 0.85) split(f); } catch { /* half and half */ } },
     measure() {
-      const pane = webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#docpane") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
+      const pane = chat2On ? $("#chat2pane") : webOn ? $("#webpane") : codeOn ? $("#codepane") : pluginsOn ? (activePlugin() === "shelf" ? $("#docpane") : $("#pluginpane")) : screenOn ? $("#view-screen") : boardOn ? $("#view-board") : $("#docpane");
       const t = $("#term").getBoundingClientRect(), d = pane.getBoundingClientRect(), g = $("#docgrip").getBoundingClientRect();
       const a = t.left;
       const fixed = (el) => { const s = getComputedStyle(el); return ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(s[k]), 0); };
@@ -360,6 +372,7 @@ $("#layoutbtn").onclick = (e) => {
 
 $("#togglebottom").onclick = () => { saveLayout("nobottom", !$("#app").classList.contains("nobottom")); applyLayout(); };
 wide.addEventListener("change", () => {
+  if (!wide.matches && chat2On) coreHooks.setChat2?.(false);
   if (wide.matches && view === "board") { setBoard(true); show("term"); }
   else if (!wide.matches && boardOn) { setBoard(false); show("board"); }
   else show(view === "board" ? "board" : "term");
@@ -416,6 +429,6 @@ function placeHarness() {
 wide.addEventListener("change", placeHarness);
 
 export {
-  applyLayout, applyPrefs, computerScreen, holdPrefs, loadPrefs,
+  applyLayout, applyPrefs, closeAuxPanes, computerScreen, holdPrefs, loadPrefs,
   placeHarness, saveState, screenOn, sessionKey, setBoard, setScreen, show, syncSplit,
 };

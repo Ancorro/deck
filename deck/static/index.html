@@ -311,6 +311,36 @@
         </div>
         <div id="pluginbody"></div>
       </section>
+      <!-- Two-chat view (PC): second live chat pane expanded from the right-edge thin column (#chat2rail) -->
+      <section id="chat2pane" hidden>
+        <div class="dochead chat2head">
+          <select id="chat2pick" class="chat2pick" aria-label="Second chat session"></select>
+          <button type="button" id="chat2swap" class="ghost small" title="Swap left and right chats" aria-label="Swap left and right chats">⇄</button>
+          <button type="button" id="chat2close" class="ghost small" title="Collapse second chat" aria-label="Collapse second chat">›</button>
+        </div>
+        <div id="chat2body" class="chat2body">
+          <div id="chat2stack" class="chat2stack"></div>
+          <div id="chat2empty" class="chat2empty" hidden><p class="hint">Pick a chat above, or right-click any chat tab → Open in right pane.</p></div>
+        </div>
+        <form id="chat2say" class="composer chat2say" hidden>
+          <div class="msgfield">
+            <div class="msgpill">
+              <div class="msgrow">
+                <textarea id="chat2msg" rows="1" placeholder="Reply" autocomplete="off" autocorrect="on" autocapitalize="sentences" spellcheck="true"></textarea>
+                <span class="msgact">
+                  <button type="button" id="chat2stop" class="stopbtn" hidden aria-label="Stop" title="Stop"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2.8"/></svg></button>
+                  <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
+                </span>
+              </div>
+            </div>
+            <div class="chat2foot">
+              <span id="chat2working" class="chat2working" hidden><i class="dot" aria-hidden="true"></i> Working…</span>
+              <span id="chat2meta" class="chat2meta"></span>
+            </div>
+          </div>
+        </form>
+        <div id="chat2bar" class="agentbar chat2agentbar" hidden></div>
+      </section>
       <!-- The screen column: the chat status bar, the screen (terminal or chat), then the key row and the message
            box under it (a chat takes them inside itself: 07-chat.js attachChat) -->
       <div id="screencol">
@@ -428,6 +458,13 @@
             <div id="gitchecklist" class="gitchecklist"></div>
           </details>
         </div>
+      </aside>
+      <!-- Right-edge thin column in Chat view (PC): click to expand into a two-chat split view -->
+      <aside id="chat2rail" class="chat2rail" aria-label="Second chat">
+        <button type="button" id="chat2head" class="colhead" title="Open a second chat beside this one" aria-label="Expand second chat">
+          <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+          <span class="chat2label">Split chat</span>
+        </button>
       </aside>
     </div>
   </section>

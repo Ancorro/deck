@@ -9,7 +9,7 @@ import {
 import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
-import { chatCache, evictChat, migrateDraftChat, setOptimisticWorking, showOptimisticSending } from "./07-chat.js";
+import { chatCache, evictChat, migrateDraftChat, openChat2, setOptimisticWorking, showOptimisticSending, syncChat2Picker } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { hostLabel, hostList } from "./13-settings.js";
 
@@ -95,6 +95,7 @@ function renderChips() {
   const arranging = box.classList.contains("arranging");
   box.replaceChildren(h("button", { class: `chip newchip${hostsHere.length > 1 ? " multi" : ""}`, "aria-label": arranging ? "Done arranging" : "New session", title: arranging ? "Done arranging" : "New session",
     ...newPress("", () => box.classList.contains("arranging")) }, arranging ? "Done" : "+"), ...items);
+  syncChat2Picker();
   if (added) box.scrollTop = box.scrollHeight;
   if (!window.matchMedia("(pointer: coarse)").matches) return;
   for (const sub of box.querySelectorAll(".csub")) {
@@ -250,6 +251,7 @@ function tabMenu(chip, x, y) {
   if (!s) return;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   popMenu(x, y, (item) => [
+    wide.matches && s.chat && !s.draft ? item("Open in right pane", () => openChat2(s.name)) : null,
     item("Rename", () => renameTab(chip)),
     s.chat && !s.draft && AGENT_TYPES.includes(s.type) ? item("Restart", async () => {
       try { await api("POST", `/api/sessions/${encodeURIComponent(s.name)}/restart`); toast("Restarting…"); }

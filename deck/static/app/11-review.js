@@ -1,5 +1,5 @@
 // ---- Web (PC): a web page beside the chat, in the reader's place ----
-import { $, HOME_HOST, api, boardOn, codeOn, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
+import { $, HOME_HOST, api, boardOn, chat2On, codeOn, coreHooks, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
 import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachQuote } from "./09-composer.js";
@@ -31,6 +31,7 @@ function setWeb(on) {
   if (on && pluginsOn) setPlugins(false);
   if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
   if (on && boardOn) setBoard(false);
+  if (on && chat2On) coreHooks.setChat2?.(false);
   $("#webpane").hidden = !on;
   try { localStorage.setItem("deck-web", on ? webUrl || "1" : ""); } catch { /* fine */ }
   syncSplit();

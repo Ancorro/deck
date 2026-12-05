@@ -1,6 +1,6 @@
 // ---- start: what runs once the whole script is in ----
 import {
-  $, HOME_HOST, api, attached, chatView, codeOn, clock, connectLive, dropLive, fullName,
+  $, HOME_HOST, api, attached, chat2On, chatView, codeOn, clock, connectLive, dropLive, fullName,
   liveOn, poll, prefs, registerCoreHooks, sessions, setAttached, setWs, toast, view, wide, ws,
 } from "./01-core.js";
 import { applyPrefs, computerScreen, loadPrefs, sessionKey, setBoard, setScreen, show } from "./02-prefs.js";
@@ -8,7 +8,7 @@ import { showPairGate } from "./03-pairing.js";
 import { loadButtons, renderPad } from "./04-pad.js";
 import { renaming, renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
-import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies } from "./07-chat.js";
+import { chat2Name, chatCache, chatShell, connectChat, noteChats, pruneChatCopies, setChat2, syncChat2Picker } from "./07-chat.js";
 import { hasAnyAttachments, preloadModels, useDraft } from "./09-composer.js";
 import { loadBoard, loadShelf, renderProjBar, shelfOpen } from "./10-shelf.js";
 import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
@@ -28,6 +28,11 @@ registerCoreHooks({
     pruneChatCopies();
     noteChats(sessions);
     renderProjBar();
+    syncChat2Picker();
+    if (wantChat2 && wide.matches && !chat2On && sessions.some((s) => s.chat && !s.draft)) {
+      wantChat2 = false;
+      setChat2(true);
+    }
     if (rev !== boardSeq) { boardSeq = rev; loadBoard(true); } else loadBoard();
   },
   onRender: () => {
@@ -97,7 +102,7 @@ $("#hostask").addEventListener("cancel", (e) => e.preventDefault());
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
-let lastView = "board";
+let lastView = "board", wantChat2 = false;
 try { lastView = localStorage.getItem("deck-view") || "board"; } catch { /* default */ }
 poll();
 try {
@@ -113,6 +118,8 @@ try {
       if (pid === "shelf" && was && was !== "1" && wide.matches) openDoc(was);
       show("term");
     });
+  } else if (localStorage.getItem("deck-chat2-open") === "1" && wide.matches && lastView === "term") {
+    wantChat2 = true;
   }
 } catch { /* private mode */ }
 connectLive();
@@ -141,6 +148,7 @@ function resumePage() {
     detach();
     restoreTerminal();
   }
+  if (view === "term" && chat2On && chat2Name) connectChat(chat2Name);
 }
 document.addEventListener("visibilitychange", resumePage);
 window.addEventListener("pageshow", resumePage);

@@ -167,7 +167,7 @@ test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts p
   });
   assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
   assert.match(shelf, /const boardVisible = \(\) => view === "board" \|\| \(view === "term" && boardOn && wide\.matches\)/);
-  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board\):not\(\[hidden\]\)/);
 });
 
 test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back to cache on 5xx', async () => {
@@ -314,6 +314,25 @@ test('10-shelf.js and 11-review.js show AGENTS notes inside Deck files in Shelf'
   assert.match(shelf, /openSkillFile\(`@notes\/\$\{f\}`\)/);
   assert.match(shelf, /"Deck files"\), reload\], \[agents, skills\]\)/);
   assert.match(review, /path\.startsWith\("@notes\/"\) \? path\.slice\(7\) : path/);
+});
+
+test('PC Chat view provides a right-edge thin column that expands into a two-chat split pane', () => {
+  const html = read('deck/static/index.html');
+  const css = read('deck/static/style.css');
+  const chat = read('deck/static/app/07-chat.js');
+  const prefs = read('deck/static/app/02-prefs.js');
+  const tabs = read('deck/static/app/05-tabs.js');
+
+  assert.match(html, /<section id="chat2pane" hidden>[\s\S]*?<select id="chat2pick"[\s\S]*?<button[^>]+id="chat2swap"[\s\S]*?<button[^>]+id="chat2close"[\s\S]*?<div id="chat2stack"[\s\S]*?<form id="chat2say"/);
+  assert.match(html, /<aside id="chat2rail" class="chat2rail"[\s\S]*?<button[^>]+id="chat2head"/);
+  assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none; width: 30px;/);
+  assert.match(css, /#app\.review :is\([^)]*#chat2pane[^)]*\):not\(\[hidden\]\)/);
+  assert.match(prefs, /chat2On \|\| \(\(screenOn \|\| boardOn\) && wide\.matches\)/);
+  assert.match(prefs, /const pane = chat2On \? \$\("#chat2pane"\)/);
+  assert.match(chat, /registerCoreHooks\(\{ setChat2, syncChat2Picker \}\)/);
+  assert.match(chat, /if \(old === chatView \|\| old === chat2View\) continue;/);
+  assert.match(chat, /drawChatBatch\(e\.data, v === shown \|\| v === chat2View\)/);
+  assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
 });
 
 test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {

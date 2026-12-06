@@ -10,9 +10,10 @@ import { materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
 import {
-  closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2PaletteKey, keepChat2Draft, migrateComposerKey,
-  renderAttached, renderChat2Attached, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft,
-  withAttachedFor, withMentions,
+  cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2HistoryKey,
+  handleChat2PaletteKey, keepChat2Draft, migrateComposerKey, recordSentMessage, renderAttached, renderChat2Attached,
+  resetHistoryNav, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft, withAttachedFor,
+  withMentions,
 } from "./09-composer.js";
 import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
@@ -336,7 +337,7 @@ function chatViewFor(name) {
     const stepsEl = h("div", { class: "chatsteps", hidden: "" });
     const btwEl = h("div", { class: "chatbtw", hidden: "", role: "region", "aria-label": "Side question" });
     v = { name, box, status, stepsEl, btwEl, steps: [], stepsShut: true, stepsExpanded: false,
-      btws: [], btwIdx: -1, orchestrator: false,
+      btws: [], btwIdx: -1, orchestrator: false, userHistory: [],
       msgs: new Map(), tools: new Map(), outbox: [], pendingStart: null, socket: null, scroll: 0, atEnd: true };
     deckContextBlock(v);
   }
@@ -951,7 +952,7 @@ function dismissOpenBtw() {
 function chatEvent(ev) {
   const v = chatView, box = v.box;
   if (ev.t === "clear") {
-    box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.btws = []; v.btwIdx = -1; renderBtw(v); v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
+    box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.btws = []; v.btwIdx = -1; renderBtw(v); v.userHistory = []; v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
     if (v.pendingStart) showOptimisticSending(v, v.pendingStart);
   }
   else if (ev.t === "btw") {
@@ -996,7 +997,12 @@ function chatEvent(ev) {
     const flat = (s) => s.replace(/\s+/g, " ").trim(), said = flat(ev.text);
     if (v.pendingStart && said.includes(flat(v.pendingStart))) v.pendingStart = null;
     for (const q of box.querySelectorAll(".csending")) if (said.includes(flat(q.dataset.raw ?? q.firstChild.textContent))) q.remove();
-    box.append(userBubble(ev.text, ev.ts, AGENT_FROM.test(ev.from || "") ? ev.from : ""));
+    const peerFrom = AGENT_FROM.test(ev.from || "") ? ev.from : "";
+    if (!peerFrom) {
+      const clean = typeof cleanHistoryText === "function" ? cleanHistoryText(ev.text) : String(ev.text || "").trim();
+      if (clean && v.userHistory?.[v.userHistory.length - 1] !== clean) (v.userHistory ||= []).push(clean);
+    }
+    box.append(userBubble(ev.text, ev.ts, peerFrom));
     if (ev.raw) box.append(debugBlock("as the agent got it", ev.raw, true));
   }
   else if (ev.t === "delta") {
@@ -1109,6 +1115,7 @@ function chatEvent(ev) {
         const texts = waiting().map((q) => (q.dataset.from ? `[from ${q.dataset.from}] ` : "") + stripMentionNote(q.dataset.raw ?? q.firstChild.textContent));
         v.socket.send(JSON.stringify({ t: "unhold" }));
         if (v === chat2View && $("#chat2msg")) {
+          resetHistoryNav("chat2");
           const inp = $("#chat2msg");
           inp.value = [...texts, inp.value].filter(Boolean).join("\n");
           fitMsg(inp); syncChat2HasText(); inp.focus();
@@ -1199,6 +1206,7 @@ function userBubble(text, ts, from = "") {
     e.stopPropagation();
     const quote = `Let's go back to this:\n"${said}"\n`;
     if (chat2View && chat2View.box.contains(el) && $("#chat2msg")) {
+      resetHistoryNav("chat2");
       const inp = $("#chat2msg");
       inp.value = quote;
       fitMsg(inp); syncChat2HasText(); inp.focus();
@@ -1535,6 +1543,7 @@ $("#chat2stop")?.addEventListener("click", () => {
 $("#chat2msg")?.addEventListener("input", (e) => { fitMsg(e.target); syncChat2HasText(); updateChat2Palette(); });
 $("#chat2msg")?.addEventListener("keydown", (e) => {
   if (handleChat2PaletteKey(e)) return;
+  if (handleChat2HistoryKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     const sendNow = e.ctrlKey || e.metaKey;
@@ -1553,13 +1562,15 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   form._sendNow = false;
   if (!v) return;
   if ((sessionAttaches.get(v.name) || []).some((a) => a.fixed)) return toast("Wait for files to finish uploading");
-  const typed = withAttachedFor(v.name, inp?.value || "").trim();
+  const rawVal = inp?.value || "";
+  const typed = withAttachedFor(v.name, rawVal).trim();
   if (!typed) return;
   const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed);
   if (btwMatch) {
     const q = (btwMatch[1] || "").trim();
     if (!q) {
       inp.value = "";
+      resetHistoryNav("chat2");
       keepChat2Draft();
       sessionAttaches.delete(v.name);
       renderChat2Attached();
@@ -1575,6 +1586,8 @@ $("#chat2say")?.addEventListener("submit", (e) => {
     const payload = { t: "say", d: typed, via: VIA };
     if (v.socket?.readyState === 1) v.socket.send(JSON.stringify(payload));
     else if (!queueChatPayload(v, payload)) return toast("Chat not connected yet");
+    recordSentMessage(v.name, rawVal);
+    resetHistoryNav("chat2");
     inp.value = "";
     keepChat2Draft();
     sessionAttaches.delete(v.name);
@@ -1591,7 +1604,6 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   const now = forceNow ? !modeNow : modeNow;
   if (isDraft(v.name)) {
     const d = getDraft(v.name);
-    const rawVal = inp.value;
     const restore = () => {
       if (chat2View === v && !inp.value) {
         inp.value = rawVal;
@@ -1599,6 +1611,8 @@ $("#chat2say")?.addEventListener("submit", (e) => {
         syncChat2HasText();
       }
     };
+    recordSentMessage(v.name, rawVal);
+    resetHistoryNav("chat2");
     inp.value = "";
     keepChat2Draft();
     sessionAttaches.delete(v.name);
@@ -1633,6 +1647,8 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   } else if (!queueChatPayload(v, payload)) {
     return toast("Chat not connected yet");
   }
+  recordSentMessage(v.name, rawVal);
+  resetHistoryNav("chat2");
   if (!typed.startsWith("/")) setOptimisticWorking(v, true);
   inp.value = "";
   keepChat2Draft();

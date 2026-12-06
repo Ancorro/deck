@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added Up/Down arrow message history recall to both the main composer (`#msg`) and PC Split Chat (`#chat2msg`): pressing **Up** steps backward through the session's previous user messages (merging replayed chat history with locally sent commands such as `/btw` and terminal composer lines, stripping Deck context notes and excluding peer-agent messages), pressing **Down** steps forward back to your preserved draft, and multi-line or edited messages preserve normal cursor movement once you click, arrow horizontally, or type.
 - Added compact browser tabs, direct embedded Google (`webhp?igu=1` / `search?igu=1`, omnibox search, **G** and **+** new-tab buttons), and a **⤢** expand-viewer toggle (`#app.review.webwide`) to PC **Web view** while keeping top chrome slim for maximum viewer area.
 - Preserved PC **Two-chat view** (double-pane chat) across view switches: moving to Web, Code, Board, Stream, Plugins, or Skill Review now suspends `#chat2pane` instead of clearing `deck-chat2-open`, and switching back to Chat restores the second chat pane automatically.
 - Added on-demand speech-to-text service auto-start/recovery (`DECK_TRANSCRIBE_CMD` in `DATA/env`, `transcribe_up()` in `deck/api/host.py`): when `/ws/transcribe`, `/api/transcribe`, or `/api/transcribe/models` cannot reach `DECK_TRANSCRIBE_URL`, Deck spawns the configured command detached with lock/cooldown protection, waits until the server responds, and retries the request transparently.

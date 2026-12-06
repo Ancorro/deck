@@ -1179,7 +1179,7 @@ function applyPaletteItem(key, item, { openPop = false } = {}) {
     box.setSelectionRange(pos, pos);
     fitMsg(box);
     sync();
-    if (key === "chat2") keepChat2Draft(); else keepDraft();
+    if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
     return;
   }
   if (openPop && item.menu && (key === "chat2" ? chat2View : chatShell)) {
@@ -1188,7 +1188,7 @@ function applyPaletteItem(key, item, { openPop = false } = {}) {
       box.value = "";
       fitMsg(box);
       sync();
-      if (key === "chat2") keepChat2Draft(); else keepDraft();
+      if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
       btn.click();
       return;
     }
@@ -1200,7 +1200,7 @@ function applyPaletteItem(key, item, { openPop = false } = {}) {
   box.setSelectionRange(pos, pos);
   fitMsg(box);
   sync();
-  if (key === "chat2") keepChat2Draft(); else keepDraft();
+  if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
 }
 function applySlashItem(item, opts = {}) { return applyPaletteItem("main", item, opts); }
 function renderPalette(key, groups, { mode, range = null }) {
@@ -1332,8 +1332,8 @@ function insertSkillIntoChat(skillName, pane = "main") {
     box.setSelectionRange(box.value.length, box.value.length);
   }
   fitMsg(box);
-  if (isChat2) { closeChat2Palette(); syncChat2HasText(); keepChat2Draft(); }
-  else { closeSlash(); syncHasText(); keepDraft(); }
+  if (isChat2) { closeChat2Palette(); resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); }
+  else { closeSlash(); resetHistoryNav("main"); syncHasText(); keepDraft(); }
   toast(`Inserted ${token}`);
   return true;
 }
@@ -1367,7 +1367,7 @@ function submitMsg({ forceSendNow = null } = {}) {
   closeSlash();
   stopDictation(true);
   if (chatView && attachedItems.some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
-  const msg = $("#msg"), typed = withAttached(msg.value);
+  const msg = $("#msg"), rawTyped = msg.value, typed = withAttached(rawTyped);
   if (chatView && !typed.trim()) return false;
   const target = attached;
   const btwMatch = chatView && /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed.trim());
@@ -1375,11 +1375,14 @@ function submitMsg({ forceSendNow = null } = {}) {
     const q = (btwMatch[1] || "").trim();
     if (!q) {
       msg.value = ""; fitMsg(msg); syncHasText();
+      resetHistoryNav("main");
       if (!reopenBtw(chatView)) toast("Usage: /btw <question>");
       return true;
     }
     if (isDraft(target)) { toast("Send a first message before using /btw"); return false; }
     if (!say(typed.trim())) { toast("Chat not connected yet"); return false; }
+    recordSentMessage(target, rawTyped);
+    resetHistoryNav("main");
     msg.value = ""; fitMsg(msg);
     attachedItems = [];
     if (draftFor) sessionAttaches.delete(draftFor);
@@ -1392,6 +1395,8 @@ function submitMsg({ forceSendNow = null } = {}) {
   const sendNow = forceSendNow !== null ? forceSendNow : prefs.sendmode === "now";
   if (chatView && isDraft(target)) {
     const rawMsg = msg.value;
+    recordSentMessage(target, rawMsg);
+    resetHistoryNav("main");
     msg.value = ""; fitMsg(msg);
     attachedItems = [];
     if (draftFor) sessionAttaches.delete(draftFor);
@@ -1412,6 +1417,8 @@ function submitMsg({ forceSendNow = null } = {}) {
     return true;
   }
   if (!say(text, chatView ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
+  recordSentMessage(target, rawTyped);
+  resetHistoryNav("main");
   if (chatView && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
   msg.value = ""; fitMsg(msg);
   attachedItems = [];
@@ -1429,6 +1436,7 @@ if (window.matchMedia("(pointer: coarse)").matches) {
   msg.addEventListener("blur", () => msg.setAttribute("inputmode", "none"));
 }
 function editInBox(text) {
+  resetHistoryNav("main");
   const msg = $("#msg");
   msg.value = text;
   msg.oninput?.({ target: msg });
@@ -1689,14 +1697,15 @@ function bindDictation({ mic, msg, form, sendBtn: sBtn, getSession, onText }) {
 }
 stopDictation = bindDictation({
   mic: $("#mic"), msg: $("#msg"), form: $("#say"), sendBtn,
-  getSession: () => draftFor, onText: () => { syncHasText(); keepDraft(); },
+  getSession: () => draftFor, onText: () => { resetHistoryNav("main"); syncHasText(); keepDraft(); },
 });
 stopChat2Dictation = bindDictation({
   mic: $("#chat2mic"), msg: $("#chat2msg"), form: $("#chat2say"), sendBtn: $("#chat2say button[type=submit]"),
-  getSession: () => chat2Name, onText: () => { syncChat2HasText(); keepChat2Draft(); },
+  getSession: () => chat2Name, onText: () => { resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); },
 });
 $("#msg").addEventListener("keydown", (ev) => {
   if (handlePaletteKey("main", ev)) return;
+  if (handleHistoryKey("main", ev)) return;
   if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
   if (chatView && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
@@ -1716,6 +1725,170 @@ function fitMsg(m) {
   m.style.height = `${Math.min(m.scrollHeight, max)}px`;
   m.style.overflowY = m.scrollHeight > max ? "auto" : "hidden";
 }
+// ---- Up/Down arrow message history ----
+const MSG_HISTORY_KEY = "deck-msg-history";
+const MSG_HISTORY_MAX = 50;
+const MSG_HISTORY_SESSIONS = 40;
+const DECK_MENTION_NOTE_RE = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
+const DECK_READER_NOTE_RE = /\n\n\[Deck: the (?:reader|code editor) beside this chat has open: [^\n]+\]$/;
+const ATTACHED_SPLIT = "\n\n---\nAttached:\n\n";
+const ATTACHED_PREFIX = "---\nAttached:\n\n";
+let msgHistory = {};
+try { msgHistory = JSON.parse(localStorage.getItem(MSG_HISTORY_KEY) || "{}") || {}; } catch { /* none */ }
+for (const [k, d] of Object.entries(msgHistory)) {
+  if (!(d?.at > Date.now() - 30 * 86400e3) || !Array.isArray(d.items) || !d.items.length) delete msgHistory[k];
+}
+function saveMsgHistoryStore() {
+  try {
+    const keys = Object.keys(msgHistory);
+    if (keys.length > MSG_HISTORY_SESSIONS) {
+      keys.sort((a, b) => (msgHistory[a]?.at || 0) - (msgHistory[b]?.at || 0));
+      for (const old of keys.slice(0, keys.length - MSG_HISTORY_SESSIONS)) delete msgHistory[old];
+    }
+    localStorage.setItem(MSG_HISTORY_KEY, JSON.stringify(msgHistory));
+  } catch { /* private mode / quota */ }
+}
+function cleanHistoryText(text) {
+  let s = String(text || "");
+  s = s.replace(DECK_MENTION_NOTE_RE, "").replace(DECK_READER_NOTE_RE, "");
+  if (s.startsWith(ATTACHED_PREFIX)) s = "";
+  else {
+    const cut = s.indexOf(ATTACHED_SPLIT);
+    if (cut >= 0) s = s.slice(0, cut);
+  }
+  s = s.trim();
+  if (!s || /^\[Request interrupted by user/.test(s)) return "";
+  return s;
+}
+function recordSentMessage(name, text) {
+  const clean = cleanHistoryText(text);
+  if (!name || !clean) return;
+  const entry = msgHistory[name] && Array.isArray(msgHistory[name].items)
+    ? msgHistory[name]
+    : (msgHistory[name] = { items: [], at: 0 });
+  if (entry.items[entry.items.length - 1] !== clean) {
+    entry.items.push(clean);
+    if (entry.items.length > MSG_HISTORY_MAX) entry.items = entry.items.slice(-MSG_HISTORY_MAX);
+  }
+  entry.at = Date.now();
+  saveMsgHistoryStore();
+}
+function mergeMsgHistory(chatList, localList) {
+  const out = [];
+  const push = (s) => {
+    const t = cleanHistoryText(s);
+    if (t && out[out.length - 1] !== t) out.push(t);
+  };
+  const c = (chatList || []).map(cleanHistoryText).filter(Boolean);
+  const l = (localList || []).map(cleanHistoryText).filter(Boolean);
+  let li = 0;
+  for (let ci = 0; ci < c.length; ci++) {
+    const msg = c[ci];
+    const hit = l.indexOf(msg, li);
+    if (hit >= 0) {
+      for (let j = li; j < hit; j++) push(l[j]);
+      push(msg);
+      li = hit + 1;
+    } else {
+      push(msg);
+    }
+  }
+  for (let j = li; j < l.length; j++) push(l[j]);
+  return out;
+}
+function sessionMsgHistory(name, targetView) {
+  return mergeMsgHistory(targetView?.userHistory, name ? msgHistory[name]?.items : null);
+}
+const historyNav = {
+  main: { idx: -1, draft: "", list: [], pristine: false },
+  chat2: { idx: -1, draft: "", list: [], pristine: false },
+};
+function resetHistoryNav(key = "main") {
+  historyNav[key] = { idx: -1, draft: "", list: [], pristine: false };
+}
+function clearHistoryPristine(key = "main") {
+  if (historyNav[key]) historyNav[key].pristine = false;
+}
+function isSingleVisualLine(box) {
+  const val = box.value || "";
+  if (val.includes("\n")) return false;
+  if (!val) return true;
+  if (typeof getComputedStyle === "function" && box.offsetHeight) {
+    const cs = getComputedStyle(box);
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
+    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    if (box.scrollHeight > lh * 1.6 + pad) return false;
+  }
+  return true;
+}
+function applyHistoryValue(key, text) {
+  const isChat2 = key === "chat2";
+  const box = isChat2 ? $("#chat2msg") : $("#msg");
+  if (!box) return;
+  closePalette(key);
+  box.value = text;
+  fitMsg(box);
+  const pos = box.value.length;
+  box.setSelectionRange?.(pos, pos);
+  box.scrollTop = box.scrollHeight;
+  if (isChat2) { syncChat2HasText(); keepChat2Draft(); }
+  else { syncHasText(); keepDraft(); }
+}
+function handleHistoryKey(key, ev) {
+  const nav = historyNav[key];
+  if (!nav) return false;
+  if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") {
+    if (!["Shift", "Control", "Meta", "Alt"].includes(ev.key)) nav.pristine = false;
+    return false;
+  }
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.isComposing) {
+    nav.pristine = false;
+    return false;
+  }
+  const isChat2 = key === "chat2";
+  const box = isChat2 ? $("#chat2msg") : $("#msg");
+  const target = isChat2 ? chat2Name : attached;
+  const targetView = isChat2 ? chat2View : chatView;
+  if (!box || !target) return false;
+  const val = box.value || "";
+  const start = box.selectionStart ?? val.length;
+  const end = box.selectionEnd ?? start;
+  if (start !== end) { nav.pristine = false; return false; }
+  if (ev.key === "ArrowUp") {
+    if (!(nav.pristine || val === "" || start === 0 || isSingleVisualLine(box))) return false;
+    if (nav.idx < 0) {
+      const list = sessionMsgHistory(target, targetView);
+      if (!list.length) return false;
+      nav.draft = val;
+      nav.list = list;
+      nav.idx = list.length - 1;
+    } else if (nav.idx > 0) {
+      nav.idx--;
+    } else {
+      ev.preventDefault();
+      return true;
+    }
+    ev.preventDefault();
+    nav.pristine = true;
+    applyHistoryValue(key, nav.list[nav.idx]);
+    return true;
+  }
+  if (nav.idx < 0) return false;
+  if (!(nav.pristine || val === "" || start === val.length || isSingleVisualLine(box))) return false;
+  ev.preventDefault();
+  if (nav.idx < nav.list.length - 1) {
+    nav.idx++;
+    nav.pristine = true;
+    applyHistoryValue(key, nav.list[nav.idx]);
+  } else {
+    const draft = nav.draft;
+    resetHistoryNav(key);
+    applyHistoryValue(key, draft);
+  }
+  return true;
+}
+function handleChat2HistoryKey(ev) { return handleHistoryKey("chat2", ev); }
+
 let drafts = {}, draftFor = null, draftTimer, chat2DraftFor = null, chat2DraftTimer;
 try { drafts = JSON.parse(localStorage.getItem("deck-drafts") || "{}") || {}; } catch { /* none */ }
 for (const [k, d] of Object.entries(drafts)) if (!(d?.at > Date.now() - 30 * 86400e3)) delete drafts[k];
@@ -1751,12 +1924,18 @@ function migrateComposerKey(oldName, newName) {
     sessionAttaches.set(newName, sessionAttaches.get(oldName));
     sessionAttaches.delete(oldName);
   }
+  if (typeof msgHistory !== "undefined" && msgHistory[oldName]) {
+    msgHistory[newName] = msgHistory[oldName];
+    delete msgHistory[oldName];
+    saveMsgHistoryStore();
+  }
   if (draftFor === oldName) draftFor = newName;
   if (typeof chat2DraftFor !== "undefined" && chat2DraftFor === oldName) chat2DraftFor = newName;
   if (menuSession === oldName) setMenuSession(newName);
 }
 function useDraft(name) {
   if (name === draftFor) return;
+  resetHistoryNav("main");
   stopDictation(true);
   keepDraft();
   if (draftFor) {
@@ -1773,6 +1952,7 @@ function useDraft(name) {
 }
 function useChat2Draft(name) {
   if (name === chat2DraftFor) return;
+  resetHistoryNav("chat2");
   stopChat2Dictation(true);
   keepChat2Draft();
   chat2DraftFor = name || null;
@@ -1782,9 +1962,11 @@ function useChat2Draft(name) {
   fitMsg(msg);
   syncChat2HasText();
 }
-$("#msg").oninput = (ev) => { fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
+$("#msg").oninput = (ev) => { resetHistoryNav("main"); fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
+$("#msg").addEventListener("pointerdown", () => clearHistoryPristine("main"));
 $("#msg").addEventListener("blur", keepDraft);
-$("#chat2msg")?.addEventListener("input", () => { clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
+$("#chat2msg")?.addEventListener("input", () => { resetHistoryNav("chat2"); clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
+$("#chat2msg")?.addEventListener("pointerdown", () => clearHistoryPristine("chat2"));
 $("#chat2msg")?.addEventListener("blur", keepChat2Draft);
 addEventListener("pagehide", keepAllDrafts);
 addEventListener("beforeunload", keepAllDrafts);
@@ -1946,8 +2128,9 @@ function attachQuote(item) {
 }
 
 export {
-  attachFromShelf, attachQuote, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2PaletteKey,
-  hasAnyAttachments, insertSkillIntoChat, invalidateSlashSkills, keepChat2Draft, migrateComposerKey, preloadModels,
-  renderAttached, renderChat2Attached, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft,
-  useDraft, withAttachedFor, withMentions,
+  attachFromShelf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
+  handleChat2HistoryKey, handleChat2PaletteKey, hasAnyAttachments, insertSkillIntoChat, invalidateSlashSkills,
+  keepChat2Draft, migrateComposerKey, preloadModels, recordSentMessage, renderAttached, renderChat2Attached,
+  resetHistoryNav, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft, useDraft, withAttachedFor,
+  withMentions,
 };

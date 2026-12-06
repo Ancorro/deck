@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "description": "Lint and type tools for Deck's page scripts only (tests/run.sh lint); the page itself has no build step.",
+  "type": "module",
+  "devDependencies": {
+    "@typescript-eslint/utils": "^8.74.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-llm-core": "^0.38.0",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.74.0"
+  }
+}

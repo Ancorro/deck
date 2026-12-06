@@ -1,0 +1,8 @@
+{
+  "include": ["deck"],
+  "exclude": ["deck/static"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "strict",
+  "reportMissingModuleSource": false,
+  "reportMissingTypeStubs": false
+}

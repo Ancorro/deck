@@ -13,16 +13,8 @@ from . import agents, config, store
 from .config import settings_path  # noqa: F401  (re-exported: the settings file's path, as callers know it)
 
 _lock = threading.RLock()
-_SETTINGS_CACHE: dict = {"key": None, "data": None}
-_INV_CACHE: dict = {"key": None, "data": None}
-
-
-def _stat_sig(p: Path):
-    try:
-        st = p.stat()
-        return (str(p), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (str(p), -1, -1)
+_SETTINGS_CACHE: store.FileCache[dict] = store.FileCache()
+_INV_CACHE: store.FileCache[dict] = store.FileCache()
 
 RETIRED = ("look", "textterm", "pcsession2", "pidurable", "crop", "chat", "openrouter", "start",
            "brain", "describe", "describer")
@@ -79,16 +71,11 @@ def default_folder() -> str:
 def load_settings() -> dict:
     """This Deck's settings as saved (the Settings sheet; alias = the whole Deck's name, led its colour: these override the
     inventory's). {} before anything was saved."""
-    p = config.settings_path()
-    sig = _stat_sig(p)
-    with _lock:
-        if _SETTINGS_CACHE["key"] == sig and _SETTINGS_CACHE["data"] is not None:
-            return copy.deepcopy(_SETTINGS_CACHE["data"])
-    raw = store.read_json(p, {})
-    clean = {k: v for k, v in raw.items() if k not in RETIRED} if isinstance(raw, dict) else {}
-    with _lock:
-        _SETTINGS_CACHE.update(key=_stat_sig(p), data=copy.deepcopy(clean))
-    return clean
+    def _read(p: Path) -> dict:
+        raw = store.read_json(p, {})
+        return {k: v for k, v in raw.items() if k not in RETIRED} if isinstance(raw, dict) else {}
+
+    return _SETTINGS_CACHE.get(config.settings_path(), _read, clone=copy.deepcopy)
 
 
 def _strict_int(v) -> int:
@@ -354,7 +341,7 @@ def _save_settings_locked(raw: dict) -> dict:
          and (v not in ("", [], {}, None) or k == "statusitems") and DEFAULTS.get(k, object()) != v}
     p = config.settings_path()
     store.write_json(p, s, indent=2)
-    _SETTINGS_CACHE.update(key=_stat_sig(p), data=copy.deepcopy(s))
+    _SETTINGS_CACHE.set(p, s, clone=copy.deepcopy)
     from . import site
     if any(k not in site.PER_NODE for k in raw):
         site.note_write("settings.json")
@@ -375,20 +362,15 @@ LED_PALETTE = ["#ff4f12", "#31d158", "#3d8bff", "#b26bff", "#ffc21a", "#22c7b8",
 
 def inventory() -> dict:
     """The machine notes inventory's Deck hosts (inventory.toml entries with deck_url), by name."""
-    p = Path(config.INVENTORY)
-    sig = _stat_sig(p)
-    with _lock:
-        if _INV_CACHE["key"] == sig and _INV_CACHE["data"] is not None:
-            return {n: dict(h) for n, h in _INV_CACHE["data"].items()}
-    try:
-        with open(p, "rb") as f:
-            inv = tomllib.load(f).get("hosts", {})
-    except (FileNotFoundError, tomllib.TOMLDecodeError):
-        inv = {}
-    cleaned = {n: h for n, h in inv.items() if isinstance(h, dict) and h.get("deck_url")}
-    with _lock:
-        _INV_CACHE.update(key=_stat_sig(p), data={n: dict(h) for n, h in cleaned.items()})
-    return cleaned
+    def _read(p: Path) -> dict:
+        try:
+            with open(p, "rb") as f:
+                inv = tomllib.load(f).get("hosts", {})
+        except (FileNotFoundError, tomllib.TOMLDecodeError):
+            inv = {}
+        return {n: h for n, h in inv.items() if isinstance(h, dict) and h.get("deck_url")}
+
+    return _INV_CACHE.get(Path(config.INVENTORY), _read, clone=lambda d: {n: dict(h) for n, h in d.items()})
 
 
 def hosts() -> dict:

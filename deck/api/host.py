@@ -34,21 +34,11 @@ def assets_version() -> str:
     return v
 
 
-_INDEX_CACHE: dict = {"key": None, "text": ""}
+_INDEX_CACHE: store.FileCache[str] = store.FileCache()
 
 
 def _read_index() -> str:
-    p = STATIC / "index.html"
-    try:
-        st = p.stat()
-        sig = (str(p), st.st_mtime_ns, st.st_size)
-    except OSError:
-        sig = (str(p), -1, -1)
-    if _INDEX_CACHE["key"] == sig and _INDEX_CACHE["text"]:
-        return _INDEX_CACHE["text"]
-    text = p.read_text(encoding="utf-8")
-    _INDEX_CACHE.update(key=sig, text=text)
-    return text
+    return _INDEX_CACHE.get(STATIC / "index.html", lambda p: p.read_text(encoding="utf-8"))
 
 
 async def index(_):

@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, settings
+from . import config, settings, store
 
 MANIFEST_CANDIDATES = (
     "plugin.json",
@@ -70,19 +70,6 @@ def _find_manifest(pdir: Path) -> Path | None:
         cand = pdir / rel
         if cand.is_file():
             return cand
-    return None
-
-
-def _safe_subpath(root: Path, rel: str) -> Path | None:
-    if not rel or not isinstance(rel, str):
-        return None
-    try:
-        root_res = root.resolve()
-        cand = (root / rel).resolve()
-        if cand == root_res or root_res in cand.parents:
-            return cand
-    except OSError:
-        return None
     return None
 
 
@@ -208,7 +195,7 @@ def discover(roots: list[Path] | None = None) -> list[dict[str, Any]]:
             else:
                 enabled = not bool(manifest.get("disabled", False))
             logo_rel = manifest.get("logo") if isinstance(manifest.get("logo"), str) else ""
-            logo_path = _safe_subpath(pdir, logo_rel) if logo_rel else None
+            logo_path = store.under_root(pdir, logo_rel) if logo_rel else None
             if logo_path and not logo_path.is_file():
                 logo_path = None
             author = manifest.get("author")

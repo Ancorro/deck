@@ -270,7 +270,7 @@ def restore(body: bytes) -> int:
                     except ValueError:
                         pass
                     continue
-                if not m.isfile() or rel.startswith("/") or ".." in rel.split("/") or not _shared(rel) \
+                if not m.isfile() or not _shared(rel) or store.safe_join(config.DATA, rel) is None \
                         or rel.endswith((".tmp", ".sitetmp")):
                     continue
                 data = _read_tar_member(tar, m, remaining)
@@ -486,8 +486,8 @@ def replay_tar(body: bytes) -> int:
                     except ValueError:
                         pass
                     continue
-                if not m.isfile() or not _shared(rel) or rel.startswith("/") or ".." in rel.split("/") \
-                        or "\\" in rel or rel.endswith((".tmp", ".sitetmp")):
+                if not m.isfile() or not _shared(rel) or store.safe_join(config.DATA, rel) is None \
+                        or rel.endswith((".tmp", ".sitetmp")):
                     continue
                 data = _read_tar_member(tar, m, remaining)
                 remaining -= len(data)
@@ -509,8 +509,7 @@ def replay_tar(body: bytes) -> int:
                 pass
             n += 1
         for rel in deletions:
-            if rel.split("/", 1)[0] in DIRS and not rel.startswith("/") and ".." not in rel.split("/") and "\\" not in rel:
-                p = config.DATA / rel
+            if rel.split("/", 1)[0] in DIRS and (p := store.safe_join(config.DATA, rel)) is not None:
                 if p.is_file():
                     p.unlink(missing_ok=True)
                 _seen.pop(rel, None)

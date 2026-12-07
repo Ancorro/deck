@@ -11,7 +11,6 @@ The bridge's event log, command queue and state stay in DATA/chat as before (ses
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -197,22 +196,7 @@ def stop(name: str, wait: float = 5.0) -> None:
         time.sleep(0.1)
     pid = int(meta(name).get("pid") or pid or 0)
     if alive(name) and pid:  # the lock is held, so this pid is still the bridge's
-        if config.WINDOWS:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, **config.OWN_CONSOLE)
-            end = time.time() + 3
-            while time.time() < end and alive(name):
-                time.sleep(0.1)
-        else:
-            for sig, span in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
-                try:
-                    os.killpg(pid, sig)
-                except OSError:
-                    break
-                end = time.time() + span
-                while time.time() < end and alive(name):
-                    time.sleep(0.1)
-                if not alive(name):
-                    break
+        store.kill_tree(pid, still_alive=lambda: alive(name))
 
 
 def starting(name: str) -> bool:

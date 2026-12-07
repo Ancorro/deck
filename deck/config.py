@@ -7,6 +7,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypedDict
+
+
+class _OwnConsole(TypedDict, total=False):
+    creationflags: int
 
 PREFIX = "deck-"  # every tmux session Deck starts is named deck-...
 HOME = Path.home()
@@ -43,9 +48,7 @@ COMPUTER_FILE = os.environ.get("DECK_COMPUTER_FILE", str(DATA / "computer.json")
 # Windows (the PC app, no WSL): sessions run in the MSYS2 tmux and bash the app ships (DECK_MSYS: the kit's root,
 # desktop/msys-kit.sh). Agents are the native Windows builds; Claude Code uses Git for Windows' bash for its tools.
 WINDOWS = sys.platform == "win32"
-TMUX = "tmux"
-BASH = "bash"
-if WINDOWS:
+if sys.platform == "win32":
     _kit = Path(os.environ.get("DECK_MSYS", Path(__file__).parent.parent / "msys")) / "usr" / "bin"
     TMUX = str(_kit / "tmux.exe")
     # The kit's own bash, by path: PATH finds Git for Windows' first, whose MSYS runtime can't see this tmux's
@@ -80,8 +83,11 @@ if WINDOWS:
     _git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
     if _git_bash.exists():
         os.environ.setdefault("CLAUDE_CODE_GIT_BASH_PATH", str(_git_bash))
+else:
+    TMUX = "tmux"
+    BASH = "bash"
 # Windows: tmux gets its own (hidden) console. Sharing Deck's would let a Ctrl+C sent in a pane stop Deck itself.
-OWN_CONSOLE = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+OWN_CONSOLE: _OwnConsole = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 CHAT_DIR = DATA / "chat"  # chat sessions' event logs, command queues and state (deck/chat_bridge.py)
 
 
@@ -101,10 +107,10 @@ IROH_ID = DATA / "iroh.id"  # this host's iroh key, while deck-iroh runs (pairin
 REPO = Path(__file__).resolve().parent.parent  # this checkout (the update route pulls it)
 
 
-def tmux_path(path) -> str:
+def tmux_path(path: str | Path) -> str:
     """A folder as tmux takes it: on Windows the MSYS form (C:\\Users\\x -> /c/Users/x); tmux ignores a drive path."""
-    path = Path(path).as_posix()
-    return f"/{path[0].lower()}{path[2:]}" if WINDOWS and re.match(r"^[a-zA-Z]:/", path) else path
+    s = Path(path).as_posix()
+    return f"/{s[0].lower()}{s[2:]}" if WINDOWS and re.match(r"^[a-zA-Z]:/", s) else s
 
 
 def win_path(path: str) -> str:
@@ -130,7 +136,7 @@ def shorten_home(path: str | Path) -> str:
     home_s = str(HOME)
     if raw == home_s:
         return "~"
-    if raw.startswith(home_s + os.sep) or raw.startswith(home_s + "/"):
+    if raw.startswith((home_s + os.sep, home_s + "/")):
         return "~/" + raw[len(home_s) + 1:].replace("\\", "/")
     return raw
 

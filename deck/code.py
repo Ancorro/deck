@@ -32,9 +32,8 @@ def native(path: str) -> Path:
 
 def under(root: Path, rel: str) -> Path:
     """root/rel, refused if it leaves root (".." or a link that points out). rel uses / on every OS."""
-    base = root.resolve()
-    p = (base / rel.replace("\\", "/").lstrip("/")).resolve() if rel else base
-    if p != base and not p.is_relative_to(base):
+    p = store.under_root(root, rel, strip_leading=True)
+    if p is None:
         raise ValueError("that path is outside the folder")
     return p
 

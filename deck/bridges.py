@@ -1,13 +1,5 @@
-"""Chat sessions without tmux: each agent chat's bridge (deck/chat_bridge.py) runs as a process of its own, detached
-from the server so it outlives a server restart or update, and is listed from a registry folder.
-
-DATA/bridges/<session>.json  what started it (agent, folder, label, argv) and what the user set (title, project)
-DATA/bridges/<session>.lock  held by the running bridge (an OS lock, gone when its process ends, whatever the cause)
-DATA/bridges/<session>.exit  its exit code, written as it ends
-DATA/bridges/<session>.log   its own stdout and stderr (a crash on start shows here)
-
-Not under DATA/chat: the site copies that folder to the other nodes, which would then list these chats as their own.
-The bridge's event log, command queue and state stay in DATA/chat as before (sessions.chat_*)."""
+"""Chat sessions without tmux: each agent chat's bridge (deck/chat_bridge.py) runs detached from the server so it
+outlives a server restart or update, tracked in DATA/bridges/<session>.{json,lock,exit,log}."""
 import json
 import os
 import shutil
@@ -16,12 +8,13 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any, cast
 
-from . import config, store
+from . import config, sessions, store
 
 _lock = threading.RLock()
 
-if config.WINDOWS:
+if sys.platform == "win32":
     import msvcrt
 else:
     import fcntl
@@ -57,8 +50,8 @@ def _path(name: str, ext: str) -> Path:
 
 
 def exists(name: str) -> bool:
-    return (isinstance(name, str) and bool(name) and len(name) <= 200 and not name.startswith(".")
-            and "/" not in name and "\\" not in name and ".." not in name and "\x00" not in name
+    return (bool(name) and len(name) <= 200 and not name.startswith(".")
+            and not any(c in name for c in ("/", "\\", "..", "\x00"))
             and _path(name, ".json").exists())
 
 
@@ -67,12 +60,12 @@ def names() -> list[str]:
     return sorted(p.name[:-len(".json")] for p in d.glob("*.json")) if d.exists() else []
 
 
-def meta(name: str) -> dict:
+def meta(name: str) -> dict[str, Any]:
     m = store.read_json(_path(name, ".json"), {})
-    return m if isinstance(m, dict) else {}
+    return cast(dict[str, Any], m) if isinstance(m, dict) else {}
 
 
-def update(name: str, **fields) -> None:
+def update(name: str, **fields: Any) -> None:
     """Set fields in its registry entry (None removes one)."""
     with _lock:
         m = meta(name)
@@ -93,7 +86,7 @@ def alive(name: str) -> bool:
     except OSError:
         return False
     try:
-        if config.WINDOWS:
+        if sys.platform == "win32":
             f.seek(0)
             try:
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
@@ -119,10 +112,10 @@ def exit_code(name: str) -> int | None:
         return None
 
 
-def split_env(argv: list[str]) -> tuple[list[str], dict]:
+def split_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     """argv without a leading `env K=V ...` (agents.env_prefix), and those variables. Run natively, not through MSYS's
     env, which would rewrite /-looking arguments on Windows."""
-    env = {}
+    env: dict[str, str] = {}
     if argv[:1] == ["env"]:
         i = 1
         while i < len(argv) and "=" in argv[i] and not argv[i].startswith("-"):
@@ -137,17 +130,13 @@ def spawn(name: str, argv: list[str], cwd: str) -> int:
     """Start the bridge detached from this server; its pid. Its lock, exit code and log go in the registry folder."""
     argv, extra = split_env(argv)
     folder().mkdir(parents=True, exist_ok=True)
-    for ext in (".exit",):
-        _path(name, ext).unlink(missing_ok=True)
+    _path(name, ".exit").unlink(missing_ok=True)
     env = {**os.environ, **extra, "DECK_SESSION": "1", "DECK_SESSION_NAME": name, LOCK_ENV: str(_path(name, ".lock")),
            "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
-    # TMUX*: from a server started inside tmux, it would say this bridge runs in a pane. MSYS=noglob is the server's
-    # own (config.py, for calling tmux); in the agents' Git Bash it breaks the quoting of Claude's hook commands, so
-    # no hook ran (the tmux server unsets it for panes the same way: sessions.start_tmux)
+    # TMUX*: would claim this bridge runs in a pane. MSYS=noglob breaks Claude's Git Bash hook quoting.
     for k in ("TMUX", "TMUX_PANE", "MSYS"):
         env.pop(k, None)
-    # Through a launcher that starts the bridge and exits at once, so the bridge has no living parent: a tree kill of
-    # the server (taskkill /T, which follows parent ids) leaves it running, as it left tmux's server
+    # Launcher starts the bridge and exits at once so taskkill /T on the server leaves the bridge running.
     payload = json.dumps({"argv": argv, "log": str(_path(name, ".log"))})
     r = subprocess.run([python(), "-c", LAUNCHER], cwd=cwd, env=env, input=payload,
                        capture_output=True, text=True, encoding="utf-8", timeout=30, **config.OWN_CONSOLE)
@@ -157,7 +146,7 @@ def spawn(name: str, argv: list[str], cwd: str) -> int:
         raise OSError(f"couldn't start the chat: {(r.stderr or r.stdout).strip()[-500:]}") from None
 
 
-def start(name: str, argv: list[str], cwd: str, **fields) -> None:
+def start(name: str, argv: list[str], cwd: str, **fields: Any) -> None:
     """Register a chat and start its bridge. fields: what the session list shows (label, type, button, computer...)."""
     folder().mkdir(parents=True, exist_ok=True)
     m = {"name": name, "cwd": cwd, "argv": argv, "created": int(time.time()), "starting": True, **fields}
@@ -171,26 +160,27 @@ def start(name: str, argv: list[str], cwd: str, **fields) -> None:
         raise
 
 
-def stop(name: str, wait: float = 5.0) -> None:
-    """End its bridge (and the agent under it): a quit command first, so the bridge closes its agent itself; then its
-    process tree. Returns once its lock is free (a restart's new bridge rewrites the same event log)."""
-    # Just started (a Kill right after Start or Restart): its bridge may not hold the lock yet. Wait for it to take
-    # it or to end, so a running bridge is never left with no tab
-    def _genuine_start() -> bool:
-        m = meta(name)
-        started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
-        return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
+def starting(name: str, *, include_swapping: bool = True) -> bool:
+    """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
+    m = meta(name)
+    if include_swapping and m.get("swapping"):
+        return True
+    started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
+    return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
 
+
+def stop(name: str, wait: float = 5.0) -> None:
+    """End its bridge (and the agent under it): quit command first, then process tree. Returns once its lock is free."""
     end = time.time() + 15
-    while not alive(name) and _genuine_start() and time.time() < end:
+    while not alive(name) and starting(name, include_swapping=False) and time.time() < end:
         time.sleep(0.1)
     if not alive(name):
         return
-    from .sessions import chat_command  # the bridge reads its .in.jsonl
     m = meta(name)
     pid = int(m.get("pid") or 0)
-    is_wsl = bool(m.get("wsl")) or (bool(m.get("argv")) and any("wsl" in str(a).lower() for a in (m.get("argv") or [])[:1]))
-    chat_command(name, {"t": "quit", **({"pid": pid} if pid and not is_wsl else {})})
+    argv = cast(list[Any], m.get("argv") or [])
+    is_wsl = bool(m.get("wsl")) or any("wsl" in str(a).lower() for a in argv[:1])
+    sessions.chat_command(name, {"t": "quit", **({"pid": pid} if pid and not is_wsl else {})})
     end = time.time() + wait
     while time.time() < end and alive(name):
         time.sleep(0.1)
@@ -199,22 +189,12 @@ def stop(name: str, wait: float = 5.0) -> None:
         store.kill_tree(pid, still_alive=lambda: alive(name))
 
 
-def starting(name: str) -> bool:
-    """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
-    m = meta(name)
-    if m.get("swapping"):
-        return True
-    started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
-    return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
-
-
 def remove(name: str) -> None:
     """Stop it and forget it (its chat files are sessions.kill_session's)."""
     stop(name)
-    # The entry first: once it is gone the chat is gone from the list. A lock or log a killed process still holds may
-    # outlive this (Windows frees it a moment later); a stale one is harmless (alive tests the lock, not the file)
+    # Remove .json first so the chat leaves the list; dying processes on Windows may briefly hold lock/log handles.
     for ext in (".json", ".lock", ".exit", ".log", ".json.tmp"):
-        for _ in range(50):  # Windows: a file the dying bridge still holds (5 s)
+        for _ in range(50):
             try:
                 with _lock:
                     _path(name, ext).unlink(missing_ok=True)

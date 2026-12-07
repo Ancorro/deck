@@ -282,7 +282,7 @@ def test_opencode_bar_shows_the_sessions_cost():
     c = chat_bridge.OpenCode.__new__(chat_bridge.OpenCode)
     bars = []
     c.b = type("B", (), {"bar": lambda self, *p, mode="": bars.append((tuple(x for x in p if x), mode))})()  # as Bridge.bar
-    c.roles, c.used, c.costs, c.yolo, c.shown = {}, {}, {}, False, ["", "", ""]
+    c.roles, c.used, c.costs, c.yolo, c.mode, c._archived_cost, c.shown = {}, {}, {}, False, "", 0.0, ["", "", ""]
     reply = {"role": "assistant", "providerID": "openrouter", "modelID": "kimi", "agent": "build"}
     c.message_info({**reply, "id": "a", "cost": 0})
     assert bars[-1] == (("kimi",), "build")

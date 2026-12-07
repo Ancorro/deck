@@ -13,7 +13,6 @@ from deck.bridge import agy as agy_mod
 from deck.bridge import claude as claude_mod
 from deck.bridge import codex as codex_mod
 from deck.bridge import opencode as opencode_mod
-from deck.bridge import pi as pi_mod
 from deck.bridge import util
 from deck.bridge.acp import Acp
 from deck.bridge.protocol import BtwDismiss, Say

@@ -98,7 +98,7 @@ def test_acp_interactive_permission_card_and_binary_discovery(tmp_path, monkeypa
     assert a.asking() is False
 
     # Binary discovery stays hidden until acp_command is configured
-    monkeypatch.setattr(settings, "load_settings", lambda: {})
+    monkeypatch.setattr(settings, "load_settings", dict)
     monkeypatch.delenv("DECK_ACP_CMD", raising=False)
     assert agents.find_binary("acp") == ""
 

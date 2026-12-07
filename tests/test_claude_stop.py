@@ -120,7 +120,7 @@ def test_initial_prompt_line_count_is_kept_for_cancellation(tmp_path, monkeypatc
     b, c, writes = claude(tmp_path, monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _: None)
     monkeypatch.setattr(c, "redraw", lambda *a: None)
-    monkeypatch.setattr(c, "pump", lambda: None)
+    monkeypatch.setattr(c, "pump_term", lambda: None)
     monkeypatch.setattr(claude_adapter, "Term", lambda *a: type("Term", (), {"wait": lambda self: 0})())
     try:
         assert c.run("first\nsecond") == 0
@@ -140,7 +140,7 @@ def test_first_message_through_a_cmd_shim_is_typed_not_an_argument(tmp_path, mon
     monkeypatch.setattr(claude_adapter, "WINDOWS", True)
     monkeypatch.setattr("time.sleep", lambda _: None)
     monkeypatch.setattr(c, "redraw", lambda *a: None)
-    monkeypatch.setattr(c, "pump", lambda: None)
+    monkeypatch.setattr(c, "pump_term", lambda: None)
     c.argv = [exe, *c.argv[1:]]
     started = []
 
@@ -250,7 +250,7 @@ def test_initial_prompt_sets_busy_so_stop_and_turn_duration_clear_working(tmp_pa
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("", encoding="utf-8")
     monkeypatch.setattr(c, "redraw", lambda *a: None)
-    monkeypatch.setattr(c, "pump", lambda: None)
+    monkeypatch.setattr(c, "pump_term", lambda: None)
     monkeypatch.setattr(claude_adapter, "Term", lambda *a: type("Term", (), {"wait": lambda self: 0})())
     assert c.run("hello") == 0
     assert c.busy and b.status["state"] == "working"

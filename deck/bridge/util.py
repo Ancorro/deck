@@ -247,6 +247,41 @@ def acp_tool_output(u: Json, *, strip_headers: bool = False) -> str:
     return text.strip("\n")
 
 
+def put_bounded[K, V](d: dict[K, V], key: K, val: V, limit: int = 1000) -> V | None:
+    """Insert key->val, evicting the oldest entry (and returning its value) when d reaches limit."""
+    evicted = d.pop(next(iter(d))) if key not in d and len(d) >= limit else None
+    d[key] = val
+    return evicted
+
+
+class JsonCache:
+    """An mtime-cached JSON object file shared across sessions (rate limits, usage quotas, settings)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.mtime = 0.0
+        self.data: Json = {}
+
+    def load(self) -> tuple[bool, Json]:
+        """(changed, data): re-reads only when the file's mtime changed."""
+        try:
+            mt = self.path.stat().st_mtime
+        except OSError:
+            return False, self.data
+        if mt == self.mtime and self.data:
+            return False, self.data
+        if loaded := obj(read_json(self.path)):
+            self.mtime, self.data = mt, loaded
+            return True, loaded
+        return False, self.data
+
+    def save(self, data: Json) -> None:
+        with contextlib.suppress(OSError):
+            write_atomic(self.path, json.dumps(data))
+            self.data = data
+            self.mtime = self.path.stat().st_mtime
+
+
 def windows_env() -> None:
     """A native program in an MSYS tmux pane gets HOME but not USERPROFILE or APPDATA."""
     home = os.environ.get("HOME", "")

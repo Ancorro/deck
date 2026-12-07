@@ -154,9 +154,9 @@ class OpenCode(Adapter):
 
     def part(self, p: Json) -> None:
         mid, pid = p.get("messageID"), p.get("id")
-        if mid not in self.parts and len(self.parts) >= 1000:
-            self.parts.pop(next(iter(self.parts)))
-        self.parts.setdefault(mid, {})[pid] = p
+        if mid not in self.parts:
+            util.put_bounded(self.parts, mid, {})
+        self.parts[mid][pid] = p
         self._export_dirty = True
         if self.roles.get(mid) == "user":
             if p.get("type") == "text" and not p.get("synthetic") and pid not in self.users:
@@ -173,23 +173,16 @@ class OpenCode(Adapter):
         if p.get("type") == "tool" and st.get("status") in ("completed", "error"):
             self.b.tool_end(p.get("callID"), st.get("output") or st.get("error") or "", st.get("status") == "error")
 
-    def _record_cost(self, mid: Any, cost: Any) -> None:
-        if isinstance(cost, (int, float)):
-            if mid not in self.costs and len(self.costs) >= 1000:
-                self._archived_cost += self.costs.pop(next(iter(self.costs)))
-            self.costs[mid] = float(cost)
-
     def message_info(self, info: Json) -> None:
         mid = info.get("id")
-        if mid not in self.roles and len(self.roles) >= 1000:
-            self.roles.pop(next(iter(self.roles)))
-        self.roles[mid] = str(info.get("role") or "")
+        util.put_bounded(self.roles, mid, str(info.get("role") or ""))
         self._export_dirty = True
         if info.get("role") != "assistant":
             return
         if info.get("providerID") and info.get("modelID"):
             self.used = {"providerID": info["providerID"], "modelID": info["modelID"]}
-        self._record_cost(mid, info.get("cost"))
+        if isinstance(cost := info.get("cost"), (int, float)) and (evicted := util.put_bounded(self.costs, mid, float(cost))):
+            self._archived_cost += evicted
         if not info.get("summary"):  # a /compact summary's agent ("compaction") isn't the session's mode
             mode = self.mode or ("yolo" if self.yolo else str(info.get("agent") or info.get("mode") or ""))
             if not self.yolo and info.get("agent") == "plan":

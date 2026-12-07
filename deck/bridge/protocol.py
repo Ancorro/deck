@@ -1,6 +1,5 @@
-"""The chat's wire protocol: commands the page appends to <session>.in.jsonl and events the bridge writes to
-<session>.jsonl (see the package docstring). JSON is decoded once (decode_command) and encoded once (encode);
-everything in between is these types."""
+"""The chat's wire protocol: commands from <session>.in.jsonl and events to <session>.jsonl.
+JSON is decoded once (decode_command) and encoded once (encode); everything in between is these types."""
 import dataclasses
 import json
 from collections.abc import Callable
@@ -9,7 +8,6 @@ from typing import Any, ClassVar, Literal, NotRequired, TypedDict
 
 type Json = dict[str, Any]  # a record in an agent's own protocol
 type AskId = str | int  # a question card's id, sent back by the page as it got it
-
 
 # ---- message blocks (inside a msg event) ----
 
@@ -120,38 +118,23 @@ class Rename:
 
 type Command = Say | Abort | Quit | Answer | SendNow | Unhold | Menu | BtwAbort | BtwDismiss | Rename
 
-
-def _s(d: Json, k: str) -> str:
-    return str(d.get(k) or "")
-
-
-def _pid(d: Json) -> int | None:
-    p = d.get("pid")
-    return None if p is None else int(p)
-
-
-def _aid(d: Json) -> AskId:
-    v = d.get("id")
-    return v if isinstance(v, (str, int)) else _s(d, "id")
-
-
 _DECODERS: dict[str, Callable[[Json], Command]] = {
-    "say": lambda d: Say(_s(d, "text"), _s(d, "from"), bool(d.get("now"))),
+    "say": lambda d: Say(str(d.get("text") or ""), str(d.get("from") or ""), bool(d.get("now"))),
     "abort": lambda _: Abort(),
-    "quit": lambda d: Quit(_pid(d)),
-    "answer": lambda d: Answer(_aid(d), d.get("value")),
+    "quit": lambda d: Quit(None if d.get("pid") is None else int(d["pid"])),
+    "answer": lambda d: Answer(d["id"] if isinstance(d.get("id"), (str, int)) else str(d.get("id") or ""), d.get("value")),
     "sendnow": lambda _: SendNow(),
     "unhold": lambda _: Unhold(),
-    "menu": lambda d: Menu(_s(d, "text"), _s(d, "rid")),
-    "btw_abort": lambda d: BtwAbort(_s(d, "id")),
-    "btw_dismiss": lambda d: BtwDismiss(_s(d, "id")),
-    "rename": lambda d: Rename(_s(d, "title")),
+    "menu": lambda d: Menu(str(d.get("text") or ""), str(d.get("rid") or "")),
+    "btw_abort": lambda d: BtwAbort(str(d.get("id") or "")),
+    "btw_dismiss": lambda d: BtwDismiss(str(d.get("id") or "")),
+    "rename": lambda d: Rename(str(d.get("title") or "")),
 }
 
 
 def decode_command(d: Json) -> Command | None:
     """A line of <session>.in.jsonl; None for anything else."""
-    fn = _DECODERS.get(_s(d, "t"))
+    fn = _DECODERS.get(str(d.get("t") or ""))
     return fn(d) if fn else None
 
 
@@ -161,14 +144,14 @@ def decode_command(d: Json) -> Command | None:
 @dataclass(frozen=True, slots=True)
 class Clear:
     T: ClassVar[Literal["clear"]] = "clear"
-    log: int | None = None  # this log's id: a page reconnecting to the same one carries on
+    log: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class User:
     T: ClassVar[Literal["user"]] = "user"
     text: str
-    raw: str | None = None  # as the agent got it, stamp and all (debug view)
+    raw: str | None = None
     ts: int | None = None
     from_: str | None = None
 
@@ -302,7 +285,6 @@ class Checkpoint:
 
 @dataclass(frozen=True, slots=True)
 class MenuReply:
-    """The answer to a Menu command: the options of a pick() (answered by id), or none (with why)."""
     T: ClassVar[Literal["menu"]] = "menu"
     rid: str
     id: str | None = None

@@ -1,5 +1,4 @@
 """Codex's adapter: codex app-server (JSON-RPC over stdio)."""
-import contextlib
 import json
 import os
 import re
@@ -128,8 +127,8 @@ class Codex(JsonRpcAdapter):
         self.limits: Json = {}
         self.outputs: dict[Any, str] = {}
         self._out_at: dict[Any, float] = {}
-        self._limits_at = self._limits_ts = self._limits_mtime = 0.0
-        self._limits_cache_path = self.b.out_path.parent / ".codex-limits.json"
+        self._limits_at = self._limits_ts = 0.0
+        self._limits_cache = util.JsonCache(self.b.out_path.parent / ".codex-limits.json")
         self.model = str(self.b.prefs.get("model") or self.default_model)
         self.effort = str(self.b.prefs.get("effort") or "")
         saved_mode = str(self.b.prefs.get("mode") or "")
@@ -225,22 +224,11 @@ class Codex(JsonRpcAdapter):
         return {"approvalPolicy": approval, "sandbox": sandbox,
                 **({"developerInstructions": self.instructions} if self.instructions else {})}
 
-    def _sync_cached_limits(self) -> None:
-        try:
-            st = self._limits_cache_path.stat()
-            if st.st_mtime == self._limits_mtime:
-                return
-            data = util.obj(util.read_json(self._limits_cache_path))
-            ts, lim = float(data.get("ts") or 0.0), util.obj(data.get("limits"))
-            if lim and ts > self._limits_ts:
-                self._limits_mtime, self._limits_ts = st.st_mtime, ts
-                self._limits_at = max(self._limits_at, ts)
-                self.limits.update({k: v for k, v in lim.items() if v is not None})
-        except (OSError, ValueError, TypeError):
-            pass
-
     def bar(self) -> None:
-        self._sync_cached_limits()
+        _, cached = self._limits_cache.load()
+        if (ts := float(cached.get("ts") or 0.0)) > self._limits_ts and (lim := util.obj(cached.get("limits"))):
+            self._limits_ts, self._limits_at = ts, max(self._limits_at, ts)
+            self.limits.update({k: v for k, v in lim.items() if v is not None})
         parts = list(self.parts[:2])
         window = self.usage.get("modelContextWindow")
         used = util.obj(self.usage.get("last")).get("totalTokens")
@@ -261,11 +249,8 @@ class Codex(JsonRpcAdapter):
         fresh = {k: v for k, v in util.obj(util.obj(res).get("rateLimits")).items() if v is not None}
         if fresh:
             self.limits.update(fresh)
-            now = time.time()
-            self._limits_at = self._limits_ts = now
-            with contextlib.suppress(OSError):
-                util.write_atomic(self._limits_cache_path, json.dumps({"ts": now, "limits": self.limits}))
-                self._limits_mtime = self._limits_cache_path.stat().st_mtime
+            self._limits_at = self._limits_ts = time.time()
+            self._limits_cache.save({"ts": self._limits_ts, "limits": self.limits})
         self.bar()
 
     # ---- page commands ----

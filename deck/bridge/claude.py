@@ -18,7 +18,7 @@ from ..config import project_slug
 from . import util
 from .adapter import Adapter, Side, btw_prompt, scan_conversations, stamp_text
 from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
-from .protocol import Abort, Answer, AskId, Block, Clear, Command, Json, Say, Unqueued, text_block, tool_block
+from .protocol import Abort, Answer, AskId, Block, Clear, Command, Json, Say, text_block, tool_block
 from .util import WINDOWS
 
 
@@ -444,17 +444,13 @@ class Claude(Adapter):
 
     def take_back(self) -> None:
         """Up pulls every queued message into its input; Ctrl+U, twice a line, empties it."""
-        with self.b.lock:
-            waiting, self.b.waiting = self.b.waiting, []
-        if not waiting:
+        if not (waiting := self.b.clear_waiting()):
             return
         self.write("\x1b[A")
         time.sleep(0.6)
         for _ in range(2 * sum(t.count("\n") + 1 for _, t in waiting) + 2):
             self.write("\x15")
             time.sleep(0.02)
-        for qid, _ in waiting:
-            self.b.emit(Unqueued(qid))
 
     # ---- the page's commands ----
     def command(self, c: Command) -> None:
@@ -717,9 +713,9 @@ class Claude(Adapter):
             self.working(True)
         new = claude_blocks(msg.get("content"))
         mid = msg.get("id")
-        if mid not in self.blocks and len(self.blocks) >= 500:
-            self.blocks.pop(next(iter(self.blocks)))
-        self.blocks.setdefault(mid, []).extend(new)
+        if mid not in self.blocks:
+            util.put_bounded(self.blocks, mid, [], limit=500)
+        self.blocks[mid].extend(new)
         self.b.msg(mid, self.blocks[mid])
         with self._state_lock:
             for x in new:

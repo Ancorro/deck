@@ -30,7 +30,6 @@ from .protocol import (
     Say,
     SendNow,
     Unhold,
-    Unqueued,
 )
 
 BTW_INSTRUCTION = (
@@ -335,11 +334,8 @@ class Adapter:
         """Take back what Deck holds: the page puts it in the message box to edit."""
         with self.hold_lock:
             items, self.held = self.held, []
-        ids = {qid for qid, _ in items}
-        with self.b.lock:
-            self.b.waiting = [w for w in self.b.waiting if w[0] not in ids]
-        for qid in ids:
-            self.b.emit(Unqueued(qid))
+        if items:
+            self.b.clear_waiting({qid for qid, _ in items})
         return bool(items)
 
     def take_back(self) -> None:

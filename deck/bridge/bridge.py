@@ -37,6 +37,7 @@ from .protocol import (
     Steps,
     ToolBlock,
     ToolEnd,
+    Unqueued,
     User,
     decode_command,
     encode,
@@ -149,6 +150,18 @@ class Bridge:
         self.clean = False  # --clean: no Deck stamp or context, the agent as it comes
         self.custom_bin = ""  # --bin: the agent's program under another name (rv-claude)
         self._was_working = False
+
+    def clear_waiting(self, ids: set[str] | None = None) -> list[tuple[str, str]]:
+        """Drop waiting messages (all, or those in ids) and emit Unqueued for each removed one."""
+        with self.lock:
+            if ids is None:
+                removed, self.waiting = list(self.waiting), []
+            else:
+                removed = [w for w in self.waiting if w[0] in ids]
+                self.waiting = [w for w in self.waiting if w[0] not in ids]
+        for qid, _ in removed:
+            self.emit(Unqueued(qid))
+        return removed
 
     def emit(self, ev: ChatEvent) -> None:
         with self.lock:

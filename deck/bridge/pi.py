@@ -10,7 +10,7 @@ from ..config import project_slug
 from . import util
 from .adapter import Adapter, Side, btw_prompt, fuzzy, scan_conversations
 from .bridge import Bridge
-from .protocol import Abort, Answer, AskId, Block, Command, Json, Rename, Say, Unqueued, text_block, tool_block
+from .protocol import Abort, Answer, AskId, Block, Command, Json, Rename, Say, text_block, tool_block
 from .util import OUT_LIMIT
 
 
@@ -127,12 +127,8 @@ class Pi(Adapter):
                 pass
 
     def take_back(self) -> None:
-        with self.b.lock:
-            waiting, self.b.waiting = self.b.waiting, []
-        if waiting:
+        if self.b.clear_waiting():
             self.rpc({"type": "clear_queue"})
-        for qid, _ in waiting:
-            self.b.emit(Unqueued(qid))
 
     def message(self, msg: Json, live: bool) -> None:
         """A finished message (live, or from the history)."""

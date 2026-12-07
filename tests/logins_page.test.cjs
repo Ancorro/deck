@@ -29,8 +29,8 @@ test('the setup asks for logins after choosing to host sessions, not for a clien
 test('Log in goes to the host that runs the tool and opens its tab once the column lists it', () => {
   const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
   assert.match(settings, /api\("POST", `\$\{hostBase\(host\)\}\/api\/logins\/\$\{t\.tool\}`\)/);
-  assert.match(core, /const hostBase = \(host\) => !host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`;/);
-  assert.match(settings, /!sessions\.some\(\(s\) => s\.name === fullName\(name\)\)[\s\S]*?openSession\(name\);/);
+  assert.match(core, /const hostBase = \(host\) => \(!host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`\);/);
+  assert.match(settings, /!S\.sessions\.some\(\(s\) => s\.name === fullName\(name\)\)[\s\S]*?openSession\(name\);/);
 });
 
 test('Settings tabs: Appearance first and opened by default; each tab shows only its own sections (user 2026-11-08)', () => {

@@ -198,7 +198,7 @@
      remembered by this browser. -->
 <script>(() => {
   const q = new URLSearchParams(location.search);
-  let pc = !!window.__TAURI_INTERNALS__ || matchMedia("(min-width: 1100px), (pointer: fine)").matches;
+  let pc = matchMedia("(min-width: 1100px), (pointer: fine)").matches;
   try {
     if (q.has("pc")) localStorage.setItem("deck-pc", q.get("pc") === "0" ? "0" : "1");
     const saved = localStorage.getItem("deck-pc");

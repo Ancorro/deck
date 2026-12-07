@@ -1,11 +1,9 @@
 // ---- chat sessions: agents run under the bridge (deck/bridge/); the page shows its events as a chat ----
 import {
-  $, AGENT_NAME, HOME_HOST, ICON, api, attached, chat2On, chatView, copyText, dropDraft, fit, getDraft, h, hostBase, hostOf,
-  hostsSeen, icon, isDraft, menuReq, popMenu, prefs, reconnectTimer, registerCoreHooks, route, sessions, setAttached,
-  setChat2On, setChatNames, setChatView, setReconnectTimer, setWs, term, tint, toast, uiZoom, upsertSession, view,
-  wide, ws, wsPath,
+  $, AGENT_NAME, api, copyText, dropDraft, getDraft, h, HOME_HOST, hostBase, hostOf, ICON, icon, isDraft, popMenu,
+  route, S, tint, toast, uiZoom, upsertSession, wide, wsPath,
 } from "./01-core.js";
-import { closeAuxPanes, placeHarness, saveState, sessionKey, syncSplit } from "./02-prefs.js";
+import { placeHarness, saveState, sessionKey, setPane } from "./02-prefs.js";
 import { materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
@@ -19,7 +17,7 @@ import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
 import { hostLabel } from "./13-settings.js";
 
-function noteChats(list) { setChatNames(new Set(list.filter((s) => s.chat).map((s) => s.name))); }
+function noteChats(list) { S.chatNames = new Set(list.filter((s) => s.chat).map((s) => s.name)); }
 
 function fullStatusPart(p) {
   let m;
@@ -60,7 +58,7 @@ const MODE_LABELS = {
 };
 const latestAgentLimits = new Map();
 function limitBucketKey(sessName, model, limits) {
-  const s = sessName && sessions.find((x) => x.name === sessName);
+  const s = sessName && S.sessions.find((x) => x.name === sessName);
   const kind = s?.type || "";
   if (!kind) return "";
   if (kind === "agy") {
@@ -90,7 +88,7 @@ function syncLatestLimits(ev, sessName, model, limits) {
   }
   return { limits, updated: false, key };
 }
-function classifyStatus(ev, sessName = attached) {
+function classifyStatus(ev, sessName = S.attached) {
   const rawParts = ev.parts || [];
   const parts = rawParts.map((p, i) => i === 0 ? String(p || "") : fullStatusPart(p));
   const mode = MODE_LABELS[ev.mode] ?? (ev.mode || "");
@@ -106,7 +104,7 @@ function classifyStatus(ev, sessName = attached) {
   out.limits = synced.limits;
   out.limitKey = synced.key;
   out.limitsUpdated = synced.updated;
-  const s = sessName && sessions.find((x) => x.name === sessName);
+  const s = sessName && S.sessions.find((x) => x.name === sessName);
   if (s) {
     out.host = s.host ? hostLabel(s.host) : "";
     const p = s.project || s.cwd || "";
@@ -139,7 +137,7 @@ function parseContextPct(list) {
   return null;
 }
 function buildStatusItems(info) {
-  const fmt = (prefs.statusfmt || "").trim();
+  const fmt = (S.prefs.statusfmt || "").trim();
   if (fmt) {
     const vals = {
       model: info.model, context: info.context.join(" · "), limits: info.limits.join(" · "),
@@ -152,7 +150,7 @@ function buildStatusItems(info) {
       .replace(/\s{2,}/g, " ").trim();
     return text ? [{ text, cls: "" }] : [];
   }
-  const enabled = Array.isArray(prefs.statusitems) ? prefs.statusitems : STATUS_DEFAULTS;
+  const enabled = Array.isArray(S.prefs.statusitems) ? S.prefs.statusitems : STATUS_DEFAULTS;
   const items = [];
   for (const k of enabled) {
     if (k === "model" && info.model) items.push({ text: info.model, cls: "model" });
@@ -169,7 +167,7 @@ function applyStatusButtons(info, { msgbar, ring, target }) {
   const effortIdx = info ? info.other.findIndex((p) => EFFORT.test(p)) : -1;
   // Claude's bar names the effort as the model label's last word ("Opus 5.5 xhigh", deck/bridge/claude.py redraw)
   const modelWords = (info?.model || "").trim().split(/\s+/);
-  const isClaude = sessions.find((x) => x.name === target)?.type === "claude";
+  const isClaude = S.sessions.find((x) => x.name === target)?.type === "claude";
   const inModel = isClaude && effortIdx < 0 && modelWords.length > 1 && EFFORT.test(modelWords.at(-1)) ? modelWords.at(-1) : "";
   const effortVal = effortIdx >= 0 ? info.other[effortIdx] : inModel;
   const mBtn = msgbar?.querySelector('button[data-cmd="/model"]');
@@ -193,7 +191,7 @@ function applyStatusButtons(info, { msgbar, ring, target }) {
   if (ring) {
     const pct = parseContextPct(info?.context);
     const hasDetails = Boolean(info && (info.context.length || info.limits.length || info.cost.length || info.folder || info.host || info.other.some((v) => v !== effortVal)));
-    ring.hidden = !hasDetails || prefs.statusbar === false;
+    ring.hidden = !hasDetails || S.prefs.statusbar === false;
     if (!ring.hidden) {
       const circ = 2 * Math.PI * 7.5;
       const fill = pct == null ? 0.08 : Math.max(0.04, pct / 100);
@@ -214,8 +212,8 @@ function renderStatusBar(ev) {
   const info = ev ? classifyStatus(ev) : null;
   lastStatusInfo = info;
   bar.dataset.model = info?.model || "";
-  applyStatusButtons(info, { msgbar: $("#msgbar"), ring: $("#statusring"), target: attached });
-  if (!info || prefs.statusbar === false) {
+  applyStatusButtons(info, { msgbar: $("#msgbar"), ring: $("#statusring"), target: S.attached });
+  if (!info || S.prefs.statusbar === false) {
     bar.hidden = true;
     return placeHarness();
   }
@@ -227,7 +225,7 @@ function renderStatusBar(ev) {
 function refreshStatusBar() {
   const v = chatShown();
   if (v?.lastStatus) renderStatusBar(v.lastStatus);
-  else if (prefs.statusbar === false) { $("#agentbar").hidden = true; }
+  else if (S.prefs.statusbar === false) { $("#agentbar").hidden = true; }
   if (typeof renderChat2Status === "function" && typeof chat2View !== "undefined" && chat2View) {
     renderChat2Status(chat2View.lastStatus || null);
   }
@@ -236,7 +234,7 @@ function refreshStatusBar() {
 const chatCache = new Map(), CHAT_KEEP = 4;
 let chatShell = false;
 let chat2View = null, chat2Name = "", swappingChats = false;
-const CHAT2_OPEN_KEY = "deck-chat2-open", CHAT2_SESS_KEY = "deck-chat2-session";
+const CHAT2_SESS_KEY = "deck-chat2-session";
 function cancelChatScroll(box) {
   if (box._scrollRaf) { cancelAnimationFrame(box._scrollRaf); box._scrollRaf = 0; }
   box._scrollTarget = null;
@@ -257,11 +255,11 @@ const chatStack = () => stackEl ||= h("div", { id: "chatstack" });
 // Scrolled well above a chat's end: a button over the end that goes back to the newest message.
 let latestEl = null, latestEl2 = null;
 const toLatest = () => latestEl ||= h("button", { type: "button", class: "tolatest", hidden: "", "aria-label": "Go to the newest message",
-  title: "Go to the newest message", onclick: () => { if (chatView) chatToEnd(chatView.box); } }, "↓");
+  title: "Go to the newest message", onclick: () => { if (S.chatView) chatToEnd(S.chatView.box); } }, "↓");
 const toLatest2 = () => latestEl2 ||= h("button", { type: "button", class: "tolatest", hidden: "", "aria-label": "Go to the newest message",
   title: "Go to the newest message", onclick: () => { if (chat2View) chatToEnd(chat2View.box); } }, "↓");
 function syncToLatest() {
-  const b = chatView?.box;
+  const b = S.chatView?.box;
   toLatest().hidden = !b || b.scrollHeight - b.scrollTop - b.clientHeight < 120;
 }
 function syncToLatest2() {
@@ -269,12 +267,12 @@ function syncToLatest2() {
   toLatest2().hidden = !b || b.scrollHeight - b.scrollTop - b.clientHeight < 120;
 }
 function parkChat() {
-  const v = chatView;
+  const v = S.chatView;
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
   v.scroll = v.box.scrollTop;
   v.box._atEnd = v.atEnd;
   v.box.classList.add("parked"); v.status.remove(); v.stepsEl.remove(); v.btwEl.remove();
-  setChatView(null);
+  S.chatView = null;
 }
 function closeChatRecord(v) {
   clearTimeout(v.copyTimer);
@@ -294,7 +292,7 @@ function evictChat(name) {
   closeChatRecord(v);
   chatCache.delete(name);
   sessionAttaches.delete(name);
-  if (chat2On) syncChat2Picker();
+  if ((S.pane.k === "chat2")) syncChat2Picker();
 }
 function chatViewFor(name) {
   let v = chatCache.get(name);
@@ -306,7 +304,7 @@ function chatViewFor(name) {
       if (box.classList.contains("parked")) return; // a hidden chat's position is not the reader's
       // a size change moves the scroll position before the observer below hears of it: that is not the reader leaving the end
       if (box.clientWidth === box._w && box.clientHeight === box._h) box._atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-      if (chatView?.box === box) syncToLatest();
+      if (S.chatView?.box === box) syncToLatest();
       if (chat2View?.box === box) syncToLatest2();
     }, { passive: true });
     // the pointer on a reply shows that reply's controls (style.css .cturnacts.hot); the gap between two parts changes nothing
@@ -326,7 +324,7 @@ function chatViewFor(name) {
       new ResizeObserver(() => {
         const first = !box._w; // the opening report is not a change
         box._w = box.clientWidth; box._h = box.clientHeight;
-        if (!first && box._atEnd && (chatView?.box === box || chat2View?.box === box) && !box.classList.contains("parked")) chatToEnd(box);
+        if (!first && box._atEnd && (S.chatView?.box === box || chat2View?.box === box) && !box.classList.contains("parked")) chatToEnd(box);
       }).observe(box);
     }
     const status = h("div", { class: "chatstatus", hidden: "" }, h("span", { class: "chatspin" }, h("i", { class: "dot", "aria-hidden": "true" }), h("span", { class: "spintext" }, "Working…")),
@@ -344,7 +342,7 @@ function chatViewFor(name) {
   chatCache.delete(name); chatCache.set(name, v);
   for (const [n, old] of chatCache) {
     if (chatCache.size <= CHAT_KEEP) break;
-    if (old === chatView || old === chat2View) continue;
+    if (old === S.chatView || old === chat2View) continue;
     closeChatRecord(old);
     chatCache.delete(n);
   }
@@ -352,18 +350,18 @@ function chatViewFor(name) {
 }
 
 function attachChat(name) {
-  if (term) detach();
-  const prevLeft = chatView?.name || "";
-  if (chatView?.name !== name) {
-    if (chat2On && chat2Name === name) {
+  if (S.term) detach();
+  const prevLeft = S.chatView?.name || "";
+  if (S.chatView?.name !== name) {
+    if ((S.pane.k === "chat2") && chat2Name === name) {
       detachChat2();
       chat2Name = "";
     }
-    if (chatView) parkChat();
-    else if (ws) { ws.onclose = null; ws.close(); }
+    if (S.chatView) parkChat();
+    else if (S.ws) { S.ws.onclose = null; S.ws.close(); }
     const v = chatViewFor(name);
-    setChatView(v);
-    setWs(v.socket?.readyState < 2 ? v.socket : null);
+    S.chatView = v;
+    S.ws = v.socket?.readyState < 2 ? v.socket : null;
     chatShell = true;
     $("#term").classList.add("chat");
     const t = $("#term"), stack = chatStack(), keep = new Set([...chatCache.values()].filter((x) => x !== chat2View).map((x) => x.box));
@@ -390,13 +388,13 @@ function attachChat(name) {
     loadShelf();
     renderProjBar();
     refreshBars(false);
-    const restore = () => { if (v.atEnd && prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
+    const restore = () => { if (v.atEnd && S.prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
     restore();
     syncToLatest();
-    requestAnimationFrame(() => { if (chatView === v) restore(); });
-    if (chat2On && !swappingChats && !chat2Name && prevLeft && prevLeft !== name && !isDraft(prevLeft) && sessions.some((s) => s.name === prevLeft && s.chat)) {
+    requestAnimationFrame(() => { if (S.chatView === v) restore(); });
+    if ((S.pane.k === "chat2") && !swappingChats && !chat2Name && prevLeft && prevLeft !== name && !isDraft(prevLeft) && S.sessions.some((s) => s.name === prevLeft && s.chat)) {
       attachChat2(prevLeft);
-    } else if (chat2On) {
+    } else if ((S.pane.k === "chat2")) {
       syncChat2Picker();
     }
   }
@@ -442,16 +440,16 @@ function keepChat(v, batch) {
 async function restoreChat(v) {
   const rec = await chatStore.get(v.name);
   if (!rec?.batches?.length || v.log || !isClear(rec.batches[0])) return;
-  const shown = chatView;
-  setChatView(v);
-  try { drawChatBatch(joinBatches(rec.batches), v === shown); } finally { setChatView(shown); }
+  const shown = S.chatView;
+  S.chatView = v;
+  try { drawChatBatch(joinBatches(rec.batches), v === shown); } finally { S.chatView = shown; }
   v.copy = [joinBatches(rec.batches)]; v.copySize = v.copy[0].length;
 }
 let copiesPruned = 0;
 async function pruneChatCopies() {
-  if (Date.now() - copiesPruned < 60000 || !hostsSeen.length) return;
+  if (Date.now() - copiesPruned < 60000 || !S.hostsSeen.length) return;
   copiesPruned = Date.now();
-  const live = new Set(sessions.map((s) => s.name)), answered = new Set(hostsSeen.filter((x) => x.online === true).map((x) => x.name));
+  const live = new Set(S.sessions.map((s) => s.name)), answered = new Set(S.hostsSeen.filter((x) => x.online === true).map((x) => x.name));
   for (const k of await chatStore.keys()) if (answered.has(hostOf(k)) && !live.has(k)) chatStore.del(k);
 }
 
@@ -461,9 +459,9 @@ function renderDraftStatus(name) {
   const v = chatCache.get(name);
   const label = d.model || AGENT_NAME[d.type] || d.type;
   const ev = { t: "status", parts: [label, ...(d.effort ? [d.effort] : [])],
-    ...(d.type && d.type !== "pi" ? { mode: prefs.yolo ? "yolo" : "ask" } : {}) };
+    ...(d.type && d.type !== "pi" ? { mode: S.prefs.yolo ? "yolo" : "ask" } : {}) };
   if (v) v.lastStatus = ev;
-  if (chatView && chatView.name === name) renderStatusBar(ev);
+  if (S.chatView && S.chatView.name === name) renderStatusBar(ev);
   if (chat2View && chat2View.name === name) renderChat2Status(ev);
 }
 function showOptimisticSending(v, text) {
@@ -473,7 +471,7 @@ function showOptimisticSending(v, text) {
     h("span", {}, said), attachedFold(rest),
     h("div", { class: "qacts" }, h("span", { class: "qnote" }, "Sending…")));
   v.box.append(el);
-  if (chatView === v || chat2View === v) chatToEnd(v.box);
+  if (S.chatView === v || chat2View === v) chatToEnd(v.box);
   return el;
 }
 function setOptimisticWorking(v, on) {
@@ -498,7 +496,7 @@ function queueChatPayload(v, payload) {
     v.socket.send(JSON.stringify(payload));
     return true;
   }
-  const s = sessions.find((x) => x.name === v.name);
+  const s = S.sessions.find((x) => x.name === v.name);
   if (s?.offline) return false;
   (v.outbox ||= []).push(payload);
   if (payload.t === "say" && payload.d) showOptimisticSending(v, payload.d);
@@ -513,10 +511,10 @@ function migrateDraftChat(draftName, realFull, row) {
     v.restored = true;
     chatCache.set(realFull, v);
   }
-  const wasAttached = attached === draftName;
+  const wasAttached = S.attached === draftName;
   const wasRight = chat2Name === draftName || (v && chat2View === v);
   if (wasAttached) {
-    setAttached(realFull);
+    S.attached = realFull;
     saveState({ [sessionKey()]: realFull });
   }
   if (wasRight) {
@@ -551,42 +549,42 @@ function connectChat(name) {
     });
     return;
   }
-  if (v === chatView) clearTimeout(reconnectTimer);
+  if (v === S.chatView) clearTimeout(S.reconnectTimer);
   else clearTimeout(v.reconnectTimer);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const more = v.log ? `&log=${v.log}&from=${v.seen}` : "";
   const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}?mode=chat${more}`);
   v.socket = socket;
-  if (chatView === v) setWs(socket);
+  if (S.chatView === v) S.ws = socket;
   socket.onopen = () => {
     if (v.socket !== socket) return;
     flushChatOutbox(v);
   };
   socket.onmessage = (e) => {
     if (v.socket !== socket) return;
-    const shown = chatView;
-    setChatView(v);
-    try { drawChatBatch(e.data, v === shown || v === chat2View); } finally { setChatView(shown); }
+    const shown = S.chatView;
+    S.chatView = v;
+    try { drawChatBatch(e.data, v === shown || v === chat2View); } finally { S.chatView = shown; }
     keepChat(v, e.data);
   };
   socket.onclose = () => {
     if (v.socket !== socket) return;
     v.socket = null;
-    if (ws === socket) setWs(null);
-    if (chatView === v && view === "term" && attached === name && document.visibilityState === "visible") {
-      setReconnectTimer(setTimeout(() => restoreTerminal(), 1500));
-    } else if (chat2View === v && chat2On && view === "term" && document.visibilityState === "visible") {
+    if (S.ws === socket) S.ws = null;
+    if (S.chatView === v && S.view === "term" && S.attached === name && document.visibilityState === "visible") {
+      S.reconnectTimer = setTimeout(() => restoreTerminal(), 1500);
+    } else if (chat2View === v && (S.pane.k === "chat2") && S.view === "term" && document.visibilityState === "visible") {
       clearTimeout(v.reconnectTimer);
-      v.reconnectTimer = setTimeout(() => { if (chat2View === v && chat2On) connectChat(name); }, 1500);
+      v.reconnectTimer = setTimeout(() => { if (chat2View === v && (S.pane.k === "chat2")) connectChat(name); }, 1500);
     }
   };
 }
 
 function drawChatBatch(data, shown) {
-  const b = chatView.box, stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60;
+  const b = S.chatView.box, stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60;
   const evs = JSON.parse(data), last = new Map();
   evs.forEach((ev, i) => { if (ev.t === "msg") last.set(ev.m, i); });
-  const v = chatView;
+  const v = S.chatView;
   for (const ev of evs) { if (ev.t === "clear" && ev.log) { v.log = ev.log; v.seen = 0; } v.seen = (v.seen || 0) + 1; }
   chatBatch = true;
   liveDirty = new Set();
@@ -603,14 +601,14 @@ function drawChatBatch(data, shown) {
   if (typeof chat2View !== "undefined" && v === chat2View) syncToLatest2();
 }
 
-const chatShown = () => (chatShell && $("#term").contains(chatView?.box) && !chatView.box.classList.contains("parked") ? chatView : null);
+const chatShown = () => (chatShell && $("#term").contains(S.chatView?.box) && !S.chatView.box.classList.contains("parked") ? S.chatView : null);
 
 function chatMsg(m) {
-  let el = chatView.msgs.get(m);
+  let el = S.chatView.msgs.get(m);
   if (!el) {
     el = h("div", { class: "cmsg agent" });
-    chatView.msgs.set(m, el);
-    chatView.box.append(el);
+    S.chatView.msgs.set(m, el);
+    S.chatView.box.append(el);
   }
   return el;
 }
@@ -645,7 +643,7 @@ function toolBody(args) {
   return out;
 }
 function notesChange(args) {
-  const name = prefs.notesname;
+  const name = S.prefs.notesname;
   if (!name) return false;
   const has = (s) => s.split(/[\\/\s"';&|]+/).includes(name);
   const path = ["file_path", "path", "Path", "notebook_path"].map((k) => args[k]).find((v) => typeof v === "string");
@@ -692,7 +690,7 @@ function setToolOut(pre, text) {
 function chatFile(b) {
   const size = b.size >= 1e6 ? ` (${(b.size / 1e6).toFixed(1)} MB)` : b.size ? ` (${Math.ceil(b.size / 1e3)} kB)` : "";
   if (!b.file) return h("div", { class: `cfile${b.err ? " err" : ""}` }, `${b.name}${size}: ${b.err || "fetching…"}`);
-  const url = route(`/api/sessions/${encodeURIComponent(chatView.name)}/media/${encodeURIComponent(b.file)}`);
+  const url = route(`/api/sessions/${encodeURIComponent(S.chatView.name)}/media/${encodeURIComponent(b.file)}`);
   if (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(b.file)) {
     return h("a", { class: "cfile", href: url, target: "_blank", rel: "noopener" }, h("img", { src: url, alt: b.name, loading: "lazy" }));
   }
@@ -701,7 +699,7 @@ function chatFile(b) {
   return h("a", { class: "cfile", href: url, download: b.name }, `⤓ ${b.name}${size}`);
 }
 function thinkBlock(text) {
-  return prefs.thinkopen
+  return S.prefs.thinkopen
     ? h("div", { class: "cthink" }, h("span", { class: "cthinkhd" }, "Thinking"), h("div", {}, text))
     : h("details", { class: "cthink" }, h("summary", {}, "Thinking"), h("div", {}, text));
 }
@@ -803,25 +801,25 @@ function chatBlock(b) {
   const isCmd = typeof args.command === "string" || typeof args.CommandLine === "string";
   const desc = isCmd ? ((typeof args.description === "string" && args.description.trim())
     || (typeof args.toolSummary === "string" && args.toolSummary.trim()) || "") : "";
-  const sent = sentTo(args, hostOf(chatView.name));
+  const sent = sentTo(args, hostOf(S.chatView.name));
   const el = sent ? h("div", { class: "csent" }, peerLine("To", sent.to), h("span", {}, sent.text || "(message in the command)"),
     h("pre", { class: "cout" }))
     : h("details", { class: "ctool" }, h("summary", {}, h("b", {}, b.name), " ",
       h("span", { class: desc ? "carg cmd" : "carg" }, toolArg(args)), desc ? h("span", { class: "cdesc" }, desc) : ""),
       ...toolBody(args), h("pre", { class: "cout" }));
-  if (!sent && notesChange(args)) { el.classList.add("cnotes"); el.open = !!prefs.notesopen; }
-  const old = chatView.tools.get(b.id);
+  if (!sent && notesChange(args)) { el.classList.add("cnotes"); el.open = !!S.prefs.notesopen; }
+  const old = S.chatView.tools.get(b.id);
   if (old) {
     const o = old.querySelector(".cout");
     if (o) setToolOut(el.querySelector(".cout"), o.dataset.raw ?? o.textContent);
     el.className = old.className; el.open = old.open;
-  } else if (chatView.outs?.has(b.id)) {
-    const done = chatView.outs.get(b.id);
-    chatView.outs.delete(b.id);
+  } else if (S.chatView.outs?.has(b.id)) {
+    const done = S.chatView.outs.get(b.id);
+    S.chatView.outs.delete(b.id);
     setToolOut(el.querySelector(".cout"), done.out || "(no output)");
     el.classList.toggle("err", !!done.err);
   }
-  chatView.tools.set(b.id, el);
+  S.chatView.tools.set(b.id, el);
   return el;
 }
 
@@ -940,17 +938,17 @@ function reopenBtw(v) {
   return true;
 }
 function hasOpenBtw() {
-  return Boolean((chatView && chatView.btwIdx >= 0 && !chatView.btwEl?.hidden)
+  return Boolean((S.chatView && S.chatView.btwIdx >= 0 && !S.chatView.btwEl?.hidden)
     || (chat2View && chat2View.btwIdx >= 0 && !chat2View.btwEl?.hidden));
 }
 function dismissOpenBtw() {
   if (chat2View && chat2View.btwIdx >= 0 && document.activeElement?.closest?.("#chat2pane")) return dismissBtw(chat2View);
-  if (chatView && chatView.btwIdx >= 0) return dismissBtw(chatView);
+  if (S.chatView && S.chatView.btwIdx >= 0) return dismissBtw(S.chatView);
   if (chat2View && chat2View.btwIdx >= 0) return dismissBtw(chat2View);
   return false;
 }
 function chatEvent(ev) {
-  const v = chatView, box = v.box;
+  const v = S.chatView, box = v.box;
   if (ev.t === "clear") {
     box.replaceChildren(); v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v); v.btws = []; v.btwIdx = -1; renderBtw(v); v.userHistory = []; v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; deckContextBlock(v);
     if (v.pendingStart) showOptimisticSending(v, v.pendingStart);
@@ -1179,7 +1177,7 @@ function deckContextBlock(v) {
 }
 const AGENT_FROM = /^(agent in .+|another agent)$/;
 function peerLine(dir, who) {
-  const full = who.replace(/^agent in /, ""), s = full.includes("/") && sessions.find((x) => x.name === full);
+  const full = who.replace(/^agent in /, ""), s = full.includes("/") && S.sessions.find((x) => x.name === full);
   const name = s ? `${s.title || s.label}${hostOf(full) !== HOME_HOST ? ` · ${hostLabel(hostOf(full))}` : ""}` : full;
   return h("div", { class: "cfrom" }, `${dir} `, s ? h("button", { type: "button", class: "csess", title: full,
     onclick: (e) => { e.stopPropagation(); openSession(full); } }, name) : h("span", {}, name));
@@ -1251,7 +1249,7 @@ function attachedFold(rest) {
   return h("details", { class: "cattached", onclick: (e) => e.stopPropagation() },
     h("summary", {}, `Attached (${titles.length || 1}): ${titles.join(", ") || "shelf items"}`), body);
 }
-function foldTurn(n, v = chatView) {
+function foldTurn(n, v = S.chatView) {
   const box = v.box, bar = box.querySelector(`.cturn[data-for="${n}"]`), shut = !bar.classList.contains("shut");
   bar.classList.toggle("shut", shut);
   for (const el of box.querySelectorAll(`:scope > [data-turn="${n}"], .cturnacts[data-acts="${n}"]`)) el.classList.toggle("folded", shut);
@@ -1259,7 +1257,7 @@ function foldTurn(n, v = chatView) {
   if (shut && bar.getBoundingClientRect().top < box.getBoundingClientRect().top) bar.scrollIntoView({ block: "start" });
 }
 let sendNowNext = null;
-function sendWaitingNow(v = chatView) {
+function sendWaitingNow(v = S.chatView) {
   if (!v || v.socket?.readyState !== 1) return false;
   const waiting = [...v.box.querySelectorAll(".csending")];
   if (!waiting.some((q) => q.querySelector(".qnow:not([disabled])"))) return false;
@@ -1268,12 +1266,12 @@ function sendWaitingNow(v = chatView) {
   return true;
 }
 let chatBatch = false, liveDirty = null;
-function turnBar(n, v = chatView) {
+function turnBar(n, v = S.chatView) {
   const bar = v.box.querySelector(`.cturn[data-for="${n}"]`);
   if (bar) setBars([measureBar(bar, undefined, undefined, v)]);
 }
 function refreshBars(force = true, target = null) {
-  const list = target ? [target] : [chatView, chat2View].filter(Boolean);
+  const list = target ? [target] : [S.chatView, chat2View].filter(Boolean);
   for (const v of list) {
     const box = v.box;
     if (!box?.isConnected || box.classList.contains("parked")) continue;
@@ -1285,7 +1283,7 @@ function refreshBars(force = true, target = null) {
     setBars([...box.querySelectorAll(":scope > .cturn")].map((bar) => measureBar(bar, parts.get(bar.dataset.for) || [], font, v)));
   }
 }
-function measureBar(bar, els, font, v = chatView) {
+function measureBar(bar, els, font, v = S.chatView) {
   const box = v.box;
   els = els ?? box.querySelectorAll(`:scope > [data-turn="${bar.dataset.for}"]`);
   font = font ?? parseFloat(getComputedStyle(box).fontSize);
@@ -1306,16 +1304,13 @@ function setBars(list) {
 }
 
 // ---- Two-chat view (PC): second live chat pane expanded from the right-edge thin column (#chat2rail) ----
-let chat2Wanted = false;
-try { chat2Wanted = localStorage.getItem(CHAT2_OPEN_KEY) === "1"; } catch { /* fine */ }
 function saveChat2State() {
   try {
-    localStorage.setItem(CHAT2_OPEN_KEY, chat2Wanted ? "1" : "");
     if (chat2Name && !isDraft(chat2Name)) localStorage.setItem(CHAT2_SESS_KEY, chat2Name);
   } catch { /* fine */ }
 }
 function chat2Candidates() {
-  return sessions.filter((s) => s.chat && !s.offline && (s.running || s.draft || s.name === attached || s.name === chat2Name))
+  return S.sessions.filter((s) => s.chat && !s.offline && (s.running || s.draft || s.name === S.attached || s.name === chat2Name))
     .sort((a, b) => (a.host === HOME_HOST ? 0 : 1) - (b.host === HOME_HOST ? 0 : 1) || (b.created || 0) - (a.created || 0));
 }
 function syncChat2HasText() {
@@ -1331,7 +1326,7 @@ function syncChat2Working(v) {
 function syncChat2Toolbar() {
   const msgbar = $("#chat2say .msgbar");
   if (!msgbar) return;
-  const curType = sessions.find((x) => x.name === chat2Name)?.type || "";
+  const curType = S.sessions.find((x) => x.name === chat2Name)?.type || "";
   const isAgy = curType === "agy";
   const hasMode = Boolean(curType && curType !== "pi");
   const isOrch = isAgy && !!chat2View?.orchestrator;
@@ -1351,7 +1346,7 @@ function renderChat2Status(ev) {
   applyStatusButtons(info, { msgbar: $("#chat2say .msgbar"), ring: $("#chat2statusring"), target: chat2Name });
   syncChat2Toolbar();
   if (!bar) return;
-  if (!info || prefs.statusbar === false) {
+  if (!info || S.prefs.statusbar === false) {
     bar.hidden = true;
     return;
   }
@@ -1364,7 +1359,7 @@ function detachChat2() {
   closeChat2Palette();
   stopChat2Dictation();
   useChat2Draft(null);
-  if (menuReq && menuReq.pop === $("#chat2msgmenu")) closeMenu();
+  if (S.menuReq && S.menuReq.pop === $("#chat2msgmenu")) closeMenu();
   const v = chat2View;
   v.atEnd = v.box.scrollHeight - v.box.scrollTop - v.box.clientHeight < 60;
   v.scroll = v.box.scrollTop;
@@ -1372,7 +1367,7 @@ function detachChat2() {
   v.box.classList.add("parked");
   v.stepsEl.remove();
   v.btwEl.remove();
-  if (v !== chatView) chatStack().append(v.box);
+  if (v !== S.chatView) chatStack().append(v.box);
   chat2View = null;
   lastChat2StatusInfo = null;
   syncToLatest2();
@@ -1383,7 +1378,7 @@ function detachChat2() {
 function attachChat2(name) {
   const pane = $("#chat2pane"), stack = $("#chat2stack"), body = $("#chat2body"), empty = $("#chat2empty"), say = $("#chat2say");
   if (!pane || !stack) return;
-  if (!name || !sessions.some((s) => s.name === name && s.chat)) {
+  if (!name || !S.sessions.some((s) => s.name === name && s.chat)) {
     detachChat2();
     chat2Name = "";
     if (empty) empty.hidden = false;
@@ -1392,7 +1387,7 @@ function attachChat2(name) {
     saveChat2State();
     return;
   }
-  if (name === attached) {
+  if (name === S.attached) {
     swapChats();
     return;
   }
@@ -1416,7 +1411,7 @@ function attachChat2(name) {
     if (say) say.hidden = false;
     if ($("#chat2msg")) fitMsg($("#chat2msg"));
     refreshBars(true, v);
-    const restore = () => { if (v.atEnd && prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
+    const restore = () => { if (v.atEnd && S.prefs.chatjump !== false) chatToEnd(v.box); else v.box.scrollTop = v.scroll; };
     restore();
     syncToLatest2();
     requestAnimationFrame(() => { if (chat2View === v) { restore(); syncToLatest2(); } });
@@ -1428,8 +1423,8 @@ function attachChat2(name) {
 function syncChat2Chips() {
   for (const el of document.querySelectorAll("#chips .chip[data-name]")) {
     const n = el.dataset.name;
-    const isRight = chat2On && Boolean(chat2Name) && n === chat2Name;
-    const isLeft = chat2On && Boolean(attached) && n === attached;
+    const isRight = (S.pane.k === "chat2") && Boolean(chat2Name) && n === chat2Name;
+    const isLeft = (S.pane.k === "chat2") && Boolean(S.attached) && n === S.attached;
     el.classList.toggle("on2", isRight);
     if (isLeft) el.dataset.pane = "L";
     else if (isRight) el.dataset.pane = "R";
@@ -1439,8 +1434,8 @@ function syncChat2Chips() {
 function syncChat2Picker() {
   const titleEl = $("#chat2title"), iconEl = $("#chat2icon"), swapBtn = $("#chat2swap");
   const list = chat2Candidates();
-  if (chat2On && (!chat2Name || !list.some((s) => s.name === chat2Name))) {
-    const next = list.find((s) => s.name !== attached);
+  if ((S.pane.k === "chat2") && (!chat2Name || !list.some((s) => s.name === chat2Name))) {
+    const next = list.find((s) => s.name !== S.attached);
     if (next) return attachChat2(next.name);
     detachChat2();
     chat2Name = "";
@@ -1462,48 +1457,47 @@ function syncChat2Picker() {
       iconEl.replaceChildren();
     }
   }
-  if (swapBtn) swapBtn.disabled = !chat2Name || !attached || chat2Name === attached;
+  if (swapBtn) swapBtn.disabled = !chat2Name || !S.attached || chat2Name === S.attached;
   syncChat2Chips();
 }
-function setChat2(on, pickName = "", { suspend = false } = {}) {
-  if (on && !wide.matches) return;
-  if (on) chat2Wanted = true;
-  else if (!suspend) chat2Wanted = false;
-  setChat2On(Boolean(on));
-  if (on) closeAuxPanes();
+function enterChat2(pickName = "") {
   const pane = $("#chat2pane");
-  if (pane) pane.hidden = !chat2On;
-  if (chat2On) {
-    let saved = "";
-    try { saved = localStorage.getItem(CHAT2_SESS_KEY) || ""; } catch { /* fine */ }
-    const cands = chat2Candidates();
-    const target = [pickName, chat2Name, saved].find((n) => n && n !== attached && cands.some((s) => s.name === n))
-      || cands.find((s) => s.name !== attached)?.name || "";
-    attachChat2(target);
-  } else {
-    detachChat2();
-    syncChat2Picker();
-    saveChat2State();
-  }
-  syncSplit();
-  fit?.fit();
+  if (pane) pane.hidden = false;
+  let saved = "";
+  try { saved = localStorage.getItem(CHAT2_SESS_KEY) || ""; } catch { /* fine */ }
+  const cands = chat2Candidates();
+  const target = [pickName, chat2Name, saved].find((n) => n && n !== S.attached && cands.some((s) => s.name === n))
+    || cands.find((s) => s.name !== S.attached)?.name || "";
+  attachChat2(target);
   refreshBars(false);
 }
-function restoreChat2() {
-  if (chat2Wanted && wide.matches && !chat2On && !$("#app")?.classList.contains("review")) setChat2(true);
+function leaveChat2() {
+  const pane = $("#chat2pane");
+  if (pane) pane.hidden = true;
+  detachChat2();
+  syncChat2Picker();
+  saveChat2State();
+  refreshBars(false);
+}
+function setChat2(on, pickName = "", { suspend = false } = {}) {
+  if (on) setPane({ k: "chat2" }, { pickName });
+  else {
+    if (!suspend) S.chat2Wanted = false;
+    if (S.pane.k === "chat2") setPane({ k: "none" });
+  }
 }
 function openChat2(name) {
   if (!wide.matches) return openSession(name);
-  if (name === attached) {
-    if (chat2On && chat2Name) swapChats();
+  if (name === S.attached) {
+    if ((S.pane.k === "chat2") && chat2Name) swapChats();
     else setChat2(true);
     return;
   }
   setChat2(true, name);
 }
 function swapChats() {
-  if (!chat2On || !chat2Name || !attached || chat2Name === attached) return;
-  const left = attached, right = chat2Name;
+  if (!(S.pane.k === "chat2") || !chat2Name || !S.attached || chat2Name === S.attached) return;
+  const left = S.attached, right = chat2Name;
   swappingChats = true;
   try {
     detachChat2();
@@ -1512,7 +1506,7 @@ function swapChats() {
   } finally {
     swappingChats = false;
   }
-  if (sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
+  if (S.sessions.some((s) => s.name === left && s.chat)) attachChat2(left);
 }
 
 $("#chat2head")?.addEventListener("click", () => setChat2(true));
@@ -1526,10 +1520,10 @@ $("#chat2titlebtn")?.addEventListener("click", (e) => {
   const multiHost = new Set(list.map((s) => s.host)).size > 1;
   popMenu(r.left, r.bottom + 4, (item) => [
     ...list.map((s) => {
-      const tag = s.name === chat2Name ? " ✓" : s.name === attached ? " (left)" : "";
+      const tag = s.name === chat2Name ? " ✓" : s.name === S.attached ? " (left)" : "";
       const label = `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${tag}`;
       return item(label, () => {
-        if (s.name === attached) swapChats();
+        if (s.name === S.attached) swapChats();
         else attachChat2(s.name);
       });
     }),
@@ -1556,7 +1550,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   e.preventDefault();
   closeChat2Palette();
   stopChat2Dictation(true);
-  if (menuReq && menuReq.pop === $("#chat2msgmenu")) closeMenu();
+  if (S.menuReq && S.menuReq.pop === $("#chat2msgmenu")) closeMenu();
   const form = e.currentTarget, inp = $("#chat2msg"), v = chat2View;
   const forceNow = !!form._sendNow;
   form._sendNow = false;
@@ -1580,7 +1574,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
       inp.focus();
       return;
     }
-    const s = sessions.find((x) => x.name === v.name);
+    const s = S.sessions.find((x) => x.name === v.name);
     if (s?.offline) return toast("That host is offline");
     if (isDraft(v.name)) return toast("Send a first message before using /btw");
     const payload = { t: "say", d: typed, via: VIA };
@@ -1597,10 +1591,10 @@ $("#chat2say")?.addEventListener("submit", (e) => {
     inp.focus();
     return;
   }
-  const s = sessions.find((x) => x.name === v.name);
+  const s = S.sessions.find((x) => x.name === v.name);
   if (s?.offline) return toast("That host is offline");
   const text = withMentions(typed, v.name);
-  const modeNow = prefs.sendmode === "now";
+  const modeNow = S.prefs.sendmode === "now";
   const now = forceNow ? !modeNow : modeNow;
   if (isDraft(v.name)) {
     const d = getDraft(v.name);
@@ -1659,16 +1653,14 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   inp.focus();
 });
 
-registerCoreHooks({ setChat2, syncChat2Picker });
-registerCoreHooks({ restoreChat2 });
-
 const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  attachChat, chat2Name, chat2View, chatCache, chatShell, chatShown, connectChat, dismissBtw, dismissOpenBtw, evictChat,
-  flushChatOutbox, hasOpenBtw, migrateDraftChat, noteChats, openChat2, parkChat, parseContextPct, pruneChatCopies,
-  queueChatPayload, refreshBars, refreshStatusBar, renderChat2Status, renderDraftStatus, renderStatusBar, reopenBtw,
-  sendNowNext, sendWaitingNow, setChat2, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending,
-  statusInfo, swapChats, syncChat2HasText, syncChat2Picker, syncChat2Toolbar, thinkBlock, toolArg,
+  attachChat, chat2Name, chat2View, chatCache, chatShell, chatShown, connectChat, dismissBtw, dismissOpenBtw,
+  enterChat2, evictChat, flushChatOutbox, hasOpenBtw, leaveChat2, migrateDraftChat, noteChats, openChat2, parkChat,
+  parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar, renderChat2Status,
+  renderDraftStatus, renderStatusBar, reopenBtw, sendNowNext, sendWaitingNow, setChat2, setChatShell,
+  setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats, syncChat2HasText,
+  syncChat2Picker, syncChat2Toolbar, thinkBlock, toolArg,
 };

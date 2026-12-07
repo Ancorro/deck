@@ -19,9 +19,9 @@ test('saveSetting applies the change before the PUT, and undoes it if the host r
 test('a theme change does not re-measure the chat; a font or chat-shape change does', () => {
   const js = read('deck/static/app/02-prefs.js');
   const fn = js.slice(js.indexOf('function applyPrefs('), js.indexOf('\n}\n', js.indexOf('function applyPrefs(')));
-  assert.match(fn, /const shape = `\$\{font\(\)\}\|\$\{uiZoom\(\)\}\|\$\{uiText\(\)\}\|\$\{prefs\.chattools\}/);
-  assert.match(fn, /if \(chatView && shape !== chatShape\) refreshBars\(\);/);
-  assert.doesNotMatch(fn, /if \(chatView\) refreshBars\(\);/);
+  assert.match(fn, /const shape = `\$\{font\(\)\}\|\$\{uiZoom\(\)\}\|\$\{uiText\(\)\}\|\$\{String\(S\.prefs\.chattools\)\}/);
+  assert.match(fn, /if \(S\.chatView && shape !== chatShape\) refreshBars\(\);/);
+  assert.doesNotMatch(fn, /if \(S\.chatView\) refreshBars\(\);/);
 });
 
 test('the head script sets the theme for System too, so a light OS does not flash dark', () => {
@@ -33,9 +33,9 @@ test('the head script sets the theme for System too, so a light OS does not flas
 test('a reload from the host keeps the settings this page is still saving', () => {
   const js = read('deck/static/app/02-prefs.js');
   const vm = require('node:vm');
-  const start = js.indexOf('const savingPrefs'), end = js.indexOf('async function loadPrefs(');
-  const ctx = { Date, Map, Infinity, Object };
-  vm.runInNewContext(`${js.slice(start, end)}; this.holdPrefs = holdPrefs; this.withSaving = withSaving;`, ctx);
+  const holdStart = js.indexOf('function holdPrefs('), end = js.indexOf('async function loadPrefs(');
+  const ctx = { Date, Map, Infinity, Object, SAVE_SETTLE_MS: 8000, savingPrefs: new Map() };
+  vm.runInNewContext(`${js.slice(holdStart, end)}; this.holdPrefs = holdPrefs; this.withSaving = withSaving;`, ctx);
   const done = ctx.holdPrefs({ look: 'zine', theme: 'light' });
   // the sync poll's reload lands before the follower has the save: the page keeps its own values
   assert.deepEqual({ ...ctx.withSaving({ look: 'pad', theme: 'dark', font: 14 }) }, { look: 'zine', theme: 'light', font: 14 });
@@ -44,7 +44,7 @@ test('a reload from the host keeps the settings this page is still saving', () =
   const refused = ctx.holdPrefs({ font: 20 });
   refused(false); // the host refused it: the host's value wins again
   assert.equal(ctx.withSaving({ font: 14 }).font, 14);
-  assert.match(js.slice(end), /setPrefs\(withSaving\(await api\("GET", "\/api\/settings"\)\)\)/);
+  assert.match(js.slice(end), /S\.prefs = withSaving\(.*await api\("GET", "\/api\/settings"\)/);
   const settings = read('deck/static/app/13-settings.js');
   assert.match(settings, /const done = holdPrefs\(fields\);/);
 });
@@ -65,13 +65,13 @@ test('Default agent offers every agent, Gemini included, even where it is not in
   const js = read('deck/static/app/13-settings.js');
   const core = read('deck/static/app/01-core.js');
   const vm = require('node:vm');
-  const names = core.slice(core.indexOf('const AGENT_NAME'), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
-  const fn = js.slice(js.indexOf('const here = agentsOn(prefs)'), js.indexOf('$("#setagentwrap").hidden', js.indexOf('const here = agentsOn(prefs)')));
+  const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('const TEXT_LABEL'));
+  const fn = js.slice(js.indexOf('const here = agentsOn(S.prefs)'), js.indexOf('$("#setagentwrap").hidden', js.indexOf('const here = agentsOn(S.prefs)')));
   const select = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
-  const ctx = { prefs: { agent: 'agy', agents: ['claude', 'codex'] }, f: { agent: select },
+  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, f: { agent: select },
     $: () => select, h: (_t, a, text) => ({ value: a.value, text }),
     agentsOn: (s) => s.agents };
-  vm.runInNewContext(`${names.replace('const ', 'var ')}\n${fn}`, ctx);
+  vm.runInNewContext(`${names}\n${fn}`, ctx);
   const gemini = select.options.find((o) => o.value === 'agy');
   assert.equal(gemini.text, 'Gemini (not on this host)');
   assert.equal(select.options.find((o) => o.value === 'claude').text, 'Claude');

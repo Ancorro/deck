@@ -51,25 +51,44 @@ test("normalizeWebUrl & webTabLabel handle Google embedding, search queries, loc
 });
 
 test("Double-pane chat suspends on view switches and restores when returning to Chat", () => {
-  const chatJs = read("deck/static/app/07-chat.js");
-  const prefsJs = read("deck/static/app/02-prefs.js");
-  const reviewJs = read("deck/static/app/11-review.js");
-  const codeJs = read("deck/static/app/12-code.js");
-  const pluginsJs = read("deck/static/app/13-plugins.js");
+  const { setupDom, load } = require("./frontend_dom.cjs");
+  return (async () => {
+    setupDom({ wide: true });
+    const { S } = await load("app/01-core.js");
+    const { setPane, restorePane } = await load("app/02-prefs.js");
+    S.sessions = [
+      { name: "home/s1", host: "home", type: "claude", label: "Claude", chat: true, running: true, created: 1 },
+      { name: "home/s2", host: "home", type: "codex", label: "Codex", chat: true, running: true, created: 2 },
+    ];
+    S.attached = "home/s1";
+    setPane({ k: "chat2" });
+    assert.equal(S.pane.k, "chat2");
+    assert.equal(S.chat2Wanted, true);
+    assert.equal(document.getElementById("chat2pane").hidden, false);
 
-  assert.match(chatJs, /let chat2Wanted = false;/);
-  assert.match(chatJs, /function setChat2\(on, pickName = "", \{ suspend = false \} = \{\}\)/);
-  assert.match(chatJs, /function restoreChat2\(\)/);
-  assert.match(chatJs, /registerCoreHooks\(\{ restoreChat2 \}\);/);
-  assert.match(chatJs, /localStorage\.setItem\(CHAT2_OPEN_KEY, chat2Wanted \? "1" : ""\)/);
+    // Switching to Web/Code/Board suspends chat2 without clearing chat2Wanted
+    setPane({ k: "web" });
+    assert.equal(S.pane.k, "web");
+    assert.equal(S.chat2Wanted, true);
+    assert.equal(document.getElementById("chat2pane").hidden, true);
+    assert.equal(document.getElementById("webpane").hidden, false);
 
-  // Every auxiliary view switch suspends rather than wiping chat2Wanted
-  assert.match(prefsJs, /if \(v !== "term" && chat2On\) coreHooks\.setChat2\?\.\(false, "", \{ suspend: true \}\);/);
-  assert.match(prefsJs, /if \(v === "term"\) coreHooks\.restoreChat2\?\.\(\);/);
-  assert.match(reviewJs, /if \(on && chat2On\) coreHooks\.setChat2\?\.\(false, "", \{ suspend: true \}\);/);
-  assert.match(codeJs, /if \(on && chat2On\) coreHooks\.setChat2\?\.\(false, "", \{ suspend: true \}\);/);
-  assert.match(pluginsJs, /if \(on && chat2On\) coreHooks\.setChat2\?\.\(false, "", \{ suspend: true \}\);/);
+    setPane({ k: "code" });
+    assert.equal(S.pane.k, "code");
+    assert.equal(S.chat2Wanted, true);
+    assert.equal(document.getElementById("webpane").hidden, true);
+    assert.equal(document.getElementById("codepane").hidden, false);
 
-  // Only explicit close button (#chat2close) clears chat2Wanted
-  assert.match(chatJs, /\$\("#chat2close"\)\?\.addEventListener\("click", \(\) => setChat2\(false\)\);/);
+    // Returning to Chat restores chat2
+    restorePane();
+    assert.equal(S.pane.k, "chat2");
+    assert.equal(document.getElementById("chat2pane").hidden, false);
+
+    // Explicit close clears chat2Wanted
+    document.getElementById("chat2close").click();
+    assert.equal(S.pane.k, "none");
+    assert.equal(S.chat2Wanted, false);
+    restorePane();
+    assert.equal(S.pane.k, "none");
+  })();
 });

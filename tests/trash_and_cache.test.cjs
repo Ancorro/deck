@@ -24,7 +24,7 @@ test("closed-chats trash uses modal dialog instead of inline details drawer", ()
 test("Chat composer menus and Scripts pad buttons cache in localStorage", () => {
   assert.match(composerJs, /const MENU_CACHE_KEY = "deck-menu-cache"/);
   assert.match(composerJs, /getCachedMenu\(cacheKey\)/);
-  assert.match(composerJs, /saveCachedMenu\(menuReq\.cacheKey/);
+  assert.match(composerJs, /saveCachedMenu\(S\.menuReq\.cacheKey/);
   assert.match(composerJs, /pendingMenuPicks\.set\(/);
   assert.match(chatJs, /else if \(ev\.t === "menu"\) \{ fillMenu\(ev\); \}/);
   assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);

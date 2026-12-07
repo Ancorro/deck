@@ -149,7 +149,7 @@ function loadChatBatchEnv(chatMarkdown) {
   const ctx = {
     h: makeNode,
     $: () => null,
-    prefs: {},
+    S: { prefs: {}, chatView },
     chatView,
     chatMarkdown: wrappedMd,
     chatShown: () => chatView,

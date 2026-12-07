@@ -1,7 +1,7 @@
 // ---- host switcher ----
 import {
-  $, AGENTS, AGENT_NAME, HOME_HOST, agentsOn, api, copyText, font, fontKey, fullName,
-  h, hostBase, led, poll, prefs, sessions, setLed, term, toast, uiKey, uiText, uiTextKey, uiZoom, wide,
+  $, AGENT_NAME, AGENTS, agentsOn, api, copyText, font, fontKey, fullName, h, HOME_HOST, hostBase, poll, S, toast,
+  uiKey, uiText, uiTextKey, uiZoom, wide,
 } from "./01-core.js";
 import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
 import { renderPad, setPadOrder } from "./04-pad.js";
@@ -28,11 +28,11 @@ function applyHeaderHost() {
     ? (active?.aka || active?.name || deckName || siteWriter || hostCurrent)
     : (active?.aka || deckName || active?.name || hostCurrent);
   if (!shown) return;
-  const activeLed = active?.led || led;
+  const activeLed = active?.led || S.led;
   if (activeLed) {
-    setLed(activeLed);
+    S.led = activeLed;
     setPower(activeLed);
-    if (term) term.options.theme = termTheme();
+    if (S.term) S.term.options.theme = termTheme();
   }
   $("#hostname").textContent = shown;
   document.title = `${shown} deck`;
@@ -47,10 +47,11 @@ async function loadHosts() {
     const { current, hosts } = info;
     const before = hostList.map((x) => x.name).join();
     hostList = hosts; hostCurrent = current; deckName = info.alias || ""; palette = info.palette || [];
+    S.remoteHost = hostList.find((x) => !x.current && x.url)?.name || "";
     if (site) siteWriter = site.writer || "";
     if (hostList.map((x) => x.name).join() !== before) { loadTabTrash(); loadPlugins(hostList.map((x) => x.name)); warmHostSettings(hostList); }
     setPadOrder(info.pad || []); renderPad();
-    if (info.led) setLed(info.led);
+    if (info.led) S.led = info.led;
     applyHeaderHost();
     renderOrder();
     renderChips();
@@ -83,14 +84,14 @@ function renderSwatches() {
   }));
 }
 function renderOrder() {
-  const order = [...(prefs.order || [])].filter((n) => hostList.some((x) => x.name === n));
+  const order = [...(S.prefs.order || [])].filter((n) => hostList.some((x) => x.name === n));
   for (const x of hostList) if (!order.includes(x.name)) order.push(x.name);
   $("#setorder").replaceChildren(...order.map((name, i) =>
     h("div", { class: "sethost" },
       h("button", { type: "button", class: "ghost small", title: "Move up", disabled: i === 0 ? "" : null, onclick: () => {
         const next = [...order]; [next[i - 1], next[i]] = [next[i], next[i - 1]];
         saveSetting({ order: next }).then((ok) => {
-          if (ok) { prefs.order = next; renderOrder(); loadSite(); setTimeout(loadSite, 2500); }
+          if (ok) { S.prefs.order = next; renderOrder(); loadSite(); setTimeout(loadSite, 2500); }
         });
       } }, "▲"),
       h("div", { class: "sethostname" }, h("b", {}, `${i + 1}. ${hostLabel(name)}`),
@@ -109,7 +110,7 @@ const STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"];
 function renderStatusChips() {
   const box = $("#setstatusitems");
   if (!box) return;
-  const active = new Set(Array.isArray(prefs.statusitems) ? prefs.statusitems : STATUS_DEFAULTS);
+  const active = new Set(Array.isArray(S.prefs.statusitems) ? S.prefs.statusitems : STATUS_DEFAULTS);
   box.replaceChildren(...STATUS_CHIPS.map(([id, label]) =>
     h("button", { type: "button", class: `fchip${active.has(id) ? " on" : ""}`, onclick: () => {
       if (active.has(id)) active.delete(id); else active.add(id);
@@ -118,7 +119,7 @@ function renderStatusChips() {
     } }, label)));
 }
 function renderKeyChips() {
-  const hidden = new Set(prefs.hidekeys || []);
+  const hidden = new Set(S.prefs.hidekeys || []);
   $("#setkeys").replaceChildren(...[...document.querySelectorAll("#view-term .keys [data-q]")].map((k) =>
     h("button", { type: "button", class: `fchip${hidden.has(k.dataset.q) ? "" : " on"}`, onclick: () => {
       if (hidden.has(k.dataset.q)) hidden.delete(k.dataset.q); else hidden.add(k.dataset.q);
@@ -165,7 +166,7 @@ async function startLogin(host, t, box, only, btn = null) {
   try {
     const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}`);
     const name = host === HOME_HOST ? session : `${host}/${session}`;
-    for (let i = 0; i < 20 && !sessions.some((s) => s.name === fullName(name)); i++) {
+    for (let i = 0; i < 20 && !S.sessions.some((s) => s.name === fullName(name)); i++) {
       await poll(); await new Promise((r) => setTimeout(r, 250));
     }
     $("#settings").close(); $("#loginask").close();
@@ -216,7 +217,7 @@ async function loadModelDefaults(kind, sharedFetch = null) {
   if (!select) return;
   const blank = kind === "computer" ? "Claude's model" : "Agent default";
   const fill = (models, first = blank) => {
-    const current = prefs.model?.[kind] || "";
+    const current = S.prefs.model?.[kind] || "";
     select.replaceChildren(h("option", { value: "" }, first),
       ...models.map((m) => h("option", { value: m.model }, m.displayName || m.model)));
     if (current && !models.some((m) => m.model === current)) select.append(h("option", { value: current }, current));
@@ -249,35 +250,35 @@ function openSettings() {
   renderSwatches();
   $("#seterr").textContent = "";
   const f = $("#setform").elements;
-  f.theme.value = prefs.theme || "system";
-  if (f.palette) f.palette.value = prefs.palette || "default";
-  f.shelfnew.value = prefs.shelfnew || "bottom";
-  if (f.sendmode) f.sendmode.value = prefs.sendmode || "queue";
-  f.folder.value = prefs.folder || ""; f.yolo.checked = !!prefs.yolo;
-  f.chatjump.checked = prefs.chatjump !== false; f.chattools.checked = prefs.chattools !== false;
-  f.thinkopen.checked = !!prefs.thinkopen; f.notesopen.checked = !!prefs.notesopen;
-  f.sessionagents.checked = !!prefs.sessionagents;
-  f.composer.checked = prefs.composer !== false; f.font.value = font();
-  if (f.padfullshut) f.padfullshut.checked = !!prefs.padfullshut;
+  f.theme.value = S.prefs.theme || "system";
+  if (f.palette) f.palette.value = S.prefs.palette || "default";
+  f.shelfnew.value = S.prefs.shelfnew || "bottom";
+  if (f.sendmode) f.sendmode.value = S.prefs.sendmode || "queue";
+  f.folder.value = S.prefs.folder || ""; f.yolo.checked = !!S.prefs.yolo;
+  f.chatjump.checked = S.prefs.chatjump !== false; f.chattools.checked = S.prefs.chattools !== false;
+  f.thinkopen.checked = !!S.prefs.thinkopen; f.notesopen.checked = !!S.prefs.notesopen;
+  f.sessionagents.checked = !!S.prefs.sessionagents;
+  f.composer.checked = S.prefs.composer !== false; f.font.value = font();
+  if (f.padfullshut) f.padfullshut.checked = !!S.prefs.padfullshut;
   if (f.ui) f.ui.value = String(Math.round(uiZoom() * 100));
   if (f.uitext) f.uitext.value = String(Math.round(uiText() * 100));
-  if (f.statusbar) f.statusbar.checked = prefs.statusbar !== false;
-  if (f.statusfmt) f.statusfmt.value = prefs.statusfmt || "";
-  f.agentpick.checked = prefs.agentpick !== false;
-  const here = agentsOn(prefs), agents = Object.keys(AGENT_NAME);
+  if (f.statusbar) f.statusbar.checked = S.prefs.statusbar !== false;
+  if (f.statusfmt) f.statusfmt.value = S.prefs.statusfmt || "";
+  f.agentpick.checked = S.prefs.agentpick !== false;
+  const here = agentsOn(S.prefs), agents = Object.keys(AGENT_NAME);
   $("#setagent").replaceChildren(...agents.map((a) => h("option", { value: a },
     here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)));
-  f.agent.value = agents.includes(prefs.agent) ? prefs.agent : here[0] || "claude";
-  $("#setagentwrap").hidden = prefs.agentpick !== false;
-  f.hosting.checked = prefs.hosting !== false; f.debug.checked = !!prefs.debug; f.scripts.checked = !!prefs.scripts;
-  if (f.git_checkpoints) f.git_checkpoints.checked = !!prefs.git_checkpoints;
-  if (f.acp_command) f.acp_command.value = prefs.acp_command || "";
+  f.agent.value = agents.includes(S.prefs.agent) ? S.prefs.agent : here[0] || "claude";
+  $("#setagentwrap").hidden = S.prefs.agentpick !== false;
+  f.hosting.checked = S.prefs.hosting !== false; f.debug.checked = !!S.prefs.debug; f.scripts.checked = !!S.prefs.scripts;
+  if (f.git_checkpoints) f.git_checkpoints.checked = !!S.prefs.git_checkpoints;
+  if (f.acp_command) f.acp_command.value = S.prefs.acp_command || "";
   if (f.stt_model) {
-    const curStt = prefs.stt_model || "auto";
+    const curStt = S.prefs.stt_model || "auto";
     if (![...f.stt_model.options].some((o) => o.value === curStt)) f.stt_model.append(h("option", { value: curStt }, curStt));
     f.stt_model.value = curStt;
     updateSttHint();
-    if (prefs.transcribe) {
+    if (S.prefs.transcribe) {
       api("GET", "/api/transcribe/models").then((res) => {
         if (seq !== settingsOpenSeq) return;
         const list = $("#sttmodels");
@@ -287,8 +288,8 @@ function openSettings() {
       }).catch(() => {});
     }
   }
-  for (const a of AGENTS) if (a.effort) f[`effort-${a.id}`].value = prefs.effort?.[a.id] || "";
-  for (const k of MODEL_AGENTS) f[`model-${k}`].value = prefs.model?.[k] || "";
+  for (const a of AGENTS) if (a.effort) f[`effort-${a.id}`].value = S.prefs.effort?.[a.id] || "";
+  for (const k of MODEL_AGENTS) f[`model-${k}`].value = S.prefs.model?.[k] || "";
   const claudeModels = api("GET", "/api/models/claude");
   claudeModels.catch(() => {});
   for (const k of MODEL_AGENTS) loadModelDefaults(k, (k === "claude" || k === "computer") ? claudeModels : null);
@@ -307,7 +308,7 @@ let sttServerMeta = null;
 function updateSttHint() {
   const hint = $("#stthint"), list = $("#sttmodels");
   if (!hint) return;
-  const opt = list && [...list.options].find((o) => o.value === (list.value || prefs.stt_model || "auto"));
+  const opt = list && [...list.options].find((o) => o.value === (list.value || S.prefs.stt_model || "auto"));
   const size = opt?.dataset?.size || "";
   const mode = opt?.dataset?.mode || "";
   const parts = [];
@@ -319,7 +320,7 @@ function updateSttHint() {
 }
 function applySttModelOptions(list, items) {
   if (!list || !Array.isArray(items) || !items.length) return;
-  const cur = prefs.stt_model || "auto";
+  const cur = S.prefs.stt_model || "auto";
   const seen = new Set();
   const entries = [];
   for (const m of [...items, { id: "auto", label: "Auto" }]) {
@@ -383,21 +384,21 @@ function syncSettingControls(fields) {
   }
   if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
     d.replaceWith(thinkBlock(d.lastChild.textContent));
-  if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.open = !!prefs.notesopen;
-  if ("agentpick" in fields && $("#setagentwrap")) $("#setagentwrap").hidden = !!prefs.agentpick;
+  if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.open = !!S.prefs.notesopen;
+  if ("agentpick" in fields && $("#setagentwrap")) $("#setagentwrap").hidden = !!S.prefs.agentpick;
 }
 async function saveSetting(fields) {
   $("#seterr").textContent = "";
   const before = Object.fromEntries(Object.keys(fields).map((k) => {
-    const v = prefs[k];
+    const v = S.prefs[k];
     return [k, Array.isArray(v) ? [...v] : (v && typeof v === "object" ? { ...v } : v)];
   }));
   for (const [k, v] of Object.entries(fields)) {
     if ((k === "hostnames" || k === "model" || k === "effort") && v && typeof v === "object" && !Array.isArray(v))
-      prefs[k] = { ...(prefs[k] || {}), ...v };
-    else prefs[k] = v;
+      S.prefs[k] = { ...(S.prefs[k] || {}), ...v };
+    else S.prefs[k] = v;
   }
-  try { localStorage.setItem("deck-prefs", JSON.stringify(prefs)); } catch { /* private mode */ }
+  try { localStorage.setItem("deck-prefs", JSON.stringify(S.prefs)); } catch { /* private mode */ }
   const done = holdPrefs(fields);
   applyPrefs();
   syncSettingControls(fields);
@@ -414,8 +415,8 @@ async function saveSetting(fields) {
     }
   } catch (err) {
     done(false);
-    for (const [k, v] of Object.entries(before)) { if (v === undefined) delete prefs[k]; else prefs[k] = v; }
-    try { localStorage.setItem("deck-prefs", JSON.stringify(prefs)); } catch { /* fine */ }
+    for (const [k, v] of Object.entries(before)) { if (v === undefined) delete S.prefs[k]; else S.prefs[k] = v; }
+    try { localStorage.setItem("deck-prefs", JSON.stringify(S.prefs)); } catch { /* fine */ }
     applyPrefs();
     if ("layout" in before) applyLayout();
     syncSettingControls(before);
@@ -436,13 +437,13 @@ $("#setform").addEventListener("change", (e) => {
   const el = e.target;
   if (!el.name || el.name === "appfailover") return;
   if (el.name.startsWith("model-")) {
-    const kind = el.name.slice(6), model = { ...prefs.model };
+    const kind = el.name.slice(6), model = { ...S.prefs.model };
     el.value = el.value.trim();
     if (el.value) model[kind] = el.value; else delete model[kind];
     return saveSetting({ model: { ...model, [kind]: el.value } });
   }
   if (el.name.startsWith("effort-")) {
-    const kind = el.name.slice(7), effort = { ...prefs.effort };
+    const kind = el.name.slice(7), effort = { ...S.prefs.effort };
     if (el.value) effort[kind] = el.value; else delete effort[kind];
     return saveSetting({ effort: { ...effort, [kind]: el.value } });
   }
@@ -508,7 +509,7 @@ for (const b of document.querySelectorAll("#settabs [data-tab]")) b.onclick = ()
   setTab(b.dataset.tab); $("#settings").scrollTop = 0;
 };
 function renderAccent() {
-  const me = hostList.find((x) => x.current) || { name: hostCurrent, aka: "", led };
+  const me = hostList.find((x) => x.current) || { name: hostCurrent, aka: "", led: S.led };
   const cur = hexColor(me.led, "#f1690e");
   $("#setaccent").value = cur;
   $("#setaccentwheel").style.setProperty("--c", cur);

@@ -63,7 +63,7 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.doesNotMatch(css, /--fs-(?:xs|md)\b/);
   assert.doesNotMatch(afterRoot, /font(?:-weight)?:\s*(?:450|550|650|700)\b/);
   assert.match(core, /popover: "manual"/);
-  assert.match(core, /hidePopover\(\); stack\.showPopover\(\)/);
+  assert.match(core, /stack\.hidePopover\(\);[\s\S]*?stack\.showPopover\(\)/);
 });
 
 test('09-composer.js saveProject encodes session names in /project PUT URL', async () => {
@@ -152,10 +152,12 @@ test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts p
     matches: () => true,
   };
   const ctx = {
-    chatView: {
-      box: {
-        querySelector: (s) => s === '.cturn[data-for="1"]' ? turnBar : null,
-        querySelectorAll: (s) => s === ':scope > [data-turn="1"]' ? [replyEl] : [],
+    S: {
+      chatView: {
+        box: {
+          querySelector: (s) => s === '.cturn[data-for="1"]' ? turnBar : null,
+          querySelectorAll: (s) => s === ':scope > [data-turn="1"]' ? [replyEl] : [],
+        },
       },
     },
   };
@@ -166,7 +168,7 @@ test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts p
     title: 'Actual prompt',
   });
   assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
-  assert.match(shelf, /const boardVisible = \(\) => view === "board" \|\| \(view === "term" && boardOn && wide\.matches\)/);
+  assert.match(shelf, /const boardVisible = \(\) => S\.view === "board" \|\| \(S\.view === "term" && \(S\.pane\.k === "board"\) && wide\.matches\)/);
   assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board\):not\(\[hidden\]\)/);
 });
 
@@ -221,14 +223,21 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   const term = { classList: { contains: (c) => c === 'chat' } };
   const say = { hidden: false };
   const ring = { hidden: true, title: '', classList: { toggle() {} }, querySelector: () => null };
+  const S = {
+    attached: 'workstation/deck',
+    sessions: [{ name: 'workstation/deck', host: 'workstation', project: '/home/u/projects/deck' }],
+    prefs: { statusbar: true, statusitems: ['model', 'context', 'limits', 'folder', 'host'], statusfmt: '' },
+  };
   const ctx = {
     $: (s) => ({ '#agentbar': bar, '#term': term, '#say': say, '#statusring': ring })[s] || null,
     h: (tag, attrs, ...kids) => ({ tag, attrs, text: kids.join('') }),
     wide: { matches: true },
-    attached: 'workstation/deck',
-    sessions: [{ name: 'workstation/deck', host: 'workstation', project: '/home/u/projects/deck' }],
+    S,
+    get attached() { return S.attached; },
+    set attached(v) { S.attached = v; },
+    sessions: S.sessions,
+    prefs: S.prefs,
     hostLabel: (n) => n === 'workstation' ? 'desktop' : n,
-    prefs: { statusbar: true, statusitems: ['model', 'context', 'limits', 'folder', 'host'], statusfmt: '' },
     placeHarness: () => {},
     chatShown: () => null,
   };
@@ -297,10 +306,8 @@ test('13-settings.js header shows the active site host instead of the follower s
       if (url === '/api/site') return { writer: 'desk-node', role: 'follower', order: ['desk-node', 'cloud-node'] };
       return {};
     },
-    get led() { return led; },
-    setLed: (c) => { led = c; },
+    S: { led: '', term: null, remoteHost: '' },
     setPower: (c) => { power = c; },
-    term: null,
     termTheme: () => ({}),
     document: { title: '' },
     localStorage: { setItem: (k, v) => storage.set(k, v) },
@@ -353,14 +360,13 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(css, /\.chip\[data-pane\]::after \{/);
   assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none; width: 30px;/);
   assert.match(css, /#app\.review :is\([^)]*#chat2pane[^)]*\):not\(\[hidden\]\)/);
-  assert.match(prefs, /\$\("#chat2pane"\)\?\.classList\.toggle\("notools", prefs\.chattools === false\)/);
-  assert.match(prefs, /chat2On \|\| \(\(screenOn \|\| boardOn\) && wide\.matches\)/);
-  assert.match(prefs, /const pane = chat2On \? \$\("#chat2pane"\)/);
-  assert.match(chat, /registerCoreHooks\(\{ setChat2, syncChat2Picker \}\)/);
+  assert.match(prefs, /\$\("#chat2pane"\)\?\.classList\.toggle\("notools", S\.prefs\.chattools === false\)/);
+  assert.match(prefs, /chat2:\s*\{[\s\S]*?paneId:\s*"#chat2pane"/);
+  assert.match(chat, /function enterChat2\(/);
   assert.doesNotMatch(chat, /focusChatPane|chat2Focus|chat2Active|activepane|chat2split|pane-focus/);
   assert.match(chat, /syncToLatest2\(\)/);
   assert.match(chat, /syncChat2HasText\(\)/);
-  assert.match(chat, /if \(old === chatView \|\| old === chat2View\) continue;/);
+  assert.match(chat, /if \(old === S\.chatView \|\| old === chat2View\) continue;/);
   assert.match(chat, /drawChatBatch\(e\.data, v === shown \|\| v === chat2View\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
   assert.doesNotMatch(tabs, /focusChatPane|chat2Focus|attachChat2/);
@@ -379,7 +385,7 @@ test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits 
     };
     return el;
   };
-  const ctx = { h, prefs: { notesname: 'infra' }, Uint16Array };
+  const ctx = { h, S: { prefs: { notesname: 'infra' } }, Uint16Array };
   vm.createContext(ctx);
   vm.runInContext(`${slice}\nthis.toolBody = toolBody; this.notesChange = notesChange;`, ctx);
 
@@ -412,8 +418,8 @@ test('Mode button and /mode slash command are enabled for all permission-capable
 
   assert.match(html, /button type="button" data-cmd="\/mode" class="chatonly modeonly"/);
   assert.doesNotMatch(html, /data-cmd="\/mode"[^>]*agyonly/);
-  assert.match(prefs, /const hasMode = Boolean\(curType && curType !== "pi"\);/);
-  assert.match(prefs, /b\.classList\.contains\("modeonly"\) && !hasMode/);
+  assert.match(prefs, /hasMode: Boolean\(curType && curType !== "pi"\)/);
+  assert.match(prefs, /cl\.contains\("modeonly"\) && !flags\.hasMode/);
   assert.match(composer, /const hasMode = Boolean\(cur\?\.type && cur\.type !== "pi"\);/);
   assert.match(composer, /name: "mode", desc: "Switch permission or interaction mode", agents: \["agy", "claude", "codex", "opencode", "acp"\], menu: true/);
   assert.match(chat, /"accept-edits": "Accept edits"/);

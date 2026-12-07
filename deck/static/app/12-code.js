@@ -1,13 +1,10 @@
 // ---- Code (PC): the chat on the left, a code editor on the right, and a file tree in the shelf's place ----
 import {
-  $, HOME_HOST, api, attached, boardOn, chat2On, codeOn, confirmTwice, coreHooks, fit, h, hostBase, hostOf,
-  pluginsOn, reviewOn, sessions, setCodeOn, shownTheme, toast, view,
+  $, api, confirmTwice, h, HOME_HOST, hostBase, hostOf, S, shownTheme, toast,
 } from "./01-core.js";
-import { screenOn, setBoard, setScreen, syncSplit } from "./02-prefs.js";
+import { setPane } from "./02-prefs.js";
 import { attachQuote } from "./09-composer.js";
-import { setReview, setWeb, webOn } from "./11-review.js";
 import { hostList } from "./13-settings.js";
-import { setPlugins } from "./13-plugins.js";
 
 let codeRoot = null, codePinned = false;
 const codeOpen = new Map();
@@ -24,37 +21,43 @@ const codeKey = (host, root, path) => `${host}|${root}|${path}`;
 const codeQ = (root, path) => `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`;
 function saveCode() {
   try {
-    localStorage.setItem("deck-code", JSON.stringify({ on: codeOn, shown: codeShown, pinned: codePinned, root: codePinned ? codeRoot : null,
+    localStorage.setItem("deck-code", JSON.stringify({ shown: codeShown, pinned: codePinned, root: codePinned ? codeRoot : null,
       tabs: codeTabs.filter((t) => !t.deleted).map(({ key, host, root, path, name }) => ({ key, host, root, path, name })) }));
   } catch { /* fine */ }
 }
 const codeDirty = () => codeTabs.some((t) => t.dirty);
+const syncCodeDirty = () => { S.codeDirty = codeDirty(); };
 window.addEventListener("beforeunload", (e) => { if (codeDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
-function setCode(on) {
-  setCodeOn(on);
-  if (on && webOn) setWeb(false);
-  if (on && reviewOn) setReview(false);
-  if (on && pluginsOn) setPlugins(false);
-  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
-  syncSplit();
-  $("#app").classList.toggle("coding", on);
-  $("#codepane").hidden = !on;
-  $("#codetree").hidden = !on;
+function enterCode() {
+  $("#app").classList.add("coding");
+  $("#codepane").hidden = false;
+  $("#codetree").hidden = false;
   saveCode();
-  if (on) { codeFollow(); renderCodeTabs(); if (codeShown) showCodeTab(codeShown); refreshGit(); }
-  else { clearInterval(codeWatch); codeWatch = 0; }
-  fit?.fit();
+  codeFollow();
+  renderCodeTabs();
+  if (codeShown) showCodeTab(codeShown);
+  refreshGit();
+}
+function leaveCode() {
+  $("#app").classList.remove("coding");
+  $("#codepane").hidden = true;
+  $("#codetree").hidden = true;
+  clearInterval(codeWatch);
+  codeWatch = 0;
+  saveCode();
+}
+function setCode(on) {
+  if (on) setPane({ k: "code" });
+  else if (S.pane.k === "code") setPane({ k: "none" });
 }
 
 // ---- the tree ----
 let codeTreeFor = null;
 function codeFollow(force = false) {
-  if (!codeOn) return;
+  if (!(S.pane.k === "code")) return;
   if (!codePinned || force) {
-    const s = attached && sessions.find((x) => x.name === attached);
+    const s = S.attached && S.sessions.find((x) => x.name === S.attached);
     if (s?.folder && (force || s.host !== codeRoot?.host || s.folder !== codeRoot?.root)) {
       codeRoot = { host: s.host || HOME_HOST, root: s.folder }; codePinned = false;
       saveCode();
@@ -127,7 +130,7 @@ $("#codetreeform").onsubmit = (e) => {
   const v = $("#codetreepath").value.trim();
   if (!v) { codePinned = false; codeRoot = null; codeFollow(true); saveCode(); return; }
   const m = v.match(/^([\w.-]+):\s+(.+)$/);
-  const host = m && hostList.some((x) => x.name === m[1]) ? m[1] : codeRoot?.host || hostOf(attached || "") || HOME_HOST;
+  const host = m && hostList.some((x) => x.name === m[1]) ? m[1] : codeRoot?.host || hostOf(S.attached || "") || HOME_HOST;
   codeRoot = { host, root: (m && hostList.some((x) => x.name === m[1]) ? m[2] : v).replace(/\\/g, "/") };
   codePinned = true;
   tabGitCache.clear();
@@ -320,6 +323,7 @@ function markDirty(t) {
   const dirty = t.state && cmView && cmShownKey === t.key ? cmView.state.doc.toString() !== t.saved : t.dirty;
   if (dirty === t.dirty) return;
   t.dirty = dirty;
+  syncCodeDirty();
   renderCodeTabs();
 }
 
@@ -517,11 +521,11 @@ function watchCode(t) {
   clearInterval(codeWatch);
   if (t.deleted) return;
   codeWatch = setInterval(async () => {
-    if (!codeOn || view !== "term" || codeShown !== t.key || document.hidden || !t.state || t.deleted || codeBusy) return;
+    if (!(S.pane.k === "code") || S.view !== "term" || codeShown !== t.key || document.hidden || !t.state || t.deleted || codeBusy) return;
     codeBusy = true;
     try {
       const s = await api("GET", `${hostBase(t.host)}/api/code/stat?${codeQ(t.root, t.path)}`).catch(() => null);
-      if (!s || !codeOn || view !== "term" || codeShown !== t.key || (s.mtime === t.mtime && s.size === t.size)) return;
+      if (!s || !(S.pane.k === "code") || S.view !== "term" || codeShown !== t.key || (s.mtime === t.mtime && s.size === t.size)) return;
       const f = await readCodeFile(t).catch(() => null);
       if (!f || codeShown !== t.key || f.version === t.version) { if (f) Object.assign(t, { mtime: f.mtime, size: f.size }); return; }
       if (f.version === t.conflictVer) { Object.assign(t, { mtime: f.mtime, size: f.size }); return; }
@@ -719,7 +723,7 @@ async function openGitDiffFile(path, { staged = false, deleted = false } = {}) {
 }
 
 async function refreshGit(force = false) {
-  if (!codeOn || !codeRoot) return;
+  if (!(S.pane.k === "code") || !codeRoot) return;
   if (gitBusy && !force) return;
   const mine = ++gitReq;
   gitBusy = true;
@@ -920,10 +924,10 @@ async function refreshCheckpoints() {
 $("#gitsnapbtn").onclick = async (e) => {
   e.preventDefault(); e.stopPropagation();
   if (!gitState?.is_repo) return;
-  const sess = (attached || "manual").split("/").pop();
+  const sess = (S.attached || "manual").split("/").pop();
   const res = await gitAction(() => gitApi("POST", "/api/git/checkpoints", { root: gitState.root, session: sess, label: "manual" }), "Checkpoint saved");
   if (res) { $("#gitchecks").open = true; refreshCheckpoints(); }
 };
 $("#gitchecks").addEventListener("toggle", () => { if ($("#gitchecks").open) refreshCheckpoints(); });
 
-export { codeDirty, codeFollow, codeRetheme, codeShown, codeTabs, openCodeFile, refreshGit, setCode };
+export { codeDirty, codeFollow, codeRetheme, codeShown, codeTabs, enterCode, leaveCode, openCodeFile, refreshGit, setCode };

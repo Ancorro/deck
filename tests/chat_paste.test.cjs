@@ -25,6 +25,6 @@ test('a pasted screenshot gets a timestamped name; a copied file keeps its own',
 test('plain text pastes are left to the browser; files in a chat upload', () => {
   assert.equal(ctx.pastedFiles({ files: [] }).length, 0);
   const handler = src.slice(end, src.indexOf('});', end));
-  assert.match(handler, /!files\.length \|\| !chatView/);
+  assert.match(handler, /!files\.length \|\| !S\.chatView/);
   assert.match(handler, /e\.preventDefault\(\);\s*uploadToChat\(files\)/);
 });

@@ -53,7 +53,7 @@ type OutMsg =
 type AgentType = "claude" | "codex" | "opencode" | "pi" | "agy" | "acp";
 type SessionType = AgentType | "shell" | "terminal";
 type Session = {
-  name: string; host: string; type: SessionType | string; label: string; title?: string;
+  name: string; host: string; type: SessionType | string; label: string; title?: string; button?: string;
   chat?: boolean; deck?: boolean; running?: boolean; offline?: boolean; computer?: boolean; worktree?: boolean;
   created: number; activity?: number; state?: string; preview?: string; snippet?: string;
   project?: string; cwd?: string; folder?: string; model?: string; effort?: string;
@@ -61,12 +61,14 @@ type Session = {
   draft?: boolean; committing?: boolean; commitPromise?: Promise<string | null> | null;
 };
 type HostSeen = { name: string; online: boolean | null; sessions: Session[] };
+type HostInfo = { name: string; aka?: string; led?: string; url?: string; web?: string; iroh?: string; current?: boolean; linked?: boolean; via?: string };
 type AgentSpec = { id: string; name: string; glyph: string; effort?: string[]; modelHint?: string; noYolo?: boolean; noModelList?: boolean };
+type ButtonItem = { id: string; label: string; type: string; text?: string; cwd?: string; host?: string; yolo?: boolean; fields?: string[] };
 
 // ---- the side pane beside Chat (PC) or over it (phone): one at a time ----
 type Pane =
   | { k: "none" }
-  | { k: "review" }
+  | { k: "review"; shelf: boolean }
   | { k: "web" }
   | { k: "code" }
   | { k: "board" }
@@ -74,6 +76,71 @@ type Pane =
   | { k: "plugin"; id: string }
   | { k: "chat2" };
 type PaneKind = Pane["k"];
+type ViewMode = "deck" | "term" | "board";
+type PairMode = "claim" | "wait" | "help";
+
+// ---- settings that shape the page (/api/settings, cached in localStorage "deck-prefs") ----
+type Layout = { name: string; id: string; layout?: Record<string, unknown>; sizes?: Record<string, number> };
+type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
+type Prefs = {
+  agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
+  ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
+  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; acp_command?: string; model?: string; effort?: string;
+  chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
+  fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
+  layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;
+  order?: string[]; padfullshut?: boolean; readernote?: boolean; scripts?: unknown; sendmode?: "now" | "queue" | string;
+  sessionagents?: boolean; shelfagents?: boolean; shelfnew?: string; statusbar?: boolean; statusfmt?: string;
+  statusitems?: string[]; stt_model?: string; tabfolders?: TabFolder[]; tabs?: string[]; thinkopen?: boolean;
+  transcribe?: boolean; computer?: boolean; sampling?: Record<string, Record<string, unknown>>;
+  [k: string]: unknown;
+};
+type PrefKey = keyof Prefs;
+
+// ---- chat session view and composer menu state ----
+type BtwItem = { id: string; q: string; text: string; status: BtwStatus; dismissed: boolean };
+type ChatView = {
+  name: string; box: HTMLElement; status: HTMLElement; stepsEl: HTMLElement; btwEl: HTMLElement;
+  steps: Step[]; stepsShut: boolean; stepsExpanded: boolean;
+  btws: BtwItem[]; btwIdx: number; orchestrator: boolean; userHistory: string[];
+  msgs: Map<string, HTMLElement>; tools: Map<string, HTMLElement>; outs?: Map<string, EventOf<"tool_end">>;
+  outbox: OutMsg[]; pendingStart: string | null; socket: WebSocket | null;
+  scroll: number; atEnd: boolean; working?: boolean; turn?: number; barsKey?: string;
+  failure?: HTMLElement | null; lastStatus?: EventOf<"status"> | null;
+  log?: string; seen?: number; copy?: string[] | null; copySize?: number; copyTimer?: ReturnType<typeof setTimeout>;
+  restored?: boolean; restoring?: boolean; reconnectTimer?: ReturnType<typeof setTimeout>;
+};
+type MenuReq = {
+  rid: string; btn: HTMLElement; pop?: HTMLElement | null; view?: ChatView | null;
+  target?: string | null; isChat2?: boolean; cacheKey?: string; liveId?: string | null; answered?: boolean;
+};
+
+// ---- single page state object (01-core.js S) ----
+type State = {
+  view: ViewMode;
+  pane: Pane;
+  buttons: ButtonItem[];
+  sessions: Session[];
+  hostsSeen: HostSeen[];
+  syncSeen: string;
+  term: XTerm | null;
+  fit: XFit | null;
+  ws: WebSocket | null;
+  attached: string | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | number;
+  chatNames: Set<string>;
+  chatView: ChatView | null;
+  menuReq: MenuReq | null;
+  menuSession: string | null;
+  led: string;
+  prefs: Prefs;
+  chat2Wanted: boolean;
+  docDirty: boolean;
+  codeDirty: boolean;
+  renaming: boolean;
+  hasAttachments: boolean;
+  remoteHost: string;
+};
 
 // ---- board and shelf (deck/board.py, deck/shelf.py) ----
 type BoardKind = "note" | "link" | "list" | "status" | "alert";
@@ -85,12 +152,24 @@ type ShelfKind = "turn" | "nl" | "doc" | "link" | "folder";
 type ShelfFile = { name: string; type?: string; size?: number; host: string; path: string; linked?: boolean };
 type ShelfItem = {
   id: string; kind: ShelfKind; text?: string; title?: string; session?: string; at?: number; deleted?: number;
-  folder?: string; url?: string; project?: string; main?: number; cut?: boolean; file?: ShelfFile; meta?: Record<string, unknown>;
+  folder?: string; url?: string; project?: string; main?: number; cut?: boolean; file?: ShelfFile;
+  skill?: string; meta?: Record<string, unknown>;
 };
 // Shelf items and files attached to the next message.
 type AttachKind = "doc" | "link" | "upload" | "quote" | "nl" | "turn";
 type Attachment = { id: string; kind: AttachKind; title?: string; text: string; open: boolean; fixed?: boolean;
   url?: string; from?: string; file?: ShelfFile; cut?: boolean };
+
+// ---- Review display union ----
+type ReviewDisplay =
+  | { k: "pdf"; url: string }
+  | { k: "image"; url: string }
+  | { k: "docx"; text: string; url: string }
+  | { k: "html"; text: string }
+  | { k: "csv"; text: string; sep: string }
+  | { k: "markdown"; text: string }
+  | { k: "json"; text: string }
+  | { k: "text"; text: string };
 
 // ---- dictation: which engine the mic uses ----
 type DictationBackend = "capacitor" | "webspeech" | "stream" | "post";
@@ -108,16 +187,19 @@ declare const Terminal: new (opts: Record<string, unknown>) => XTerm;
 declare const FitAddon: { FitAddon: new () => XFit };
 declare const WebLinksAddon: { WebLinksAddon: new (fn: (ev: MouseEvent, url: string) => void) => unknown };
 declare const katex: { renderToString(s: string, opts?: Record<string, unknown>): string };
-interface CapacitorPlugin { [method: string]: (...a: any[]) => Promise<any> }
+interface CapacitorPlugin { [method: string]: (...a: unknown[]) => Promise<Record<string, unknown>> }
 interface Window {
   Capacitor?: { Plugins: Record<string, CapacitorPlugin | undefined> };
-  SpeechRecognition?: new () => any;
-  webkitSpeechRecognition?: new () => any;
+  SpeechRecognition?: new () => Record<string, unknown>;
+  webkitSpeechRecognition?: new () => Record<string, unknown>;
   webkitAudioContext?: typeof AudioContext;
   katex?: typeof katex;
-  mermaid?: any;
-  hljs?: any;
+  mermaid?: { initialize(o: Record<string, unknown>): void; render(id: string, src: string): Promise<{ svg: string }> };
+  hljs?: unknown;
   chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: string, fn: (e: MessageEvent) => void): void } };
-  deckHost?: unknown;
-  showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<any>;
+  deckHost?: (msg: string) => Promise<unknown>;
+  showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<unknown>;
+  toast?: (text: string) => void;
+  deckScreen?: { hasVnc(): boolean; follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
+  deckPage?: Record<string, unknown>;
 }

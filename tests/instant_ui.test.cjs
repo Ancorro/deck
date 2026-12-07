@@ -14,20 +14,19 @@ function loadCoreHelpers() {
   const end = coreSrc.indexOf('async function poll()', start);
   const block = coreSrc.slice(start, end);
   let renders = 0;
+  const S = { prefs: { hosting: true }, sessions: [], syncSeen: '1', remoteHost: 'desk' };
   const ctx = {
     HOME_HOST: 'cloud',
     AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
-    prefs: { hosting: true },
-    sessions: [],
-    syncSeen: '1',
-    coreHooks: { onSessions: () => {}, remoteHost: () => 'desk' },
+    S,
+    emitEvent: () => {},
     fullName: (n) => (!n || n.includes('/') ? n : `cloud/${n}`),
     render: () => { renders++; },
     Map, Set, Date, Math, Object, Boolean, Array,
   };
   vm.createContext(ctx);
   vm.runInContext(
-    block + '\nthis.apiOut = { isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete, patchSession, clearSessionPatch, upsertSession, shown, getSessions: () => sessions, getRenders: () => renders };',
+    block + '\nthis.apiOut = { isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete, patchSession, clearSessionPatch, upsertSession, shown, getSessions: () => S.sessions, getRenders: () => renders };',
     ctx,
   );
   return ctx.apiOut;
@@ -72,7 +71,7 @@ test('queueChatPayload buffers messages while socket connects and flushChatOutbo
   const block = chatSrc.slice(start, end);
   const sent = [], connected = [], shown = [];
   const ctx = {
-    sessions: [{ name: 'cloud/s1', offline: false }],
+    S: { sessions: [{ name: 'cloud/s1', offline: false }] },
     isDraft: () => false,
     connectChat: (n) => connected.push(n),
     showOptimisticSending: (v, text) => shown.push(text),
@@ -173,23 +172,19 @@ test('sendDraftCommand and openMenu run slash commands and bridge menus on draft
   const fakeView = { name: 'cloud/draft-1', outbox: [] };
   const pop = { hidden: true, dataset: {}, children: [], replaceChildren(...xs) { this.children = xs; } };
   const btn = { dataset: { cmd: '/resume' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const S = { attached: 'cloud/draft-1', chatView: fakeView, menuReq: null, menuSession: null };
   const ctx = {
     $: (sel) => (sel === '#msgmenu' ? pop : null),
     AGENTS: [{ id: 'claude', effort: ['low', 'medium', 'high'] }],
     VIA: 'PC browser',
-    get attached() { return attached; },
-    chatView: fakeView,
-    get menuReq() { return menuReq; },
-    get menuSession() { return menuSession; },
-    setMenuReq: (v) => { menuReq = v; },
-    setMenuSession: (v) => { menuSession = v; },
+    S,
     isDraft: (n) => n === draft.name,
     getDraft: (n) => (n === draft.name ? draft : null),
     patchSession: (n, p) => patches.push({ n, p }),
     renderDraftStatus: () => {},
     showHarness: () => {},
     closeSlash: () => {},
-    closeMenu: () => { pop.hidden = true; menuReq = null; },
+    closeMenu: () => { pop.hidden = true; S.menuReq = null; },
     openModelPicker: () => {},
     menuCacheKey: () => '',
     getCachedMenu: () => null,
@@ -248,9 +243,9 @@ test('sendDraftCommand and openMenu run slash commands and bridge menus on draft
   assert.equal(fakeView.outbox.length, 1);
   assert.equal(fakeView.outbox[0].t, 'menu');
   assert.equal(fakeView.outbox[0].text, '/resume');
-  assert.equal(menuSession, 'cloud/draft-1');
+  assert.equal(S.menuSession, 'cloud/draft-1');
   ctx.out.migrateComposerKey('cloud/draft-1', 'cloud/deck-claude-1');
-  assert.equal(menuSession, 'cloud/deck-claude-1');
+  assert.equal(S.menuSession, 'cloud/deck-claude-1');
   await Promise.resolve();
   assert.deepEqual(JSON.parse(JSON.stringify(materializeCalls)), [{ name: 'cloud/draft-1', opts: { text: '' } }]);
 });
@@ -264,7 +259,7 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   const chatCache = new Map([['cloud/draft-1', fakeView]]);
   const ctx = {
     chatCache,
-    attached: 'cloud/other-tab',
+    S: { attached: 'cloud/other-tab' },
     chat2Name: '',
     chat2View: null,
     saveChat2State: () => {},
@@ -273,7 +268,6 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
     dropDraft: () => {},
     upsertSession: () => {},
     hostOf: () => 'cloud',
-    setAttached: () => {},
     saveState: () => {},
     sessionKey: () => 'deck-session',
     connectChat: (n) => connected.push(n),
@@ -314,7 +308,7 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
   const candBlock = chatSrc.slice(candStart, candEnd);
 
   const syncStart = chatSrc.indexOf('function syncChat2Picker(');
-  const syncEnd = chatSrc.indexOf('function setChat2(', syncStart);
+  const syncEnd = chatSrc.indexOf('function enterChat2(', syncStart);
   const syncBlock = chatSrc.slice(syncStart, syncEnd);
 
   for (const extraChats of [[{ name: 'cloud/other', host: 'cloud', chat: true, running: true, title: 'Other', created: 2 }], []]) {
@@ -325,18 +319,15 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
       ...extraChats,
     ];
     const titleEl = { textContent: '' };
+    const S = { prefs: { hosting: true }, sessions: [], syncSeen: '1', attached: 'cloud/left', pane: { k: 'chat2' }, remoteHost: 'desk' };
     const ctx = {
       HOME_HOST: 'cloud',
       AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
-      prefs: { hosting: true },
-      sessions: [],
-      syncSeen: '1',
-      attached: 'cloud/left',
-      chat2On: true,
+      S,
       chat2Name: '',
       chat2View: null,
       chatCache: new Map(),
-      coreHooks: { onSessions: () => ctx.syncChat2Picker(), remoteHost: () => 'desk' },
+      emitEvent: (ev) => { if (ev === 'sessions') ctx.syncChat2Picker(); },
       fullName: (n) => (!n || n.includes('/') ? n : `cloud/${n}`),
       hostOf: (n) => (n.includes('/') ? n.slice(0, n.indexOf('/')) : 'cloud'),
       hostLabel: (h) => h,
@@ -345,7 +336,6 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
       ICON: { computer: '▭' },
       $: (sel) => (sel === '#chat2title' ? titleEl : null),
       render: () => {},
-      setAttached: (n) => { ctx.attached = n; },
       saveState: () => {},
       sessionKey: () => 'deck-session',
       saveChat2State: () => {},
@@ -361,7 +351,7 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
       `${coreBlock}\n${migBlock}\n${candBlock}\n${syncBlock}\n` +
       'this.createDraft = createDraft; this.shown = shown; this.markPendingDelete = markPendingDelete; ' +
       'this.migrateDraftChat = migrateDraftChat; this.syncChat2Picker = syncChat2Picker; ' +
-      'this.getSessions = () => sessions;',
+      'this.getSessions = () => S.sessions;',
       ctx,
     );
 

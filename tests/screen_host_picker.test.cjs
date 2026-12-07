@@ -97,12 +97,13 @@ test('Stop shows OFF: the closing connection is no longer current, so its own ev
 test('Web, Stream, and Board share the side-by-side right pane and divider on PC, and use mobile layouts on phones', () => {
   const prefsJs = fs.readFileSync(path.join(__dirname, '../deck/static/app/02-prefs.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
-  assert.match(prefsJs, /after\(\$\("#webpane"\), \$\("#view-screen"\)\);/);
-  assert.match(prefsJs, /after\(\$\("#view-screen"\), \$\("#view-board"\)\);/);
-  assert.match(prefsJs, /before\(\$\("#screengrip"\), \$\("#view-screen"\)\);/);
-  assert.match(prefsJs, /append\(\$\("#app"\), \$\("#view-board"\)\);/);
-  assert.match(prefsJs, /webOn \? \$\("#webpane"\) : codeOn \? \$\("#codepane"\)/);
-  assert.match(prefsJs, /screenOn \? \$\("#view-screen"\) : boardOn \? \$\("#view-board"\) : \$\("#docpane"\)/);
+  assert.match(prefsJs, /putAfter\(\$\("#webpane"\), \$\("#view-screen"\)\);/);
+  assert.match(prefsJs, /putAfter\(\$\("#view-screen"\), \$\("#view-board"\)\);/);
+  assert.match(prefsJs, /putBefore\(\$\("#screengrip"\), \$\("#view-screen"\)\);/);
+  assert.match(prefsJs, /putEnd\(\$\("#app"\), \$\("#view-board"\)\);/);
+  assert.match(prefsJs, /web:\s*\{[\s\S]*?paneId:\s*"#webpane"/);
+  assert.match(prefsJs, /screen:\s*\{[\s\S]*?paneId:\s*"#view-screen"/);
+  assert.match(prefsJs, /board:\s*\{[\s\S]*?paneId:\s*"#view-board"/);
   assert.match(css, /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board\):not\(\[hidden\]\)/);
   assert.match(css, /#app\.screening\.scrsolo #screencol, #app\.screening\.scrsolo #docgrip \{ display: none; \}/);
 });

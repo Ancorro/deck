@@ -54,5 +54,5 @@ test("Ctrl+Enter in a chat sends the waiting messages now", () => {
   const body = chat.slice(chat.indexOf("function sendWaitingNow("), chat.indexOf("\n}", chat.indexOf("function sendWaitingNow(")));
   assert.match(body, /\.qnow:not\(\[disabled\]\)/);
   assert.match(body, /t: "sendnow"/);
-  assert.match(chat, /sendNowNext\?\.name === v\.name && Date\.now\(\) - sendNowNext\.at < 10e3 && !chatBatch\) \{ \/\/ after Ctrl\+Enter\n\s+sendNowNext = null;\n\s+sendWaitingNow\(v\);/);
+  assert.match(chat, /sendNowNext\?\.name === v\.name && Date\.now\(\) - sendNowNext\.at < 10e3[\s\S]*?sendNowNext = null; sendWaitingNow\(v\);/);
 });

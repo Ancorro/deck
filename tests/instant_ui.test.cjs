@@ -251,17 +251,19 @@ test('sendDraftCommand and openMenu run slash commands and bridge menus on draft
 });
 
 test('migrateDraftChat connects and flushes outbox even if user switched tabs during materialization', () => {
-  const start = chatSrc.indexOf('function migrateDraftChat(');
-  const end = chatSrc.indexOf('function connectChat(', start);
+  const start = chatSrc.indexOf('function renameCachedView(');
+  const end = chatSrc.indexOf('function scheduleChatReconnect(', start);
   const block = chatSrc.slice(start, end);
   const connected = [];
   const fakeView = { name: 'cloud/draft-1', outbox: [{ t: 'say', d: '/resume' }], restored: false };
   const chatCache = new Map([['cloud/draft-1', fakeView]]);
+  const mainPane = { name: 'cloud/other-tab', view: null };
+  const sidePane = { name: '', view: null };
   const ctx = {
     chatCache,
     S: { attached: 'cloud/other-tab' },
-    chat2Name: '',
-    chat2View: null,
+    mainPane,
+    sidePane,
     saveChat2State: () => {},
     syncChat2Picker: () => {},
     migrateComposerKey: () => {},
@@ -279,16 +281,16 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   assert.equal(chatCache.get('cloud/deck-claude-2'), fakeView);
   assert.deepEqual(connected, ['cloud/deck-claude-2']);
 
-  // Also verify right-pane draft migration updates chat2Name, saves state, syncs picker, and connects.
+  // Also verify right-pane draft migration updates sidePane.name, saves state, syncs picker, and connects.
   const rightView = { name: 'cloud/draft-2', outbox: [], restored: false };
   chatCache.set('cloud/draft-2', rightView);
-  ctx.chat2Name = 'cloud/draft-2';
-  ctx.chat2View = rightView;
+  sidePane.name = 'cloud/draft-2';
+  sidePane.view = rightView;
   let savedRight = 0, syncedRight = 0;
   ctx.saveChat2State = () => { savedRight++; };
   ctx.syncChat2Picker = () => { syncedRight++; };
   ctx.migrateDraftChat('cloud/draft-2', 'cloud/deck-codex-3', { name: 'deck-codex-3' });
-  assert.equal(ctx.chat2Name, 'cloud/deck-codex-3');
+  assert.equal(sidePane.name, 'cloud/deck-codex-3');
   assert.equal(savedRight, 1);
   assert.equal(syncedRight, 1);
   assert.deepEqual(connected, ['cloud/deck-claude-2', 'cloud/deck-codex-3']);
@@ -299,15 +301,15 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
   const coreEnd = coreSrc.indexOf('async function poll()', coreStart);
   const coreBlock = coreSrc.slice(coreStart, coreEnd);
 
-  const migStart = chatSrc.indexOf('function migrateDraftChat(');
-  const migEnd = chatSrc.indexOf('function connectChat(', migStart);
+  const migStart = chatSrc.indexOf('function renameCachedView(');
+  const migEnd = chatSrc.indexOf('function scheduleChatReconnect(', migStart);
   const migBlock = chatSrc.slice(migStart, migEnd);
 
   const candStart = chatSrc.indexOf('function chat2Candidates(');
-  const candEnd = chatSrc.indexOf('function syncChat2HasText(', candStart);
+  const candEnd = chatSrc.indexOf('function sideAttaches(', candStart);
   const candBlock = chatSrc.slice(candStart, candEnd);
 
-  const syncStart = chatSrc.indexOf('function syncChat2Picker(');
+  const syncStart = chatSrc.indexOf('function sessionIconNode(');
   const syncEnd = chatSrc.indexOf('function enterChat2(', syncStart);
   const syncBlock = chatSrc.slice(syncStart, syncEnd);
 
@@ -320,12 +322,14 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
     ];
     const titleEl = { textContent: '' };
     const S = { prefs: { hosting: true }, sessions: [], syncSeen: '1', attached: 'cloud/left', pane: { k: 'chat2' }, remoteHost: 'desk' };
+    const mainPane = { name: 'cloud/left', view: null };
+    const sidePane = { name: '', view: null };
     const ctx = {
       HOME_HOST: 'cloud',
       AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
       S,
-      chat2Name: '',
-      chat2View: null,
+      mainPane,
+      sidePane,
       chatCache: new Map(),
       emitEvent: (ev) => { if (ev === 'sessions') ctx.syncChat2Picker(); },
       fullName: (n) => (!n || n.includes('/') ? n : `cloud/${n}`),
@@ -340,9 +344,10 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
       sessionKey: () => 'deck-session',
       saveChat2State: () => {},
       migrateComposerKey: () => {},
+      setChat2EmptyState: () => {},
       syncChat2Chips: () => {},
-      attachChat2: (n) => { attachedCalls.push(n); ctx.chat2Name = n; },
-      detachChat2: () => { detached++; ctx.chat2View = null; },
+      attachChat2: (n) => { attachedCalls.push(n); sidePane.name = n; },
+      detachChat2: () => { detached++; sidePane.view = null; },
       connectChat: (n) => connected.push(n),
       Map, Set, Date, Math, Object, Boolean, Array,
     };
@@ -359,10 +364,10 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
     const draft = ctx.createDraft({ host: 'cloud', type: 'claude' });
     const rightView = { name: draft.name, outbox: [], restored: false };
     ctx.chatCache.set(draft.name, rightView);
-    ctx.chat2Name = draft.name;
-    ctx.chat2View = rightView;
+    sidePane.name = draft.name;
+    sidePane.view = rightView;
     ctx.syncChat2Picker();
-    assert.equal(ctx.chat2Name, draft.name);
+    assert.equal(sidePane.name, draft.name);
     attachedCalls.length = 0;
     detached = 0;
 
@@ -370,8 +375,8 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
     ctx.migrateDraftChat(draft.name, 'cloud/deck-claude-new', {
       name: 'deck-claude-new', chat: true, running: true, title: 'New session', created: 10,
     });
-    assert.equal(ctx.chat2Name, 'cloud/deck-claude-new');
-    assert.equal(ctx.chat2View, rightView);
+    assert.equal(sidePane.name, 'cloud/deck-claude-new');
+    assert.equal(sidePane.view, rightView);
     assert.equal(detached, 0);
     assert.deepEqual(attachedCalls, []);
     assert.deepEqual(connected, ['cloud/deck-claude-new']);
@@ -380,7 +385,7 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
 
     // A stale server snapshot arriving before the backend stream includes the new session must not kick chat2 off it.
     ctx.shown(baseSessions);
-    assert.equal(ctx.chat2Name, 'cloud/deck-claude-new');
+    assert.equal(sidePane.name, 'cloud/deck-claude-new');
     assert.equal(detached, 0);
     assert.deepEqual(attachedCalls, []);
 

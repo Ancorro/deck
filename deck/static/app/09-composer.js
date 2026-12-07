@@ -7,8 +7,8 @@ import {
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
 import { VIA, say } from "./06-terminal.js";
 import {
-  chat2Name, chat2View, chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderChat2Status,
-  renderDraftStatus, renderStatusBar, reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, statusInfo,
+  chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderChat2Status,
+  renderDraftStatus, renderStatusBar, reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, sidePane, statusInfo,
   syncChat2HasText,
 } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
@@ -18,7 +18,7 @@ import { hostLabel, hostList, loadHosts } from "./13-settings.js";
 
 function paneCtx(isChat2 = false) {
   return isChat2
-    ? { isChat2: true, name: chat2Name, view: chat2View, pop: $("#chat2msgmenu"), msgbar: $("#chat2say .msgbar"),
+    ? { isChat2: true, name: sidePane.name, view: sidePane.view, pop: $("#chat2msgmenu"), msgbar: $("#chat2say .msgbar"),
       bar: $("#chat2bar"), box: $("#chat2msg"), slashPop: $("#chat2slashmenu"), upfile: $("#chat2upfile") }
     : { isChat2: false, name: S.attached, view: S.chatView, pop: $("#msgmenu"), msgbar: $("#msgbar"),
       bar: $("#agentbar"), box: $("#msg"), slashPop: $("#slashmenu"), upfile: $("#upfile") };
@@ -262,8 +262,8 @@ async function openModelPicker(btn, ctx = null) {
   const foot = h("div", { class: "mpfoot", hidden: "" });
   const pickModel = (prov, modelId) => {
     closeMenu();
-    const curTarget = c.isChat2 ? chat2Name : S.attached;
-    const curView = c.isChat2 ? chat2View : S.chatView;
+    const curTarget = c.isChat2 ? sidePane.name : S.attached;
+    const curView = c.isChat2 ? sidePane.view : S.chatView;
     const renderStatus = c.isChat2 ? renderChat2Status : renderStatusBar;
     if (isDraft(curTarget)) {
       const d = getDraft(curTarget);
@@ -297,7 +297,7 @@ async function openModelPicker(btn, ctx = null) {
       })
       .catch((err) => {
         clearSessionPatch(curTarget);
-        const liveView = c.isChat2 ? chat2View : S.chatView;
+        const liveView = c.isChat2 ? sidePane.view : S.chatView;
         if (liveView && liveView.name === curTarget && prevStatus) {
           liveView.lastStatus = prevStatus;
           renderStatus(prevStatus);
@@ -1072,7 +1072,7 @@ function refreshSlashSkills() {
 function paletteCtx(key = "main") {
   return key === "chat2"
     ? { key: "chat2", box: $("#chat2msg"), pop: $("#chat2slashmenu"), msgbar: $("#chat2say .msgbar"),
-      target: chat2Name, active: Boolean(chat2View), sync: syncChat2HasText }
+      target: sidePane.name, active: Boolean(sidePane.view), sync: syncChat2HasText }
     : { key: "main", box: $("#msg"), pop: $("#slashmenu"), msgbar: $("#msgbar"),
       target: S.attached, active: Boolean(S.chatView), sync: syncHasText };
 }
@@ -1181,7 +1181,7 @@ function applyPaletteItem(key, item, { openPop = false } = {}) {
     if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
     return;
   }
-  if (openPop && item.menu && (key === "chat2" ? chat2View : chatShell)) {
+  if (openPop && item.menu && (key === "chat2" ? sidePane.view : chatShell)) {
     const btn = msgbar?.querySelector(`button[data-cmd="/${item.name}"]`);
     if (btn && !btn.hidden) {
       box.value = "";
@@ -1305,7 +1305,7 @@ function handleChat2PaletteKey(ev) { return handlePaletteKey("chat2", ev); }
 function insertSkillIntoChat(skillName, pane = "main") {
   const isChat2 = pane === "chat2";
   const box = isChat2 ? $("#chat2msg") : $("#msg");
-  const active = isChat2 ? Boolean(chat2View && chat2Name) : Boolean(S.chatView && S.attached);
+  const active = isChat2 ? Boolean(sidePane.view && sidePane.name) : Boolean(S.chatView && S.attached);
   if (!box || !active) { toast("Open a chat first"); return false; }
   const token = `/${skillName}`;
   const val = box.value;
@@ -1450,7 +1450,7 @@ const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 $("#mic").title ||= "Dictate";
 const Dictation = window.Capacitor?.Plugins?.Dictation;
 const sepBase = (s) => s ? (/\s$/.test(s) ? s : `${s} `) : "";
-let stopChat2Dictation = () => {};
+let stopChat2Dictation = (_keep = false) => {};
 const allDictationStoppers = [];
 function stopOtherDictations(except) {
   for (const fn of allDictationStoppers) if (fn !== except) fn(true);
@@ -1700,7 +1700,7 @@ stopDictation = bindDictation({
 });
 stopChat2Dictation = bindDictation({
   mic: $("#chat2mic"), msg: $("#chat2msg"), form: $("#chat2say"), sendBtn: $("#chat2say button[type=submit]"),
-  getSession: () => chat2Name, onText: () => { resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); },
+  getSession: () => sidePane.name, onText: () => { resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); },
 });
 $("#msg").addEventListener("keydown", (ev) => {
   if (handlePaletteKey("main", ev)) return;
@@ -1846,8 +1846,8 @@ function handleHistoryKey(key, ev) {
   }
   const isChat2 = key === "chat2";
   const box = isChat2 ? $("#chat2msg") : $("#msg");
-  const target = isChat2 ? chat2Name : S.attached;
-  const targetView = isChat2 ? chat2View : S.chatView;
+  const target = isChat2 ? sidePane.name : S.attached;
+  const targetView = isChat2 ? sidePane.view : S.chatView;
   if (!box || !target) return false;
   const val = box.value || "";
   const start = box.selectionStart ?? val.length;
@@ -1998,12 +1998,12 @@ function attachFromShelf(id, targetName = S.attached) {
     if (x.cut) fullItem(x).then((f) => { a.text = f.text; delete a.cut; });
   }
   if (isMain) { renderAttached(); syncHasText(); }
-  else if (targetName === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
+  else if (targetName === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
 }
 async function uploadToChat(files, targetName = S.attached) {
   const isMain = !targetName || targetName === S.attached;
   let name = targetName;
-  if (!name || (isMain ? !S.chatView : !chat2View)) return toast("Open a chat first");
+  if (!name || (isMain ? !S.chatView : !sidePane.view)) return toast("Open a chat first");
   if (isDraft(name)) {
     const real = await materializeDraft(name, { text: "" });
     if (!real) return;
@@ -2016,7 +2016,7 @@ async function uploadToChat(files, targetName = S.attached) {
     if (name !== S.attached) sessionAttaches.set(name, list);
     list.push(row);
     if (name === S.attached) { renderAttached(); syncHasText(); }
-    else if (name === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
+    else if (name === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
     try {
       const out = await api("POST", `/api/sessions/${encodeURIComponent(name)}/upload?name=${encodeURIComponent(f.name)}`, f);
       Object.assign(row, { title: out.name, fixed: false,
@@ -2028,7 +2028,7 @@ async function uploadToChat(files, targetName = S.attached) {
       toast(`${f.name}: ${e.message || "upload failed"}`);
     }
     if (name === S.attached) { renderAttached(); syncHasText(); }
-    else if (name === chat2Name) { renderChat2Attached(); syncChat2HasText(); }
+    else if (name === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
   }
 }
 function pastedFiles(dt) {
@@ -2040,9 +2040,9 @@ function pastedFiles(dt) {
 }
 document.addEventListener("paste", (e) => {
   const files = pastedFiles(e.clipboardData);
-  if (files.length && S.view === "term" && e.target.closest?.("#chat2pane") && chat2View && chat2Name && !e.target.closest?.("dialog")) {
+  if (files.length && S.view === "term" && e.target.closest?.("#chat2pane") && sidePane.view && sidePane.name && !e.target.closest?.("dialog")) {
     e.preventDefault();
-    uploadToChat(files, chat2Name);
+    uploadToChat(files, sidePane.name);
     return;
   }
   if (!files.length || !S.chatView || S.view !== "term" || e.target.closest?.("dialog, #shelf, #docpane, #codepane, #webpane")) return;
@@ -2052,7 +2052,7 @@ document.addEventListener("paste", (e) => {
 $("#upbtn").onclick = (e) => openAttachPicker(e.currentTarget, paneCtx(false));
 $("#upfile").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files); };
 $("#chat2upbtn")?.addEventListener("click", (e) => openAttachPicker(e.currentTarget, paneCtx(true)));
-$("#chat2upfile")?.addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files, chat2Name); });
+$("#chat2upfile")?.addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files, sidePane.name); });
 const hasFiles = (e) => e.dataTransfer?.types.includes("Files") && $("#term").classList.contains("chat");
 $("#term").addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); $("#term").classList.add("dropchat"); } });
 $("#term").addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#term").classList.remove("dropchat"); });
@@ -2062,14 +2062,14 @@ $("#term").addEventListener("drop", (e) => {
   $("#term").classList.remove("dropchat");
   uploadToChat([...e.dataTransfer.files]);
 });
-const hasChat2Files = (e) => e.dataTransfer?.types.includes("Files") && Boolean(chat2View && chat2Name);
+const hasChat2Files = (e) => e.dataTransfer?.types.includes("Files") && Boolean(sidePane.view && sidePane.name);
 $("#chat2pane")?.addEventListener("dragover", (e) => { if (hasChat2Files(e)) { e.preventDefault(); $("#chat2pane").classList.add("dropchat"); } });
 $("#chat2pane")?.addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#chat2pane").classList.remove("dropchat"); });
 $("#chat2pane")?.addEventListener("drop", (e) => {
   if (!hasChat2Files(e)) return;
   e.preventDefault();
   $("#chat2pane").classList.remove("dropchat");
-  uploadToChat([...e.dataTransfer.files], chat2Name);
+  uploadToChat([...e.dataTransfer.files], sidePane.name);
 });
 
 function renderAttachList(box, items, redraw) {
@@ -2090,7 +2090,7 @@ function renderAttachList(box, items, redraw) {
 const syncHasAttachments = () => { S.hasAttachments = hasAnyAttachments(); };
 function renderAttached() { renderAttachList(attachBox, attachedItems, () => { renderAttached(); syncHasText(); }); syncHasAttachments(); }
 function renderChat2Attached() {
-  const items = chat2Name ? (sessionAttaches.get(chat2Name) || []) : [];
+  const items = sidePane.name ? (sessionAttaches.get(sidePane.name) || []) : [];
   renderAttachList($("#chat2attach"), items, () => { renderChat2Attached(); syncChat2HasText(); });
   syncHasAttachments();
 }

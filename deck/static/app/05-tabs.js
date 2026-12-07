@@ -9,8 +9,8 @@ import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
 import {
-  chat2Name, chatCache, evictChat, migrateDraftChat, openChat2,
-  setOptimisticWorking, showOptimisticSending, swapChats, syncChat2Picker,
+  chatCache, evictChat, migrateDraftChat, openChat2,
+  setOptimisticWorking, showOptimisticSending, sidePane, swapChats, syncChat2Picker,
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { hostLabel, hostList } from "./13-settings.js";
@@ -238,7 +238,7 @@ startPointerDrag($("#chips"), {
       box.dataset.key = "";
       renderChips();
       if (side === "right") openChat2(name);
-      else if (name === chat2Name) swapChats();
+      else if (name === sidePane.name) swapChats();
       else if (name !== S.attached) openSession(name);
       return;
     }
@@ -286,7 +286,7 @@ function tapChip(name, ev = null) {
   if (padOpen && !wide.matches) $("#padhead").click();
   const isLiveChat = Boolean(s?.chat);
   if (wide.matches && ev?.shiftKey && isLiveChat) {
-    if (name === S.attached && (S.pane.k === "chat2") && chat2Name) return swapChats();
+    if (name === S.attached && (S.pane.k === "chat2") && sidePane.name) return swapChats();
     if (name !== S.attached) { openChat2(name); return; }
   }
   if (name !== S.attached) openSession(name);

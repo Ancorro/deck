@@ -59,6 +59,7 @@ function loadHistoryEnv(opts = {}) {
   const ctx = {
     $: (sel) => (sel === "#msg" ? msgBox : sel === "#chat2msg" ? chat2Box : null),
     S,
+    sidePane: { get name() { return chat2Name; }, set name(v) { chat2Name = v; }, get view() { return chat2View; }, set view(v) { chat2View = v; } },
     get attached() { return S.attached; },
     set attached(v) { S.attached = v; },
     get chat2Name() { return chat2Name; },
@@ -228,9 +229,9 @@ test("wiring checks: palette runs before history, peer messages excluded, and bo
   );
   assert.match(
     chatSrc,
-    /\$\("#chat2msg"\)\?\.addEventListener\("keydown", \(e\) => \{\s*if \(handleChat2PaletteKey\(e\)\) return;\s*if \(handleChat2HistoryKey\(e\)\) return;/,
+    /function onChat2Keydown\(e\) \{\s*if \(handleChat2PaletteKey\(e\) \|\| handleChat2HistoryKey\(e\)\) return;/,
   );
-  assert.match(chatSrc, /const peerFrom = AGENT_FROM\.test\(ev\.from \|\| ""\) \? ev\.from : "";\s*if \(!peerFrom\) \{/);
+  assert.match(chatSrc, /const peerFrom = AGENT_FROM\.test\(ev\.from \|\| ""\) \? \(ev\.from \|\| ""\) : "";\s*if \(!peerFrom\) \{/);
   assert.match(chatSrc, /recordSentMessage\(v\.name, rawVal\);/);
   assert.match(composerSrc, /recordSentMessage\(target, rawTyped\);/);
 });

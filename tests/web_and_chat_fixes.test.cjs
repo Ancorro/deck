@@ -15,7 +15,7 @@ test("Agy native queue and peer sendnow flags remain enabled", () => {
 
 test("Split Chat #chat2say submit does not wipe input before reading and fixes Resume TypeError", () => {
   const chatJs = read("deck/static/app/07-chat.js");
-  const submitSlice = chatJs.slice(chatJs.indexOf('$("#chat2say")?.addEventListener("submit"'), chatJs.indexOf("const setChatShell"));
+  const submitSlice = chatJs.slice(chatJs.indexOf("function submitChat2("), chatJs.indexOf("const setChatShell"));
   assert.match(submitSlice, /stopChat2Dictation\(true\);/);
   assert.doesNotMatch(submitSlice, /useChat2Draft\(null\);/, "#chat2say submit must not wipe input with useChat2Draft(null)");
   assert.match(submitSlice, /if \(!typed\.startsWith\("\/"\)\) setOptimisticWorking\(v, true\);/);
@@ -53,7 +53,7 @@ test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reco
   assert.match(startJs, /if \(cv2\) cv2\.socket = closeSocket\(cv2\.socket\);/);
 
   const chatJs = read("deck/static/app/07-chat.js");
-  assert.match(chatJs, /if \(v === S\.chatView\) clearTimeout\(S\.reconnectTimer\);\s*else clearTimeout\(v\.reconnectTimer\);/);
+  assert.match(chatJs, /clearTimeout\(v === S\.chatView \? S\.reconnectTimer : v\.reconnectTimer\);/);
 
   const coreJs = read("deck/static/app/01-core.js");
   assert.match(coreJs, /function confirmTwice\(btn, label = "Tap again"\)/);

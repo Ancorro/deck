@@ -120,16 +120,10 @@ function makeNode(tag, attrs = {}, ...kids) {
 }
 
 function loadChatBatchEnv(chatMarkdown) {
-  const drawStart = chatSrc.indexOf('function drawChatBatch(');
-  const drawEnd = chatSrc.indexOf('const chatShown =', drawStart);
-  const msgStart = chatSrc.indexOf('function chatMsg(');
-  const msgEnd = chatSrc.indexOf('\nfunction ', msgStart + 10);
+  const drawStart = chatSrc.indexOf('function trackBatchSeen(');
+  const drawEnd = chatSrc.indexOf('const TOOL_KEYS =', drawStart);
   const syncStart = chatSrc.indexOf('function syncMsgClass(');
-  const syncEnd = chatSrc.indexOf('function chatFile(', 0) > syncStart
-    ? chatSrc.indexOf('function chatFile(', syncStart)
-    : chatSrc.indexOf('function chatBlock(', syncStart);
-  const blockStart = chatSrc.indexOf('function chatBlock(');
-  const blockEnd = chatSrc.indexOf('function askDone(', blockStart);
+  const syncEnd = chatSrc.indexOf('function askDone(', syncStart);
   const evStart = chatSrc.indexOf('function renderLiveProse(');
   const evEnd = chatSrc.indexOf('function stampTime(', evStart);
 
@@ -143,7 +137,8 @@ function loadChatBatchEnv(chatMarkdown) {
   const wrappedMd = (t, opts) => { mdCalls++; return chatMarkdown(t, opts); };
 
   const chatView = {
-    name: 'desk/s1', box, status: makeNode('div'), stepsEl: makeNode('div'),
+    name: 'desk/s1', box, status: makeNode('div'), stepsEl: makeNode('div'), btwEl: makeNode('div'),
+    btws: [], btwIdx: -1, userHistory: [],
     msgs: new Map(), tools: new Map(), outs: new Map(), turn: 0, working: true,
   };
   const ctx = {
@@ -151,6 +146,9 @@ function loadChatBatchEnv(chatMarkdown) {
     $: () => null,
     S: { prefs: {}, chatView },
     chatView,
+    ALL_PANES: [{ id: 'main', view: chatView, syncToLatest: () => {}, syncWorking: () => {}, renderStatus: () => {} }],
+    sidePane: { view: null },
+    paneOfView: () => ({ syncToLatest: () => {}, syncWorking: () => {} }),
     chatMarkdown: wrappedMd,
     chatShown: () => chatView,
     chatToEnd: () => {},
@@ -175,6 +173,29 @@ function loadChatBatchEnv(chatMarkdown) {
     stepsWidget: () => makeNode('details', { class: 'csteps' }),
     saveTurn: () => {},
     foldTurn: () => {},
+    cleanHistoryText: (t) => t,
+    stripMentionNote: (t) => t,
+    splitAttached: (t) => [t, ''],
+    attachedFold: () => '',
+    peerLine: () => '',
+    cmdOf: () => '',
+    pickStr: () => '',
+    toast: () => {},
+    copyText: async () => {},
+    editInBox: () => {},
+    resetHistoryNav: () => {},
+    fitMsg: () => {},
+    syncChat2HasText: () => {},
+    sendWaitingNow: () => false,
+    sendNowNext: null,
+    classifyStatus: () => ({ limitsUpdated: false, limitKey: '' }),
+    showOptimisticSending: () => {},
+    refreshGit: () => {},
+    fillMenu: () => {},
+    chatFailure: () => {},
+    askDone: () => {},
+    CSS: { escape: (s) => s },
+    HTMLDetailsElement: class {},
     chatBatch: false,
     liveDirty: null,
   };
@@ -182,9 +203,7 @@ function loadChatBatchEnv(chatMarkdown) {
   vm.runInContext(
     [
       chatSrc.slice(drawStart, drawEnd),
-      chatSrc.slice(msgStart, msgEnd),
       chatSrc.slice(syncStart, syncEnd),
-      chatSrc.slice(blockStart, blockEnd),
       chatSrc.slice(evStart, evEnd),
       'this.drawChatBatch = drawChatBatch; this.chatEvent = chatEvent;',
     ].join('\n'),
@@ -197,7 +216,7 @@ test('streaming text deltas render Markdown immediately without waiting for msg'
   const md = loadMarkdown();
   const { drawChatBatch, chatView, box, getMdCalls } = loadChatBatchEnv(md);
 
-  drawChatBatch(JSON.stringify([
+  drawChatBatch(chatView, JSON.stringify([
     { t: 'user', text: 'hi' },
     { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '## Hello\n\nThis is **bold** and ' },
     { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '`code`.\n\n- item one' },
@@ -216,7 +235,7 @@ test('streaming text deltas render Markdown immediately without waiting for msg'
   assert.equal(acts.hidden, false, 'turn controls unhide on first streaming text delta');
 
   // A subsequent delta appends to raw text and re-renders Markdown
-  drawChatBatch(JSON.stringify([
+  drawChatBatch(chatView, JSON.stringify([
     { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '\n- item two' },
   ]), true);
   assert.match(blk.innerHTML, /item two/);
@@ -227,7 +246,7 @@ test('streaming think deltas stay plain text and msg replaces live blocks withou
   const md = loadMarkdown();
   const { drawChatBatch, chatView, getMdCalls } = loadChatBatchEnv(md);
 
-  drawChatBatch(JSON.stringify([
+  drawChatBatch(chatView, JSON.stringify([
     { t: 'delta', m: 'm2', i: 0, kind: 'think', d: '**not bold**' },
   ]), true);
   assert.equal(getMdCalls(), 0);
@@ -237,7 +256,7 @@ test('streaming think deltas stay plain text and msg replaces live blocks withou
   assert.equal(thinkBlk.innerHTML, '');
 
   // Delta followed by final msg in the same batch skips redundant live render
-  drawChatBatch(JSON.stringify([
+  drawChatBatch(chatView, JSON.stringify([
     { t: 'delta', m: 'm3', i: 0, kind: 'text', d: '**done**' },
     { t: 'msg', m: 'm3', blocks: [{ kind: 'text', text: '**done**' }] },
   ]), true);

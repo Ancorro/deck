@@ -6,7 +6,7 @@ import {
 import { show } from "./02-prefs.js";
 import { padOpen } from "./04-pad.js";
 import { openSession } from "./06-terminal.js";
-import { chat2Name, chatShell, toolArg } from "./07-chat.js";
+import { chatShell, sidePane, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
 import { docFileUrl, docTitle, openDoc, openLink, openSkillReview, setReview } from "./11-review.js";
@@ -247,7 +247,7 @@ function skillContextMenu(e, s, filePath) {
   popMenu(e.clientX, e.clientY, (item) => [
     ...(!off ? [
       item(`Insert /${s.name} into chat`, () => insertSkillIntoChat(s.name, "main")),
-      ...((S.pane.k === "chat2") && chat2Name ? [item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2"))] : []),
+      ...((S.pane.k === "chat2") && sidePane.name ? [item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2"))] : []),
     ] : []),
     item("Open & edit", () => (wide.matches ? openSkillReview(filePath) : openSkillFile(filePath))),
     item(off ? "Enable" : "Disable", () => toggleSkillDisabled(s.name, !off)),

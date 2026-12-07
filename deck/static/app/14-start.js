@@ -8,7 +8,7 @@ import "./03-pairing.js";
 import { loadButtons, renderPad } from "./04-pad.js";
 import { renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
-import { chat2Name, chatCache, chatShell, connectChat, noteChats, pruneChatCopies, syncChat2Picker } from "./07-chat.js";
+import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies, sidePane, syncChat2Picker } from "./07-chat.js";
 import { preloadModels, useDraft } from "./09-composer.js";
 import { loadBoard, loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
 import { codeFollow, openCodeFile } from "./12-code.js";
@@ -189,7 +189,7 @@ document.addEventListener("click", (e) => {
   const path = btn.dataset.filePath || "";
   if (!path) return;
   const line = parseInt(btn.dataset.fileLine || "0", 10) || 0;
-  const sessName = btn.closest("#chat2pane") && chat2Name ? chat2Name : S.attached;
+  const sessName = btn.closest("#chat2pane") && sidePane.name ? sidePane.name : S.attached;
   const host = sessName ? hostOf(sessName) : HOME_HOST;
   const folder = sessName ? (S.sessions.find((s) => s.name === sessName)?.folder || "") : "";
   openFileDialog(path, { host, line, folder });
@@ -222,10 +222,10 @@ function resumePage() {
     detach();
     restoreTerminal();
   }
-  if (S.view === "term" && S.pane.k === "chat2" && chat2Name) {
-    const cv2 = chatCache.get(chat2Name);
+  if (S.view === "term" && S.pane.k === "chat2" && sidePane.name) {
+    const cv2 = chatCache.get(sidePane.name);
     if (cv2) cv2.socket = closeSocket(cv2.socket);
-    connectChat(chat2Name);
+    connectChat(sidePane.name);
   }
 }
 document.addEventListener("visibilitychange", resumePage);

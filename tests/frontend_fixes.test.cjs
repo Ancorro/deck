@@ -92,7 +92,7 @@ test('07-chat.js splitAttached handles empty user text and sentTo safely decodes
   const js = read('deck/static/app/07-chat.js');
   const splitSrc = js.slice(js.indexOf('const ATTACHED ='), js.indexOf('function attachedFold('));
   const sendSrc = js.slice(js.indexOf('const SEND_RE ='), js.indexOf('function userBubble('));
-  const ctx = { decodeURIComponent };
+  const ctx = { decodeURIComponent, cmdOf: (a) => (typeof a.command === 'string' ? a.command : '') };
   vm.createContext(ctx);
   vm.runInContext(`${splitSrc}\n${sendSrc}\nthis.splitAttached = splitAttached; this.sentTo = sentTo;`, ctx);
   assert.deepEqual(plain(ctx.splitAttached('---\nAttached:\n\n## 1. Doc: A\nbody')), ['', '## 1. Doc: A\nbody']);
@@ -217,8 +217,8 @@ test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back
 
 test('07-chat.js status line supports hiding, chip selection, full words, host alias, and custom format templates', () => {
   const js = read('deck/static/app/07-chat.js');
-  const fullFn = js.slice(js.indexOf('function fullStatusPart('), js.indexOf('const STATUS_DEFAULTS'));
   const statusFns = js.slice(js.indexOf('const STATUS_DEFAULTS'), js.indexOf('const chatCache'));
+  const paneCls = js.slice(js.indexOf('class ChatPane {'), js.indexOf('const paneOfView'));
   const bar = { hidden: false, dataset: {}, kids: [], replaceChildren(...c) { this.kids = c; } };
   const term = { classList: { contains: (c) => c === 'chat' } };
   const say = { hidden: false };
@@ -240,9 +240,13 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
     hostLabel: (n) => n === 'workstation' ? 'desktop' : n,
     placeHarness: () => {},
     chatShown: () => null,
+    syncToolbarVisibility: () => {},
+    chatToEnd: () => {},
+    chatStack: () => ({ append() {} }),
+    requestAnimationFrame: () => 0,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${fullFn}\n${statusFns}\nthis.renderStatusBar = renderStatusBar;`, ctx);
+  vm.runInContext(`${statusFns}\n${paneCls}\nthis.renderStatusBar = renderStatusBar;`, ctx);
   const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', 'wk 30%', '$0.42'], mode: 'bypassPermissions' };
 
   ctx.renderStatusBar(ev);
@@ -364,10 +368,10 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(prefs, /chat2:\s*\{[\s\S]*?paneId:\s*"#chat2pane"/);
   assert.match(chat, /function enterChat2\(/);
   assert.doesNotMatch(chat, /focusChatPane|chat2Focus|chat2Active|activepane|chat2split|pane-focus/);
-  assert.match(chat, /syncToLatest2\(\)/);
+  assert.match(chat, /syncToLatest\(\)/);
   assert.match(chat, /syncChat2HasText\(\)/);
-  assert.match(chat, /if \(old === S\.chatView \|\| old === chat2View\) continue;/);
-  assert.match(chat, /drawChatBatch\(e\.data, v === shown \|\| v === chat2View\)/);
+  assert.match(chat, /if \(old === mainPane\.view \|\| old === sidePane\.view\) continue;/);
+  assert.match(chat, /drawChatBatch\(v, raw, Boolean\(paneOfView\(v\)\)\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
   assert.doesNotMatch(tabs, /focusChatPane|chat2Focus|attachChat2/);
   assert.match(tabs, /hit\?\.closest\("#chat2pane"\)/);
@@ -450,10 +454,10 @@ test('PC Two-chat view lets users start a new chat in an empty second pane and m
 
   assert.match(html, /<div id="chat2empty" class="chat2empty" hidden>[\s\S]*?<button type="button" id="chat2new" class="primary">\+ New chat<\/button>/);
   assert.doesNotMatch(css, /\.chat2empty \{[^}]*pointer-events: none/);
-  assert.match(chat, /\$\("#chat2new"\)\?\.addEventListener\("click", \(\) => openNew\("", false, \{ pane: "chat2" \}\)\);/);
-  assert.match(chat, /item\("\+ New chat", \(\) => openNew\("", false, \{ pane: "chat2" \}\)\)/);
-  assert.match(chat, /const wasRight = chat2Name === draftName \|\| \(v && chat2View === v\);/);
-  assert.match(chat, /if \(isDraft\(v\.name\)\) \{[\s\S]*materializeDraft\(v\.name, \{ text \}\)/);
+  assert.match(chat, /\$\("#chat2new"\)\?\.addEventListener\("click", \(\) => void openNew\("", false, \{ pane: "chat2" \}\)\);/);
+  assert.match(chat, /item\("\+ New chat", \(\) => void openNew\("", false, \{ pane: "chat2" \}\)\)/);
+  assert.match(chat, /const wasRight = sidePane\.name === draftName \|\| sidePane\.view === v;/);
+  assert.match(chat, /if \(isDraft\(v\.name\)\) \{ submitChat2Draft\(/);
 });
 
 test('Board deletion holds optimistic state across stale follower polls and skips redundant DOM rebuilds', () => {

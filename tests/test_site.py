@@ -1,6 +1,7 @@
 """One site on every node (deck/site.py): revisioned snapshot sync, deletion replication, and writer handover."""
-import base64
+import io
 import json
+import tarfile
 
 import pytest
 
@@ -74,8 +75,13 @@ def test_chats_stay_on_their_node(nodes):
     site.restore(snap)
     assert not (b / "chat" / "s1.jsonl").exists()
     a = nodes("a")
-    assert site.replay([{"rev": 1, "rel": "chat/s1.jsonl", "mode": "w",
-                         "data": base64.b64encode(b"x\n").decode()}]) == 0 and site.rev() == 0
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b"x\n"
+        info = tarfile.TarInfo("chat/s1.jsonl")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    assert site.replay_tar(buf.getvalue()) == 0 and site.rev() == 0
 
 
 def test_snapshot_restores_shared_files_deletes_stale_dirs_files_and_keeps_per_node(nodes):
@@ -124,14 +130,12 @@ def test_replay_hands_over_what_a_lower_node_wrote(nodes):
     site.bump("buttons.json")
     (b / "shelf.json").write_text("[2]")
     site.bump("shelf.json")
-    entries = [
-        {"rev": 1, "rel": "buttons.json", "mode": "w", "data": base64.b64encode(b"[9]").decode()},
-        {"rev": 2, "rel": "shelf.json", "mode": "w", "data": base64.b64encode(b"[2]").decode()},
-    ]
+    pkg = site.pack_handover()
+    assert pkg is not None
     a = nodes("a")
     site.become_writer()
     (a / "shelf.json").write_text("[1]")
-    assert site.replay(entries) == 2
+    assert site.replay_tar(pkg) == 2
     assert (a / "buttons.json").read_text() == "[9]" and (a / "shelf.json").read_text() == "[2]"
     assert site.rev() == 1 and store.read_json(a / "site-rev.json", {}) == {"rev": 1}
 
@@ -183,7 +187,12 @@ def test_an_empty_settings_copy_never_wipes_a_follower(nodes):
     snap = site.snapshot()
     b = nodes("b")
     (b / "settings.json").write_text(json.dumps({"order": ["a", "b"], "theme": "dark"}))
-    assert site.replay([{"rev": 1, "rel": "settings.json", "mode": "w", "data": ""}]) == 0
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("settings.json")
+        info.size = 0
+        tar.addfile(info, io.BytesIO(b""))
+    assert site.replay_tar(buf.getvalue()) == 0
     assert json.loads((b / "settings.json").read_text())["theme"] == "dark"  # untouched by empty payload
     site.restore(snap)
     s = json.loads((b / "settings.json").read_text())

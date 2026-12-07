@@ -1,6 +1,7 @@
 # ruff: noqa: E501  (the context prompt is prose: its lines stay whole)
 """The agents Deck runs (Claude Code, Codex, OpenCode, Pi, agy, a generic ACP agent): one AgentSpec each, which are
 installed here, the context Deck gives each one, its model list, and the command line that starts one."""
+import asyncio
 import json
 import os
 import re
@@ -8,11 +9,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
-from . import computer_mcp, config, settings, store
+import aiohttp
+
+from . import auth, computer_mcp, config, settings, site, store
+from .bridge import codex as bridge_codex
+from .bridge import util as bridge_util
 
 AgentKind = Literal["claude", "codex", "opencode", "pi", "agy", "acp"]
 # How Deck's context reaches the agent: a file named by --deck-context (app-server and ACP agents), Claude's and Pi's
@@ -246,19 +252,150 @@ def _model_row(kind: AgentKind, line: str) -> dict[str, str] | None:
     return {"model": mid, "displayName": cols[1].strip() if len(cols) > 1 else mid}
 
 
-def cli_models(kind: AgentKind, argv0: list[str]) -> list[dict[str, str]] | None:
-    """The agent's models: Claude's fixed aliases, else what its CLI (argv0, util.resolve) lists. None: no list."""
+def cli_models(kind: AgentKind, argv0: list[str] | None = None) -> list[dict[str, str]] | None:
+    """The agent's models: Claude's fixed aliases, else what its CLI lists. None: no list."""
     s = SPECS[kind]
     if s.models:
         return [{"model": m, "displayName": m.capitalize()} for m in s.models]
     if not s.model_list:
         return None
+    if argv0 is None:
+        try:
+            argv0 = bridge_util.resolve(kind)
+        except SystemExit:
+            return None
     try:
         out = subprocess.run([*argv0, *s.model_list], capture_output=True, text=True, encoding="utf-8", errors="replace",
                              timeout=30, stdin=subprocess.DEVNULL, **config.OWN_CONSOLE).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return [r for line in out.splitlines() if (r := _model_row(kind, line))] or None
+
+
+_models_cache: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
+_models_empty_at: dict[str, float] = {}
+_models_inflight: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
+_models_disk_loaded: Path | None = None
+MODELS_TTL = 1800.0
+MODELS_EMPTY_TTL = 300.0
+
+
+async def _local_models(kind: str) -> list[dict[str, Any]] | None:
+    if kind == "codex":
+        raw = await asyncio.to_thread(cast(Any, bridge_codex).live_models, [])
+        data = (raw or {}).get("data") or []
+        return [m for m in data if isinstance(m, dict) and not m.get("hidden")] or None
+    s = spec(kind)
+    return await asyncio.to_thread(cli_models, s.id) if s else None
+
+
+def _load_models_disk() -> None:
+    global _models_disk_loaded
+    path = config.DATA / "models_cache.json"
+    if _models_disk_loaded == path:
+        return
+    _models_disk_loaded = path
+    raw = store.read_json(path, None)
+    if not isinstance(raw, dict):
+        return
+    for kind, entry in cast(dict[str, Any], raw).items():
+        if kind in _models_cache or not isinstance(entry, dict):
+            continue
+        ed = cast(dict[str, Any], entry)
+        ts, data = ed.get("at"), ed.get("data")
+        if isinstance(ts, (int, float)) and isinstance(data, list) and data:
+            _models_cache[kind] = (float(ts), cast(list[dict[str, Any]], data), str(ed.get("host") or config.HOST_NAME))
+
+
+def _save_models_disk() -> None:
+    payload = {k: {"at": ts, "data": d, "host": h} for k, (ts, d, h) in list(_models_cache.items()) if d}
+    try:
+        store.write_json(config.DATA / "models_cache.json", payload, indent=None, trailing_newline=False)
+    except OSError:
+        return
+
+
+def _refresh_local_models(kind: str) -> asyncio.Task[list[dict[str, Any]]]:
+    task = _models_inflight.get(kind)
+    if task and not task.done():
+        return task
+
+    async def _run() -> list[dict[str, Any]]:
+        try:
+            data = await _local_models(kind) or []
+            now = time.time()
+            if data:
+                _models_cache[kind] = (now, data, config.HOST_NAME)
+                _models_empty_at.pop(kind, None)
+                await asyncio.to_thread(_save_models_disk)
+            else:
+                _models_empty_at[kind] = now
+            return data
+        finally:
+            if _models_inflight.get(kind) is task:
+                _models_inflight.pop(kind, None)
+
+    task = asyncio.create_task(_run())
+    _models_inflight[kind] = task
+    return task
+
+
+async def all_models_payload(*, fresh: bool = False) -> dict[str, Any]:
+    """Installed agents and their cached/refreshed model catalogs for the composer model picker."""
+    _load_models_disk()
+    installed = await asyncio.to_thread(agents_installed)
+    now = time.time()
+
+    async def load_one(kind: str) -> dict[str, Any]:
+        sp = SPECS[cast(AgentKind, kind)]
+        hit = _models_cache.get(kind)
+        if not fresh and hit:
+            data = hit[1]
+            if now - hit[0] >= MODELS_TTL:
+                _refresh_local_models(kind)
+        elif not fresh and (now - _models_empty_at.get(kind, 0.0) < MODELS_EMPTY_TTL):
+            data = []
+        else:
+            data = await _refresh_local_models(kind)
+        return {"id": kind, "name": sp.name, "glyph": sp.glyph, "models": data}
+
+    return {"providers": list(await asyncio.gather(*(load_one(k) for k in installed)))}
+
+
+async def agent_models_payload(kind: str, peer_http: Any, *, here: bool = False) -> tuple[dict[str, Any], int]:
+    """Model list for one agent, locally or from the peer with the fullest list. Returns (payload, HTTP status)."""
+    if kind not in AGENTS:
+        return {"error": f"unknown agent: {kind}"}, 400
+    if here or not auth.host_key():
+        res = await _local_models(kind)
+        return ({"data": res}, 200) if res is not None else ({"error": f"Could not load {kind} models on this host"}, 503)
+    _load_models_disk()
+    hit = _models_cache.get(kind)
+    if hit and time.time() - hit[0] < MODELS_TTL:
+        return {"data": hit[1], "host": hit[2]}, 200
+
+    async def ask(name: str) -> list[dict[str, Any]] | None:
+        h = site.host_of(name)
+        if not h:
+            return None
+        if h.get("current"):
+            return await _local_models(kind)
+        try:
+            async with peer_http.get(f"{str(h['url']).rstrip('/')}/api/models/{kind}?here=1",
+                                     headers={"Authorization": f"Bearer {auth.host_key()}"},
+                                     timeout=aiohttp.ClientTimeout(total=40, sock_connect=3)) as r:
+                return (await r.json()).get("data") or None if r.status == 200 else None
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+            return None
+
+    names = site.order()
+    got = [(len(r), -i, name, r) for i, (name, r) in enumerate(zip(names, await asyncio.gather(*map(ask, names)))) if r]
+    if not got:
+        return {"error": f"Could not load {kind} models on any host"}, 503
+    _, _, name, result = max(got, key=lambda g: g[:2])
+    _models_cache[kind] = (time.time(), result, name)
+    await asyncio.to_thread(_save_models_disk)
+    return {"data": result, "host": name}, 200
 
 
 # ---- where each agent keeps a conversation (Move host: session_move.py; a Claude tab's name: sessions.py) ----

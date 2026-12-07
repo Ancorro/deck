@@ -1,90 +1,135 @@
-"""Script keys (buttons): the store, validation, and the two built-in keys (the key builder, a new agent session)."""
+"""Script keys (buttons): store, validation as a ShellButton | AgentButton union, and built-in keys."""
+from __future__ import annotations
+
 import json
 import re
 import threading
 import uuid
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from . import config, settings, store
-from .agents import AGENTS, SPECS, TYPES, spec
+from . import agents, config, settings, site, store
+
+if TYPE_CHECKING:
+    from .agents import AgentKind
 
 _lock = threading.RLock()
+_ID_RE = re.compile(r"[\w-]{1,64}")
+_BIN_RE = re.compile(r"[\w./-]{1,120}")
 
 
-def load_buttons() -> list[dict]:
-    # Keys of a retired type (e.g. "orchid") are ignored.
+@dataclass(frozen=True, slots=True)
+class ShellButton:
+    id: str
+    label: str
+    type: Literal["shell"]
+    cwd: str
+    text: str
+    host: str
+    fields: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "label": self.label, "type": self.type, "cwd": self.cwd, "text": self.text,
+                "yolo": False, "host": self.host, "fields": list(self.fields)}
+
+
+@dataclass(frozen=True, slots=True)
+class AgentButton:
+    id: str
+    label: str
+    type: AgentKind
+    cwd: str
+    text: str
+    yolo: bool
+    host: str
+    clean: bool = False
+    wsl: bool = False
+    bin: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "label": self.label, "type": self.type, "cwd": self.cwd, "text": self.text,
+            "yolo": self.yolo, "host": self.host, "fields": [],
+            **({"clean": True} if self.clean else {}),
+            **({"wsl": True} if self.wsl else {}),
+            **({"bin": self.bin} if self.bin else {}),
+        }
+
+
+Button = ShellButton | AgentButton
+
+
+def _flag(raw: dict[str, Any], key: str) -> bool:
+    return str(raw.get(key, False)).lower() in ("1", "true", "on")
+
+
+def load_buttons() -> list[dict[str, Any]]:
     raw = store.read_json(config.buttons_path(), [])
-    return [b for b in raw if isinstance(b, dict) and b.get("type") in TYPES] if isinstance(raw, list) else []
+    if not isinstance(raw, list):
+        return []
+    return [cast(dict[str, Any], b) for b in cast(list[Any], raw)
+            if isinstance(b, dict) and cast(dict[str, Any], b).get("type") in agents.TYPES]
 
 
-def save_buttons(buttons: list[dict]) -> None:
+def save_buttons(buttons: list[dict[str, Any]]) -> None:
     store.write_json(config.buttons_path(), buttons, indent=2)
-    from . import site
     site.note_write("buttons.json")
 
 
-def clean_button(raw: dict) -> dict:
-    """Validate user input into a stored button. Raises ValueError."""
+def clean_fields(raw: Any) -> list[str]:
+    """A script key's named inputs, passed as "$1", "$2"...: a list, or comma-separated."""
+    items = cast(list[Any], raw) if isinstance(raw, list) else str(raw or "").split(",")
+    return [str(x).strip()[:60] for x in items if str(x).strip()][:6]
+
+
+def parse_button(raw: dict[str, Any]) -> Button:
+    """Validate user input into a typed ShellButton or AgentButton. Raises ValueError."""
     label = str(raw.get("label", "")).strip()
     kind = raw.get("type")
     if not label:
         raise ValueError("label required")
-    if kind not in TYPES:
-        raise ValueError(f"type must be one of {TYPES}")
+    if kind not in agents.TYPES:
+        raise ValueError(f"type must be one of {agents.TYPES}")
     text = str(raw.get("text", "")).strip()
-    if kind == "shell" and not text:
-        raise ValueError("shell button needs a command")
     bid = raw.get("id")
     if bid:
-        if not isinstance(bid, str) or not re.fullmatch(r"[\w-]{1,64}", bid):
+        if not isinstance(bid, str) or not _ID_RE.fullmatch(bid):
             raise ValueError("invalid button id")
     else:
         bid = uuid.uuid4().hex[:8]
-    out = {
-        "id": bid,
-        "label": label,
-        "type": kind,
-        "cwd": str(raw.get("cwd", "")).strip(),
-        "text": text,
-        "yolo": kind != "shell" and str(raw.get("yolo", False)).lower() in ("1", "true", "on"),
-        "host": str(raw.get("host", "")).strip(),  # run on this Deck host (its /peer proxy); "" = the host serving the pad
-        "fields": clean_fields(raw.get("fields")) if kind == "shell" else [],
-    }
-    if kind != "shell":
-        if str(raw.get("clean", False)).lower() in ("1", "true", "on"):
-            out["clean"] = True
-        if str(raw.get("wsl", False)).lower() in ("1", "true", "on"):
-            out["wsl"] = True
-        bin_name = str(raw.get("bin", "")).strip()
-        if bin_name:
-            if not re.fullmatch(r"[\w./-]{1,120}", bin_name):
-                raise ValueError("invalid bin")
-            out["bin"] = bin_name
-    return out
+    cwd, host = str(raw.get("cwd", "")).strip(), str(raw.get("host", "")).strip()
+    if kind == "shell":
+        if not text:
+            raise ValueError("shell button needs a command")
+        return ShellButton(id=bid, label=label, type="shell", cwd=cwd, text=text, host=host,
+                           fields=tuple(clean_fields(raw.get("fields"))))
+    bin_name = str(raw.get("bin", "")).strip()
+    if bin_name and not _BIN_RE.fullmatch(bin_name):
+        raise ValueError("invalid bin")
+    return AgentButton(id=bid, label=label, type=kind, cwd=cwd, text=text, yolo=_flag(raw, "yolo"),
+                       host=host, clean=_flag(raw, "clean"), wsl=_flag(raw, "wsl"), bin=bin_name)
 
 
-def clean_fields(raw) -> list[str]:
-    """A script key's named inputs, one box each when it runs, passed as "$1", "$2"...: a list, or comma-separated."""
-    items = raw if isinstance(raw, list) else str(raw or "").split(",")
-    return [str(x).strip()[:60] for x in items if str(x).strip()][:6]
+def clean_button(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate user input into a stored button dict. Raises ValueError."""
+    return parse_button(raw).to_dict()
 
 
-def asks(b: dict) -> bool:
-    """A script key that takes what the user types when it runs: its command uses "$1" (or "$2"...), or it names
-    fields."""
-    return b.get("type") == "shell" and (bool(b.get("fields")) or bool(re.search(r"\$(\d|\{\d\}|@)", b.get("text", ""))))
+def asks(b: dict[str, Any]) -> bool:
+    """A script key that prompts for arguments when run."""
+    return b.get("type") == "shell" and (bool(b.get("fields")) or bool(re.search(r"\$(\d|\{\d\}|@)", str(b.get("text", "")))))
 
 
-def run_arg(body: dict) -> dict:
-    """The one-off arguments of a run (an asking script key's inputs, "args" or one "arg"), or nothing. A blank box
-    keeps its place ("$2" stays the second field); trailing blanks are dropped."""
+def run_arg(body: dict[str, Any]) -> dict[str, list[str]]:
+    """One-off arguments of an asking script key, keeping blank interior boxes and dropping trailing blanks."""
     raw = body.get("args")
-    args = [str(x).strip() for x in raw][:9] if isinstance(raw, list) else [str(body.get("arg", "")).strip()]
+    args = [str(x).strip() for x in cast(list[Any], raw)][:9] if isinstance(raw, list) else [str(body.get("arg", "")).strip()]
     while args and not args[-1]:
         args.pop()
     return {"args": args} if args else {}
 
 
-def upsert_button(raw: dict) -> dict:
+def upsert_button(raw: dict[str, Any]) -> dict[str, Any]:
     b = clean_button(raw)
     with _lock:
         buttons = load_buttons()
@@ -102,8 +147,7 @@ def delete_button(button_id: str) -> None:
         save_buttons([b for b in load_buttons() if b["id"] != button_id])
 
 
-
-# ---- the built-in keys: the key builder, and a new agent session ----
+# ---- built-in keys ----
 
 BUILDER_PROMPT = """You are the Deck key builder. Read ./AGENTS.md first; it explains how to write the script and \
 register the key.
@@ -112,16 +156,17 @@ The user wants this key:
 {request}"""
 
 
-def builder_button(request: str, agent: str = "claude") -> dict:
+def builder_button(request: str, agent: str = "claude") -> dict[str, Any]:
     request = request.strip()
     if not request:
         raise ValueError("describe the key you want")
-    if agent not in AGENTS:
-        raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-    b = clean_button({"id": "builder", "label": f"Key builder ({agent})", "type": agent, "cwd": config.KEYS_DIR,
+    s = agents.spec(agent)
+    if not s:
+        raise ValueError(f"agent must be one of {', '.join(agents.AGENTS)}")
+    b = clean_button({"id": "builder", "label": f"Key builder ({s.id})", "type": s.id, "cwd": config.KEYS_DIR,
                       "text": BUILDER_PROMPT.format(request=request)})
-    if root := SPECS[agent].writable_root:  # deck-key writes buttons.json, outside the agent's workspace sandbox
-        b["extra"] = [a.format(json.dumps(config.DATA.as_posix())) for a in root]  # TOML: no backslashes
+    if s.writable_root:  # deck-key writes buttons.json, outside the agent's workspace sandbox
+        b["extra"] = [a.format(json.dumps(config.DATA.as_posix())) for a in s.writable_root]
     return b
 
 
@@ -135,30 +180,25 @@ If the report is
 unclear, ask one short question first. Reply at the end in a few lines: what was wrong and what changed."""
 
 
-def bug_button(report: str, agent: str | None = None) -> dict:
-    """The header's bug button: a session on the Default agent in this checkout that fixes the report, runs the
-    secret-check script, pushes, and runs `deploy/update-all`."""
+def bug_button(report: str, agent: str | None = None) -> dict[str, Any]:
     report = report.strip()
     if not report:
         raise ValueError("describe the bug")
-    kind = (agent or settings.settings().get("agent") or "claude").strip()
-    if kind not in AGENTS:
-        raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
+    kind = (agent or str(settings.settings().get("agent") or "claude")).strip()
+    if kind not in agents.AGENTS:
+        raise ValueError(f"agent must be one of {', '.join(agents.AGENTS)}")
     return clean_button({"id": "bug", "label": "Bug fix", "type": kind, "cwd": str(config.REPO), "yolo": True,
                          "text": BUG_PROMPT.format(report=report)})
 
 
 def new_agent_button(agent: str, text: str = "", cwd: str = "", yolo: bool = False, computer: bool = False,
-                     *, clean: bool = False, wsl: bool = False, bin_name: str = "") -> dict:
-    """A one-off agent session from the pad's New key; blank text = empty interactive session. computer: a Computer
-    session, this host's desktop as MCP tools (agents.computer_args). clean: no Deck harness metadata/env/stamps."""
-    s = spec(agent)
+                     *, clean: bool = False, wsl: bool = False, bin_name: str = "") -> dict[str, Any]:
+    """One-off agent session from the pad's New key; blank text = empty interactive session."""
+    s = agents.spec(agent)
     if not s:
-        raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-    b = clean_button({"id": "new", "label": s.name, "type": agent, "cwd": cwd, "text": text, "yolo": yolo,
+        raise ValueError(f"agent must be one of {', '.join(agents.AGENTS)}")
+    b = clean_button({"id": "new", "label": s.name, "type": s.id, "cwd": cwd, "text": text, "yolo": yolo,
                       "clean": clean, "wsl": wsl, "bin": bin_name})
     if not computer:
         return b
     return {**b, "label": "Computer" if s.computer_home else f"Computer ({s.name})", "computer": True}
-
-

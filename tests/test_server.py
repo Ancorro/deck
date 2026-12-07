@@ -87,7 +87,7 @@ async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatc
     # User: "disable the virtual screens whenever not streaming". Keep-alives hold it; silence detaches it.
     calls = []
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": action == "on"})
-    monkeypatch.setattr(host_api, "PHONE_IDLE", -1)
+    monkeypatch.setattr(screen, "PHONE_IDLE", -1)
     app = client.server.app
     assert (await client.post("/api/screen/phone", json={"on": True, "w": 1080, "h": 1620})).status == 200
     assert app["phonestate"]["seen"] is not None
@@ -103,7 +103,7 @@ async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatc
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": True})
     loop_app = {"phonestate": {"seen": None}}
     with pytest.raises(asyncio.CancelledError):
-        await host_api.phone_idle_loop(loop_app)  # starts seeing it on, then (idle -1 s) detaches it
+        await screen.phone_idle_loop(loop_app)  # starts seeing it on, then (idle -1 s) detaches it
     assert calls[-1] == "off" and loop_app["phonestate"]["seen"] is None
 
 
@@ -159,11 +159,11 @@ async def test_vnc_server_stops_once_nobody_streams(monkeypatch):
     calls = []
     monkeypatch.setattr(screen, "vnc_bridge", lambda: "127.0.0.1:6080")
     monkeypatch.setattr(screen, "vnc_service", lambda state: calls.append(state) or True)
-    monkeypatch.setattr(host_api, "VNC_IDLE", 0)
+    monkeypatch.setattr(screen, "VNC_IDLE", 0)
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
     app = {"vncstate": {"streams": 1, "idle": 0.0}}
-    loop = asyncio.ensure_future(host_api.vnc_idle_loop(app))
+    loop = asyncio.ensure_future(screen.vnc_idle_loop(app))
     await real_sleep(0.01)
     assert calls == []  # a stream is open
     app["vncstate"]["streams"] = 0

@@ -230,24 +230,23 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_all_models_endpoint(tmp_path, monkeypatch):
     from deck import agents
-    from deck.api import host as host_api
 
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
     monkeypatch.setattr(agents, "agents_installed", lambda: ["claude"])
-    monkeypatch.setattr(host_api, "_models_cache", {})
-    monkeypatch.setattr(host_api, "_models_empty_at", {})
-    monkeypatch.setattr(host_api, "_models_inflight", {})
-    monkeypatch.setattr(host_api, "_models_disk_loaded", None)
+    monkeypatch.setattr(agents, "_models_cache", {})
+    monkeypatch.setattr(agents, "_models_empty_at", {})
+    monkeypatch.setattr(agents, "_models_inflight", {})
+    monkeypatch.setattr(agents, "_models_disk_loaded", None)
 
     calls = 0
-    orig_local = host_api._local_models
+    orig_local = agents._local_models
 
     async def counting_local(kind):
         nonlocal calls
         calls += 1
         return await orig_local(kind)
 
-    monkeypatch.setattr(host_api, "_local_models", counting_local)
+    monkeypatch.setattr(agents, "_local_models", counting_local)
 
     app = make_app()
     async with TestClient(TestServer(app)) as client:
@@ -265,8 +264,8 @@ async def test_all_models_endpoint(tmp_path, monkeypatch):
         assert calls == 1
 
         # Simulate server restart: clear in-memory cache, disk cache still serves immediately
-        host_api._models_cache.clear()
-        host_api._models_disk_loaded = None
+        agents._models_cache.clear()
+        agents._models_disk_loaded = None
         r3 = await client.get("/api/models")
         assert r3.status == 200
         assert calls == 1

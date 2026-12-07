@@ -7,7 +7,7 @@ import pytest
 from aiohttp import web
 
 from deck import config, server, site
-from deck.api import host as host_api
+from deck.api import transcribe as stt_api
 
 
 def _free_port() -> int:
@@ -30,14 +30,14 @@ async def client(aiohttp_client, tmp_path, monkeypatch):
 
 def test_split_transcribe_cmd_windows_and_posix(monkeypatch):
     monkeypatch.setattr(config, "WINDOWS", True)
-    assert host_api._split_transcribe_cmd(r'"C:\Program Files\stt\pythonw.exe" "C:\my dir\stt.py" --port 8792') == [
+    assert stt_api._split_transcribe_cmd(r'"C:\Program Files\stt\pythonw.exe" "C:\my dir\stt.py" --port 8792') == [
         r"C:\Program Files\stt\pythonw.exe",
         r"C:\my dir\stt.py",
         "--port",
         "8792",
     ]
     monkeypatch.setattr(config, "WINDOWS", False)
-    assert host_api._split_transcribe_cmd("'/opt/stt/bin/python' /opt/stt/server.py --port 8792") == [
+    assert stt_api._split_transcribe_cmd("'/opt/stt/bin/python' /opt/stt/server.py --port 8792") == [
         "/opt/stt/bin/python",
         "/opt/stt/server.py",
         "--port",
@@ -84,9 +84,9 @@ async def test_transcribe_routes_auto_boot_stopped_stt_server(client, monkeypatc
     monkeypatch.setattr(config, "TRANSCRIBE_URL", f"http://127.0.0.1:{port}/transcribe")
     monkeypatch.setattr(config, "TRANSCRIBE_WS_URL", "")
     monkeypatch.setattr(config, "TRANSCRIBE_CMD", f'"{sys.executable}" -c "pass"')
-    monkeypatch.setattr(host_api, "STT_START_POLL", 0.05)
-    monkeypatch.setattr(host_api, "STT_START_WAIT", 3.0)
-    monkeypatch.setattr(host_api, "STT_START_COOLDOWN", 0.0)
+    monkeypatch.setattr(stt_api, "STT_START_POLL", 0.05)
+    monkeypatch.setattr(stt_api, "STT_START_WAIT", 3.0)
+    monkeypatch.setattr(stt_api, "STT_START_COOLDOWN", 0.0)
 
     runners: list[web.AppRunner] = []
     spawns = 0
@@ -99,7 +99,7 @@ async def test_transcribe_routes_auto_boot_stopped_stt_server(client, monkeypatc
         runners.append(fut.result(timeout=3.0))
         return True
 
-    monkeypatch.setattr(host_api, "_spawn_transcribe_cmd", fake_spawn)
+    monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
     try:
         # 1. Server is stopped -> /api/transcribe/models boots it and returns reachable=True
         r = await client.get("/api/transcribe/models")
@@ -131,9 +131,9 @@ async def test_transcribe_up_respects_lock_and_cooldown_on_failure(client, monke
     monkeypatch.setattr(config, "TRANSCRIBE_URL", f"http://127.0.0.1:{port}/transcribe")
     monkeypatch.setattr(config, "TRANSCRIBE_WS_URL", "")
     monkeypatch.setattr(config, "TRANSCRIBE_CMD", "fake-stt")
-    monkeypatch.setattr(host_api, "STT_START_POLL", 0.02)
-    monkeypatch.setattr(host_api, "STT_START_WAIT", 0.06)
-    monkeypatch.setattr(host_api, "STT_START_COOLDOWN", 60.0)
+    monkeypatch.setattr(stt_api, "STT_START_POLL", 0.02)
+    monkeypatch.setattr(stt_api, "STT_START_WAIT", 0.06)
+    monkeypatch.setattr(stt_api, "STT_START_COOLDOWN", 60.0)
 
     spawns = 0
 
@@ -142,7 +142,7 @@ async def test_transcribe_up_respects_lock_and_cooldown_on_failure(client, monke
         spawns += 1
         return True
 
-    monkeypatch.setattr(host_api, "_spawn_transcribe_cmd", fake_spawn)
+    monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
 
     # Concurrent calls on a dead command only spawn once and cleanly return 502 / reachable=False
     r1, r2 = await asyncio.gather(

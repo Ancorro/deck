@@ -15,9 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from . import agents, bridges, config, settings, store
-from .agents import AGENTS, build_argv, resolve_cwd
 from .projects import project_of
-from .settings import remember_folder
 
 SessionState = Literal["needs_you", "your_turn", "working", "idle", "failed", "done"]
 STATE_RANK: dict[SessionState, int] = {"needs_you": 0, "your_turn": 1, "working": 2, "idle": 3, "failed": 4, "done": 5}
@@ -159,10 +157,10 @@ def _start_chat(b: dict[str, Any], name: str, cwd: str, is_wsl: bool, wsl_cwd: s
         **({"wsl": True, **({"wsl_cwd": wsl_cwd} if wsl_cwd else {})} if b.get("wsl") else {}),
         **({"bin": b["bin"]} if b.get("bin") else {}),
     }
-    bridges.start(name, build_argv(b), cwd, label=b["label"], type=b["type"], button=b.get("id", ""),
+    bridges.start(name, agents.build_argv(b), cwd, label=b["label"], type=b["type"], button=b.get("id", ""),
                   computer=bool(b.get("computer")), yolo=bool(b.get("yolo")), **extra)
     if b.get("id") not in ("builder", "bug") and not is_wsl:
-        remember_folder(cwd)
+        settings.remember_folder(cwd)
     return name
 
 
@@ -170,18 +168,18 @@ def start_run(b: dict[str, Any], state: dict[str, Any] | None = None) -> str:
     """Start b as a detached chat bridge (agents) or a tmux session (scripts/shells)."""
     if not settings.settings().get("hosting", True):
         raise RuntimeError("this PC doesn't host sessions")
-    is_wsl = bool(b.get("wsl")) and config.WINDOWS and b["type"] in AGENTS
+    is_wsl = bool(b.get("wsl")) and config.WINDOWS and b["type"] in agents.AGENTS
     wsl_cwd = str(b.get("wsl_cwd") or b.get("cwd") or "~").strip() if is_wsl else ""
     if is_wsl:
         cwd, b = str(config.HOME), {**b, "wsl_cwd": wsl_cwd}
     else:
-        cwd = resolve_cwd(b)
+        cwd = agents.resolve_cwd(b)
         if not os.path.isdir(cwd):
             raise ValueError(f"folder not found: {cwd}")
     name = session_name(b)
-    if b["type"] in AGENTS:
+    if b["type"] in agents.AGENTS:
         return _start_chat(b, name, cwd, is_wsl, wsl_cwd, state)
-    argv = build_argv(b)
+    argv = agents.build_argv(b)
     log: list[str] = []
     out: list[str] = []
     if b["type"] == "shell":
@@ -209,11 +207,11 @@ def restart_agent(name: str) -> None:
         raise ValueError("not an agent session")
     m = bridges.meta(name)
     kind = str(m.get("type") or "")
-    if kind not in AGENTS:
+    if kind not in agents.AGENTS:
         raise ValueError("not an agent session")
     b = _bridge_button({**m, "name": name}, kind, resume=True)
     bridges.stop(name)
-    argv = build_argv(b)
+    argv = agents.build_argv(b)
     bridges.update(name, argv=argv, pid=bridges.spawn(name, argv, str(m.get("cwd") or config.HOME)),
                    spawned=int(time.time()))
 
@@ -262,7 +260,7 @@ def _finish_swap(name: str, agent: str, b: dict[str, Any], cwd: str, st: dict[st
         if not bridges.exists(name) or bridges.meta(name).get("swapping") != swap_gen:
             return
         store.write_json(config.CHAT_DIR / f"{name}.state", st, indent=None, trailing_newline=False)
-        argv = build_argv(b)
+        argv = agents.build_argv(b)
         try:
             pid = bridges.spawn(name, argv, cwd)
         except OSError:
@@ -290,7 +288,7 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
         raise ValueError(f"invalid model for {agent}: {model}")
     m = bridges.meta(name)
     old_type = str(m.get("type") or "")
-    if old_type not in AGENTS:
+    if old_type not in agents.AGENTS:
         raise ValueError("not an agent session")
     swap_gen = time.time_ns()
     st = _reset_swap_state(name, agent, old_type, model)

@@ -133,32 +133,16 @@ async def put_settings(request):
     return web.json_response(saved)
 
 
-MODEL_LISTS = {"opencode": ["models"], "pi": ["--list-models"], "agy": ["models"]}
-
-
 def cli_models(kind: str) -> list[dict] | None:
     from ..bridge import util
-    if kind == "claude":
-        return [{"model": m, "displayName": m.capitalize()} for m in settings.MODELS["claude"]]
-    try:
-        out = subprocess.run([*util.resolve(kind), *MODEL_LISTS[kind]], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=30, stdin=subprocess.DEVNULL,
-                             **config.OWN_CONSOLE).stdout
-    except (OSError, SystemExit, subprocess.SubprocessError):
+    s = agents.spec(kind)
+    if not s:
         return None
-    models = []
-    for line in out.splitlines():
-        cols = line.split("\t") if kind == "agy" else line.split()
-        if kind == "pi":
-            if len(cols) < 2 or cols[0] == "provider":
-                continue
-            cols = [f"{cols[0]}/{cols[1]}"]
-        if cols and settings.valid_model(kind, cols[0].strip()):
-            mid = cols[0].strip()
-            if kind in ("opencode", "pi") and "/" not in mid:
-                continue
-            models.append({"model": mid, "displayName": (cols[1].strip() if len(cols) > 1 else mid)})
-    return models or None
+    try:
+        argv0 = [] if s.models or not s.model_list else util.resolve(kind)
+    except SystemExit:
+        return None
+    return agents.cli_models(s.id, argv0)
 
 
 async def _local_models(kind: str) -> list[dict] | None:
@@ -166,8 +150,6 @@ async def _local_models(kind: str) -> list[dict] | None:
         from ..bridge.codex import live_models
         data = ((await asyncio.to_thread(live_models, [])) or {}).get("data") or []
         return [m for m in data if isinstance(m, dict) and not m.get("hidden")] or None
-    if kind != "claude" and kind not in MODEL_LISTS:
-        return None
     return await asyncio.to_thread(cli_models, kind)
 
 
@@ -256,7 +238,7 @@ async def all_models(request):
     now = time.time()
 
     async def load_one(kind: str) -> dict:
-        spec = agents.SPECS_BY_ID.get(kind) or {}
+        spec = agents.SPECS[kind]
         hit = _models_cache.get(kind)
         if not fresh and hit:
             data = hit[1]
@@ -268,8 +250,8 @@ async def all_models(request):
             data = await _refresh_local_models(kind)
         return {
             "id": kind,
-            "name": spec.get("name", kind),
-            "glyph": spec.get("glyph", "◈"),
+            "name": spec.name,
+            "glyph": spec.glyph,
             "models": data,
         }
 

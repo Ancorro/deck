@@ -13,8 +13,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import bridges, config, settings, store
-from .agents import AGENT_LABELS, AGENTS, YOLO_FLAGS, build_argv, resolve_cwd
+from . import agents, bridges, config, settings, store
+from .agents import AGENTS, build_argv, resolve_cwd
 from .projects import project_of
 from .settings import remember_folder
 
@@ -212,7 +212,7 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
     st["command_pos"] = in_pos
     config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     store.write_json(config.CHAT_DIR / f"{name}.state", st, indent=None, trailing_newline=False)
-    label = AGENT_LABELS.get(agent, agent)
+    label = agents.SPECS[agent].name
     note_text = f"Switched agent to {label}" + (f" ({model})" if model else "")
     with (config.CHAT_DIR / f"{name}.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"t": "note", "text": note_text, "ts": int(time.time())}) + "\n")
@@ -482,13 +482,13 @@ def rename_session(name: str, title: str) -> None:
         tmux("set-option", "-t", f"={name}:", *(["@deck_title", title] if title else ["-u", "@deck_title"]))
     # A Claude chat's conversation takes the name too, as Claude's own /rename writes it (a custom-title line in its
     # transcript), so Resume (Deck's and claude --resume) lists it by that name
-    if title and is_chat(name) and session_meta(name).get("agent") in ("codex", "opencode", "pi"):
+    s = agents.spec(session_meta(name).get("agent")) if title and is_chat(name) else None
+    if s and s.rename == "bridge":
         chat_command(name, {"t": "rename", "title": title})  # its bridge renames the conversation in the agent's way
-    conv = chat_state(name).get("resume") if title and is_chat(name) and session_meta(name).get("agent") == "claude" else ""
+    conv = chat_state(name).get("resume") if s and s.rename == "transcript" else ""
     if conv:
-        from .session_move import claude_files
         try:
-            transcript = next(iter(claude_files(conv).values()))
+            transcript = next(iter(agents.conversation_files("claude", name, conv).values()))
             with open(transcript, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"type": "custom-title", "customTitle": title, "sessionId": conv}) + "\n")
         except (ValueError, OSError):
@@ -556,7 +556,8 @@ def yolo(name: str) -> bool:
     if bridges.exists(name):
         return bool(bridges.meta(name).get("yolo"))
     start = tmux("display-message", "-p", "-t", f"={name}:", "#{pane_start_command}").stdout
-    return any(f in start for f in YOLO_FLAGS.get(session_meta(name).get("agent", ""), []))
+    s = agents.spec(session_meta(name).get("agent"))
+    return bool(s) and any(f in start for f in s.yolo)
 
 
 # ---- their output ----

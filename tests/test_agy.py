@@ -489,8 +489,8 @@ def test_agy_key_launches_chat_with_deck_context_and_supports_xhigh(tmp_path, mo
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "NOTES", tmp_path / "notes")
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
-    monkeypatch.setattr(agents, "deck_context", lambda: "Deck context")
-    assert "xhigh" in settings.EFFORTS["agy"] and "max" in settings.EFFORTS["agy"]
+    monkeypatch.setattr(agents, "deck_context", lambda *_: "Deck context")
+    assert "xhigh" in agents.SPECS["agy"].efforts and "max" in agents.SPECS["agy"].efforts
     key = buttons.clean_button({"label": "Antigravity", "type": "agy", "text": "Hello"})
     key.update(chat=True, session="agy-test", model="gemini-4-neon-high", effort="xhigh")
     argv = agents.build_argv(key)

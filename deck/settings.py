@@ -9,8 +9,7 @@ import threading
 import tomllib
 from pathlib import Path
 
-from . import config, store
-from .agents import AGENTS, EFFORTS, MODELS
+from . import agents, config, store
 from .config import settings_path  # noqa: F401  (re-exported: the settings file's path, as callers know it)
 
 _lock = threading.RLock()
@@ -31,16 +30,14 @@ RETIRED = ("look", "textterm", "pcsession2", "pidurable", "crop", "chat", "openr
 # ---- the Settings sheet ----
 
 def valid_model(kind, model):
-    """Model catalogs change independently of Deck; accept aliases and provider/model IDs, never flags or whitespace."""
-    return kind in MODELS and isinstance(model, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,255}", model))
+    return agents.valid_model(kind, model)
 
 # OpenCode sampling per agent (Harness → Sampling), applied by an OpenCode plugin. Ranges: OpenRouter's.
 SAMPLING = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000)}
 SAMPLING_AGENTS = ("plan", "build")
 
 # Settings sheet choices and their defaults (a missing key means the default).
-CHOICES = {"agent": AGENTS,
-           "theme": ("system", "light", "dark"), "palette": ("default", "elkrock"),
+CHOICES = {"theme": ("system", "light", "dark"), "palette": ("default", "elkrock"),
            "shelfnew": ("bottom", "top"),
            "sendmode": ("queue", "now")}
 # The PC's margins beside the session pane are gone (user 2026-11-21: "make the side columns always at the edge, no
@@ -167,7 +164,7 @@ def _save_settings_locked(raw: dict) -> dict:
         if not isinstance(raw["pad"], list):
             raise ValueError("pad must be a list of key ids")
         s["pad"] = [str(x)[:40] for x in raw["pad"]][:200]
-    for k, allowed in CHOICES.items():
+    for k, allowed in {"agent": agents.AGENTS, **CHOICES}.items():
         if k in raw:
             if raw[k] not in allowed:
                 raise ValueError(f"{k} must be one of {allowed}")
@@ -191,8 +188,9 @@ def _save_settings_locked(raw: dict) -> dict:
             raise ValueError("effort must be an object of agent: level")
         eff = dict(s.get("effort") or {})
         for kind, level in raw["effort"].items():
-            if kind not in EFFORTS or level not in ("", *EFFORTS[kind]):
-                raise ValueError(f"{kind} effort must be one of {EFFORTS.get(kind, ())}")
+            efforts = s_.efforts if (s_ := agents.spec(kind)) else ()
+            if not efforts or level not in ("", *efforts):
+                raise ValueError(f"{kind} effort must be one of {efforts}")
             if level:
                 eff[kind] = level
             else:
@@ -203,7 +201,7 @@ def _save_settings_locked(raw: dict) -> dict:
             raise ValueError("model must be an object of agent: model")
         models = dict(s.get("model") or {})
         for kind, model in raw["model"].items():
-            if kind not in MODELS or (model != "" and not valid_model(kind, model)):
+            if kind not in agents.MODEL_ROWS or (model != "" and not valid_model(kind, model)):
                 raise ValueError(f"{kind} model must be a model ID or blank for the agent default")
             if model and kind == "opencode" and ("/" not in model or not all(model.split("/", 1))):
                 raise ValueError("OpenCode model must use provider/model")

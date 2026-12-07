@@ -227,7 +227,7 @@ async def new_agent(request):
                 return bad_request(f"invalid model for {agent}: {model}")
             b["model"] = model
         effort = str(body.get("effort") or "").strip()
-        if effort and effort in agents.EFFORTS.get(agent, ()):
+        if effort and (s := agents.spec(agent)) and effort in s.efforts:
             b["effort"] = effort
         name = await asyncio.to_thread(sessions.start_run, b)
         poke(request.app)

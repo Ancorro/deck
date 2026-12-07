@@ -487,7 +487,7 @@ def test_menu_request_with_no_command_answers_empty(any_adapter):
 def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
-    monkeypatch.setattr(agents, "deck_context", lambda: "Deck context")
+    monkeypatch.setattr(agents, "deck_context", lambda *_: "Deck context")
 
 
 @pytest.mark.parametrize("kind", agents.AGENTS)
@@ -497,7 +497,7 @@ def test_every_agent_starts_as_a_chat_with_context_and_yolo(launch, tmp_path, ki
     argv = agents.build_argv(key)
     args = argv[argv.index("--") + 1:]
     assert argv[argv.index(str(agents.CHAT_BRIDGE)) + 1] == kind and "Hello" in argv
-    for flag in agents.YOLO_FLAGS.get(kind, []):
+    for flag in agents.SPECS[kind].yolo:
         assert flag in args
     expect = {"claude": "--append-system-prompt-file", "pi": "--append-system-prompt", "codex": "--deck-context",
               "agy": "--deck-context"}.get(kind)
@@ -513,12 +513,12 @@ def test_every_agent_starts_as_a_chat_with_context_and_yolo(launch, tmp_path, ki
         assert (tmp_path / name).read_text(encoding="utf-8").startswith("Deck context")
 
 
-@pytest.mark.parametrize("kind", [k for k in agents.AGENTS if k in agents.EFFORT_FLAG])
+@pytest.mark.parametrize("kind", [k for k in agents.AGENTS if agents.SPECS[k].efforts])
 def test_effort_setting_reaches_the_agent(launch, kind, monkeypatch):
-    monkeypatch.setattr(agents, "effort_args", lambda k, *_: agents.EFFORT_FLAG[k]("high") if k == kind else [])
+    monkeypatch.setattr(agents, "effort_args", lambda k, *_: agents.SPECS[k].effort_args("high") if k == kind else [])
     key = buttons.clean_button({"label": kind, "type": kind, "text": "x"})
     key.update(chat=True, session="e")
-    assert agents.EFFORT_FLAG[kind]("high")[-1] in agents.build_argv(key)
+    assert agents.SPECS[kind].effort_args("high")[-1] in agents.build_argv(key)
 
 
 @pytest.mark.parametrize("cls,default,expected", [

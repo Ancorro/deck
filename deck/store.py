@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 KEEP_DELETED = 30 * 86400
 _ACL_KW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
@@ -24,6 +24,15 @@ def restrict_windows_acl(path: Path) -> None:
                        capture_output=True, timeout=5, stdin=subprocess.DEVNULL, **_ACL_KW)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def safe_join(root: Path, rel: str) -> Path | None:
+    """root/rel when rel is a plain relative path that stays inside root (no "..", drive, backslash, NUL or leading
+    slash), else None."""
+    p = PurePosixPath(rel)
+    if not rel or p.is_absolute() or ".." in p.parts or any(c in rel for c in ":\\\x00"):
+        return None
+    return root / rel
 
 
 def read_json(path: Path, default=None):

@@ -5,7 +5,7 @@ import threading
 import uuid
 
 from . import config, settings, store
-from .agents import AGENT_LABELS, AGENTS, TYPES
+from .agents import AGENTS, SPECS, TYPES, spec
 
 _lock = threading.RLock()
 
@@ -120,9 +120,8 @@ def builder_button(request: str, agent: str = "claude") -> dict:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
     b = clean_button({"id": "builder", "label": f"Key builder ({agent})", "type": agent, "cwd": config.KEYS_DIR,
                       "text": BUILDER_PROMPT.format(request=request)})
-    if agent == "codex":  # deck-key writes buttons.json, outside Codex's workspace sandbox
-        roots = json.dumps(config.DATA.as_posix())  # TOML: no backslashes
-        b["extra"] = ["-c", f"sandbox_workspace_write.writable_roots=[{roots}]"]
+    if root := SPECS[agent].writable_root:  # deck-key writes buttons.json, outside the agent's workspace sandbox
+        b["extra"] = [a.format(json.dumps(config.DATA.as_posix())) for a in root]  # TOML: no backslashes
     return b
 
 
@@ -153,13 +152,13 @@ def new_agent_button(agent: str, text: str = "", cwd: str = "", yolo: bool = Fal
                      *, clean: bool = False, wsl: bool = False, bin_name: str = "") -> dict:
     """A one-off agent session from the pad's New key; blank text = empty interactive session. computer: a Computer
     session, this host's desktop as MCP tools (agents.computer_args). clean: no Deck harness metadata/env/stamps."""
-    label = AGENT_LABELS.get(agent)
-    if not label:
+    s = spec(agent)
+    if not s:
         raise ValueError(f"agent must be one of {', '.join(AGENTS)}")
-    b = clean_button({"id": "new", "label": label, "type": agent, "cwd": cwd, "text": text, "yolo": yolo,
+    b = clean_button({"id": "new", "label": s.name, "type": agent, "cwd": cwd, "text": text, "yolo": yolo,
                       "clean": clean, "wsl": wsl, "bin": bin_name})
     if not computer:
         return b
-    return {**b, "label": "Computer" if agent == "claude" else f"Computer ({label})", "computer": True}
+    return {**b, "label": "Computer" if s.computer_home else f"Computer ({s.name})", "computer": True}
 
 

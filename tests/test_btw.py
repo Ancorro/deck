@@ -282,7 +282,7 @@ def test_pi_btw_forks_ephemeral_no_tools(offline, bridge, tmp_path, monkeypatch)
 def test_agy_btw_forks_filters_updates_declines_tools_and_closes(offline, bridge, tmp_path, monkeypatch):
     monkeypatch.setattr(agy_mod.Agy, "spawn", lambda self: setattr(self, "p", FakeProc()))
     a = Agy(bridge, [], False, str(tmp_path))
-    a.ready, a.conv = True, "conv-main"
+    a.ready, a.session_id = True, "conv-main"
     a.working(True)
 
     a.run_btw("btw-a1", "Which file?")
@@ -320,7 +320,7 @@ def test_acp_btw_uses_fork_when_advertised_and_errors_when_not(offline, bridge, 
     a = Acp(bridge, ["--acp-cmd", "dummy-acp"], False, str(tmp_path))
     a.p = FakeProc()
     a.session_id = "acp-main"
-    a.ready.set()
+    a.ready = True
 
     # Without fork capability -> clean error
     a.capabilities = {}

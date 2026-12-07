@@ -1,8 +1,10 @@
-"""agy's adapter (Google's Antigravity CLI): Agent Client Protocol (ACP, JSON-RPC over stdio)."""
+"""agy's adapter (Google's Antigravity CLI): an ACP adapter (`acp.py`) plus agy-specific usage chips,
+orchestrator planner/executor split, info slash commands, and local summary index."""
 import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -11,11 +13,12 @@ from datetime import datetime
 from pathlib import Path
 
 from . import util
-from .adapter import JsonRpcAdapter, Side, btw_prompt, read_text
-from .protocol import Abort, Answer, Command, Json, Say, Unqueued
+from .acp import EFFORT_SUFFIX_RE, Acp
+from .adapter import fuzzy
+from .bridge import Bridge
+from .protocol import Command, Json, Say, text_block
 from .util import WINDOWS
 
-EFFORT_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
 INFO_COMMANDS = {
     "/help", "/usage", "/quota", "/skills", "/agents", "/credits", "/config", "/settings",
     "/permissions", "/hooks", "/plugin", "/plugins", "/changelog",
@@ -26,85 +29,60 @@ USAGE_TTL = 60.0
 
 
 def _model_tokens(mid: str) -> list[str]:
-    return [t for t in (mid or "").lower().split("-")
+    return [t for t in mid.lower().split("-")
             if t and t not in _GENERIC_MODEL_TOKENS and not re.fullmatch(r"\d+(?:\.\d+)*", t)]
 
 
-def _match_usage_groups(model: str, groups: list[dict]) -> list[dict]:
+def _match_usage_groups(model: str, groups: list[Json]) -> list[Json]:
     """Match an agy model id (including orchestrator-* and 3P models) to its /usage quota group."""
     if not groups:
         return []
-    m = (model or "").lower()
-    spec = set(_model_tokens(model or ""))
+    m = model.lower()
+    spec = set(_model_tokens(model))
     prefix = m.split("-", 1)[0] if m else ""
 
-    def tokens_of(g: dict) -> set[str]:
-        hay = f"{g.get('name') or ''} {g.get('description') or ''}".lower()
-        return set(re.findall(r"[a-z0-9]+", hay))
+    def tokens_of(g: Json) -> set[str]:
+        return set(re.findall(r"[a-z0-9]+", f"{g.get('name') or ''} {g.get('description') or ''}".lower()))
 
-    if spec:
-        spec_hits = [g for g in groups if spec & tokens_of(g)]
-        if spec_hits:
-            return spec_hits
-    if prefix:
-        pref_hits = [g for g in groups if prefix in tokens_of(g)]
-        if pref_hits:
-            return pref_hits
+    if spec and (hits := [g for g in groups if spec & tokens_of(g)]):
+        return hits
+    if prefix and (hits := [g for g in groups if prefix in tokens_of(g)]):
+        return hits
     return list(groups)
 
 
-def _format_usage_chips(model: str, groups: list[dict]) -> list[str]:
+def _format_usage_chips(model: str, groups: list[Json]) -> list[str]:
     selected = _match_usage_groups(model, groups)
-    chips = []
+    chips: list[str] = []
     multi = len(selected) > 1
     for g in selected:
         gname = str(g.get("name") or "").strip()
         tag = f"{gname.split()[0].lower()} " if multi and gname else ""
-        for k in sorted(g.get("buckets") or [], key=lambda k: k.get("window") != "5h"):
-            rem = k.get("remaining_fraction")
-            if rem is None:
+        for k in sorted(map(util.obj, util.arr(g.get("buckets"))), key=lambda b: b.get("window") != "5h"):
+            if (rem := k.get("remaining_fraction")) is None:
                 continue
             try:
                 frac = max(0.0, min(1.0, float(rem)))
             except (TypeError, ValueError):
                 continue
-            win = {"5h": "5h", "weekly": "wk"}.get(k.get("window"), k.get("window") or "")
-            pct = round(100 * (1.0 - frac))
-            chips.append(f"{tag}{win} {pct}% used")
+            win = {"5h": "5h", "weekly": "wk"}.get(str(k.get("window") or ""), str(k.get("window") or ""))
+            chips.append(f"{tag}{win} {round(100 * (1.0 - frac))}% used")
     return chips
 
 
-def _parse_elicitation(schema: dict) -> list[dict]:
-    """Turn an ACP elicitation/create JSON Schema into Deck question specs plus key/value maps."""
-    props = (schema or {}).get("properties") or {}
-    out = []
-    for key, prop in props.items():
-        if key.endswith("_other") or not isinstance(prop, dict):
-            continue
-        title = str(prop.get("title") or prop.get("description") or key)
-        other_key = f"{key}_other" if f"{key}_other" in props else ""
-        if prop.get("type") == "array" and isinstance(prop.get("items"), dict):
-            choices = prop["items"].get("anyOf") or prop["items"].get("oneOf") or []
-            opts = [str(c.get("title") or c.get("const")) for c in choices if isinstance(c, dict)]
-            cmap = {str(c.get("title") or c.get("const")): c.get("const", c.get("title")) for c in choices if isinstance(c, dict)}
-            out.append({"key": key, "other_key": other_key, "question": title, "options": opts,
-                        "multi": True, "other": bool(other_key), "map": cmap})
-        else:
-            choices = prop.get("oneOf") or prop.get("anyOf") or []
-            opts = [str(c.get("title") or c.get("const")) for c in choices if isinstance(c, dict)]
-            cmap = {str(c.get("title") or c.get("const")): c.get("const", c.get("title")) for c in choices if isinstance(c, dict)}
-            out.append({"key": key, "other_key": other_key, "question": title, "options": opts,
-                        "multi": False, "other": bool(other_key) or not opts, "map": cmap})
-    return out
+class Agy(Acp):
+    """Google Antigravity CLI (`agy acp --stdio`): extends Acp with usage quota chips, orchestrator planner/executor
+    split controls, native `/compact`, print-mode info commands, and SQLite conversation history fallback."""
 
-
-class Agy(JsonRpcAdapter):
-    """agy (Google Antigravity CLI) over ACP (`agy acp --stdio`, JSON-RPC over stdio): streaming text and thinking,
-    native tool calls, native permission prompts, native ask_question elicitations, live model/effort/mode switching,
-    native /compact and Stop (`session/cancel`), context window usage, and full session history replay (`session/load`)."""
     YOLO = "--dangerously-skip-permissions"
-    MODEL_IN_PROTOCOL = True
     NATIVE_QUEUE = True
+    STRIP_TOOL_HEADERS = True
+    REQUIRE_FORK_CAP = False
+    CLIENT_CAPS: Json = {"elicitation": {"form": {}}}
+    MODES = (("Ask before tools", "ask"), ("Accept edits", "accept-edits"),
+             ("Auto (safe commands)", "auto"), ("Plan", "plan"), ("Skip permissions (YOLO)", "yolo"))
+    MODE_ALIASES = {"default": "ask", "bypass": "yolo", "bypasspermissions": "yolo"}
+    MODE_TITLE = "Agent mode"
 
     @property
     def APP_DATA(self) -> Path:
@@ -114,64 +92,26 @@ class Agy(JsonRpcAdapter):
     def SUMMARIES(self) -> Path:  # not at import: on Windows home is known only after util.windows_env()
         return self.APP_DATA / "conversation_summaries.db"
 
-    def __init__(self, *a):
-        super().__init__(*a)
-        self.conv = self.b.prev_resume if self.resume else ""
-        self.model = self.b.prefs.get("model") or self.default_model or ""
-        self.effort = self.b.prefs.get("effort") or ""
-        self.mode = self.b.prefs.get("mode") or ""
+    def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
+        super().__init__(b, args, resume, cwd)
         orch = self.b.prefs.get("orchestrator") if isinstance(self.b.prefs.get("orchestrator"), dict) else None
         if orch is None:
-            orch = self._read_base_orchestrator()
-        self.orch_planner = str((orch or {}).get("planner") or "")
-        self.orch_executor = str((orch or {}).get("executor") or "")
-        if "yolo" in self.b.prefs:
-            self.yolo = bool(self.b.prefs["yolo"])
-        self.allow_all = False
-        self.default_effort = self.flag("--effort")
-        if not self.effort and self.default_effort:
-            self.effort = self.default_effort
-        self.instructions = read_text(self.flag("--deck-context"))
-        self.computer_mcp: list[Json] = util.load_mcp_servers(self.flag("--computer-mcp"))
-        self.ready = False
-        self.replaying = False
-        self.queue: list[str] = []
-        self._btw_conv_ids: set[str] = set()
-        self.asks: dict[str, tuple] = {}
-        self.qlock = threading.RLock()
-        self.active_turns = 0
-        self.seq = 0
-        self.tool_seq = 0
-        self.steps_turn = 0
-        self.cur_kind, self.cur_key, self.cur_buf = "", "", ""
-        self.user_buf = ""
-        self.tools: dict[str, dict] = {}
-        self.config_options: dict[str, dict] = {}
-        self.available_models: list[tuple[str, str]] = []
+            orch = util.obj(self._read_base_settings().get("orchestrator"))
+        self.orch_planner = str(util.obj(orch).get("planner") or "")
+        self.orch_executor = str(util.obj(orch).get("executor") or "")
         self.model_variants: list[tuple[str, str]] = []
-        self.current_mode = ""
-        self.ctx_used: int | None = None
-        self.ctx_size: int | None = None
         self.limits: list[str] = []
         self.limits_at = 0.0
-        self._usage_groups: list[dict] = []
+        self._usage_groups: list[Json] = []
         self._usage_ts = 0.0
         self._usage_mtime = 0.0
         self._usage_fetching = False
         self._usage_cache_path = self.b.out_path.parent / ".agy-usage.json"
-        self.restarting = False
         self.spawn()
 
-    def _read_base_settings(self) -> dict:
-        try:
-            data = json.loads((self.APP_DATA / "settings.json").read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
-
-    def _read_base_orchestrator(self) -> dict:
-        orch = self._read_base_settings().get("orchestrator")
-        return orch if isinstance(orch, dict) else {}
+    # ---- agy-specific ACP hooks ----
+    def _read_base_settings(self) -> Json:
+        return util.obj(util.read_json(self.APP_DATA / "settings.json"))
 
     def _cli_dir_args(self) -> list[str]:
         """When this session overrides Orchestrator planner/executor, write a per-session CLI settings overlay."""
@@ -179,16 +119,11 @@ class Agy(JsonRpcAdapter):
             return []
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.b.session).strip("-") or "session"
         cli_dir = f"deck-{safe}"
-        target = self.APP_DATA / cli_dir / "settings.json"
         merged = self._read_base_settings()
-        orch = {}
-        if self.orch_planner:
-            orch["planner"] = self.orch_planner
-        if self.orch_executor:
-            orch["executor"] = self.orch_executor
-        merged["orchestrator"] = orch
+        merged["orchestrator"] = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
         try:
-            util.write_atomic(target, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+            util.write_atomic(self.APP_DATA / cli_dir / "settings.json",
+                              json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             return []
         return ["--cli_dir_name", cli_dir]
@@ -197,341 +132,58 @@ class Agy(JsonRpcAdapter):
         self.start([*util.resolve("agy"), "acp", "--stdio",
                     *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
 
-    def _acp_req(self, method: str, params: Json, cb=None) -> int:
-        if cb is None:
-            return self.request(method, params)
-        return self.request(method, params, lambda res: cb(res, None), lambda err: cb(None, err))
+    def _session_meta(self) -> Json:
+        return {"_meta": {"antigravity": {"systemPrompt": {"append": self.instructions}}}} if self.instructions else {}
 
-    def _meta(self) -> dict:
-        if not self.instructions:
-            return {}
-        return {"_meta": {"antigravity": {"systemPrompt": {"append": self.instructions}}}}
+    def _wrap_prompt(self, text: str) -> str:
+        return text
 
-    def _apply_config_options(self, opts: list[dict] | None) -> None:
-        if opts is None:
-            return
-        seen: set[str] = set()
-        for opt in opts:
-            if not isinstance(opt, dict) or not opt.get("id"):
-                continue
-            oid = str(opt["id"])
-            seen.add(oid)
-            self.config_options[oid] = opt
-            val = opt.get("currentValue")
-            if oid == "model" and val:
-                self.model = str(val)
-                if opt.get("options"):
-                    self.available_models = [
-                        (str(o.get("name") or o.get("value")), str(o.get("value")))
-                        for o in opt["options"] if isinstance(o, dict) and o.get("value")
-                    ]
-            elif oid == "thought_level" and val:
-                self.effort = str(val)
-            elif oid == "mode" and val:
-                self.current_mode = str(val)
-        if seen:
-            for old_id in list(self.config_options):
-                if old_id not in seen:
-                    self.config_options.pop(old_id, None)
-                    if old_id == "thought_level":
-                        self.effort = ""
+    def _can_load_session(self) -> bool:
+        return True
 
-    def _flush_user(self) -> None:
-        if self.user_buf:
-            text, self.user_buf = self.user_buf, ""
-            if text.strip():
-                self.steps_turn += 1
-                self.b.user(text)
+    def _desired_mode(self) -> str:
+        return "default" if self.yolo else (self.mode if self.mode in ("accept-edits", "auto", "plan") else "default")
 
-    def _flush_cur(self) -> None:
-        if self.cur_kind and self.cur_buf:
-            kind, key, text = self.cur_kind, self.cur_key, self.cur_buf
-            self.cur_kind, self.cur_key, self.cur_buf = "", "", ""
-            if text.strip():
-                self.b.msg(key, [{"kind": kind, "text": text.strip()}])
-        else:
-            self.cur_kind, self.cur_key, self.cur_buf = "", "", ""
+    def _on_session_metadata(self, res: Json) -> None:
+        if self.available_models:
+            self.model_variants = [(n, mid) for n, mid in self.available_models if "orchestrator" not in mid.lower()]
 
-    def _sync_session_prefs(self, done=None) -> None:
-        """Apply saved or default model, effort, and mode right after session/new or session/load; call done() once settled."""
-        calls: list[tuple[str, dict, object]] = []
-        if self.conv:
-            cur_model = (self.config_options.get("model") or {}).get("currentValue") or ""
-            if self.model and self.model != cur_model:
-                def on_model(res, err):
-                    if not err and isinstance(res, dict):
-                        self._apply_config_options(res.get("configOptions"))
-                        self.bar()
-                calls.append(("session/set_config_option",
-                              {"sessionId": self.conv, "configId": "model", "value": self.model}, on_model))
-            cur_effort = (self.config_options.get("thought_level") or {}).get("currentValue") or ""
-            want_effort = self.effort
-            if not want_effort and (m := EFFORT_RE.search(self.model)):
-                want_effort = m[1]
-            if want_effort and want_effort != cur_effort:
-                avail = {str(o.get("value")) for o in (self.config_options.get("thought_level") or {}).get("options") or []
-                         if isinstance(o, dict)}
-                if not avail or want_effort in avail:
-                    def on_effort(res, err):
-                        if not err and isinstance(res, dict):
-                            self._apply_config_options(res.get("configOptions"))
-                            self.bar()
-                    calls.append(("session/set_config_option",
-                                  {"sessionId": self.conv, "configId": "thought_level", "value": want_effort}, on_effort))
-            want_mode = "default" if self.yolo else (self.mode if self.mode in ("accept-edits", "auto", "plan") else "default")
-            if want_mode and want_mode != self.current_mode:
-                def on_mode(_res, err):
-                    if not err:
-                        self.current_mode = want_mode
-                        self.bar()
-                calls.append(("session/set_mode", {"sessionId": self.conv, "modeId": want_mode}, on_mode))
-        if not calls:
-            if done:
-                done()
-            return
-        left = [len(calls)]
-        lock = threading.Lock()
-        for method, params, fn in calls:
-            def wrapped(res, err, fn=fn):
-                try:
-                    fn(res, err)
-                finally:
-                    with lock:
-                        left[0] -= 1
-                        fin = left[0] == 0
-                    if fin and done:
-                        done()
-            self._acp_req(method, params, wrapped)
+    def _finish_ready(self) -> None:
+        super()._finish_ready()
+        self.usage()
 
-    def session_ready(self, res: dict | None, err: dict | None) -> None:
-        self.replaying = False
-        self._flush_user()
-        self._flush_cur()
-        if err or not isinstance(res, dict):
-            if self.resume and self.conv:
-                # Stale or missing conversation ID: fall back to a fresh session.
-                self.conv = ""
-                self.resume = False
-                self._acp_req("session/new",
-                              {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
-                return
-            msg = (err or {}).get("message") if isinstance(err, dict) else "Failed to start agy ACP session"
-            self.b.note(str(msg), err=True)
-            self.b.state("your_turn")
-            return
-        sid = res.get("sessionId") or self.conv
-        if sid:
-            self.conv = str(sid)
-            self.b.save(resume=self.conv)
-        models = (res.get("models") or {}).get("availableModels") or []
-        if models:
-            parsed = [
-                (str(m.get("name") or m.get("modelId")), str(m.get("modelId")))
-                for m in models if isinstance(m, dict) and m.get("modelId")
-            ]
-            self.available_models = parsed
-            self.model_variants = [(name, mid) for name, mid in parsed if "orchestrator" not in mid.lower()]
-        modes = res.get("modes") or {}
-        if modes.get("currentModeId"):
-            self.current_mode = str(modes["currentModeId"])
-        # Preserve caller-requested model/effort before reading server defaults, then sync if needed.
-        want_model, want_effort = self.model, self.effort
-        self._apply_config_options(res.get("configOptions"))
-        if want_model:
-            self.model = want_model
-        if want_effort:
-            self.effort = want_effort
+    def _after_turn(self) -> None:
+        self.usage()
 
-        def finish_ready():
-            self.bar()
+    def _on_usage_update(self, u: Json) -> None:
+        super()._on_usage_update(u)
+        if time.time() - self.limits_at >= USAGE_TTL:
             self.usage()
-            first_msg = ""
-            extra_msgs: list[str] = []
-            with self.qlock:
-                self.ready = True
-                if self.queue:
-                    first_msg = self.queue[0]
-                    extra_msgs = self.queue[1:]
-                    self.queue = []
-            if first_msg:
-                self.command(Say(first_msg))
-            for extra in extra_msgs:
-                self.command(Say(extra))
-            with self.qlock:
-                idle = self.active_turns == 0 and not self.asks
-            if idle and not self.quiz:
-                self.b.state("your_turn")
 
-        self._sync_session_prefs(finish_ready)
+    def _no_effort_message(self) -> str:
+        if self.is_orchestrator():
+            return "Orchestrator sets effort per role — use Planner or Executor"
+        return super()._no_effort_message()
 
-    def started(self, res: dict | None, err: dict | None) -> None:
-        if err:
-            self.b.note(str(err.get("message") or "agy ACP initialize failed"), err=True)
-            self.b.state("your_turn")
-            return
-        if self.resume and not self.conv:
-            convs = self.conversations()
-            self.conv = convs[0][1] if convs else ""
-        if self.resume and self.conv:
-            self.replaying = True
-            self._acp_req("session/load",
-                          {"sessionId": self.conv, "cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()},
-                          self.session_ready)
-        else:
-            self._acp_req("session/new",
-                          {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
-
+    # ---- info commands & /compact & /mode ----
     def handle(self, c: Command) -> None:
-        if isinstance(c, Say):
-            text = c.text.strip()
-            command = text.split(maxsplit=1)[0] if text else ""
-            if command in INFO_COMMANDS:
+        if isinstance(c, Say) and (text := c.text.strip()):
+            cmd = text.split(maxsplit=1)[0]
+            if cmd in INFO_COMMANDS:
                 self.b.user(text)
                 try:
                     out = util.run_text([*util.resolve("agy"), "-p", text, "--output-format", "json",
                                          *(["--model", self.model] if self.model else [])], cwd=self.cwd, timeout=30)
-                    result = json.loads(out)
+                    result = util.obj(json.loads(out))
                     if result.get("status") == "ERROR":
                         raise ValueError(result.get("error") or "agy command failed")
-                    response = result.get("response") or json.dumps((result.get("command") or {}).get("data") or {},
-                                                                   ensure_ascii=False, indent=2)
-                    self.b.msg(f"command-{time.monotonic_ns()}", [{"kind": "text", "text": response.strip()}])
+                    response = str(result.get("response") or json.dumps(
+                        util.obj(result.get("command")).get("data") or {}, ensure_ascii=False, indent=2))
+                    self.b.msg(f"command-{time.monotonic_ns()}", [text_block(response.strip())])
                 except (OSError, subprocess.SubprocessError, ValueError) as e:
-                    self.b.note(f"agy {command}: {e}", err=True)
+                    self.b.note(f"agy {cmd}: {e}", err=True)
                 return
         super().handle(c)
-
-    def _send_prompt(self, text: str, *, show_user: bool = True) -> None:
-        if show_user:
-            self.steps_turn += 1
-            self.b.steps([])
-            self.b.user(text)
-        with self.qlock:
-            self.active_turns += 1
-        self.working(True)
-
-        def on_turn(res, err):
-            self._flush_cur()
-            with self.qlock:
-                self.active_turns = max(0, self.active_turns - 1)
-                active = self.active_turns
-                has_asks = bool(self.asks)
-            if err:
-                msg = err.get("message") if isinstance(err, dict) else str(err)
-                self.b.note(str(msg or "agy turn failed"), err=True)
-                self.unhold()
-                with self.b.lock:
-                    waiting, self.b.waiting = list(self.b.waiting), []
-                for qid, _ in waiting:
-                    self.b.emit(Unqueued(qid))
-            elif isinstance(res, dict):
-                stop = res.get("stopReason")
-                if stop == "cancelled":
-                    self.b.note("Stopped")
-                elif stop and stop not in ("end_turn", "max_tokens", "refusal"):
-                    self.b.note(f"agy stopped: {stop}")
-            if active == 0 and not self.quiz and not has_asks:
-                self.working(False)
-            self.usage()
-
-        self._acp_req("session/prompt", {"sessionId": self.conv, "prompt": [{"type": "text", "text": text}]}, on_turn)
-
-    def command(self, c: Command) -> None:
-        match c:
-            case Say(text=text) if text.strip():
-                with self.qlock:
-                    if not self.ready or not self.conv:
-                        self.queue.append(text)
-                        return
-                self._send_prompt(text)
-            case Abort() if self.busy and self.conv:
-                self.quiz_cancel()
-                with self.qlock:
-                    cancelled_asks = list(self.asks.items())
-                    self.asks.clear()
-                for aid, (req_id, _) in cancelled_asks:
-                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
-                    self.b.answered(aid, "Cancelled")
-                self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.conv}})
-            case Answer(id=aid, value=val):
-                with self.qlock:
-                    entry = self.asks.pop(str(aid), None)
-                if entry is not None:
-                    req_id, opt_map = entry
-                    if val == "Allow all for session":
-                        self.allow_all = True
-                        opt_id = opt_map.get("Allow all for session")
-                    else:
-                        opt_id = opt_map.get(val)
-                    outcome = {"outcome": "selected", "optionId": opt_id} if opt_id is not None else {"outcome": "cancelled"}
-                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": outcome}})
-                    self.b.answered(aid, value=val)
-                with self.qlock:
-                    active = self.active_turns
-                    has_asks = bool(self.asks)
-                if not has_asks and not self.quiz:
-                    self.b.state("working" if active > 0 else "your_turn")
-            case _:
-                pass
-
-    def conversations(self) -> list[tuple[str, str]]:
-        """This folder's conversations from agy's own summary index, newest first."""
-        import sqlite3
-        try:
-            with contextlib.closing(sqlite3.connect(f"file:{self.SUMMARIES.as_posix()}?mode=ro", uri=True)) as db:
-                rows = db.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from "
-                                  "conversation_summaries where parent_conversation_id = '' order by last_modified_time desc "
-                                  "limit 200").fetchall()
-        except Exception:
-            return []
-        here = os.path.normcase(os.path.normpath(self.cwd))
-        out = []
-        for cid, title, preview, when, uris in rows:
-            try:
-                paths = [urllib.parse.unquote(urllib.parse.urlparse(u).path).lstrip("/" if WINDOWS else "")
-                         for u in json.loads(uris or "[]")]
-            except ValueError:
-                paths = []
-            if (cid != self.conv and cid not in self._btw_conv_ids
-                    and any(os.path.normcase(os.path.normpath(p)) == here for p in paths)):
-                try:
-                    when = re.sub(r"(\.\d{6})\d+", lambda m: m[1], str(when))
-                    when = datetime.fromisoformat(when).astimezone().strftime("%b %d %H:%M")
-                except (ValueError, OSError, OverflowError):
-                    when = str(when)[:16]
-                out.append((f"{when}  {title or preview or cid}", cid))
-        return out
-
-    def slash_resume(self, arg: str) -> None:
-        if not self.ready:
-            super().slash_resume(arg)
-            return
-
-        def then(res, err):
-            convs = []
-            if not err and isinstance(res, dict):
-                here = os.path.normcase(os.path.normpath(self.cwd))
-                for s in res.get("sessions") or []:
-                    cid = s.get("sessionId")
-                    if not cid or cid == self.conv or cid in self._btw_conv_ids:
-                        continue
-                    scwd = s.get("cwd") or ""
-                    if scwd and os.path.normcase(os.path.normpath(scwd)) != here:
-                        continue
-                    title = s.get("title") or cid
-                    convs.append((str(title), str(cid)))
-            if not convs:
-                convs = self.conversations()
-            if arg:
-                convs = [c for c in convs if arg.lower() in c[0].lower() or arg == c[1]]
-            self.pick("Resume which conversation?", convs[:12], self.switch)
-
-        self._acp_req("session/list", {"cwd": self.cwd}, then)
-
-    MODES = (("Ask before tools", "ask"), ("Accept edits", "accept-edits"),
-             ("Auto (safe commands)", "auto"), ("Plan", "plan"), ("Skip permissions (YOLO)", "yolo"))
-    MODE_ALIASES = {"default": "ask", "bypass": "yolo", "bypasspermissions": "yolo"}
-    MODE_TITLE = "Agent mode"
 
     def set_mode(self, mode: str) -> None:
         was_yolo = self.yolo
@@ -547,60 +199,107 @@ class Agy(JsonRpcAdapter):
             return
         mode_id = "default" if mode in ("ask", "yolo") else mode
         self.current_mode = mode_id
-        if self.ready and self.conv:
-            def on_mode(_res, err):
-                if err:
-                    self.b.note(f"Couldn't switch mode: {err.get('message') or err}", err=True)
-                self.bar()
-            self._acp_req("session/set_mode", {"sessionId": self.conv, "modeId": mode_id}, on_mode)
+        if self.ready and self.session_id:
+            self.request("session/set_mode", {"sessionId": self.session_id, "modeId": mode_id},
+                         lambda _: self.bar(),
+                         lambda e: self.b.note(f"Couldn't switch mode: {e.get('message', e)}", err=True))
         self.bar()
         self.b.note(f"Mode: {mode}")
 
     def slash_compact(self, arg: str) -> None:
         if self.busy:
             self.b.note("Stop the current turn before compacting")
-            return
-        if not self.ready or not self.conv:
+        elif not self.ready or not self.session_id:
             self.b.note("Nothing to compact yet")
-            return
-        self.b.note("Compacting the conversation…")
-        self._send_prompt(f"/compact {arg}".strip(), show_user=False)
+        else:
+            self.b.note("Compacting the conversation…")
+            self._send_prompt(f"/compact {arg}".strip(), show_user=False)
 
+    def set_model(self, model: str) -> None:
+        self.limits_at = 0.0
+        if self._usage_groups:
+            self.limits = _format_usage_chips(model, self._usage_groups)
+        super().set_model(model)
+        self.usage()
+
+    def _fallback_models(self) -> list[tuple[str, str]]:
+        try:
+            out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
+            return [(name.strip() or mid.strip(), mid.strip())
+                    for mid, _, name in (line.partition("\t") for line in out.splitlines()) if mid.strip()]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.b.note(f"Couldn't list agy's models: {e}", err=True)
+            return []
+
+    def conversations(self) -> list[tuple[str, str]]:
+        """This folder's conversations from agy's own summary index, newest first."""
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{self.SUMMARIES.as_posix()}?mode=ro", uri=True)) as db:
+                rows = db.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from "
+                                  "conversation_summaries where parent_conversation_id = '' order by last_modified_time desc "
+                                  "limit 200").fetchall()
+        except sqlite3.Error:
+            return []
+        here = os.path.normcase(os.path.normpath(self.cwd))
+        out: list[tuple[str, str]] = []
+        for cid, title, preview, when, uris in rows:
+            try:
+                paths = [urllib.parse.unquote(urllib.parse.urlparse(str(u)).path).lstrip("/" if WINDOWS else "")
+                         for u in util.arr(json.loads(uris or "[]"))]
+            except ValueError:
+                paths = []
+            if cid != self.session_id and cid not in self._btw_conv_ids and any(
+                    os.path.normcase(os.path.normpath(p)) == here for p in paths):
+                out.append((f"{self._fmt_when(str(when))}  {title or preview or cid}", str(cid)))
+        return out
+
+    @staticmethod
+    def _fmt_when(when: str) -> str:
+        try:
+            return datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", when)).astimezone().strftime("%b %d %H:%M")
+        except (ValueError, OSError, OverflowError):
+            return when[:16]
+
+    # ---- orchestrator planner/executor split ----
     def is_orchestrator(self) -> bool:
-        return "orchestrator" in (self.model or "").lower()
+        return "orchestrator" in self.model.lower()
 
     def _orchestrator_preset_for(self, planner: str) -> str:
         orchs = [m for _, m in self.available_models if "orchestrator" in m.lower()]
         toks = _model_tokens(planner)
-        if toks:
-            hit = next((m for m in orchs if any(t in m.lower() for t in toks)), "")
-            if hit:
-                return hit
-        if self.is_orchestrator():
-            return self.model
-        return orchs[0] if orchs else self.model
+        if toks and (hit := next((m for m in orchs if any(t in m.lower() for t in toks)), "")):
+            return hit
+        return self.model if self.is_orchestrator() else (orchs[0] if orchs else self.model)
 
     def _concrete_models(self) -> list[tuple[str, str]]:
         if self.model_variants:
             return list(self.model_variants)
         non_orch = [(n, m) for n, m in self.available_models if "orchestrator" not in m.lower()]
-        if non_orch and any(EFFORT_RE.search(m) for _, m in non_orch):
+        if non_orch and any(EFFORT_SUFFIX_RE.match(m) for _, m in non_orch):
             return non_orch
-        try:
-            out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
-            parsed = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
-                      (line.partition("\t") for line in out.splitlines())
-                      if mid.strip() and "orchestrator" not in mid.lower()]
-            if parsed:
-                self.model_variants = parsed
-                return list(parsed)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        if parsed := [(n, m) for n, m in self._fallback_models() if "orchestrator" not in m.lower()]:
+            self.model_variants = parsed
+            return list(parsed)
         return non_orch
 
     def _role_label(self, mid: str) -> str:
         name = next((n for n, m in self.model_variants if m == mid), mid)
         return re.sub(r"^(?:Gemini\s+4|Claude)\s+", "", name).strip() or mid
+
+    def _resolve_role_effort(self, role: str, cur: str, effort: str, models: list[tuple[str, str]]) -> str:
+        fam = EFFORT_SUFFIX_RE.sub(r"\1", cur) if cur and EFFORT_SUFFIX_RE.match(cur) else ""
+        if not fam:
+            fams = list(dict.fromkeys(EFFORT_SUFFIX_RE.sub(r"\1", m) for _, m in models if EFFORT_SUFFIX_RE.match(m)))
+            if role == "planner":
+                mtoks = set(_model_tokens(self.model))
+                fam = next((f for f in fams if mtoks & set(_model_tokens(f))), fams[0] if fams else "")
+            else:
+                ptoks = set(_model_tokens(self.orch_planner or self.model))
+                with_lvl = [f for f in fams if any(m == f"{f}-{effort}" for _, m in models)]
+                fam = next((f for f in with_lvl if not (ptoks & set(_model_tokens(f)))),
+                           with_lvl[0] if with_lvl else (fams[0] if fams else ""))
+        cand = f"{fam}-{effort}" if fam else ""
+        return cand if cand and (any(m == cand for _, m in models) or not models) else ""
 
     def _pick_role(self, role: str, arg: str) -> None:
         cur = self.orch_planner if role == "planner" else self.orch_executor
@@ -609,40 +308,19 @@ class Agy(JsonRpcAdapter):
             self.set_orchestrator_role(role, "")
             return
         models = self._concrete_models()
-        # Bare effort level (e.g. "/planner xhigh" or "/executor low") applies to the current role family.
-        if arg_low in ("low", "medium", "high", "xhigh", "max"):
-            fam = EFFORT_RE.sub("", cur) if cur else ""
-            if not fam:
-                fams = list(dict.fromkeys(EFFORT_RE.sub("", m) for _, m in models if EFFORT_RE.search(m)))
-                if role == "planner":
-                    mtoks = set(_model_tokens(self.model))
-                    fam = next((f for f in fams if mtoks & set(_model_tokens(f))), fams[0] if fams else "")
-                else:
-                    ptoks = set(_model_tokens(self.orch_planner or self.model))
-                    with_lvl = [f for f in fams if any(m == f"{f}-{arg_low}" for _, m in models)]
-                    fam = next((f for f in with_lvl if not (ptoks & set(_model_tokens(f)))),
-                               with_lvl[0] if with_lvl else (fams[0] if fams else ""))
-            if fam:
-                candidate = f"{fam}-{arg_low}"
-                if any(m == candidate for _, m in models) or not models:
-                    self.set_orchestrator_role(role, candidate)
-                    return
+        if arg_low in ("low", "medium", "high", "xhigh", "max") and (
+                cand := self._resolve_role_effort(role, cur, arg_low, models)):
+            self.set_orchestrator_role(role, cand)
+            return
         ranked = sorted(models, key=lambda x: x[1] != cur)
-        hits = [m for m in ranked if arg_low in f"{m[0]} {m[1]}".lower()] if arg_low else ranked
-        exact = [m for m in hits if arg_low in (m[0].lower(), m[1].lower())] if arg_low else []
-        if arg_low and len(exact or hits) == 1:
-            self.set_orchestrator_role(role, (exact or hits)[0][1])
+        hits = fuzzy(arg, ranked, lambda n, _: n, lambda _, mid: mid) if arg_low else ranked
+        if arg_low and len(hits) <= 1:
+            self.set_orchestrator_role(role, hits[0][1] if hits else arg.strip())
             return
-        if arg_low and not hits:
-            self.set_orchestrator_role(role, arg.strip())
-            return
-        opts: list[tuple[str, object]] = []
-        if cur and not arg_low:
-            opts.append(("Reset to preset default", ""))
-        for name, mid in (hits or ranked):
-            opts.append((f"✓ {name}" if mid == cur else name, mid))
+        opts: list[tuple[str, str]] = [("Reset to preset default", "")] if cur and not arg_low else []
+        opts.extend((f"✓ {n}" if m == cur else n, m) for n, m in (hits or ranked))
         cur_name = next((n for n, m in models if m == cur), cur) if cur else "preset default"
-        self.pick(f"Orchestrator {role} ({cur_name})", opts, lambda val: self.set_orchestrator_role(role, str(val)))
+        self.pick(f"Orchestrator {role} ({cur_name})", opts, lambda val: self.set_orchestrator_role(role, val))
 
     def slash_planner(self, arg: str) -> None:
         self._pick_role("planner", arg)
@@ -655,45 +333,42 @@ class Agy(JsonRpcAdapter):
         if text.lower() in RESET_WORDS:
             self.set_orchestrator_split("", "")
             return
-        kv = dict(re.findall(r"\b(planner|executor)\s*=\s*(\S+)", text, re.I))
-        if kv:
+        if kv := dict(re.findall(r"\b(planner|executor)\s*=\s*(\S+)", text, re.I)):
             p = "" if kv.get("planner", "").lower() in RESET_WORDS else kv.get("planner", self.orch_planner)
             e = "" if kv.get("executor", "").lower() in RESET_WORDS else kv.get("executor", self.orch_executor)
             self.set_orchestrator_split(p, e)
             return
-        p_label = self._role_label(self.orch_planner) if self.orch_planner else "preset default"
-        e_label = self._role_label(self.orch_executor) if self.orch_executor else "preset default"
-        opts: list[tuple[str, object]] = [
-            (f"Planner: {p_label}", "planner"),
-            (f"Executor: {e_label}", "executor"),
+        opts: list[tuple[str, str]] = [
+            (f"Planner: {self._role_label(self.orch_planner) if self.orch_planner else 'preset default'}", "planner"),
+            (f"Executor: {self._role_label(self.orch_executor) if self.orch_executor else 'preset default'}", "executor"),
         ]
         if self.orch_planner or self.orch_executor:
             opts.append(("Reset both to preset defaults", "reset"))
-        def choose(which):
+
+        def choose(which: str) -> None:
             if which == "reset":
                 self.set_orchestrator_split("", "")
             elif which == "planner":
                 self.slash_planner("")
             elif which == "executor":
                 self.slash_executor("")
+
         self.pick("Orchestrator split", opts, choose)
 
     slash_orch = slash_orchestrator
 
     def set_orchestrator_role(self, role: str, value: str) -> None:
-        planner = value if role == "planner" else self.orch_planner
-        executor = value if role == "executor" else self.orch_executor
-        self.set_orchestrator_split(planner, executor)
+        self.set_orchestrator_split(value if role == "planner" else self.orch_planner,
+                                    value if role == "executor" else self.orch_executor)
 
     def set_orchestrator_split(self, planner: str, executor: str) -> None:
-        self.orch_planner = planner.strip()
-        self.orch_executor = executor.strip()
+        self.orch_planner, self.orch_executor = planner.strip(), executor.strip()
         saved = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
-        prefs_upd: dict = {"orchestrator": saved}
-        if self.orch_planner or self.orch_executor:
-            target_model = self._orchestrator_preset_for(self.orch_planner)
-            if not self.is_orchestrator() or (self.orch_planner and target_model != self.model):
-                self.model = target_model
+        prefs_upd: Json = {"orchestrator": saved}
+        if saved:
+            target = self._orchestrator_preset_for(self.orch_planner)
+            if not self.is_orchestrator() or (self.orch_planner and target != self.model):
+                self.model = target
                 prefs_upd["model"] = self.model
         self.b.pref(**prefs_upd)
         self.bar()
@@ -706,102 +381,7 @@ class Agy(JsonRpcAdapter):
         if self.ready:
             self.restart()
 
-    def slash_effort(self, arg: str) -> None:
-        opt = self.config_options.get("thought_level") or {}
-        levels = [str(o.get("value")) for o in opt.get("options") or [] if isinstance(o, dict) and o.get("value")]
-        if not levels:
-            msg = ("Orchestrator sets effort per role — use Planner or Executor"
-                   if self.is_orchestrator() else "This model has fixed reasoning effort")
-            self.menu_note(msg)
-            return
-        if arg in levels:
-            self.set_effort(arg)
-        else:
-            if arg:
-                self.b.note(f"Effort must be one of: {', '.join(levels)}", err=True)
-            labels = [(str(o.get("name") or o.get("value")), str(o.get("value")))
-                      for o in opt.get("options") or [] if isinstance(o, dict) and o.get("value")]
-            self.pick("Reasoning effort", labels, self.set_effort)
-
-    def set_effort(self, effort: str) -> None:
-        self.effort = effort
-        self.b.pref(effort=effort)
-        if self.ready and self.conv:
-            def on_effort(res, err):
-                if err:
-                    self.b.note(f"Couldn't set effort: {err.get('message') or err}", err=True)
-                elif isinstance(res, dict):
-                    self._apply_config_options(res.get("configOptions"))
-                self.bar()
-            self._acp_req("session/set_config_option",
-                          {"sessionId": self.conv, "configId": "thought_level", "value": effort}, on_effort)
-        self.bar()
-        self.b.note(f"Effort: {effort}")
-
-    @staticmethod
-    def _split_model_effort(raw: str) -> tuple[str, str]:
-        m = re.match(r"^(.*)-(low|medium|high|xhigh|max|ultra)$", raw.strip(), re.I)
-        return (m.group(1), m.group(2).lower()) if m else (raw.strip(), "")
-
-    def slash_model(self, arg: str) -> None:
-        models = list(self.available_models)
-        if not models:
-            try:
-                out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
-                models = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
-                          (line.partition("\t") for line in out.splitlines()) if mid.strip()]
-            except (OSError, subprocess.TimeoutExpired) as e:
-                self.b.note(f"Couldn't list agy's models: {e}", err=True)
-                return
-        if arg:
-            al = arg.strip().lower()
-            exact = [m for m in models if al in (m[1].lower(), m[0].lower())]
-            if len(exact) == 1:
-                self.set_model(exact[0][1])
-                return
-            base, eff = self._split_model_effort(arg)
-            if eff:
-                bl = base.lower()
-                base_exact = [m for m in models if bl in (m[1].lower(), m[0].lower())]
-                base_hits = base_exact or [m for m in models if bl in f"{m[0]} {m[1]}".lower()]
-                if len(base_hits) == 1:
-                    self.set_model(base_hits[0][1])
-                    self.set_effort(eff)
-                    return
-            hits = [m for m in models if al in f"{m[0]} {m[1]}".lower()]
-            if len(hits) == 1:
-                self.set_model(hits[0][1])
-                return
-            self.pick("Which model?", hits or models, self.set_model)
-            return
-        self.pick("Which model?", models, self.set_model)
-
-    def set_model(self, model: str) -> None:
-        live_ids = {mid for _, mid in self.available_models}
-        eff = ""
-        if live_ids and model not in live_ids:
-            base, maybe_eff = self._split_model_effort(model)
-            if maybe_eff and base in live_ids:
-                model, eff = base, maybe_eff
-        self.model, self.limits_at = model, 0.0
-        if self._usage_groups:
-            self.limits = _format_usage_chips(self.model, self._usage_groups)
-        self.b.pref(model=model)
-        if self.ready and self.conv:
-            def on_model(res, err):
-                if err:
-                    self.b.note(f"Couldn't set model: {err.get('message') or err}", err=True)
-                elif isinstance(res, dict):
-                    self._apply_config_options(res.get("configOptions"))
-                self.bar()
-            self._acp_req("session/set_config_option",
-                          {"sessionId": self.conv, "configId": "model", "value": model}, on_model)
-        self.bar()
-        self.usage()
-        self.b.note(f"Model: {model}")
-        if eff:
-            self.set_effort(eff)
-
+    # ---- status bar & shared usage quota cache ----
     def bar(self) -> None:
         self._sync_cached_usage()
         parts = [self.model or "agy default"]
@@ -811,325 +391,66 @@ class Agy(JsonRpcAdapter):
             if self.orch_executor:
                 parts.append(f"exec: {self._role_label(self.orch_executor)}")
         else:
-            effort = self.effort
-            if not effort and (m := EFFORT_RE.search(self.model)):
-                effort = m[1]
-            if effort:
+            m = EFFORT_SUFFIX_RE.match(self.model)
+            if effort := (self.effort or (m.group(2).lower() if m else "")):
                 parts.append(effort)
         if self.ctx_size and self.ctx_used is not None:
             parts.append(f"Context {round(100 * self.ctx_used / self.ctx_size)}% used")
         parts.extend(self.limits)
         mode = "yolo" if self.yolo else self.mode or self.current_mode or "ask"
-        if mode == "default":
-            mode = "ask"
-        self.b.bar(*parts, mode=mode, orchestrator=self.is_orchestrator())
+        self.b.bar(*parts, mode="ask" if mode == "default" else mode, orchestrator=self.is_orchestrator())
 
-    def _read_usage_cache(self) -> tuple[float, list[dict]]:
+    def _read_usage_cache(self) -> tuple[float, list[Json]]:
         try:
             st = self._usage_cache_path.stat()
             if st.st_mtime == self._usage_mtime and self._usage_groups:
                 return self._usage_ts, self._usage_groups
-            data = json.loads(self._usage_cache_path.read_text(encoding="utf-8"))
-            ts = float(data.get("ts") or 0.0)
-            groups = data.get("groups")
-            if isinstance(groups, list) and groups:
+            data = util.obj(util.read_json(self._usage_cache_path))
+            groups = [util.obj(g) for g in util.arr(data.get("groups"))]
+            if groups:
                 self._usage_mtime = st.st_mtime
-                return ts, groups
-        except (OSError, ValueError, TypeError, AttributeError):
+                return float(data.get("ts") or 0.0), groups
+        except (OSError, ValueError, TypeError):
             pass
         return 0.0, []
 
-    def _write_usage_cache(self, ts: float, groups: list[dict]) -> None:
-        try:
-            util.write_atomic(self._usage_cache_path, json.dumps({"ts": ts, "groups": groups}))
-            self._usage_mtime = self._usage_cache_path.stat().st_mtime
-        except OSError:
-            pass
-
-    def _sync_cached_usage(self) -> bool:
+    def _sync_cached_usage(self) -> None:
         ts, groups = self._read_usage_cache()
-        if not groups or ts <= self._usage_ts:
-            return False
-        self._usage_ts = ts
-        self._usage_groups = groups
-        self.limits_at = max(self.limits_at, ts)
-        self.limits = _format_usage_chips(self.model, groups)
-        return True
+        if groups and ts > self._usage_ts:
+            self._usage_ts, self._usage_groups = ts, groups
+            self.limits_at = max(self.limits_at, ts)
+            self.limits = _format_usage_chips(self.model, groups)
 
     def usage(self, *, force: bool = False) -> None:
         """Plan limits from agy's /usage (5h and weekly), shared across sessions and refreshed at most once a minute."""
         now = time.time()
         ts, cached = self._read_usage_cache()
         if cached and not force and now - ts < USAGE_TTL:
-            self._usage_ts = ts
-            self._usage_groups = cached
-            self.limits_at = ts
-            chips = _format_usage_chips(self.model, cached)
-            if chips != self.limits:
+            self._usage_ts, self._usage_groups, self.limits_at = ts, cached, ts
+            if (chips := _format_usage_chips(self.model, cached)) != self.limits:
                 self.limits = chips
                 self.bar()
             return
-        if not force and now - self.limits_at < USAGE_TTL:
+        if (not force and now - self.limits_at < USAGE_TTL) or self._usage_fetching:
             return
-        if self._usage_fetching:
+        self._usage_fetching, self.limits_at = True, now
+        threading.Thread(target=self._fetch_usage, daemon=True).start()
+
+    def _fetch_usage(self) -> None:
+        try:
+            out = util.run_text([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"], cwd=self.cwd, timeout=60)
+            data = util.obj(util.obj(util.obj(json.loads(out)).get("command")).get("data"))
+            groups = [util.obj(g) for g in util.arr(data.get("groups"))]
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
             return
-        self._usage_fetching = True
-        self.limits_at = now
-
-        def go():
-            try:
-                out = util.run_text([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"],
-                                    cwd=self.cwd, timeout=60)
-                groups = (json.loads(out).get("command") or {}).get("data", {}).get("groups") or []
-            except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-                return
-            finally:
-                self._usage_fetching = False
-            if not isinstance(groups, list) or not groups:
-                return
-            fetched_at = time.time()
-            self._usage_ts = fetched_at
-            self._usage_groups = groups
-            self.limits_at = fetched_at
-            self._write_usage_cache(fetched_at, groups)
-            self.limits = _format_usage_chips(self.model, groups)
-            self.bar()
-        threading.Thread(target=go, daemon=True).start()
-
-    def _on_update(self, u: dict) -> None:
-        kind = u.get("sessionUpdate")
-        if kind == "user_message_chunk":
-            self._flush_cur()
-            c = u.get("content") or {}
-            if c.get("type") == "text":
-                self.user_buf += str(c.get("text") or "")
+        finally:
+            self._usage_fetching = False
+        if not groups:
             return
-        self._flush_user()
-        if kind in ("agent_message_chunk", "agent_thought_chunk"):
-            c = u.get("content") or {}
-            if c.get("type") != "text":
-                return
-            d = str(c.get("text") or "")
-            if not d:
-                return
-            bkind = "think" if kind == "agent_thought_chunk" else "text"
-            if self.cur_kind != bkind:
-                self._flush_cur()
-                self.seq += 1
-                self.cur_kind, self.cur_key, self.cur_buf = bkind, f"agy-{self.seq}", ""
-            self.cur_buf += d
-            if not self.replaying:
-                self.b.delta(self.cur_key, 0, bkind, d)
-        elif kind in ("tool_call", "tool_call_update"):
-            self._flush_cur()
-            if not u.get("toolCallId") and (kind == "tool_call" or not self.tool_seq):
-                self.tool_seq += 1
-            tid = str(u.get("toolCallId") or f"tool-{self.tool_seq}")
-            prev = self.tools.get(tid) or {}
-            name = str(u.get("name") or prev.get("name") or u.get("title") or "tool")
-            args = u.get("rawInput") or u.get("args") or prev.get("args") or {}
-            if not isinstance(args, dict):
-                args = {"value": args}
-            if name == "update_steps" or "steps" in args and name.lower() in ("update_steps", "updatesteps", "update steps"):
-                raw_steps = args.get("steps")
-                if isinstance(raw_steps, list) and raw_steps:
-                    if not self.steps_turn:
-                        self.steps_turn = 1
-                    self.b.steps(raw_steps, msg_key=f"steps-{self.steps_turn}")
-                return
-            self.tools[tid] = {"name": name, "args": args}
-            status = str(u.get("status") or "in_progress")
-            done = status in ("completed", "failed", "cancelled")
-            self.b.msg(f"tool-{tid}", [{"kind": "tool", "id": tid, "name": name, "args": args}], final=done)
-            if done:
-                out = util.acp_tool_output(u, strip_headers=True)
-                self.b.tool_end(tid, out, err=(status != "completed"))
-                self.tools.pop(tid, None)
-        elif kind == "usage_update":
-            if u.get("used") is not None:
-                self.ctx_used = int(u["used"])
-            if u.get("size") is not None:
-                self.ctx_size = int(u["size"])
-            self.bar()
-            if time.time() - self.limits_at >= USAGE_TTL:
-                self.usage()
-        elif kind == "session_info_update":
-            if u.get("title"):
-                self.b.name(str(u["title"]))
-        elif kind == "current_mode_update":
-            if u.get("currentModeId"):
-                self.current_mode = str(u["currentModeId"])
-                self.bar()
-        elif kind == "config_option_update":
-            self._apply_config_options(u.get("configOptions"))
-            self.bar()
-        elif kind == "available_commands_update":
-            pass
-        else:
-            self.b.hidden(f"agy acp {kind}", u)
-
-    def _on_server_request(self, req_id, method: str, params: dict) -> None:
-        if method == "session/request_permission":
-            tc = params.get("toolCall") or {}
-            opts = [o for o in params.get("options") or [] if isinstance(o, dict) and o.get("optionId")]
-            allow_opt = next((o["optionId"] for o in opts if "allow" in str(o.get("kind") or o.get("optionId")).lower()),
-                             opts[0]["optionId"] if opts else None)
-            if (self.yolo or self.allow_all) and allow_opt is not None:
-                self.send({"jsonrpc": "2.0", "id": req_id,
-                           "result": {"outcome": {"outcome": "selected", "optionId": allow_opt}}})
-                return
-            name = tc.get("name") or tc.get("kind") or "tool"
-            title = tc.get("title") or name
-            args = tc.get("rawInput") or tc.get("args") or {}
-            if not isinstance(args, dict):
-                args = {}
-            detail = args.get("CommandLine") or args.get("Path") or args.get("Url") or ""
-            edits = args.get("Edits") if isinstance(args.get("Edits"), list) else (
-                args.get("edits") if isinstance(args.get("edits"), list) else None
-            )
-            if edits and len(edits) > 1:
-                detail = f"{detail or title} ({len(edits)} edits)"
-            prompt = f"Allow {name}? {detail or title}".strip()
-            labels, opt_map = [], {}
-            for o in opts:
-                label = str(o.get("name") or o["optionId"])
-                labels.append(label)
-                opt_map[label] = o["optionId"]
-            if allow_opt is not None and "Allow all for session" not in opt_map:
-                labels.append("Allow all for session")
-                opt_map["Allow all for session"] = allow_opt
-            aid = f"acp-perm-{req_id}"
-            with self.qlock:
-                self.asks[aid] = (req_id, opt_map)
-            self.b.ask(aid, prompt, labels)
-        elif method == "elicitation/create":
-            specs = _parse_elicitation(params.get("requestedSchema") or {})
-            if not specs:
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"action": "decline"}})
-                return
-
-            def on_answers(answers):
-                if answers is None:
-                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"action": "decline"}})
-                    return
-                content = {}
-                for spec, ans in zip(specs, answers):
-                    cmap = spec["map"]
-                    if spec["multi"]:
-                        picked = [cmap[x] for x in ans if x in cmap]
-                        extra = [x for x in ans if x not in cmap]
-                        if picked:
-                            content[spec["key"]] = picked
-                        if extra and spec["other_key"]:
-                            content[spec["other_key"]] = ", ".join(extra)
-                    else:
-                        val = ans[0] if ans else ""
-                        if val in cmap:
-                            content[spec["key"]] = cmap[val]
-                        elif val and spec["other_key"]:
-                            content[spec["other_key"]] = val
-                        elif val:
-                            content[spec["key"]] = val
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"action": "accept", "content": content}})
-
-            qs = [{"question": s["question"], "options": s["options"], "multi": s["multi"], "other": s["other"]}
-                  for s in specs]
-            self.questions(f"acp-elicit-{req_id}", qs, on_answers)
-        else:
-            self.send({"jsonrpc": "2.0", "id": req_id,
-                       "error": {"code": -32601, "message": f"Unsupported client method: {method}"}})
-
-    def run_btw(self, bid: str, question: str) -> None:
-        """Answer /btw by forking the active ACP session, prompting without tools, and closing the fork."""
-        with self.qlock:
-            ready, conv = self.ready, self.conv
-        if not ready or not conv:
-            Side(bid).finish(self.b, "Wait for the session to start before using /btw.")
-            return
-
-        def on_fork(res, err):
-            if err or not isinstance(res, dict) or not res.get("sessionId"):
-                msg = (err.get("message") if isinstance(err, dict) else str(err)) if err else "Could not fork session."
-                Side(bid).finish(self.b, str(msg or "agy /btw fork failed"))
-                return
-            fork_sid = str(res["sessionId"])
-            side = Side(bid)
-            with self.sides_lock:
-                self._btw_conv_ids.add(fork_sid)
-                self.sides[fork_sid] = side
-
-            def on_prompt(pres, perr):
-                cur = self.btw_end(fork_sid) or side
-                self.request("session/close", {"sessionId": fork_sid})
-                if util.obj(pres).get("stopReason") == "cancelled":
-                    cur.aborted = True
-                emsg = (perr.get("message") if isinstance(perr, dict) else str(perr)) if perr else None
-                cur.finish(self.b, str(emsg or "agy /btw failed") if perr else None)
-
-            self._acp_req("session/prompt", {
-                "sessionId": fork_sid,
-                "prompt": [{"type": "text", "text": btw_prompt(question)}],
-            }, on_prompt)
-
-        self._acp_req("session/fork", {"sessionId": conv, "cwd": self.cwd, "mcpServers": []}, on_fork)
-
-    def btw_cancel(self, key: str, _side: Side) -> None:
-        self.notify("session/cancel", {"sessionId": key})
-
-    def event(self, msg: dict) -> None:
-        params = util.obj(msg.get("params"))
-        sid = params.get("sessionId")
-        if "method" in msg and "id" in msg:
-            if sid and self.btw_get(sid):
-                if msg["method"] == "session/request_permission":
-                    self.reply(msg["id"], {"outcome": {"outcome": "cancelled"}})
-                elif msg["method"] == "elicitation/create":
-                    self.reply(msg["id"], {"action": "decline"})
-                else:
-                    self.reply(msg["id"], error="Disabled during /btw", code=-32601)
-                return
-            self._on_server_request(msg["id"], str(msg["method"]), params)
-        elif "id" in msg:
-            self.response(msg)
-        elif msg.get("method") == "session/update":
-            upd = params.get("update")
-            if sid:
-                if side := self.btw_get(sid):
-                    if isinstance(upd, dict) and upd.get("sessionUpdate") == "agent_message_chunk":
-                        side.add(self.b, util.extract_text(upd.get("content")))
-                    return
-                if self.conv and sid != self.conv:
-                    return
-            if isinstance(upd, dict):
-                self._on_update(upd)
-        else:
-            self.b.hidden("agy acp event", msg)
-
-    def _init_acp(self) -> None:
-        with self.qlock:
-            self.ready = False
-            self.active_turns = 0
-            self.asks = {}
-        self._acp_req("initialize", {
-            "protocolVersion": 1,
-            "clientCapabilities": {"elicitation": {"form": {}}},
-            "clientInfo": {"name": "deck", "version": "1.0"},
-        }, self.started)
-
-    def run(self, first: str) -> int:
-        if first:
-            with self.qlock:
-                self.queue.append(first)
+        fetched_at = time.time()
+        self._usage_ts, self._usage_groups, self.limits_at = fetched_at, groups, fetched_at
+        with contextlib.suppress(OSError):
+            util.write_atomic(self._usage_cache_path, json.dumps({"ts": fetched_at, "groups": groups}))
+            self._usage_mtime = self._usage_cache_path.stat().st_mtime
+        self.limits = _format_usage_chips(self.model, groups)
         self.bar()
-        self._init_acp()
-        while True:
-            code = self.pump(self.event)
-            if not self.restarting:
-                return code
-            self.restarting = False
-            self._flush_cur()
-            self.working(False)
-            self.b.new_log()
-            self.resume = bool(self.conv)
-            self.spawn()
-            self._init_acp()

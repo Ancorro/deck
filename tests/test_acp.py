@@ -38,7 +38,7 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
         },
     })
     assert a.session_id == "acp-sess-42"
-    assert a.ready.is_set()
+    assert a.ready
 
     # User sends prompt
     a.command(Say("Inspect sample.txt"))
@@ -112,7 +112,7 @@ def test_acp_slash_mode_clears_yolo_and_allow_all(tmp_path):
     sent = []
     a.send = lambda obj: sent.append(obj)
     a.session_id = "acp-sess-99"
-    a.available_modes = [{"id": "ask", "name": "Ask"}, {"id": "plan", "name": "Plan"}]
+    a.available_modes = [("Ask", "ask"), ("Plan", "plan")]
     a.allow_all = True
     assert a.yolo is True
 

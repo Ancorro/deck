@@ -50,11 +50,11 @@ def ready_session(a, sid="session-1", *, model="gemini-4-neon", effort="high", m
     if efforts:
         opts.append({"id": "thought_level", "currentValue": effort,
                      "options": [{"value": e, "name": e.title()} for e in efforts]})
-    a.session_ready({"sessionId": sid, "modes": {"currentModeId": mode}, "configOptions": opts}, None)
+    a.session_ready({"sessionId": sid, "modes": {"currentModeId": mode}, "configOptions": opts})
 
 
 def upd(a, update):
-    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": a.conv, "update": update}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": a.session_id, "update": update}})
 
 
 def test_streams_thinking_text_tools_usage_and_title(agy):
@@ -93,8 +93,8 @@ def test_streams_thinking_text_tools_usage_and_title(agy):
 
 def test_session_load_replays_history_and_falls_back_on_error(agy):
     a = agy
-    a.resume, a.conv = True, "old-session"
-    a.started({}, None)
+    a.resume, a.session_id = True, "old-session"
+    a._on_init({})
     load_req = next(r for r in sent(a) if r.get("method") == "session/load")
     assert load_req["params"]["sessionId"] == "old-session"
     assert a.replaying
@@ -110,8 +110,8 @@ def test_session_load_replays_history_and_falls_back_on_error(agy):
 
     # Error on session/load falls back to session/new
     a.p.stdin = io.BytesIO()
-    a.resume, a.conv = True, "missing-session"
-    a.session_ready(None, {"code": -32002, "message": "not found"})
+    a.resume, a.session_id = True, "missing-session"
+    a._on_session_err({"code": -32002, "message": "not found"})
     assert sent(a)[-1]["method"] == "session/new"
 
 
@@ -204,7 +204,7 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
                 {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
             ]},
         ],
-    }, None)
+    })
     assert any(e["t"] == "status" and e.get("orchestrator") is True for e in events(a))
 
     killed = []
@@ -273,12 +273,12 @@ def test_computer_mcp_flag_passed_in_session_new_and_load(tmp_path, monkeypatch)
         a.p = type("Process", (), {"stdin": io.BytesIO()})()
         assert "--computer-mcp" not in a.args
         assert a.computer_mcp == [{"name": "computer", "command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"], "env": []}]
-        a.started({}, None)
+        a._on_init({})
         req = sent(a)[-1]
         assert req["method"] == "session/new"
         assert req["params"]["mcpServers"] == a.computer_mcp
-        a.resume, a.conv = True, "conv-1"
-        a.started({}, None)
+        a.resume, a.session_id = True, "conv-1"
+        a._on_init({})
         req2 = sent(a)[-1]
         assert req2["method"] == "session/load"
         assert req2["params"]["mcpServers"] == a.computer_mcp
@@ -566,7 +566,7 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
 
 
 def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch):
-    agy.busy, agy.conv = True, "c1"
+    agy.busy, agy.session_id = True, "c1"
     agy.asks["acp-perm-1"] = (99, {"Allow": "opt-allow"})
     agy.quiz = Quiz("qz1", [{"question": "Q", "options": ["A"]}], lambda _a: None)
     agy.command(Abort())
@@ -597,7 +597,7 @@ def test_agy_awaits_prefs_before_draining_queued_prompt(agy, monkeypatch):
 
     pending_done = []
     monkeypatch.setattr(agy, "_sync_session_prefs", lambda done: order.append({"method": "pref"}) or pending_done.append(done))
-    agy.session_ready({"sessionId": "s1"}, None)
+    agy.session_ready({"sessionId": "s1"})
     assert [x["method"] for x in order] == ["pref"] and agy.ready is False
     pending_done[0]()
     assert agy.ready is True and [x["method"] for x in order] == ["pref", "session/prompt"]

@@ -11,8 +11,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import util
-from .adapter import JsonRpcAdapter, btw_prompt
-from .protocol import Abort, Answer, Command, Say, Unqueued
+from .adapter import JsonRpcAdapter, Side, btw_prompt, read_text
+from .protocol import Abort, Answer, Command, Json, Say, Unqueued
 from .util import WINDOWS
 
 EFFORT_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
@@ -74,57 +74,6 @@ def _format_usage_chips(model: str, groups: list[dict]) -> list[str]:
     return chips
 
 
-def _load_computer_mcp(path: str) -> list[dict]:
-    """Read Deck's computer-mcp.json into an ACP mcpServers list."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    out = []
-    for name, cfg in (raw.get("mcpServers") or {}).items():
-        if not isinstance(cfg, dict) or not cfg.get("command"):
-            continue
-        env_raw = cfg.get("env") or {}
-        env = [{"name": str(k), "value": str(v)} for k, v in env_raw.items()] if isinstance(env_raw, dict) else []
-        out.append({
-            "name": str(name),
-            "command": str(cfg["command"]),
-            "args": [str(a) for a in cfg.get("args") or []],
-            "env": env,
-        })
-    return out
-
-
-def _clean_tool_out(out: str) -> str:
-    """Drop agy's per-step timestamp header and exit-0 boilerplate so tool output reads cleanly."""
-    out = re.sub(r"^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?", "", out)
-    return re.sub(r"^Command exited with code 0\.(?:\n+(?:Command output:\n)?)?", "", out).strip("\n")
-
-
-def _tool_output(u: dict) -> str:
-    """Extract readable output from an ACP tool_call / tool_call_update payload."""
-    parts = []
-    for item in u.get("content") or []:
-        if not isinstance(item, dict):
-            continue
-        t = item.get("type")
-        if t == "content" and isinstance(item.get("content"), dict) and item["content"].get("type") == "text":
-            parts.append(str(item["content"].get("text") or ""))
-        elif t == "text" and item.get("text"):
-            parts.append(str(item["text"]))
-    raw = u.get("rawOutput")
-    if not parts and raw is not None and raw != {} and raw != "":
-        if isinstance(raw, str):
-            parts.append(raw)
-        elif isinstance(raw, dict):
-            text = raw.get("output") or raw.get("stdout") or raw.get("content") or raw.get("error") or raw.get("message")
-            parts.append(text if isinstance(text, str) else json.dumps(raw, ensure_ascii=False))
-        else:
-            parts.append(json.dumps(raw, ensure_ascii=False))
-    text = "\n".join(p for p in parts if p).replace("\r\n", "\n")
-    return _clean_tool_out(text).strip("\n")
-
-
 def _parse_elicitation(schema: dict) -> list[dict]:
     """Turn an ACP elicitation/create JSON Schema into Deck question specs plus key/value maps."""
     props = (schema or {}).get("properties") or {}
@@ -179,33 +128,14 @@ class Agy(JsonRpcAdapter):
         if "yolo" in self.b.prefs:
             self.yolo = bool(self.b.prefs["yolo"])
         self.allow_all = False
-        self.default_effort = ""
-        if "--effort" in self.args:
-            index = self.args.index("--effort")
-            if index + 1 < len(self.args):
-                self.default_effort = self.args[index + 1]
-                del self.args[index:index + 2]
+        self.default_effort = self.flag("--effort")
         if not self.effort and self.default_effort:
             self.effort = self.default_effort
-        self.instructions = ""
-        if "--deck-context" in self.args:
-            i = self.args.index("--deck-context")
-            if i + 1 < len(self.args):
-                try:
-                    self.instructions = Path(self.args[i + 1]).read_text(encoding="utf-8")
-                except OSError:
-                    self.instructions = ""
-                del self.args[i:i + 2]
-        self.computer_mcp: list[dict] = []
-        if "--computer-mcp" in self.args:
-            i = self.args.index("--computer-mcp")
-            if i + 1 < len(self.args):
-                self.computer_mcp = _load_computer_mcp(self.args[i + 1])
-                del self.args[i:i + 2]
+        self.instructions = read_text(self.flag("--deck-context"))
+        self.computer_mcp: list[Json] = util.load_mcp_servers(self.flag("--computer-mcp"))
         self.ready = False
         self.replaying = False
         self.queue: list[str] = []
-        self._btw_sessions: dict[str, dict] = {}
         self._btw_conv_ids: set[str] = set()
         self.asks: dict[str, tuple] = {}
         self.qlock = threading.RLock()
@@ -258,10 +188,7 @@ class Agy(JsonRpcAdapter):
             orch["executor"] = self.orch_executor
         merged["orchestrator"] = orch
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(".tmp")
-            tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            tmp.replace(target)
+            util.write_atomic(target, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             return []
         return ["--cli_dir_name", cli_dir]
@@ -270,8 +197,10 @@ class Agy(JsonRpcAdapter):
         self.start([*util.resolve("agy"), "acp", "--stdio",
                     *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
 
-    def request(self, method: str, params: dict, then=None) -> int:
-        return self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
+    def _acp_req(self, method: str, params: Json, cb=None) -> int:
+        if cb is None:
+            return self.request(method, params)
+        return self.request(method, params, lambda res: cb(res, None), lambda err: cb(None, err))
 
     def _meta(self) -> dict:
         if not self.instructions:
@@ -372,7 +301,7 @@ class Agy(JsonRpcAdapter):
                         fin = left[0] == 0
                     if fin and done:
                         done()
-            self.request(method, params, wrapped)
+            self._acp_req(method, params, wrapped)
 
     def session_ready(self, res: dict | None, err: dict | None) -> None:
         self.replaying = False
@@ -383,8 +312,8 @@ class Agy(JsonRpcAdapter):
                 # Stale or missing conversation ID: fall back to a fresh session.
                 self.conv = ""
                 self.resume = False
-                self.request("session/new",
-                             {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
+                self._acp_req("session/new",
+                              {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
                 return
             msg = (err or {}).get("message") if isinstance(err, dict) else "Failed to start agy ACP session"
             self.b.note(str(msg), err=True)
@@ -445,12 +374,12 @@ class Agy(JsonRpcAdapter):
             self.conv = convs[0][1] if convs else ""
         if self.resume and self.conv:
             self.replaying = True
-            self.request("session/load",
-                         {"sessionId": self.conv, "cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()},
-                         self.session_ready)
+            self._acp_req("session/load",
+                          {"sessionId": self.conv, "cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()},
+                          self.session_ready)
         else:
-            self.request("session/new",
-                         {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
+            self._acp_req("session/new",
+                          {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
 
     def handle(self, c: Command) -> None:
         if isinstance(c, Say):
@@ -459,11 +388,9 @@ class Agy(JsonRpcAdapter):
             if command in INFO_COMMANDS:
                 self.b.user(text)
                 try:
-                    out = subprocess.run([*util.resolve("agy"), "-p", text, "--output-format", "json",
-                                          *(["--model", self.model] if self.model else [])], capture_output=True,
-                                         text=True, encoding="utf-8", errors="replace", timeout=30,
-                                         cwd=self.cwd, **util.SUBPROCESS_KW)
-                    result = json.loads(out.stdout)
+                    out = util.run_text([*util.resolve("agy"), "-p", text, "--output-format", "json",
+                                         *(["--model", self.model] if self.model else [])], cwd=self.cwd, timeout=30)
+                    result = json.loads(out)
                     if result.get("status") == "ERROR":
                         raise ValueError(result.get("error") or "agy command failed")
                     response = result.get("response") or json.dumps((result.get("command") or {}).get("data") or {},
@@ -507,7 +434,7 @@ class Agy(JsonRpcAdapter):
                 self.working(False)
             self.usage()
 
-        self.request("session/prompt", {"sessionId": self.conv, "prompt": [{"type": "text", "text": text}]}, on_turn)
+        self._acp_req("session/prompt", {"sessionId": self.conv, "prompt": [{"type": "text", "text": text}]}, on_turn)
 
     def command(self, c: Command) -> None:
         match c:
@@ -599,38 +526,35 @@ class Agy(JsonRpcAdapter):
                 convs = [c for c in convs if arg.lower() in c[0].lower() or arg == c[1]]
             self.pick("Resume which conversation?", convs[:12], self.switch)
 
-        self.request("session/list", {"cwd": self.cwd}, then)
+        self._acp_req("session/list", {"cwd": self.cwd}, then)
 
+    MODES = (("Ask before tools", "ask"), ("Accept edits", "accept-edits"),
+             ("Auto (safe commands)", "auto"), ("Plan", "plan"), ("Skip permissions (YOLO)", "yolo"))
     MODE_ALIASES = {"default": "ask", "bypass": "yolo", "bypasspermissions": "yolo"}
+    MODE_TITLE = "Agent mode"
 
-    def slash_mode(self, arg: str) -> None:
-        modes = [("Ask before tools", "ask"), ("Accept edits", "accept-edits"),
-                 ("Auto (safe commands)", "auto"), ("Plan", "plan"), ("Skip permissions (YOLO)", "yolo")]
-        norm = self.MODE_ALIASES.get(arg.strip().lower(), arg.strip().lower()) if arg else ""
-        if norm not in {value for _, value in modes}:
-            return self.pick("Agent mode", modes, self.slash_mode)
-        arg = norm
+    def set_mode(self, mode: str) -> None:
         was_yolo = self.yolo
-        self.mode = "" if arg == "ask" else arg
-        self.yolo = arg == "yolo"
+        self.mode = "" if mode == "ask" else mode
+        self.yolo = mode == "yolo"
         self.allow_all = False
         self.b.pref(mode=self.mode, yolo=self.yolo)
         # Switching out of --dangerously-skip-permissions requires restarting agy acp without the flag.
         if was_yolo and not self.yolo:
             self.bar()
-            self.b.note(f"Mode: {arg}")
+            self.b.note(f"Mode: {mode}")
             self.restart()
             return
-        mode_id = "default" if arg in ("ask", "yolo") else arg
+        mode_id = "default" if mode in ("ask", "yolo") else mode
         self.current_mode = mode_id
         if self.ready and self.conv:
             def on_mode(_res, err):
                 if err:
                     self.b.note(f"Couldn't switch mode: {err.get('message') or err}", err=True)
                 self.bar()
-            self.request("session/set_mode", {"sessionId": self.conv, "modeId": mode_id}, on_mode)
+            self._acp_req("session/set_mode", {"sessionId": self.conv, "modeId": mode_id}, on_mode)
         self.bar()
-        self.b.note(f"Mode: {arg}")
+        self.b.note(f"Mode: {mode}")
 
     def slash_compact(self, arg: str) -> None:
         if self.busy:
@@ -663,8 +587,7 @@ class Agy(JsonRpcAdapter):
         if non_orch and any(EFFORT_RE.search(m) for _, m in non_orch):
             return non_orch
         try:
-            out = subprocess.run([*util.resolve("agy"), "models"], capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=60, **util.SUBPROCESS_KW).stdout
+            out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
             parsed = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
                       (line.partition("\t") for line in out.splitlines())
                       if mid.strip() and "orchestrator" not in mid.lower()]
@@ -810,8 +733,8 @@ class Agy(JsonRpcAdapter):
                 elif isinstance(res, dict):
                     self._apply_config_options(res.get("configOptions"))
                 self.bar()
-            self.request("session/set_config_option",
-                         {"sessionId": self.conv, "configId": "thought_level", "value": effort}, on_effort)
+            self._acp_req("session/set_config_option",
+                          {"sessionId": self.conv, "configId": "thought_level", "value": effort}, on_effort)
         self.bar()
         self.b.note(f"Effort: {effort}")
 
@@ -824,8 +747,7 @@ class Agy(JsonRpcAdapter):
         models = list(self.available_models)
         if not models:
             try:
-                out = subprocess.run([*util.resolve("agy"), "models"], capture_output=True, text=True, encoding="utf-8",
-                                     errors="replace", timeout=60, **util.SUBPROCESS_KW).stdout
+                out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
                 models = [(name.strip() or mid.strip(), mid.strip()) for mid, _, name in
                           (line.partition("\t") for line in out.splitlines()) if mid.strip()]
             except (OSError, subprocess.TimeoutExpired) as e:
@@ -872,17 +794,13 @@ class Agy(JsonRpcAdapter):
                 elif isinstance(res, dict):
                     self._apply_config_options(res.get("configOptions"))
                 self.bar()
-            self.request("session/set_config_option",
-                         {"sessionId": self.conv, "configId": "model", "value": model}, on_model)
+            self._acp_req("session/set_config_option",
+                          {"sessionId": self.conv, "configId": "model", "value": model}, on_model)
         self.bar()
         self.usage()
         self.b.note(f"Model: {model}")
         if eff:
             self.set_effort(eff)
-
-    def restart(self) -> None:
-        self.restarting = True
-        self.kill()
 
     def bar(self) -> None:
         self._sync_cached_usage()
@@ -922,16 +840,11 @@ class Agy(JsonRpcAdapter):
         return 0.0, []
 
     def _write_usage_cache(self, ts: float, groups: list[dict]) -> None:
-        tmp = self._usage_cache_path.with_name(f".agy-usage.{os.getpid()}.tmp")
         try:
-            tmp.write_text(json.dumps({"ts": ts, "groups": groups}), encoding="utf-8")
-            os.replace(tmp, self._usage_cache_path)
+            util.write_atomic(self._usage_cache_path, json.dumps({"ts": ts, "groups": groups}))
             self._usage_mtime = self._usage_cache_path.stat().st_mtime
         except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            pass
 
     def _sync_cached_usage(self) -> bool:
         ts, groups = self._read_usage_cache()
@@ -965,9 +878,8 @@ class Agy(JsonRpcAdapter):
 
         def go():
             try:
-                out = subprocess.run([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"],
-                                     capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                     timeout=60, cwd=self.cwd, **util.SUBPROCESS_KW).stdout
+                out = util.run_text([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"],
+                                    cwd=self.cwd, timeout=60)
                 groups = (json.loads(out).get("command") or {}).get("data", {}).get("groups") or []
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                 return
@@ -1030,7 +942,7 @@ class Agy(JsonRpcAdapter):
             done = status in ("completed", "failed", "cancelled")
             self.b.msg(f"tool-{tid}", [{"kind": "tool", "id": tid, "name": name, "args": args}], final=done)
             if done:
-                out = _tool_output(u)
+                out = util.acp_tool_output(u, strip_headers=True)
                 self.b.tool_end(tid, out, err=(status != "completed"))
                 self.tools.pop(tid, None)
         elif kind == "usage_update":
@@ -1127,94 +1039,64 @@ class Agy(JsonRpcAdapter):
             self.send({"jsonrpc": "2.0", "id": req_id,
                        "error": {"code": -32601, "message": f"Unsupported client method: {method}"}})
 
-    def run_btw(self, btw_id: str, question: str) -> None:
+    def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw by forking the active ACP session, prompting without tools, and closing the fork."""
         with self.qlock:
             ready, conv = self.ready, self.conv
         if not ready or not conv:
-            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            Side(bid).finish(self.b, "Wait for the session to start before using /btw.")
             return
 
         def on_fork(res, err):
             if err or not isinstance(res, dict) or not res.get("sessionId"):
                 msg = (err.get("message") if isinstance(err, dict) else str(err)) if err else "Could not fork session."
-                self.b.btw_done(btw_id, str(msg or "agy /btw fork failed"), err=True)
+                Side(bid).finish(self.b, str(msg or "agy /btw fork failed"))
                 return
             fork_sid = str(res["sessionId"])
-            st = {"id": btw_id, "text": "", "aborted": False, "prompting": True}
-            with self._btw_lock:
+            side = Side(bid)
+            with self.sides_lock:
                 self._btw_conv_ids.add(fork_sid)
-                self._btw_sessions[fork_sid] = st
+                self.sides[fork_sid] = side
 
             def on_prompt(pres, perr):
-                with self._btw_lock:
-                    cur = self._btw_sessions.pop(fork_sid, st)
+                cur = self.btw_end(fork_sid) or side
                 self.request("session/close", {"sessionId": fork_sid})
-                text = cur["text"].strip()
-                stop = pres.get("stopReason") if isinstance(pres, dict) else ""
-                if cur["aborted"] or stop == "cancelled":
-                    self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
-                elif perr:
-                    emsg = perr.get("message") if isinstance(perr, dict) else str(perr)
-                    self.b.btw_done(btw_id, str(emsg or "agy /btw failed"), err=True)
-                else:
-                    self.b.btw_done(btw_id, text or "(no response)")
+                if util.obj(pres).get("stopReason") == "cancelled":
+                    cur.aborted = True
+                emsg = (perr.get("message") if isinstance(perr, dict) else str(perr)) if perr else None
+                cur.finish(self.b, str(emsg or "agy /btw failed") if perr else None)
 
-            self.request("session/prompt", {
+            self._acp_req("session/prompt", {
                 "sessionId": fork_sid,
                 "prompt": [{"type": "text", "text": btw_prompt(question)}],
             }, on_prompt)
 
-        self.request("session/fork", {"sessionId": conv, "cwd": self.cwd, "mcpServers": []}, on_fork)
+        self._acp_req("session/fork", {"sessionId": conv, "cwd": self.cwd, "mcpServers": []}, on_fork)
 
-    def btw_abort(self, btw_id: str) -> None:
-        super().btw_abort(btw_id)
-        to_cancel: list[str] = []
-        with self._btw_lock:
-            for fsid, st in self._btw_sessions.items():
-                if not btw_id or st["id"] == btw_id:
-                    st["aborted"] = True
-                    to_cancel.append(fsid)
-        for fsid in to_cancel:
-            self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": fsid}})
+    def btw_cancel(self, key: str, _side: Side) -> None:
+        self.notify("session/cancel", {"sessionId": key})
 
     def event(self, msg: dict) -> None:
-        params = msg.get("params") or {}
+        params = util.obj(msg.get("params"))
         sid = params.get("sessionId")
-        btw_sessions = getattr(self, "_btw_sessions", None)
         if "method" in msg and "id" in msg:
-            is_btw = False
-            if sid and btw_sessions:
-                with self._btw_lock:
-                    is_btw = sid in btw_sessions
-            if is_btw:
+            if sid and self.btw_get(sid):
                 if msg["method"] == "session/request_permission":
-                    self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                    self.reply(msg["id"], {"outcome": {"outcome": "cancelled"}})
                 elif msg["method"] == "elicitation/create":
-                    self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"action": "decline"}})
+                    self.reply(msg["id"], {"action": "decline"})
                 else:
-                    self.send({"jsonrpc": "2.0", "id": msg["id"],
-                               "error": {"code": -32601, "message": "Disabled during /btw"}})
+                    self.reply(msg["id"], error="Disabled during /btw", code=-32601)
                 return
             self._on_server_request(msg["id"], str(msg["method"]), params)
         elif "id" in msg:
-            then = self.pop_pending(msg["id"])
-            if then:
-                then(msg.get("result"), msg.get("error"))
+            self.response(msg)
         elif msg.get("method") == "session/update":
             upd = params.get("update")
             if sid:
-                btw = None
-                if btw_sessions:
-                    with self._btw_lock:
-                        btw = btw_sessions.get(sid)
-                if btw is not None:
-                    if btw.get("prompting") and isinstance(upd, dict) and upd.get("sessionUpdate") == "agent_message_chunk":
-                        c = upd.get("content") or {}
-                        if c.get("type") == "text" and c.get("text"):
-                            delta = str(c["text"])
-                            btw["text"] += delta
-                            self.b.btw_delta(btw["id"], delta)
+                if side := self.btw_get(sid):
+                    if isinstance(upd, dict) and upd.get("sessionUpdate") == "agent_message_chunk":
+                        side.add(self.b, util.extract_text(upd.get("content")))
                     return
                 if self.conv and sid != self.conv:
                     return
@@ -1228,7 +1110,7 @@ class Agy(JsonRpcAdapter):
             self.ready = False
             self.active_turns = 0
             self.asks = {}
-        self.request("initialize", {
+        self._acp_req("initialize", {
             "protocolVersion": 1,
             "clientCapabilities": {"elicitation": {"form": {}}},
             "clientInfo": {"name": "deck", "version": "1.0"},

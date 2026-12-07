@@ -12,8 +12,8 @@ import urllib.request
 from pathlib import Path
 
 from . import util
-from .adapter import JsonRpcAdapter, btw_prompt
-from .protocol import Abort, Answer, Command, Rename, Say
+from .adapter import Done, JsonRpcAdapter, Side, btw_prompt, fuzzy, read_text
+from .protocol import Abort, Answer, Command, Json, Rename, Say
 from .util import OUT_LIMIT
 
 
@@ -35,8 +35,7 @@ def live_models(args):
         if auth.get("auth_mode") != "chatgpt":
             return None
         token = auth["tokens"]["access_token"]
-        version = subprocess.run([*util.resolve("codex"), "--version"], capture_output=True, text=True,
-                                 timeout=10, check=True, **util.SUBPROCESS_KW).stdout.strip().split()[-1]
+        version = util.run_text([*util.resolve("codex"), "--version"], timeout=10, check=True).strip().split()[-1]
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.\-]+)?", version):
             return None
         url = "https://chatgpt.com/backend-api/codex/models?" + urllib.parse.urlencode({"client_version": version})
@@ -100,8 +99,6 @@ class Codex(JsonRpcAdapter):
         super().__init__(*a)
         self.thread, self.turn, self.queue, self.asks = None, None, [], {}
         self._qlock = threading.RLock()
-        self._btw_threads: dict[str, dict] = {}
-        self._btw_err_cbs: dict[int, object] = {}
         self.stop_pending = False  # Stop can arrive before turn/started supplies its id.
         self.parts = ["", "", ""]  # the bar: model, effort, mode
         self.goal = ""  # the bar's Goal chip (set_goal)
@@ -120,48 +117,26 @@ class Codex(JsonRpcAdapter):
             self.yolo = self.mode == "yolo"
         self._mode_override = False
         self.fresh = False  # already fell back to a new thread
-        self.instructions = ""
-        if "--deck-context" in self.args:
-            i = self.args.index("--deck-context")
-            if i + 1 < len(self.args):
-                try:
-                    self.instructions = Path(self.args[i + 1]).read_text(encoding="utf-8")
-                except OSError:
-                    self.instructions = ""
-                del self.args[i:i + 2]
+        self.instructions = read_text(self.flag("--deck-context"))
         self.start([*util.resolve("codex"), "app-server", *self.args])
 
-    def _request_or_err(self, method: str, params: dict, then=None, *, on_error=None):
-        if on_error is not None and getattr(self.request, "__func__", None) is Codex.request:
-            return self.request(method, params, then, on_error=on_error)
-        return self.request(method, params, then)
-
-    def request(self, method: str, params: dict, then=None, *, on_error=None):
-        def register_err(rid) -> None:
-            if on_error is not None:
-                with self._btw_lock:
-                    self._btw_err_cbs[rid] = on_error
-
-        return self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then, before_send=register_err)
-
-    def run_btw(self, btw_id: str, question: str) -> None:
+    def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw on an ephemeral forked Codex thread inside the active app-server."""
         with self._qlock:
             tid = self.thread
         if not tid:
-            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            Side(bid).finish(self.b, "Wait for the session to start before using /btw.")
             return
 
-        def fail(msg: str) -> None:
-            self.b.btw_done(btw_id, msg or "Codex /btw failed", err=True)
+        def fail(err: Json) -> None:
+            Side(bid).finish(self.b, str(err.get("message") or "Codex /btw failed"))
 
-        def on_fork(res: dict) -> None:
-            fork_tid = (res.get("thread") or {}).get("id")
+        def on_fork(res: Json) -> None:
+            fork_tid = str(util.obj(util.obj(res).get("thread")).get("id") or "")
             if not fork_tid:
-                return fail("Codex did not return a forked thread id.")
-            state = {"id": btw_id, "text": "", "turn_id": None, "aborted": False}
-            with self._btw_lock:
-                self._btw_threads[fork_tid] = state
+                Side(bid).finish(self.b, "Codex did not return a forked thread id.")
+                return
+            self.btw_side(fork_tid, Side(bid))
             turn_params = {
                 "threadId": fork_tid,
                 "input": [{"type": "text", "text": btw_prompt(question)}],
@@ -170,12 +145,11 @@ class Codex(JsonRpcAdapter):
                 **({"model": self.model} if self.model else {}),
             }
 
-            def on_turn_err(msg: str) -> None:
-                with self._btw_lock:
-                    self._btw_threads.pop(fork_tid, None)
-                fail(msg)
+            def on_turn_err(err: Json) -> None:
+                self.btw_end(fork_tid)
+                fail(err)
 
-            self.request("turn/start", turn_params, on_error=on_turn_err)
+            self.request("turn/start", turn_params, fail=on_turn_err)
 
         fork_params = {
             "threadId": tid,
@@ -186,69 +160,40 @@ class Codex(JsonRpcAdapter):
             "approvalPolicy": "never",
             **({"model": self.model} if self.model else {}),
         }
-        self.request("thread/fork", fork_params, on_fork, on_error=fail)
+        self.request("thread/fork", fork_params, on_fork, fail)
 
-    def btw_abort(self, btw_id: str) -> None:
-        super().btw_abort(btw_id)
-        to_cancel: list[tuple[str, str]] = []
-        with self._btw_lock:
-            for tid, st in self._btw_threads.items():
-                if not btw_id or st["id"] == btw_id:
-                    st["aborted"] = True
-                    if st.get("turn_id"):
-                        to_cancel.append((tid, st["turn_id"]))
-        for tid, turn_id in to_cancel:
-            self.request("turn/interrupt", {"threadId": tid, "turnId": turn_id})
+    def btw_cancel(self, key: str, side: Side) -> None:
+        if side.turn:
+            self.request("turn/interrupt", {"threadId": key, "turnId": side.turn})
 
-    def _btw_event(self, tid: str, method: str, params: dict, req_id=None) -> bool:
-        threads = getattr(self, "_btw_threads", None)
-        if not threads:
-            return False
-        with self._btw_lock:
-            st = threads.get(tid)
-        if st is None:
+    def _btw_event(self, tid: str, method: str, params: Json, req_id: object = None) -> bool:
+        side = self.btw_get(tid)
+        if side is None:
             return False
         if req_id is not None:
             # Never allow tool approvals or user-input prompts from a /btw side question.
-            if method == "item/tool/requestUserInput":
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"answers": {}}})
-            elif method == "item/permissions/requestApproval":
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"permissions": {}}})
-            else:
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"decision": "decline"}})
+            result: Json = ({"answers": {}} if method == "item/tool/requestUserInput" else
+                            {"permissions": {}} if method == "item/permissions/requestApproval" else {"decision": "decline"})
+            self.reply(req_id, result)
             return True
         if method == "turn/started":
-            turn_id = (params.get("turn") or {}).get("id")
-            with self._btw_lock:
-                st["turn_id"] = turn_id
-                aborted = st["aborted"]
-            if aborted and turn_id:
-                self.request("turn/interrupt", {"threadId": tid, "turnId": turn_id})
+            side.turn = str(util.obj(params.get("turn")).get("id") or "")
+            if side.aborted and side.turn:
+                self.request("turn/interrupt", {"threadId": tid, "turnId": side.turn})
         elif method in ("item/agentMessage/delta", "item/plan/delta"):
-            delta = params.get("delta", "")
-            if delta:
-                with self._btw_lock:
-                    st["text"] += delta
-                self.b.btw_delta(st["id"], delta)
+            side.add(self.b, str(params.get("delta") or ""))
         elif method == "item/completed":
-            it = params.get("item") or {}
-            if it.get("type") in ("agentMessage", "plan") and it.get("text"):
-                with self._btw_lock:
-                    if not st["text"]:
-                        st["text"] = str(it["text"])
+            it = util.obj(params.get("item"))
+            if it.get("type") in ("agentMessage", "plan") and it.get("text") and not side.text:
+                side.text = str(it["text"])
         elif method == "turn/completed":
-            turn = params.get("turn") or {}
-            with self._btw_lock:
-                st = self._btw_threads.pop(tid, st)
-            text = st["text"].strip()
+            turn = util.obj(params.get("turn"))
+            side = self.btw_end(tid) or side
             status = turn.get("status")
-            if st["aborted"] or status == "interrupted":
-                self.b.btw_done(st["id"], f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
-            elif status == "failed":
-                err_msg = ((turn.get("error") or {}).get("message")) or "The side question failed"
-                self.b.btw_done(st["id"], err_msg, err=True)
-            else:
-                self.b.btw_done(st["id"], text or "(no response)")
+            if status == "interrupted":
+                side.aborted = True
+            err = str(util.obj(turn.get("error")).get("message") or "The side question failed") if status == "failed" else None
+            side.finish(self.b, err)
         return True
 
     def policy(self) -> dict:
@@ -278,16 +223,11 @@ class Codex(JsonRpcAdapter):
             pass
 
     def _write_cached_limits(self, ts: float) -> None:
-        tmp = self._limits_cache_path.with_name(f".codex-limits.{os.getpid()}.tmp")
         try:
-            tmp.write_text(json.dumps({"ts": ts, "limits": self.limits}), encoding="utf-8")
-            os.replace(tmp, self._limits_cache_path)
+            util.write_atomic(self._limits_cache_path, json.dumps({"ts": ts, "limits": self.limits}))
             self._limits_mtime = self._limits_cache_path.stat().st_mtime
         except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+            pass
 
     def bar(self) -> None:
         self._sync_cached_limits()
@@ -335,15 +275,15 @@ class Codex(JsonRpcAdapter):
                     if self._mode_override and self.mode in self.MODE_SPECS:
                         approval, _, sandbox_policy = self.MODE_SPECS[self.mode]
                         mode_params = {"approvalPolicy": approval, "sandboxPolicy": sandbox_policy}
-                    def on_start_err(msg: str) -> None:
-                        self.b.note(msg, err=True)
+                    def on_start_err(err: Json) -> None:
+                        self.b.note(str(err.get("message") or "Codex error"), err=True)
                         if not self.turn:
                             self.working(False)
 
-                    self._request_or_err("turn/start", {"threadId": thread, "input": inp,
-                                                        **({"model": self.model} if self.model else {}),
-                                                        **({"effort": self.effort} if self.effort else {}),
-                                                        **mode_params}, on_error=on_start_err)
+                    self.request("turn/start", {"threadId": thread, "input": inp,
+                                                **({"model": self.model} if self.model else {}),
+                                                **({"effort": self.effort} if self.effort else {}),
+                                                **mode_params}, fail=on_start_err)
                     self.working(True)
             case Abort() if self.turn:
                 self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
@@ -503,14 +443,14 @@ class Codex(JsonRpcAdapter):
             return self.request("thread/goal/get", {"threadId": self.thread},
                                 lambda res: self.b.note(self.goal_text(res.get("goal")) or "No goal is currently set."))
         st = {"pause": "paused", "resume": "active"}.get(word)
-        def on_goal_err(msg: str) -> None:
-            self.b.note(msg, err=True)
+        def on_goal_err(err: Json) -> None:
+            self.b.note(str(err.get("message") or "Codex error"), err=True)
             if not self.turn:
                 self.working(False)
 
-        self._request_or_err("thread/goal/set", {"threadId": self.thread, "origin": "user",
-                                                 **({"status": st} if st else {"objective": arg, "status": "active"})},
-                             lambda res: self.set_goal(res.get("goal")), on_error=on_goal_err)
+        self.request("thread/goal/set", {"threadId": self.thread, "origin": "user",
+                                         **({"status": st} if st else {"objective": arg, "status": "active"})},
+                     lambda res: self.set_goal(util.obj(res).get("goal")), on_goal_err)
         if not st or st == "active":
             self.working(True)  # it starts on the goal at once
 
@@ -532,31 +472,16 @@ class Codex(JsonRpcAdapter):
 
     def set_model(self, model: str) -> None:
         self.model = self.parts[0] = model  # Codex takes it with the next turn
-        self.b.pref(model=model)
-        self.bar()
-        self.b.note(f"Model: {model} (from the next message)")
-        self.b.state("your_turn")
+        self.next_turn("Model", model, model=model)
 
     def set_effort(self, effort: str) -> None:
         self.effort = self.parts[1] = effort
-        self.b.pref(effort=effort)
-        self.bar()
-        self.b.note(f"Effort: {effort} (from the next message)")
-        self.b.state("your_turn")
+        self.next_turn("Effort", effort, effort=effort)
 
-    def slash_mode(self, arg: str) -> None:
-        raw = arg.strip().lower()
-        norm = raw if raw in self.MODE_SPECS else self.MODE_ALIASES.get(raw, "")
-        if not norm:
-            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
-        self.mode = norm
-        self.yolo = norm == "yolo"
-        self._mode_override = True
-        self.b.pref(mode=norm, yolo=self.yolo)
-        self.parts[2] = norm
-        self.bar()
-        self.b.note(f"Mode: {norm} (from the next message)")
-        self.b.state("your_turn")
+    def set_mode(self, mode: str) -> None:
+        self.mode, self.yolo, self._mode_override = mode, mode == "yolo", True
+        self.parts[2] = mode
+        self.next_turn("Mode", mode, mode=mode, yolo=self.yolo)
 
     def slash_effort(self, arg: str) -> None:
         """/effort [level]: the levels the current model supports (model/list)."""
@@ -578,13 +503,12 @@ class Codex(JsonRpcAdapter):
             then(models)
 
     def slash_model(self, arg: str) -> None:
-        def then(res):
-            models = [(m.get("displayName") or m.get("model"), m.get("model") or m.get("id"))
-                      for m in (res or {}).get("data") or [] if not m.get("hidden")]
-            hits = [m for m in models if arg.lower() in m[0].lower() or arg.lower() in m[1].lower()]
-            exact = [m for m in hits if arg.lower() in (m[0].lower(), m[1].lower())]
-            if arg and len(exact or hits) == 1:
-                self.set_model((exact or hits)[0][1])
+        def then(res: Json) -> None:
+            models = [(str(m.get("displayName") or m.get("model")), str(m.get("model") or m.get("id")))
+                      for m in map(util.obj, util.arr(util.obj(res).get("data"))) if not m.get("hidden")]
+            hits = fuzzy(arg, models, lambda n, _: n, lambda _, mid: mid) if arg else models
+            if arg and len(hits) == 1:
+                self.set_model(hits[0][1])
             else:
                 self.pick("Which model?", hits or models, self.set_model)
         models = live_models(self.args)
@@ -705,27 +629,19 @@ class Codex(JsonRpcAdapter):
             elif method == "error":
                 self.b.note(((params.get("error") or {}).get("message")) or "Codex error", err=True)
         elif "id" in ev:  # a response to one of ours
-            then = self.pop_pending(ev["id"])
-            on_err = None
-            if getattr(self, "_btw_err_cbs", None):
-                with self._btw_lock:
-                    on_err = self._btw_err_cbs.pop(ev["id"], None)
-            if "error" in ev:
-                msg = (ev["error"] or {}).get("message") or "Codex error"
-                if on_err is not None:
-                    on_err(msg)
-                    return
-                if not self.thread and then == self.thread_ready and self.resume and not self.fresh:
-                    # the saved thread can't be reopened (deleted, or it never got a message): start a new one
-                    self.fresh = True
-                    self.b.note(f"Couldn't continue that conversation ({msg}): a new one")
-                    self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready)
-                    return
-                self.b.note(msg, err=True)
-                if not self.thread and then in (self.thread_ready, self.resume_newest):
-                    self.b.state("failed")
-            elif then:
-                then(ev.get("result") or {})
+            self.response(ev)
+
+    def failed(self, err: Json, then: Done | None) -> None:
+        msg = str(err.get("message") or "Codex error")
+        if not self.thread and then == self.thread_ready and self.resume and not self.fresh:
+            # the saved thread can't be reopened (deleted, or it never got a message): start a new one
+            self.fresh = True
+            self.b.note(f"Couldn't continue that conversation ({msg}): a new one")
+            self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready)
+            return
+        self.b.note(msg, err=True)
+        if not self.thread and then in (self.thread_ready, self.resume_newest):
+            self.b.state("failed")
 
     def run(self, first: str) -> int:
         self.parts = [self.model or "", self.effort or "", self.mode or ("yolo" if self.yolo else "workspace-write")]

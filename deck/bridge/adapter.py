@@ -157,8 +157,6 @@ class Adapter:
         self.aborted = False  # Stop came: what is held is not sent when the turn ends
         self.sides: dict[str, Side] = {}  # /btw side questions, by process or fork id
         self.sides_lock = threading.Lock()
-        self._btw_lock = self.sides_lock  # temporary step-1 alias (removed in step 2)
-        self._btw_procs: dict[str, Json] = {}  # temporary step-1 alias (removed in step 2)
         self.picks: dict[str, tuple[Callable[[Any], object], dict[str, Any]]] = {}  # pick() cards still open
         self.quiz: Quiz | None = None
         self.menu: str | None = None  # the page's tool row asked for a small menu (its request id): pick() goes there
@@ -456,16 +454,12 @@ class Adapter:
     def btw_abort(self, bid: str) -> None:
         with self.sides_lock:
             hit = [(k, s) for k, s in self.sides.items() if not bid or s.id == bid]
-            legacy = [e for k, e in self._btw_procs.items() if not bid or k == bid]
         for key, side in hit:
             side.aborted = True
             if side.proc:
                 util.kill_tree(side.proc)
             else:
                 self.btw_cancel(key, side)
-        for e in legacy:
-            e["aborted"] = True
-            util.kill_tree(e.get("proc"))
 
     def btw_cancel(self, key: str, side: Side) -> None:
         """Stop a side question running in a fork of the agent's conversation."""
@@ -543,8 +537,6 @@ class Adapter:
         self.b.note(f"{what}: {value} (from the next message)")
         self.b.state("your_turn")
 
-    scan_conversations = staticmethod(scan_conversations)  # temporary step-1 alias (removed in step 2)
-
 
 type Done = Callable[[Any], object]
 type Fail = Callable[[Json], object]
@@ -564,24 +556,6 @@ class JsonRpcAdapter(Adapter):
             self.n += 1
             self.pending[self.n] = (then, fail)
             return self.n
-
-    def rpc(self, msg: Json, then: Any = None, *, prefix: str = "",
-            before_send: Callable[[Any], object] | None = None) -> Any:
-        """Temporary step-1 compatibility for adapters not yet migrated in step 2."""
-        with self.nlock:
-            self.n += 1
-            rid: Any = f"{prefix}{self.n}" if prefix else self.n
-            if then is not None:
-                self.pending[rid] = (then, None)
-        if before_send is not None:
-            before_send(rid)
-        self.send({**msg, "id": rid})
-        return rid
-
-    def pop_pending(self, rid: Any) -> Any:
-        with self.nlock:
-            entry = self.pending.pop(rid, None)
-        return entry[0] if entry else None
 
     def request(self, method: str, params: Json, then: Done | None = None, fail: Fail | None = None) -> int:
         """then(result) when it answers; fail(error) when it refuses (default: failed())."""

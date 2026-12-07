@@ -9,16 +9,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from deck.bridge import main as _main
-from deck.bridge.adapter import Adapter  # noqa: F401
-from deck.bridge.agy import Agy  # noqa: F401
-from deck.bridge.bridge import AGENT_FROM, STAMP, Bridge  # noqa: F401
-from deck.bridge.claude import Claude  # noqa: F401
-from deck.bridge.codex import Codex  # noqa: F401
-from deck.bridge.opencode import OpenCode  # noqa: F401
-from deck.bridge.pi import Pi  # noqa: F401
-from deck.bridge.util import OUT_LIMIT, WINDOWS, resolve  # noqa: F401
+from deck.bridge.adapter import Adapter
+from deck.bridge.agy import Agy
+from deck.bridge.bridge import AGENT_FROM, STAMP, Bridge
+from deck.bridge.claude import Claude
+from deck.bridge.codex import Codex
+from deck.bridge.opencode import OpenCode
+from deck.bridge.pi import Pi
+from deck.bridge.util import OUT_LIMIT, WINDOWS, resolve
 
 main = _main.main
+__all__ = ["AGENT_FROM", "OUT_LIMIT", "STAMP", "WINDOWS", "Adapter", "Agy", "Bridge", "Claude", "Codex", "OpenCode",
+           "Pi", "main", "resolve"]
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

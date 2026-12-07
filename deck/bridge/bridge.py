@@ -21,8 +21,6 @@ from .protocol import (
     Ask,
     AskId,
     Block,
-    Btw,
-    BtwDelta,
     ChatEvent,
     Checkpoint,
     Clear,
@@ -283,13 +281,6 @@ class Bridge:
 
     def note(self, text: str, err: bool = False) -> None:
         self.emit(Note(text, err))
-
-    def btw_delta(self, btw_id: str, delta: str) -> None:
-        if delta:
-            self.emit(BtwDelta(btw_id, delta))
-
-    def btw_done(self, btw_id: str, text: str, err: bool = False) -> None:
-        self.emit(Btw(btw_id, status="error" if err else "done", text=text))
 
     def name(self, name: str | None) -> None:
         if name and name != self.status["name"]:

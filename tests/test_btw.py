@@ -101,9 +101,10 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
 
         def run_btw(self, btw_id, question):
             seen.append(("btw", btw_id, question))
-            self.b.btw_delta(btw_id, "Quick ")
-            self.b.btw_delta(btw_id, "answer")
-            self.b.btw_done(btw_id, "Quick answer")
+            side = adapter_mod.Side(btw_id)
+            side.add(self.b, "Quick ")
+            side.add(self.b, "answer")
+            side.finish(self.b)
 
     a = Dummy(bridge, [], False, str(tmp_path))
     a.working(True)
@@ -266,7 +267,7 @@ def test_pi_btw_forks_ephemeral_no_tools(offline, bridge, tmp_path, monkeypatch)
         captured["argv"] = argv
         return fake
 
-    monkeypatch.setattr(pi_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(util.subprocess, "Popen", fake_popen)
     p.run_btw("btw-pi1", "Quick check?")
 
     argv = captured["argv"]

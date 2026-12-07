@@ -1,30 +1,36 @@
 """Pi's adapter: pi --mode rpc (JSONL commands on stdin, responses and session events on stdout)."""
 import json
 import os
-import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from ..config import project_slug
 from . import util
-from .adapter import JsonRpcAdapter, btw_prompt
-from .protocol import Abort, Answer, Command, Rename, Say, Unqueued
+from .adapter import Adapter, Side, btw_prompt, fuzzy, scan_conversations
+from .protocol import Abort, Answer, Command, Json, Rename, Say, Unqueued
 from .util import OUT_LIMIT
 
 
-class Pi(JsonRpcAdapter):
+class Pi(Adapter):
     """pi --mode rpc: JSONL commands on stdin, responses and session events on stdout (Pi's docs/rpc.md)."""
 
-    def __init__(self, *a):
+    def __init__(self, *a: Any) -> None:
         super().__init__(*a)
+        self.n, self.pending = 0, dict[str, Callable[[Json], object]]()
         self.m, self.asks, self.provider, self.model_id, self.thinking = 0, {}, "", "", ""
         own = self.b.prev_resume if self.resume else ""  # its session file; else the folder's newest
         self.start([*util.resolve("pi"), "--mode", "rpc", *(["--session", own] if own else ["--continue"] if self.resume else []),
                     *self.args])
 
-    def rpc(self, cmd: dict, then=None) -> None:
+    def rpc(self, cmd: Json, then: Callable[[Json], object] | None = None) -> None:
         """A command whose response matters: then(data) runs on success (a failure shows as a note)."""
-        super().rpc(cmd, then, prefix="deck-")
+        self.n += 1
+        rid = f"deck-{self.n}"
+        if then is not None:
+            self.pending[rid] = then
+        self.send({**cmd, "id": rid})
 
     def conversations(self) -> list[tuple[str, str]]:
         """Pi's session files for this folder (no RPC lists them), labelled like its /resume."""
@@ -49,7 +55,7 @@ class Pi(JsonRpcAdapter):
                 return f"{time.strftime('%b %d %H:%M', time.localtime(mtime))}  {name or first}", str(f)
             return "", ""
 
-        return self.scan_conversations(list(d.glob("*.jsonl")), parse)
+        return scan_conversations(list(d.glob("*.jsonl")), parse)
 
     def slash_compact(self, arg: str) -> None:
         def done(data):
@@ -59,21 +65,21 @@ class Pi(JsonRpcAdapter):
 
     def slash_model(self, arg: str) -> None:
         """/model: pick from Pi's models; /model <name>: the one matching it (or a pick among several)."""
-        def choose(data):
-            models = data.get("models") or []
+        def choose(data: Json) -> None:
+            raw = [util.obj(m) for m in util.arr(data.get("models"))]
+            items = [(f"{m.get('name') or m.get('id')} ({m.get('provider')})", m) for m in raw]
             if arg:
-                a, full = arg.lower(), lambda m: f"{m.get('provider')}/{m.get('id')}".lower()
-                models = [m for m in models if a in (str(m.get("id")).lower(), full(m), str(m.get("name")).lower())] or \
-                         [m for m in models if a in f"{full(m)} {m.get('name')}".lower()]
-                if not models:
+                hits = fuzzy(arg, items, lambda _, m: str(m.get("id") or ""),
+                             lambda _, m: f"{m.get('provider')}/{m.get('id')}", lambda _, m: str(m.get("name") or ""))
+                if not hits:
                     self.b.note(f"No model matches {arg}", err=True)
                     return
-                if len(models) == 1:
-                    self.set_model(models[0])
+                if len(hits) == 1:
+                    self.set_model(hits[0][1])
                     return
-            models = sorted(models, key=lambda m: m.get("provider") != self.provider)  # the current provider's first
-            self.pick("Which model?", [(f"{m.get('name') or m.get('id')} ({m.get('provider')})", m) for m in models[:16]],
-                      self.set_model)
+                items = hits
+            items.sort(key=lambda x: x[1].get("provider") != self.provider)  # the current provider's first
+            self.pick("Which model?", items[:16], self.set_model)
         self.rpc({"type": "get_available_models"}, choose)
 
     def set_model(self, m: dict) -> None:
@@ -147,81 +153,44 @@ class Pi(JsonRpcAdapter):
         elif role == "bashExecution":
             self.b.note(f"$ {msg.get('command')}\n{msg.get('output', '')[-OUT_LIMIT:]}")
 
-    def run_btw(self, btw_id: str, question: str) -> None:
+    def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw in a forked, ephemeral, tool-less pi -p --mode json subprocess."""
         argv = [*util.resolve("pi"), "-p", "--no-session", "--no-tools", "--mode", "json"]
         sess = str(self.b.status.get("resume") or "")
         if sess and Path(sess).is_file():
             argv.extend(["--fork", sess])
-        pref_model = self.b.prefs.get("model") if isinstance(self.b.prefs.get("model"), dict) else {}
-        prov = str(pref_model.get("provider") or self.provider or "")
-        mid = str(pref_model.get("id") or self.model_id or "")
+        pref = util.obj(self.b.prefs.get("model"))
+        prov, mid = str(pref.get("provider") or self.provider or ""), str(pref.get("id") or self.model_id or "")
         if prov and mid:
             argv.extend(["--provider", prov, "--model", mid])
         elif mid:
             argv.extend(["--model", mid])
-        thinking = str(self.b.prefs.get("effort") or self.thinking or "")
-        if thinking:
+        if thinking := str(self.b.prefs.get("effort") or self.thinking or ""):
             argv.extend(["--thinking", thinking])
         argv.extend(["--", btw_prompt(question)])
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=self.cwd,
-            start_new_session=not util.WINDOWS,
-            **util.SUBPROCESS_KW,
-        )
-        entry = {"proc": proc, "aborted": False}
-        with self._btw_lock:
-            self._btw_procs[btw_id] = entry
-        parts: list[str] = []
-        final_text, err_msg = "", ""
-        err_chunks, err_thread = util.start_stderr_collector(proc.stderr)
-        try:
-            for raw in proc.stdout:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                et = ev.get("type")
-                if et == "message_update":
-                    u = ev.get("assistantMessageEvent") or {}
-                    if u.get("type") == "text_delta" and u.get("delta"):
-                        parts.append(u["delta"])
-                        self.b.btw_delta(btw_id, u["delta"])
-                elif et == "message_end":
-                    msg = ev.get("message") or {}
-                    if msg.get("role") == "assistant":
-                        txt = "".join(c.get("text", "") for c in msg.get("content") or [] if c.get("type") == "text")
-                        if txt:
-                            final_text = txt
-                        if msg.get("stopReason") == "error":
-                            err_msg = str(msg.get("errorMessage") or "The model returned an error")
-            code = proc.wait()
-            stderr = util.finish_stderr_collector(err_chunks, err_thread)
-            with self._btw_lock:
-                aborted = bool(entry.get("aborted"))
-            text = (final_text or "".join(parts)).strip()
-            if aborted:
-                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
-            elif err_msg or (code != 0 and not text):
-                self.b.btw_done(btw_id, err_msg or stderr or f"pi exited ({code})", err=True)
-            else:
-                self.b.btw_done(btw_id, text or "(no response)")
-        finally:
-            with self._btw_lock:
-                self._btw_procs.pop(btw_id, None)
+
+        def parse(ev: Json, side: Side) -> str | None:
+            et = ev.get("type")
+            if et == "message_update":
+                u = util.obj(ev.get("assistantMessageEvent"))
+                if u.get("type") == "text_delta":
+                    side.add(self.b, str(u.get("delta") or ""))
+            elif et == "message_end":
+                msg = util.obj(ev.get("message"))
+                if msg.get("role") == "assistant":
+                    if txt := util.text_of(msg.get("content")):
+                        side.text = txt
+                    if msg.get("stopReason") == "error":
+                        return str(msg.get("errorMessage") or "The model returned an error")
+            return None
+
+        self.btw_proc(bid, argv, parse)
 
     def event(self, ev: dict) -> None:
         t = ev.get("type")
         if t == "response":
             data = ev.get("data") or {}
-            then = self.pop_pending(ev.get("id"))
+            then = self.pending.pop(ev.get("id"), None)
             if then and ev.get("success"):
                 then(data)
             elif ev.get("command") == "get_messages" and ev.get("success"):

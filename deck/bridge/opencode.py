@@ -13,26 +13,9 @@ import urllib.request
 from pathlib import Path
 
 from . import util
-from .adapter import Adapter, btw_prompt
+from .adapter import Adapter, Side, btw_prompt, fuzzy
 from .bridge import STAMP
-from .protocol import Abort, Answer, Command, Rename, Say
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        for i in range(10):
-            try:
-                tmp.replace(path)
-                return
-            except PermissionError:
-                if i == 9:
-                    raise
-                time.sleep(0.05)
-    finally:
-        tmp.unlink(missing_ok=True)
+from .protocol import Abort, Answer, Command, Json, Rename, Say
 
 
 class OpenCode(Adapter):
@@ -66,7 +49,6 @@ class OpenCode(Adapter):
         super().__init__(*a)
         self.sid, self.roles, self.parts, self.users = None, {}, {}, set()
         self.queue, self._qlock = [], threading.RLock()
-        self._btw_sessions: dict[str, dict] = {}
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._export_dirty = False
         self._archived_cost = 0.0
@@ -112,10 +94,8 @@ class OpenCode(Adapter):
             self.port = s.getsockname()[1]
         self.base = f"http://127.0.0.1:{self.port}"
         argv = [*util.resolve("opencode"), "serve", "--hostname", "127.0.0.1", "--port", str(self.port), *self.args]
-        env = self._serve_env()
-        self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, cwd=self.cwd,
-                                  **({"env": env} if env is not None else {}),
-                                  start_new_session=not util.WINDOWS, **util.SUBPROCESS_KW)
+        self.p = util.popen(argv, self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=None,
+                            env=self._serve_env())
 
     def http(self, method: str, path: str, body=None, timeout: float = 30):
         req = urllib.request.Request(self.base + path, method=method, headers={"content-type": "application/json"},
@@ -215,25 +195,22 @@ class OpenCode(Adapter):
         cost = getattr(self, "_archived_cost", 0.0) + sum(self.costs.values())
         self.b.bar(*self.shown[:2], f"${cost:.2f}" if cost >= 0.005 else "", mode=self.shown[2])
 
-    def run_btw(self, btw_id: str, question: str) -> None:
+    def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw by forking the OpenCode session, prompting without tools, streaming SSE deltas, then deleting the fork."""
         with self._qlock:
             sid = self.sid
         if not sid:
-            self.b.btw_done(btw_id, "Wait for the session to start before using /btw.", err=True)
+            Side(bid).finish(self.b, "Wait for the session to start before using /btw.")
             return
         qsid = urllib.parse.quote(str(sid), safe="")
         fork_id = ""
+        side = Side(bid)
         try:
-            forked = self.http("POST", f"/session/{qsid}/fork", {}, timeout=30) or {}
-            fork_id = str(forked.get("id") or "")
+            fork_id = str(util.obj(self.http("POST", f"/session/{qsid}/fork", {}, timeout=30)).get("id") or "")
             if not fork_id:
-                self.b.btw_done(btw_id, "OpenCode did not return a forked session id.", err=True)
+                side.finish(self.b, "OpenCode did not return a forked session id.")
                 return
-            done_ev = threading.Event()
-            st = {"id": btw_id, "text": "", "err": "", "aborted": False, "done": done_ev, "roles": {}, "parts": {}}
-            with self._btw_lock:
-                self._btw_sessions[fork_id] = st
+            self.btw_side(fork_id, side)
             qfid = urllib.parse.quote(fork_id, safe="")
             body = {
                 "parts": [{"type": "text", "text": btw_prompt(question)}],
@@ -242,112 +219,73 @@ class OpenCode(Adapter):
                 **({"variant": self.variant} if self.variant else {}),
             }
             self.http("POST", f"/session/{qfid}/prompt_async", body, timeout=30)
-            if not done_ev.wait(timeout=180):
-                st["err"] = "Timed out waiting for side question answer."
-                try:
-                    self.http("POST", f"/session/{qfid}/abort", {}, timeout=5)
-                except (OSError, http.client.HTTPException):
-                    pass
-            text = st["text"].strip()
-            if st["aborted"]:
-                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
-            elif st["err"] and not text:
-                self.b.btw_done(btw_id, st["err"], err=True)
-            else:
-                self.b.btw_done(btw_id, text or "(no response)")
+            if not side.done.wait(timeout=180):
+                side.err = "Timed out waiting for side question answer."
+                self.btw_cancel(fork_id, side)
+            side.finish(self.b, side.err if side.err and not side.text.strip() else None)
         except (OSError, ValueError, http.client.HTTPException) as e:
-            self.b.btw_done(btw_id, f"OpenCode /btw failed: {e}", err=True)
+            side.finish(self.b, f"OpenCode /btw failed: {e}")
         finally:
             if fork_id:
-                with self._btw_lock:
-                    self._btw_sessions.pop(fork_id, None)
+                self.btw_end(fork_id)
                 try:
                     self.http("DELETE", f"/session/{urllib.parse.quote(fork_id, safe='')}", None, timeout=10)
                 except (OSError, http.client.HTTPException):
                     pass
 
-    def btw_abort(self, btw_id: str) -> None:
-        super().btw_abort(btw_id)
-        to_abort: list[str] = []
-        with self._btw_lock:
-            for fid, st in self._btw_sessions.items():
-                if not btw_id or st["id"] == btw_id:
-                    st["aborted"] = True
-                    to_abort.append(fid)
-        for fid in to_abort:
-            try:
-                self.http("POST", f"/session/{urllib.parse.quote(fid, safe='')}/abort", {}, timeout=5)
-            except (OSError, http.client.HTTPException):
-                pass
-            with self._btw_lock:
-                st = self._btw_sessions.get(fid)
-                if st:
-                    st["done"].set()
+    def btw_cancel(self, key: str, side: Side) -> None:
+        try:
+            self.http("POST", f"/session/{urllib.parse.quote(key, safe='')}/abort", {}, timeout=5)
+        except (OSError, http.client.HTTPException):
+            pass
+        side.done.set()
 
-    def _btw_event(self, fid: str, t: str, pr: dict) -> None:
-        with self._btw_lock:
-            st = self._btw_sessions.get(fid)
-        if not st:
-            return
+    def _btw_event(self, fid: str, side: Side, t: str, pr: Json) -> None:
         if t == "message.updated":
-            info = pr.get("info") or {}
-            mid = info.get("id")
-            if mid:
-                st["roles"][mid] = info.get("role")
-                if info.get("role") == "assistant" and not st["text"]:
-                    for part in (st["parts"].get(mid) or {}).values():
-                        if part.get("type") == "text" and part.get("text"):
-                            st["text"] = str(part["text"])
-                            break
+            info = util.obj(pr.get("info"))
+            if mid := info.get("id"):
+                side.kinds[f"role:{mid}"] = str(info.get("role") or "")
             if info.get("role") == "assistant" and info.get("error"):
-                err = info["error"]
+                err = util.obj(info["error"])
                 if err.get("name") == "MessageAbortedError":
-                    st["aborted"] = True
+                    side.aborted = True
                 else:
-                    st["err"] = ((err.get("data") or {}).get("message")) or err.get("name") or "OpenCode error"
-                if (info.get("time") or {}).get("completed"):
-                    st["done"].set()
+                    side.err = str(util.obj(err.get("data")).get("message") or err.get("name") or "OpenCode error")
+                if util.obj(info.get("time")).get("completed"):
+                    side.done.set()
         elif t == "message.part.updated":
-            part = pr.get("part") or {}
+            part = util.obj(pr.get("part"))
             mid, pid = part.get("messageID"), part.get("id")
             if mid and pid:
-                st["parts"].setdefault(mid, {})[pid] = part
-            if st["roles"].get(mid) == "assistant" and part.get("type") == "text" and part.get("text") and not st["text"]:
-                st["text"] = str(part["text"])
+                side.kinds[f"{mid}:{pid}"] = str(part.get("type") or "")
+            if side.kinds.get(f"role:{mid}") == "assistant" and part.get("type") == "text" and part.get("text") and not side.text:
+                side.text = str(part["text"])
         elif t == "message.part.delta" and pr.get("field") == "text":
             mid, pid = pr.get("messageID"), pr.get("partID")
-            kind = (st["parts"].get(mid, {}).get(pid) or {}).get("type")
-            if st["roles"].get(mid) == "assistant" and kind != "reasoning":
-                delta = str(pr.get("delta") or "")
-                if delta:
-                    st["text"] += delta
-                    self.b.btw_delta(st["id"], delta)
+            if side.kinds.get(f"role:{mid}") == "assistant" and side.kinds.get(f"{mid}:{pid}") != "reasoning":
+                side.add(self.b, str(pr.get("delta") or ""))
         elif t == "permission.asked":
-            qfid = urllib.parse.quote(fid, safe="")
-            pid = urllib.parse.quote(str(pr.get("id") or ""), safe="")
+            qfid, pid = urllib.parse.quote(fid, safe=""), urllib.parse.quote(str(pr.get("id") or ""), safe="")
             try:
                 self.http("POST", f"/session/{qfid}/permissions/{pid}", {"response": "reject"}, timeout=5)
             except (OSError, http.client.HTTPException):
                 pass
         elif t == "question.asked":
-            qid = urllib.parse.quote(str(pr.get("id") or ""), safe="")
             try:
-                self.http("POST", f"/question/{qid}/reject", {}, timeout=5)
+                self.http("POST", f"/question/{urllib.parse.quote(str(pr.get('id') or ''), safe='')}/reject", {}, timeout=5)
             except (OSError, http.client.HTTPException):
                 pass
-        elif t == "session.status" and (pr.get("status") or {}).get("type") == "idle":
-            st["done"].set()
-        elif t in ("session.idle", "session.error"):
+        elif (t == "session.status" and util.obj(pr.get("status")).get("type") == "idle") or t in ("session.idle", "session.error"):
             if t == "session.error":
-                err = pr.get("error") or {}
-                st["err"] = ((err.get("data") or {}).get("message")) or err.get("name") or "OpenCode error"
-            st["done"].set()
+                err = util.obj(pr.get("error"))
+                side.err = str(util.obj(err.get("data")).get("message") or err.get("name") or "OpenCode error")
+            side.done.set()
 
     def event(self, ev: dict) -> None:
         t, pr = ev.get("type"), ev.get("properties") or {}
         sid = pr.get("sessionID") or (pr.get("info") or {}).get("sessionID") or (pr.get("part") or {}).get("sessionID")
-        if sid and sid in (getattr(self, "_btw_sessions", None) or ()):
-            self._btw_event(sid, t, pr)
+        if sid and (side := self.btw_get(sid)):
+            self._btw_event(sid, side, str(t or ""), pr)
             return
         if sid and sid != self.sid:
             return
@@ -416,7 +354,7 @@ class OpenCode(Adapter):
             skip = []
         if not model or model in skip or not self.said:
             return False
-        _write_atomic(Path(skip_file), json.dumps(skip + [model]))
+        util.write_atomic(Path(skip_file), json.dumps(skip + [model]))
         self.resent = time.time()
         self.b.note(f"{model} doesn't take the sampling settings (Harness → Sampling): sent again without them")
         self.command(Say(self.said))
@@ -545,7 +483,7 @@ class OpenCode(Adapter):
             data = json.dumps({"info": self.http("GET", f"/session/{sid}"),
                                "messages": self.http("GET", f"/session/{sid}/message") or []})
             if not f.exists() or f.read_text(encoding="utf-8") != data:
-                _write_atomic(f, data)
+                util.write_atomic(f, data)
         except (OSError, ValueError, http.client.HTTPException):
             self._export_dirty = True  # the next turn's end tries again
 
@@ -586,44 +524,32 @@ class OpenCode(Adapter):
                 self.b.note(f"Couldn't compact: {e}", err=True)
         threading.Thread(target=go, daemon=True).start()
 
-    def set_model(self, model: dict) -> None:
+    def set_model(self, model: Json) -> None:
         self.model, self.variant = model, None  # variants are per model
-        self.b.pref(model=model, effort=None)
         self.shown[:2] = model["modelID"], ""
-        self.bar()
-        self.b.note(f"Model: {model['providerID']}/{model['modelID']} (from the next message)")
-        self.b.state("your_turn")
+        self.next_turn("Model", f"{model['providerID']}/{model['modelID']}", model=model, effort=None)
 
     def set_variant(self, variant: str) -> None:
         self.variant = self.shown[1] = variant
-        self.b.pref(effort=variant)
-        self.bar()
-        self.b.note(f"Effort: {variant} (from the next message)")
-        self.b.state("your_turn")
+        self.next_turn("Effort", variant, effort=variant)
 
     def restart(self) -> None:
         with self._qlock:
             self.sid = None
-        self.restarting = True
-        self.kill()
+        super().restart()
 
-    def slash_mode(self, arg: str) -> None:
-        raw = arg.strip().lower()
-        norm = raw if raw in self.MODE_SPECS else self.MODE_ALIASES.get(raw, "")
-        if not norm:
-            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
+    def set_mode(self, mode: str) -> None:
         old_agent, old_perms = self.MODE_SPECS.get(self.mode, ("build", None))
-        new_agent, new_perms = self.MODE_SPECS[norm]
-        self.mode = norm
-        self.yolo = norm == "yolo"
+        new_agent, new_perms = self.MODE_SPECS[mode]
+        self.mode, self.yolo = mode, mode == "yolo"
         if new_agent == "plan":
             self.agent = "plan"
         elif old_agent == "plan" or self.agent == "plan":
             self.agent = "build"
-        self.b.pref(mode=norm, yolo=self.yolo)
-        self.shown[2] = norm
+        self.b.pref(mode=mode, yolo=self.yolo)
+        self.shown[2] = mode
         self.bar()
-        self.b.note(f"Mode: {norm}")
+        self.b.note(f"Mode: {mode}")
         if old_perms != new_perms:
             self.restart()
         else:
@@ -657,10 +583,9 @@ class OpenCode(Adapter):
         res = self.http("GET", "/config/providers?" + urllib.parse.urlencode({"directory": self.cwd})) or {}
         models = [(f"{p['id']}/{mid}", {"providerID": p["id"], "modelID": mid})
                   for p in res.get("providers") or [] for mid in p.get("models") or {}]
-        hits = [m for m in models if arg.lower() in m[0].lower()]
-        exact = [m for m in hits if arg.lower() in (m[0].lower(), m[1]["modelID"].lower())]
-        if arg and len(exact or hits) == 1:
-            self.set_model((exact or hits)[0][1])
+        hits = fuzzy(arg, models, lambda n, _: n, lambda _, m: str(m["modelID"])) if arg else models
+        if arg and len(hits) == 1:
+            self.set_model(hits[0][1])
         elif len(hits) <= 20:
             self.pick("Which model?", hits, self.set_model)
         elif arg:

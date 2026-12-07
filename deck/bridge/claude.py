@@ -14,9 +14,9 @@ from pathlib import Path
 
 from ..config import project_slug
 from . import util
-from .adapter import Adapter, btw_prompt, stamp_text
+from .adapter import Adapter, Side, btw_prompt, scan_conversations, stamp_text
 from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
-from .protocol import Abort, Answer, Clear, Command, Say, Unqueued
+from .protocol import Abort, Answer, Clear, Command, Json, Say, Unqueued
 from .util import WINDOWS
 
 
@@ -111,22 +111,13 @@ class Term:
         return self.proc.wait()
 
     def kill(self) -> None:
-        if WINDOWS:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.pid)], capture_output=True, **util.SUBPROCESS_KW)
-        else:
+        util.kill_pid(self.pid)
+        if not WINDOWS and not self._closed:
+            self._closed = True
             try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                os.close(self.fd)
             except OSError:
-                try:
-                    self.proc.terminate()
-                except OSError:
-                    pass
-            if not self._closed:
-                self._closed = True
-                try:
-                    os.close(self.fd)
-                except OSError:
-                    pass
+                pass
 
 
 # Set by a Claude session for its own children: inherited, they make a new Claude a "child" (no transcript, no
@@ -317,12 +308,7 @@ class Claude(Adapter):
         saved_mode = pr.get("mode") if pr.get("mode") in self.VALID_MODES else ""
         if saved_mode:
             self.yolo = saved_mode == "bypassPermissions"
-        if "--effort" in self.args:  # Deck's Settings default: this session's own /effort pick wins over it
-            i = self.args.index("--effort")
-            default, self.args[i:i + 2] = self.args[i + 1:i + 2] or [""], []
-        else:
-            default = [""]
-        self.effort = pr.get("effort") or default[0]
+        self.effort = pr.get("effort") or self.flag("--effort")
         # The hook and status line need only the stdlib: run them on the base Python. The server's own may be a
         # temporary environment (the PC app's uv run) that a server restart deletes, and with it every running
         # chat's hooks: Stop never arrived and the tab said Working forever
@@ -545,14 +531,10 @@ class Claude(Adapter):
                 data[k] = prev[k]
             else:
                 data.pop(k, None)
-        tmp = path.with_suffix(f".{os.getpid()}.deck-tmp")
         try:
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            tmp.replace(path)
+            util.write_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             return
-        finally:
-            tmp.unlink(missing_ok=True)
 
     def slash_effort(self, arg: str) -> None:
         if not arg:
@@ -565,21 +547,13 @@ class Claude(Adapter):
             self.type(f"/effort {arg}")
             self.redraw()
 
-    def slash_mode(self, arg: str) -> None:
-        raw = arg.strip()
-        norm = raw if raw in self.VALID_MODES else self.MODE_ALIASES.get(raw.lower(), "")
-        if not norm:
-            return self.pick("Permission mode", list(self.MODES), self.slash_mode)
-        self.mode = norm
-        self.yolo = norm == "bypassPermissions"
-        self.b.pref(mode=norm, yolo=self.yolo)
-        self.redraw(mode=norm)
-        self.b.note(f"Mode: {norm}")
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self.yolo = mode == "bypassPermissions"
+        self.b.pref(mode=mode, yolo=self.yolo)
+        self.redraw(mode=mode)
+        self.b.note(f"Mode: {mode}")
         self.restart()
-
-    def restart(self) -> None:
-        self.restarting = True
-        self.kill()
 
     def keys(self, keys: list[str]) -> None:
         for i, k in enumerate(keys):
@@ -933,31 +907,11 @@ class Claude(Adapter):
                     self.qstep[qid] = i + 1
                     self.ask_step(qid)
 
-    @staticmethod
-    def follow(path: Path, pos: int) -> tuple:
-        """Complete JSON lines appended to path since pos: (records, new pos)."""
-        try:
-            with open(path, "rb") as f:
-                f.seek(pos)
-                data = f.read()
-        except FileNotFoundError:
-            return [], pos
-        if b"\n" not in data:
-            return [], pos
-        data = data[:data.rindex(b"\n") + 1]
-        out = []
-        for line in data.split(b"\n"):
-            try:
-                out.append(json.loads(line))
-            except ValueError:
-                pass
-        return out, pos + len(data)
-
     def read_transcript(self) -> list:
         """Drain available records before any question cards, advancing the cursor exactly once."""
         if self.path is None:
             return []
-        recs, self.pos = self.follow(self.path, self.pos)
+        recs, self.pos = util.tail_jsonl(self.path, self.pos)
         for r in recs:
             self.record(r)
         if recs:
@@ -992,7 +946,7 @@ class Claude(Adapter):
             if typed:
                 threading.Thread(target=self.type, args=(typed,), daemon=True).start()
             while out.is_alive():
-                hooks, self.hooks_pos = self.follow(self.hooks_path, self.hooks_pos)
+                hooks, self.hooks_pos = util.tail_jsonl(self.hooks_path, self.hooks_pos)
                 for h in hooks:
                     self.hook(h)
                 recs = self.read_transcript()
@@ -1019,7 +973,7 @@ class Claude(Adapter):
             self.resume = bool(resume_id)
             self.argv = self._build_argv(resume_id=resume_id)
 
-    def run_btw(self, btw_id: str, question: str) -> None:
+    def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw in a forked, non-persistent claude -p subprocess with tools disabled."""
         argv = [*util.resolve(self._bin_name), "-p", "--no-session-persistence", "--tools", "",
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -1033,69 +987,25 @@ class Claude(Adapter):
         if model:
             argv.extend(["--model", model])
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=self.cwd,
-            env=env,
-            start_new_session=not util.WINDOWS,
-            **util.SUBPROCESS_KW,
-        )
-        entry = {"proc": proc, "aborted": False}
-        with self._btw_lock:
-            self._btw_procs[btw_id] = entry
-        parts: list[str] = []
-        final_text, is_err = "", False
-        err_chunks, err_thread = util.start_stderr_collector(proc.stderr)
-        try:
-            try:
-                proc.stdin.write(btw_prompt(question).encode("utf-8"))
-                proc.stdin.close()
-            except OSError:
-                pass
-            for raw in proc.stdout:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                et = ev.get("type")
-                if et == "stream_event":
-                    sev = ev.get("event") or {}
-                    if sev.get("type") == "content_block_delta":
-                        delta = sev.get("delta") or {}
-                        if delta.get("type") == "text_delta" and delta.get("text"):
-                            parts.append(delta["text"])
-                            self.b.btw_delta(btw_id, delta["text"])
-                elif et == "assistant":
-                    # Fallback if partial stream events didn't arrive
-                    if not parts:
-                        txt = util.text_of((ev.get("message") or {}).get("content"))
-                        if txt:
-                            parts.append(txt)
-                            self.b.btw_delta(btw_id, txt)
-                elif et == "result":
-                    if isinstance(ev.get("result"), str) and ev["result"]:
-                        final_text = ev["result"]
-                    is_err = bool(ev.get("is_error"))
-            code = proc.wait()
-            stderr = util.finish_stderr_collector(err_chunks, err_thread)
-            with self._btw_lock:
-                aborted = bool(entry.get("aborted"))
-            text = (final_text or "".join(parts)).strip()
-            if aborted:
-                self.b.btw_done(btw_id, f"{text}\n\n*(Stopped)*".strip() if text else "Stopped")
-            elif is_err or (code != 0 and not text):
-                self.b.btw_done(btw_id, text or stderr or f"claude exited ({code})", err=True)
-            else:
-                self.b.btw_done(btw_id, text or "(no response)")
-        finally:
-            with self._btw_lock:
-                self._btw_procs.pop(btw_id, None)
+
+        def parse(ev: Json, side: Side) -> str | None:
+            et = ev.get("type")
+            if et == "stream_event":
+                sev = util.obj(ev.get("event"))
+                if sev.get("type") == "content_block_delta":
+                    delta = util.obj(sev.get("delta"))
+                    if delta.get("type") == "text_delta":
+                        side.add(self.b, str(delta.get("text") or ""))
+            elif et == "assistant" and not side.text:  # fallback if partial stream events didn't arrive
+                side.add(self.b, util.text_of(util.obj(ev.get("message")).get("content")))
+            elif et == "result":
+                if isinstance(ev.get("result"), str) and ev["result"]:
+                    side.text = ev["result"]
+                if ev.get("is_error"):
+                    return side.text.strip()
+            return None
+
+        self.btw_proc(bid, argv, parse, stdin=btw_prompt(question), env=env)
 
     def kill(self) -> None:
         self.btw_abort("")
@@ -1133,7 +1043,7 @@ class Claude(Adapter):
                 return f"{time.strftime('%b %d %H:%M', time.localtime(mtime))}  {label}", f.stem
             return "", ""
 
-        return self.scan_conversations(list(self.projects().glob("*.jsonl")), parse)
+        return scan_conversations(list(self.projects().glob("*.jsonl")), parse)
 
     @staticmethod
     def typed(ev: dict) -> list:

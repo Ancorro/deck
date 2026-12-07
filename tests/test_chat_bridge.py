@@ -251,18 +251,19 @@ def test_goal_is_taken_in_and_shown_on_the_bar():
     assert bars[-1] == ("Opus 5.5 high",) and notes == ["Goal met"]
 
 
-def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar():
+def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar(tmp_path, monkeypatch):
     """Codex's /goal is a thread request in its app server (a typed "/goal" would only reach the model as text)."""
     from deck import chat_bridge
-    c = chat_bridge.Codex.__new__(chat_bridge.Codex)
+    monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
+    monkeypatch.setattr(Codex, "start", lambda *_: None)
+    b = Bridge(str(tmp_path), "goal")
+    c = chat_bridge.Codex(b, [], False, str(tmp_path))
     sent, bars, notes, states = [], [], [], []
     c.b = type("B", (), {"bar": lambda self, *p, **k: bars.append((p, k.get("mode", ""))),
                          "note": lambda self, t, err=False: notes.append(t),
                          "state": lambda self, s: states.append(s)})()
-    c.request = lambda m, p, then=None: sent.append((m, p)) or (then and then({"goal": {"objective": p.get("objective", "x"), "status": p["status"]}}))
-    c.thread, c.goal, c.busy, c.parts, c.usage, c.limits = "t1", "", False, ["gpt", "high", ""], {}, {}
-    c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
-    c._limits_cache_path, c._limits_mtime, c._limits_ts, c._limits_at = Path("/nonexistent"), 0.0, 0.0, 0.0
+    c.request = lambda m, p, then=None, fail=None: sent.append((m, p)) or (then and then({"goal": {"objective": p.get("objective", "x"), "status": p["status"]}}))
+    c.thread, c.goal, c.busy, c.parts = "t1", "", False, ["gpt", "high", ""]
     c.slash_goal("raise coverage")
     assert sent[-1] == ("thread/goal/set", {"threadId": "t1", "origin": "user", "objective": "raise coverage", "status": "active"})
     assert bars[-1] == (("gpt", "high", "Goal: raise coverage"), "") and c.busy
@@ -272,6 +273,7 @@ def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar():
     assert bars[-1] == (("gpt", "high"), "") and notes == ["Goal met"]
     c.slash_goal("clear")
     assert sent[-1] == ("thread/goal/clear", {"threadId": "t1", "origin": "user"})
+    b.out.close()
 
 
 def test_opencode_bar_shows_the_sessions_cost():

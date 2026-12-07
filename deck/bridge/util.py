@@ -1,5 +1,6 @@
 """What every adapter needs: the platform, finding an agent's program, reading its JSONL, writing files safely,
-ending its process tree, the pane's own transcript."""
+ending its process tree, the pane's own transcript, and shared ACP helpers."""
+import contextlib
 import json
 import os
 import re
@@ -17,7 +18,6 @@ from ..agents import find_binary
 from .protocol import Json
 
 WINDOWS = sys.platform == "win32"
-SUBPROCESS_KW: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 REPO = Path(__file__).resolve().parents[2]  # the checkout: deck/bridge/util.py -> deck -> repo
 SCRIPT = REPO / "deck" / "chat_bridge.py"  # what panes and Claude's hooks run, by path
 OUT_LIMIT = 4000  # characters of tool output kept per call
@@ -142,13 +142,25 @@ def write_atomic(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def kill_pid(pid: int) -> None:
+    """End a process tree by pid: taskkill on Windows; elsewhere SIGTERM to its process group (falling back to pid)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+
+
 def kill_tree(p: subprocess.Popen[bytes] | None) -> None:
     """End a process and its children: taskkill on Windows; elsewhere its process group, TERM then KILL."""
     if p is None or p.poll() is not None:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
+        kill_pid(p.pid)
         return
     try:
         group = os.getpgid(p.pid)
@@ -185,12 +197,54 @@ def drain(stream: IO[bytes] | None) -> Callable[[], str]:
     return text
 
 
-def start_stderr_collector(stream: IO[bytes] | None) -> tuple[Callable[[], str], None]:
-    return drain(stream), None
+def load_mcp_servers(path: str) -> list[Json]:
+    """Read a Deck mcpServers JSON file (computer-mcp.json) into ACP's mcpServers list."""
+    raw = obj(read_json(Path(path))) if path else {}
+    out: list[Json] = []
+    for name, cfg in obj(raw.get("mcpServers")).items():
+        c = obj(cfg)
+        if not c.get("command"):
+            continue
+        env = [{"name": str(k), "value": str(v)} for k, v in obj(c.get("env")).items()]
+        out.append({"name": str(name), "command": str(c["command"]),
+                    "args": [str(a) for a in arr(c.get("args"))], "env": env})
+    return out
 
 
-def finish_stderr_collector(fn: Callable[[], str], _unused: None) -> str:
-    return fn()
+def extract_text(content: Any) -> str:
+    """Plain text from an ACP content payload (str, text block, nested content block, or list of them)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        d = obj(content)
+        if d.get("type") == "text":
+            return str(d.get("text") or "")
+        if isinstance(d.get("content"), dict):
+            return extract_text(d["content"])
+        return str(d.get("text") or d.get("output") or "")
+    if isinstance(content, list):
+        return "\n".join(p for item in arr(content) if (p := extract_text(item)))
+    return ""
+
+
+def acp_tool_output(u: Json, *, strip_headers: bool = False) -> str:
+    """Readable output from an ACP tool_call / tool_call_update payload."""
+    text = extract_text(u.get("content"))
+    raw = u.get("rawOutput")
+    if not text and raw not in (None, "", {}):
+        if isinstance(raw, str):
+            text = raw
+        elif isinstance(raw, dict):
+            d = obj(raw)
+            val = d.get("output") or d.get("stdout") or d.get("content") or d.get("error") or d.get("message")
+            text = val if isinstance(val, str) else json.dumps(d, ensure_ascii=False)
+        else:
+            text = json.dumps(raw, ensure_ascii=False)
+    text = text.replace("\r\n", "\n")
+    if strip_headers:
+        text = re.sub(r"^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?", "", text)
+        text = re.sub(r"^Command exited with code 0\.(?:\n+(?:Command output:\n)?)?", "", text)
+    return text.strip("\n")
 
 
 def windows_env() -> None:

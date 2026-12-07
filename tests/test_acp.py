@@ -23,7 +23,7 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     a.send = lambda obj: sent.append(obj)
 
     # Simulate initialize -> session/new -> ready
-    a.rpc_req("initialize", {"protocolVersion": 1}, then=a._on_init)
+    a.request("initialize", {"protocolVersion": 1}, a._on_init, a._on_init_err)
     init_id = sent[-1]["id"]
     a.event({"jsonrpc": "2.0", "id": init_id, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
 

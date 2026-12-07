@@ -591,7 +591,7 @@ def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch
 def test_agy_awaits_prefs_before_draining_queued_prompt(agy, monkeypatch):
     agy.ready = False
     order = []
-    monkeypatch.setattr(agy, "rpc", lambda obj, then=None, **_kw: order.append(obj) or (then and then({}, None)))
+    monkeypatch.setattr(agy, "request", lambda method, params, then=None, fail=None: order.append({"method": method, "params": params}) or (then and then({})))
     agy.handle(Say("queued first"))
     assert not order  # still queued while prefs are not ready
 

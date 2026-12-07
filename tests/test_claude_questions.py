@@ -1,5 +1,7 @@
 import json
+import threading
 
+from deck.bridge.protocol import Say
 from deck.chat_bridge import Bridge, Claude
 
 
@@ -9,6 +11,7 @@ def claude_transcript(tmp_path):
     c.path, c.pos = tmp_path / "transcript.jsonl", 0
     c.blocks, c.open_q, c.qstep, c.asks = {}, {}, {}, {}
     c.busy = True
+    c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
     c.redraw = lambda: None
     return c
 
@@ -90,7 +93,7 @@ def test_typed_answer_shows_on_its_card(tmp_path, monkeypatch):
     q = {"question": "Which step?", "options": [{"label": "Continue"}, {"label": "Stop"}]}
     c.open_q, c.qstep = {"q": {"questions": [q]}}, {"q": 0}
     c.ask_step("q")
-    c.command({"t": "say", "text": "do the other thing"})
+    c.command(Say("do the other thing"))
     done = [e for e in events(c) if e["t"] == "answered"]
     assert done == [{"t": "answered", "id": "q#0", "choice": "do the other thing", "ts": done[0]["ts"]}]
     c.b.out.close()

@@ -15,6 +15,7 @@ from pathlib import Path
 from . import util
 from .adapter import Adapter, btw_prompt
 from .bridge import STAMP
+from .protocol import Abort, Answer, Command, Rename, Say
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -123,32 +124,33 @@ class OpenCode(Adapter):
             data = f.read()
         return json.loads(data) if data.strip() else None
 
-    def command(self, c: dict) -> None:
-        t = c.get("t")
+    def command(self, c: Command) -> None:
         with self._qlock:
             if not self.sid:
-                if t in ("say", "rename", "abort"):
+                if isinstance(c, (Say, Rename, Abort)):
                     self.queue.append(c)
                 return
             sid = urllib.parse.quote(str(self.sid), safe="")
-        if t == "rename":  # the tab renamed: so is the conversation, as /resume and OpenCode's own lists show it
-            self.http("PATCH", f"/session/{sid}", {"title": str(c.get("title", ""))})
-            return
-        if t == "say" and str(c.get("text", "")).strip():
-            self.said = str(c["text"])
-            self.http("POST", f"/session/{sid}/prompt_async", {"parts": [{"type": "text", "text": str(c["text"])}],
-                                                                **({"model": self.model} if self.model else {}),
-                                                                **({"variant": self.variant} if self.variant else {}),
-                                                                **({"agent": self.agent} if self.agent else {})})
-            self.working(True)
-        elif t == "abort":
-            self.http("POST", f"/session/{sid}/abort", {})
-        elif t == "answer":
-            reply = {"Allow": "once", "Always": "always"}.get(c.get("value"), "reject")
-            pid = urllib.parse.quote(str(c.get("id") or ""), safe="")
-            self.http("POST", f"/session/{sid}/permissions/{pid}", {"response": reply})
-            self.b.answered(c.get("id"))
-            self.b.state("working")
+        match c:
+            case Rename(title=title):  # the tab renamed: so is the conversation, as /resume and OpenCode's own lists show it
+                self.http("PATCH", f"/session/{sid}", {"title": title})
+            case Say(text=text) if text.strip():
+                self.said = text
+                self.http("POST", f"/session/{sid}/prompt_async", {"parts": [{"type": "text", "text": text}],
+                                                                    **({"model": self.model} if self.model else {}),
+                                                                    **({"variant": self.variant} if self.variant else {}),
+                                                                    **({"agent": self.agent} if self.agent else {})})
+                self.working(True)
+            case Abort():
+                self.http("POST", f"/session/{sid}/abort", {})
+            case Answer(id=aid, value=val):
+                reply = {"Allow": "once", "Always": "always"}.get(val, "reject")
+                pid = urllib.parse.quote(str(aid), safe="")
+                self.http("POST", f"/session/{sid}/permissions/{pid}", {"response": reply})
+                self.b.answered(aid)
+                self.b.state("working")
+            case _:
+                pass
 
     def part(self, p: dict) -> None:
         mid = p.get("messageID")
@@ -417,7 +419,7 @@ class OpenCode(Adapter):
         _write_atomic(Path(skip_file), json.dumps(skip + [model]))
         self.resent = time.time()
         self.b.note(f"{model} doesn't take the sampling settings (Harness → Sampling): sent again without them")
-        self.command({"t": "say", "text": self.said})
+        self.command(Say(self.said))
         return True
 
     @staticmethod
@@ -494,7 +496,7 @@ class OpenCode(Adapter):
                 for q in queued:
                     self.command(q)
                 if first:
-                    self.command({"t": "say", "text": first})
+                    self.command(Say(first))
                     first = ""
             while True:
                 with events:
@@ -528,11 +530,7 @@ class OpenCode(Adapter):
                 self.resume = bool(self.b.prev_resume)
                 self.sid = None
                 self.roles, self.parts, self.users = {}, {}, set()
-            with self.b.lock:
-                self.b.out.flush()
-                self.b.out.close()
-                self.b.out = open(self.b.out_path, "w", encoding="utf-8")
-            self.b.emit({"t": "clear", "log": time.time_ns()})
+            self.b.new_log()
             self._spawn_server()
 
     def save_export(self) -> None:
@@ -635,7 +633,7 @@ class OpenCode(Adapter):
         if self.mode != "plan":
             self.slash_mode("plan")
         if arg:
-            self.command({"t": "say", "text": arg})
+            self.command(Say(arg))
 
     def slash_effort(self, arg: str) -> None:
         """/effort [variant]: the variants (effort levels) of the model in use."""

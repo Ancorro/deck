@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import util
 from .adapter import JsonRpcAdapter, btw_prompt
+from .protocol import Abort, Answer, Command, Say, Unqueued
 from .util import WINDOWS
 
 EFFORT_RE = re.compile(r"-(low|medium|high|xhigh|max)$")
@@ -424,9 +425,9 @@ class Agy(JsonRpcAdapter):
                     extra_msgs = self.queue[1:]
                     self.queue = []
             if first_msg:
-                self.command({"t": "say", "text": first_msg})
+                self.command(Say(first_msg))
             for extra in extra_msgs:
-                self.command({"t": "say", "text": extra})
+                self.command(Say(extra))
             with self.qlock:
                 idle = self.active_turns == 0 and not self.asks
             if idle and not self.quiz:
@@ -451,25 +452,26 @@ class Agy(JsonRpcAdapter):
             self.request("session/new",
                          {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._meta()}, self.session_ready)
 
-    def handle(self, c: dict) -> None:
-        text = str(c.get("text") or "").strip()
-        command = text.split(maxsplit=1)[0] if text else ""
-        if c.get("t") == "say" and command in INFO_COMMANDS:
-            self.b.user(text)
-            try:
-                out = subprocess.run([*util.resolve("agy"), "-p", text, "--output-format", "json",
-                                      *(["--model", self.model] if self.model else [])], capture_output=True,
-                                     text=True, encoding="utf-8", errors="replace", timeout=30,
-                                     cwd=self.cwd, **util.SUBPROCESS_KW)
-                result = json.loads(out.stdout)
-                if result.get("status") == "ERROR":
-                    raise ValueError(result.get("error") or "agy command failed")
-                response = result.get("response") or json.dumps((result.get("command") or {}).get("data") or {},
-                                                               ensure_ascii=False, indent=2)
-                self.b.msg(f"command-{time.monotonic_ns()}", [{"kind": "text", "text": response.strip()}])
-            except (OSError, subprocess.SubprocessError, ValueError) as e:
-                self.b.note(f"agy {command}: {e}", err=True)
-            return
+    def handle(self, c: Command) -> None:
+        if isinstance(c, Say):
+            text = c.text.strip()
+            command = text.split(maxsplit=1)[0] if text else ""
+            if command in INFO_COMMANDS:
+                self.b.user(text)
+                try:
+                    out = subprocess.run([*util.resolve("agy"), "-p", text, "--output-format", "json",
+                                          *(["--model", self.model] if self.model else [])], capture_output=True,
+                                         text=True, encoding="utf-8", errors="replace", timeout=30,
+                                         cwd=self.cwd, **util.SUBPROCESS_KW)
+                    result = json.loads(out.stdout)
+                    if result.get("status") == "ERROR":
+                        raise ValueError(result.get("error") or "agy command failed")
+                    response = result.get("response") or json.dumps((result.get("command") or {}).get("data") or {},
+                                                                   ensure_ascii=False, indent=2)
+                    self.b.msg(f"command-{time.monotonic_ns()}", [{"kind": "text", "text": response.strip()}])
+                except (OSError, subprocess.SubprocessError, ValueError) as e:
+                    self.b.note(f"agy {command}: {e}", err=True)
+                return
         super().handle(c)
 
     def _send_prompt(self, text: str, *, show_user: bool = True) -> None:
@@ -490,11 +492,11 @@ class Agy(JsonRpcAdapter):
             if err:
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 self.b.note(str(msg or "agy turn failed"), err=True)
-                self._drop_hold_queue()
+                self.unhold()
                 with self.b.lock:
                     waiting, self.b.waiting = list(self.b.waiting), []
                 for qid, _ in waiting:
-                    self.b.emit({"t": "unqueued", "id": qid})
+                    self.b.emit(Unqueued(qid))
             elif isinstance(res, dict):
                 stop = res.get("stopReason")
                 if stop == "cancelled":
@@ -507,52 +509,43 @@ class Agy(JsonRpcAdapter):
 
         self.request("session/prompt", {"sessionId": self.conv, "prompt": [{"type": "text", "text": text}]}, on_turn)
 
-    def command(self, c: dict) -> None:
-        t = c.get("t")
-        if t == "say" and str(c.get("text", "")).strip():
-            text = str(c["text"])
-            with self.qlock:
-                if not self.ready or not self.conv:
-                    self.queue.append(text)
-                    return
-            self._send_prompt(text)
-        elif t == "abort" and self.busy and self.conv:
-            if self.quiz:
-                then = self.quiz.get("then")
-                key = self.quiz["key"]
-                self.quiz_drop(key, "Cancelled")
-                if callable(then):
-                    try:
-                        then(None)
-                    except Exception:
-                        pass
-            with self.qlock:
-                cancelled_asks = list(self.asks.items())
-                self.asks.clear()
-            for aid, (req_id, _) in cancelled_asks:
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
-                self.b.answered(aid, "Cancelled")
-            self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.conv}})
-        elif t == "answer":
-            aid = c.get("id")
-            with self.qlock:
-                entry = self.asks.pop(aid, None) if aid is not None else None
-            if entry is not None:
-                req_id, opt_map = entry
-                val = c.get("value")
-                if val == "Allow all for session":
-                    self.allow_all = True
-                    opt_id = opt_map.get("Allow all for session")
-                else:
-                    opt_id = opt_map.get(val)
-                outcome = {"outcome": "selected", "optionId": opt_id} if opt_id is not None else {"outcome": "cancelled"}
-                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": outcome}})
-                self.b.answered(aid, value=val)
-            with self.qlock:
-                active = self.active_turns
-                has_asks = bool(self.asks)
-            if not has_asks and not self.quiz:
-                self.b.state("working" if active > 0 else "your_turn")
+    def command(self, c: Command) -> None:
+        match c:
+            case Say(text=text) if text.strip():
+                with self.qlock:
+                    if not self.ready or not self.conv:
+                        self.queue.append(text)
+                        return
+                self._send_prompt(text)
+            case Abort() if self.busy and self.conv:
+                self.quiz_cancel()
+                with self.qlock:
+                    cancelled_asks = list(self.asks.items())
+                    self.asks.clear()
+                for aid, (req_id, _) in cancelled_asks:
+                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
+                    self.b.answered(aid, "Cancelled")
+                self.send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.conv}})
+            case Answer(id=aid, value=val):
+                with self.qlock:
+                    entry = self.asks.pop(str(aid), None)
+                if entry is not None:
+                    req_id, opt_map = entry
+                    if val == "Allow all for session":
+                        self.allow_all = True
+                        opt_id = opt_map.get("Allow all for session")
+                    else:
+                        opt_id = opt_map.get(val)
+                    outcome = {"outcome": "selected", "optionId": opt_id} if opt_id is not None else {"outcome": "cancelled"}
+                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": outcome}})
+                    self.b.answered(aid, value=val)
+                with self.qlock:
+                    active = self.active_turns
+                    has_asks = bool(self.asks)
+                if not has_asks and not self.quiz:
+                    self.b.state("working" if active > 0 else "your_turn")
+            case _:
+                pass
 
     def conversations(self) -> list[tuple[str, str]]:
         """This folder's conversations from agy's own summary index, newest first."""
@@ -796,11 +789,7 @@ class Agy(JsonRpcAdapter):
         if not levels:
             msg = ("Orchestrator sets effort per role — use Planner or Executor"
                    if self.is_orchestrator() else "This model has fixed reasoning effort")
-            if self.menu is not None:
-                self.b.emit({"t": "menu", "rid": self.menu, "options": [], "message": msg})
-                self.menu = None
-            else:
-                self.b.note(msg)
+            self.menu_note(msg)
             return
         if arg in levels:
             self.set_effort(arg)
@@ -1258,11 +1247,7 @@ class Agy(JsonRpcAdapter):
             self.restarting = False
             self._flush_cur()
             self.working(False)
-            with self.b.lock:
-                self.b.out.flush()
-                self.b.out.close()
-                self.b.out = open(self.b.out_path, "w", encoding="utf-8")
-            self.b.emit({"t": "clear", "log": time.time_ns()})
+            self.b.new_log()
             self.resume = bool(self.conv)
             self.spawn()
             self._init_acp()

@@ -14,6 +14,7 @@ from deck.bridge import hooks as hooks_mod
 from deck.bridge import opencode as opencode_mod
 from deck.bridge import pi as pi_mod
 from deck.bridge.bridge import Bridge
+from deck.bridge.protocol import Abort, Rename, Say
 
 
 def test_store_read_json_default_copy_and_trash_store(tmp_path):
@@ -102,10 +103,10 @@ def test_opencode_queues_commands_before_sid_is_ready(tmp_path, monkeypatch):
     monkeypatch.setattr(opencode_mod.subprocess, "Popen", lambda *a, **kw: type("P", (), {})())
     oc = opencode_mod.OpenCode(b, [], False, str(tmp_path))
     assert oc.sid is None
-    oc.command({"t": "say", "text": "early msg"})
-    oc.command({"t": "rename", "name": "Early Title"})
-    oc.command({"t": "abort"})
-    assert [c["t"] for c in oc.queue] == ["say", "rename", "abort"]
+    oc.command(Say("early msg"))
+    oc.command(Rename("Early Title"))
+    oc.command(Abort())
+    assert [c.t for c in oc.queue] == ["say", "rename", "abort"]
     b.out.close()
 
 

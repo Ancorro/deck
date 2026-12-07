@@ -4,6 +4,7 @@ import pytest
 from deck import agents, buttons, config, session_trash
 from deck.bridge import adapter
 from deck.bridge import main as bridge_main
+from deck.bridge.protocol import Say
 
 
 def test_clean_button_preserves_clean_wsl_and_bin():
@@ -107,8 +108,8 @@ def test_clean_adapter_skips_timestamp_stamp():
             sent.append(c)
 
     a = DummyAdapter(DummyBridge(), [], False, ".")
-    a.handle({"t": "say", "text": "hello world", "from": "workstation, PC browser"})
-    assert sent and sent[0]["text"] == "hello world"
+    a.handle(Say("hello world", "workstation, PC browser"))
+    assert sent and sent[0].text == "hello world"
 
 
 def test_session_trash_clear(monkeypatch, tmp_path):

@@ -1,8 +1,10 @@
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from deck.bridge.protocol import Abort, Answer, Say, SendNow, Unhold
 from deck.chat_bridge import OUT_LIMIT, Bridge, Codex
 
 
@@ -32,7 +34,7 @@ def test_message_during_agent_startup_is_kept(tmp_path):
     # Agy synchronizes machine notes before the command pump starts; only the earlier process's input is skipped.
     with incoming.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"t": "say", "text": "During startup"}) + "\n")
-    assert next(b.commands()) == {"t": "say", "text": "During startup"}
+    assert next(b.commands()) == Say("During startup")
     b.out.close()
 
 
@@ -45,7 +47,7 @@ def test_new_chats_first_start_keeps_lines_sent_before_it_ran(tmp_path):
     incoming.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
     b = Bridge(str(tmp_path), "fresh")
     got = b.commands()
-    assert [next(got) for _ in lines] == lines
+    assert [next(got) for _ in lines] == [Say("/model sonnet"), Say("/effort low"), Say("hi")]
     b.out.close()
 
 
@@ -259,6 +261,8 @@ def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar():
                          "state": lambda self, s: states.append(s)})()
     c.request = lambda m, p, then=None: sent.append((m, p)) or (then and then({"goal": {"objective": p.get("objective", "x"), "status": p["status"]}}))
     c.thread, c.goal, c.busy, c.parts, c.usage, c.limits = "t1", "", False, ["gpt", "high", ""], {}, {}
+    c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
+    c._limits_cache_path, c._limits_mtime, c._limits_ts, c._limits_at = Path("/nonexistent"), 0.0, 0.0, 0.0
     c.slash_goal("raise coverage")
     assert sent[-1] == ("thread/goal/set", {"threadId": "t1", "origin": "user", "objective": "raise coverage", "status": "active"})
     assert bars[-1] == (("gpt", "high", "Goal: raise coverage"), "") and c.busy
@@ -298,17 +302,17 @@ def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):
     p.send = sent.append
     p.busy = True
     # Queue mode (default): held until idle or sendnow, not forwarded to agent yet
-    p.handle({"t": "say", "text": "wait, use the other file"})
+    p.handle(Say("wait, use the other file"))
     assert sent == []
-    p.handle({"t": "unhold"})
+    p.handle(Unhold())
     assert sent == [] and b.waiting == []
     # Queue again, then explicit sendnow dispatches immediately (steers)
-    p.handle({"t": "say", "text": "send this now"})
+    p.handle(Say("send this now"))
     assert sent == []
-    p.handle({"t": "sendnow"})
+    p.handle(SendNow())
     assert sent[-1]["type"] == "prompt" and sent[-1]["streamingBehavior"] == "steer"
     # now=True bypasses the hold queue and steers immediately
-    p.handle({"t": "say", "text": "immediate steer", "now": True})
+    p.handle(Say("immediate steer", now=True))
     assert sent[-1]["type"] == "prompt" and sent[-1]["streamingBehavior"] == "steer"
     b.out.close()
     evs = [json.loads(x) for x in (tmp_path / "pi.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -326,10 +330,10 @@ def test_adapter_abort_clears_hold_queue_and_pick_restores_state(tmp_path, monke
     sent = []
     p.send = sent.append
     p.working(True)
-    p.handle({"t": "say", "text": "held before abort"})
-    assert len(p._hold_queue) == 1
-    p.handle({"t": "abort"})
-    assert p._hold_queue == [] and b.waiting == []
+    p.handle(Say("held before abort"))
+    assert len(p.held) == 1
+    p.handle(Abort())
+    assert p.held == [] and b.waiting == []
     p.working(False)
     # Must NOT fire the aborted held message once idle.
     assert not any(m.get("type") == "prompt" for m in sent)
@@ -338,7 +342,7 @@ def test_adapter_abort_clears_hold_queue_and_pick_restores_state(tmp_path, monke
     p.pick("Choice?", [("Alpha", "alpha")], lambda val: picked.append(val))
     assert b.status["state"] == "needs_you"
     aid = next(iter(p.picks))
-    p.handle({"t": "answer", "id": aid, "value": "Alpha"})
+    p.handle(Answer(aid, "Alpha"))
     assert picked == ["alpha"]
     assert b.status["state"] == "your_turn"
     b.out.close()

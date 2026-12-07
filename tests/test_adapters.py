@@ -11,6 +11,7 @@ from deck.bridge import adapter as adapter_mod
 from deck.bridge import codex as codex_mod
 from deck.bridge import opencode as opencode_mod
 from deck.bridge import util
+from deck.bridge.protocol import Abort, Answer, Menu, Rename, Say
 from deck.chat_bridge import Bridge, Codex, OpenCode, Pi
 
 
@@ -59,11 +60,11 @@ def pi(offline, bridge, tmp_path):
 
 
 def test_pi_prompt_steer_abort_and_rename(pi):
-    pi.command({"t": "say", "text": "hello"})
+    pi.command(Say("hello"))
     pi.event({"type": "agent_start"})
-    pi.command({"t": "say", "text": "also this"})
-    pi.command({"t": "abort"})
-    pi.command({"t": "rename", "title": "My chat"})
+    pi.command(Say("also this"))
+    pi.command(Abort())
+    pi.command(Rename("My chat"))
     s = sent(pi)
     assert s[0] == {"type": "prompt", "message": "hello"}
     assert s[1] == {"type": "prompt", "message": "also this", "streamingBehavior": "steer"}
@@ -108,10 +109,10 @@ def test_pi_extension_questions_round_trip(pi):
     pi.event({"type": "extension_ui_request", "id": "q2", "method": "confirm", "title": "Sure?"})
     ev = events(pi.b)
     assert [e["options"] for e in ev if e["t"] == "ask"] == [["a", "b"], ["Yes", "No"]]
-    pi.handle({"t": "answer", "id": "q1", "value": "b"})
-    pi.handle({"t": "answer", "id": "q2", "value": "Yes"})
+    pi.handle(Answer("q1", "b"))
+    pi.handle(Answer("q2", "Yes"))
     pi.event({"type": "extension_ui_request", "id": "q3", "method": "input", "title": "Name?"})
-    pi.handle({"t": "say", "text": "Ada"})  # a typed answer, not a message: no stamp
+    pi.handle(Say("Ada"))  # a typed answer, not a message: no stamp
     s = sent(pi)
     assert s[0] == {"type": "extension_ui_response", "id": "q1", "value": "b"}
     assert s[1] == {"type": "extension_ui_response", "id": "q2", "confirmed": True}
@@ -169,9 +170,9 @@ def test_codex_start_queues_until_thread_then_turns_and_steers(codex):
     turn = sent(codex)[-1]
     assert turn["method"] == "turn/start" and turn["params"]["input"][0]["text"] == "first message"
     codex.event({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
-    codex.command({"t": "say", "text": "more"})
+    codex.command(Say("more"))
     assert sent(codex)[-1]["method"] == "turn/steer" and sent(codex)[-1]["params"]["expectedTurnId"] == "turn1"
-    codex.command({"t": "abort"})
+    codex.command(Abort())
     assert sent(codex)[-1]["method"] == "turn/interrupt"
     codex.event({"method": "turn/completed", "params": {"turn": {"status": "interrupted"}}})
     assert codex.turn is None and not codex.busy and events(codex.b)[-2]["text"] == "Stopped"
@@ -180,8 +181,8 @@ def test_codex_start_queues_until_thread_then_turns_and_steers(codex):
 
 def test_codex_stop_before_turn_started_interrupts_once_id_arrives(codex):
     codex.thread = "th1"
-    codex.command({"t": "say", "text": "hello"})
-    codex.command({"t": "abort"})
+    codex.command(Say("hello"))
+    codex.command(Abort())
     assert codex.stop_pending
     codex.event({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
     assert sent(codex)[-1]["method"] == "turn/interrupt"
@@ -203,21 +204,21 @@ def test_codex_slash_mode_overrides_turn_policy_and_persists(codex):
     assert codex.mode == "read-only" and not codex.yolo
     assert codex.b.prefs == {"mode": "read-only", "yolo": False}
     assert codex.policy() == {"approvalPolicy": "on-request", "sandbox": "read-only"}
-    codex.command({"t": "say", "text": "inspect repo"})
+    codex.command(Say("inspect repo"))
     p = sent(codex)[-1]["params"]
     assert p["approvalPolicy"] == "on-request" and p["sandboxPolicy"] == {"type": "readOnly"}
 
     codex.slash_mode("auto")
     assert codex.mode == "auto" and not codex.yolo
     assert codex.policy() == {"approvalPolicy": "never", "sandbox": "workspace-write"}
-    codex.command({"t": "say", "text": "run tests"})
+    codex.command(Say("run tests"))
     p = sent(codex)[-1]["params"]
     assert p["approvalPolicy"] == "never" and p["sandboxPolicy"] == {"type": "workspaceWrite"}
 
     codex.slash_mode("yolo")
     assert codex.mode == "yolo" and codex.yolo
     assert codex.policy() == {"approvalPolicy": "never", "sandbox": "danger-full-access"}
-    codex.command({"t": "say", "text": "deploy"})
+    codex.command(Say("deploy"))
     p = sent(codex)[-1]["params"]
     assert p["approvalPolicy"] == "never" and p["sandboxPolicy"] == {"type": "dangerFullAccess"}
     assert any(e.get("t") == "status" and e.get("mode") == "yolo" for e in events(codex.b))
@@ -229,14 +230,14 @@ def test_codex_approvals(codex, choice, decision):
     codex.event({"method": "item/commandExecution/requestApproval", "id": 7, "params": {"command": "rm x"}})
     ask = next(e for e in events(codex.b) if e["t"] == "ask")
     assert ask["id"] == "codex-7" and "rm x" in ask["title"]
-    codex.handle({"t": "answer", "id": "codex-7", "value": choice})
+    codex.handle(Answer("codex-7", choice))
     assert sent(codex)[-1] == {"jsonrpc": "2.0", "id": 7, "result": {"decision": decision}}
 
 
 def test_codex_extra_permissions_scope(codex):
     perms = {"network": {"enabled": True}}
     codex.event({"method": "item/permissions/requestApproval", "id": 8, "params": {"permissions": perms}})
-    codex.handle({"t": "answer", "id": "codex-8", "value": "Allow for session"})
+    codex.handle(Answer("codex-8", "Allow for session"))
     assert sent(codex)[-1]["result"] == {"permissions": perms, "scope": "session"}
 
 
@@ -244,8 +245,8 @@ def test_codex_user_input_questions_answer_by_id(codex):
     codex.event({"method": "item/tool/requestUserInput", "id": 9, "params": {"questions": [
         {"id": "color", "question": "Color?", "options": [{"label": "red"}, {"label": "blue"}]},
         {"id": "size", "question": "Size?", "options": []}]}})
-    codex.handle({"t": "answer", "id": "codex-9#0", "value": "blue"})
-    codex.handle({"t": "say", "text": "large"})
+    codex.handle(Answer("codex-9#0", "blue"))
+    codex.handle(Say("large"))
     assert sent(codex)[-1]["result"] == {"answers": {"color": {"answers": ["blue"]}, "size": {"answers": ["large"]}}}
 
 
@@ -267,7 +268,7 @@ def test_codex_model_and_effort_go_with_the_next_turn(codex):
     respond(codex, {"data": [{"model": "gpt-big", "displayName": "Big"}, {"model": "gpt-mini", "displayName": "Mini"}]})
     codex.slash_effort("low")
     respond(codex, {"data": [{"model": "gpt-mini", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]})
-    codex.command({"t": "say", "text": "go"})
+    codex.command(Say("go"))
     p = sent(codex)[-1]["params"]
     assert p["model"] == "gpt-mini" and p["effort"] == "low"
     assert codex.b.prefs == {"model": "gpt-mini", "effort": "low"}
@@ -327,8 +328,8 @@ def opencode(offline, bridge, tmp_path):
 
 def test_opencode_prompt_carries_the_sessions_picks(opencode):
     opencode.model, opencode.variant = {"providerID": "p", "modelID": "m"}, "high"
-    opencode.command({"t": "say", "text": "hi"})
-    opencode.command({"t": "abort"})
+    opencode.command(Say("hi"))
+    opencode.command(Abort())
     assert opencode.calls[0] == ("POST", "/session/ses1/prompt_async",
                                  {"parts": [{"type": "text", "text": "hi"}], "model": {"providerID": "p", "modelID": "m"},
                                   "variant": "high"})
@@ -339,7 +340,7 @@ def test_opencode_permissions_ask_or_auto_allow(opencode):
     opencode.event({"type": "permission.asked", "properties": {"id": "per1", "sessionID": "ses1", "permission": "bash",
                                                                "patterns": ["ls"]}})
     assert next(e for e in events(opencode.b) if e["t"] == "ask")["options"] == ["Allow", "Always", "Deny"]
-    opencode.handle({"t": "answer", "id": "per1", "value": "Always"})
+    opencode.handle(Answer("per1", "Always"))
     assert opencode.calls[-1] == ("POST", "/session/ses1/permissions/per1", {"response": "always"})
     opencode.yolo = True
     opencode.event({"type": "permission.asked", "properties": {"id": "per2", "sessionID": "ses1"}})
@@ -368,7 +369,7 @@ def test_opencode_non_yolo_injects_ask_permissions_and_supports_mode_and_plan(of
     o.slash_plan("outline the refactor")
     assert o.mode == "plan" and o.agent == "plan" and not o.yolo and killed
     assert o.b.prefs == {"mode": "plan", "yolo": False}
-    assert o.queue[-1] == {"t": "say", "text": "outline the refactor"}
+    assert o.queue[-1] == Say("outline the refactor")
 
     # Switching from plan to accept-edits sets agent back to build and updates permissions to bash=ask, edit=allow.
     o.restarting = False
@@ -378,7 +379,7 @@ def test_opencode_non_yolo_injects_ask_permissions_and_supports_mode_and_plan(of
     cfg2 = json.loads(o._serve_env()["OPENCODE_CONFIG_CONTENT"])
     assert cfg2["permission"]["bash"] == "ask" and cfg2["permission"]["edit"] == "allow"
     o.sid = "ses1"
-    o.command({"t": "say", "text": "apply it"})
+    o.command(Say("apply it"))
     assert o.calls[-1][2]["agent"] == "build"
 
     # YOLO mode does not inject permission overrides.
@@ -389,10 +390,10 @@ def test_opencode_non_yolo_injects_ask_permissions_and_supports_mode_and_plan(of
 def test_opencode_question_tool_reply_and_reject(opencode):
     q = {"id": "que1", "sessionID": "ses1", "questions": [{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}
     opencode.event({"type": "question.asked", "properties": q})
-    opencode.handle({"t": "answer", "id": "que1#0", "value": "B"})
+    opencode.handle(Answer("que1#0", "B"))
     assert opencode.calls[-1] == ("POST", "/question/que1/reply", {"answers": [["B"]]})
     opencode.event({"type": "question.asked", "properties": {**q, "id": "que2"}})
-    opencode.handle({"t": "answer", "id": "que2#0", "value": None})
+    opencode.handle(Answer("que2#0", None))
     assert opencode.calls[-1][:2] == ("POST", "/question/que2/reject")
 
 
@@ -457,9 +458,9 @@ def any_adapter(request, offline, bridge, tmp_path):
 
 def test_messages_get_the_stamp_and_lone_slash_is_dropped(any_adapter):
     a = any_adapter
-    a.handle({"t": "say", "text": "hello", "from": "PC browser"})
-    a.handle({"t": "say", "text": "/"})
-    assert len(a.got) == 1 and a.got[0]["text"].endswith("· PC browser] hello")
+    a.handle(Say("hello", "PC browser"))
+    a.handle(Say("/"))
+    assert len(a.got) == 1 and a.got[0].text.endswith("· PC browser] hello")
     assert "A lone / isn't a command" in [e for e in events(a.b) if e["t"] == "note"][-1]["text"]
 
 
@@ -469,15 +470,15 @@ def test_resume_pick_switches_conversation(offline, bridge, tmp_path, cls):
     a.conversations = lambda: [("Oct 30  same", "id1"), ("Oct 30  same", "id2")]
     killed = []
     a.kill = lambda: killed.append(1)
-    a.handle({"t": "say", "text": "/resume"})
+    a.handle(Say("/resume"))
     ask = [e for e in events(a.b) if e["t"] == "ask"][-1]
     assert len(set(ask["options"])) == 2  # same labels kept apart
-    a.handle({"t": "answer", "id": ask["id"], "value": ask["options"][1]})
+    a.handle(Answer(ask["id"], ask["options"][1]))
     assert a.b.switch_to == "id2" and killed
 
 
 def test_menu_request_with_no_command_answers_empty(any_adapter):
-    any_adapter.handle({"t": "menu", "text": "/nosuch", "rid": "r1"})
+    any_adapter.handle(Menu("/nosuch", "r1"))
     assert events(any_adapter.b)[-1] == {**events(any_adapter.b)[-1], "t": "menu", "rid": "r1", "options": []}
 
 
@@ -536,13 +537,12 @@ def test_protocol_model_default_is_not_a_server_flag(offline, bridge, tmp_path, 
 
 def test_typed_answer_to_an_agents_question_shows_on_its_card(bridge):
     # bug report 2026-11-18: an answer typed in the message box showed nowhere in the chat
-    a = adapter_mod.Adapter.__new__(adapter_mod.Adapter)
-    a.b, a.busy, a.menu, a.picks, a.quiz = bridge, False, None, {}, None
+    a = adapter_mod.Adapter(bridge, [], False, ".")
     got = []
     a.questions("k", [{"question": "Name?", "options": ["A"], "other": True}, {"question": "Sure?", "options": ["Yes"]}],
                 got.append)
-    a.handle({"t": "say", "text": "Ada"})
-    a.handle({"t": "answer", "id": "k#1", "value": "Yes"})
+    a.handle(Say("Ada"))
+    a.handle(Answer("k#1", "Yes"))
     bridge.out.flush()
     assert [(e["id"], e.get("choice")) for e in events(bridge) if e["t"] == "answered"] == [("k#0", "Ada"), ("k#1", "Yes")]
     assert got == [[["Ada"], ["Yes"]]]

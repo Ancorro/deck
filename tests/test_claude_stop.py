@@ -6,6 +6,7 @@ import pytest
 from deck import chat_bridge
 from deck.bridge import claude as claude_adapter
 from deck.bridge import util
+from deck.bridge.protocol import Abort, Answer, Say
 
 
 def claude(tmp_path, monkeypatch):
@@ -23,7 +24,7 @@ def test_stop_without_interruption_record_clears_working(tmp_path, monkeypatch):
     b, c, writes = claude(tmp_path, monkeypatch)
     try:
         c.working(True)
-        c.command({"t": "abort"})
+        c.command(Abort())
         assert writes == ["\x1b"]
         assert not c.busy
         assert b.status["state"] == "your_turn"
@@ -39,7 +40,7 @@ def test_stop_without_interruption_record_clears_working(tmp_path, monkeypatch):
 
         # The same session can accept the next prompt, rather than needing a restart.
         monkeypatch.setattr("time.sleep", lambda _: None)
-        c.command({"t": "say", "text": "Try again"})
+        c.command(Say("Try again"))
         assert c.busy
         assert writes[-2:] == ["\x1b[200~Try again\x1b[201~", "\r"]
         assert writes[1:-2] == ["\x15"] * 4
@@ -55,7 +56,7 @@ def test_stop_write_failure_keeps_session_working(tmp_path, monkeypatch):
             raise OSError("terminal is unavailable")
         c.write = broken_write
         with pytest.raises(OSError, match="terminal is unavailable"):
-            c.command({"t": "abort"})
+            c.command(Abort())
         assert c.busy
         assert b.status["state"] == "working"
     finally:
@@ -66,8 +67,8 @@ def test_repeated_stop_does_not_emit_duplicate_state(tmp_path, monkeypatch):
     b, c, writes = claude(tmp_path, monkeypatch)
     try:
         c.working(True)
-        c.command({"t": "abort"})
-        c.command({"t": "abort"})
+        c.command(Abort())
+        c.command(Abort())
     finally:
         b.out.close()
     events = [json.loads(line) for line in b.out_path.read_text(encoding="utf-8").splitlines()]
@@ -84,7 +85,7 @@ def test_terminal_retry_notice_handles_chunks_and_deduplicates(tmp_path, monkeyp
         c.retry_notice("API error · Retrying in 2s · attempt 1/10")
         c.retry_notice("API error · Retrying in 6s · attempt 2/10")
         assert c.busy and b.status["state"] == "working"
-        c.command({"t": "abort"})
+        c.command(Abort())
         # Old terminal output after Stop cannot reopen an error card.
         c.retry_notice("API error · Retrying in 3s · attempt 1/10")
         c.working(True)
@@ -103,13 +104,13 @@ def test_next_prompt_clears_cancelled_multiline_draft(tmp_path, monkeypatch):
     b, c, writes = claude(tmp_path, monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _: None)
     try:
-        c.command({"t": "say", "text": "first\nsecond\nthird"})
-        c.command({"t": "abort"})
+        c.command(Say("first\nsecond\nthird"))
+        c.command(Abort())
         writes.clear()
-        c.command({"t": "say", "text": "replacement"})
+        c.command(Say("replacement"))
         assert writes == ["\x15"] * 8 + ["\x1b[200~replacement\x1b[201~", "\r"]
         writes.clear()
-        c.command({"t": "say", "text": "next"})
+        c.command(Say("next"))
         assert writes == ["\x1b[200~next\x1b[201~", "\r"]
     finally:
         b.out.close()
@@ -123,9 +124,9 @@ def test_initial_prompt_line_count_is_kept_for_cancellation(tmp_path, monkeypatc
     monkeypatch.setattr(claude_adapter, "Term", lambda *a: type("Term", (), {"wait": lambda self: 0})())
     try:
         assert c.run("first\nsecond") == 0
-        c.command({"t": "abort"})
+        c.command(Abort())
         writes.clear()
-        c.command({"t": "say", "text": "replacement"})
+        c.command(Say("replacement"))
         assert writes == ["\x15"] * 6 + ["\x1b[200~replacement\x1b[201~", "\r"]
     finally:
         b.out.close()
@@ -169,13 +170,13 @@ def test_a_lone_slash_is_not_typed_into_the_agent(tmp_path, monkeypatch):
     command in the list (user 2026-10-26). The bridge drops it with a note; "/compact" and messages still go through."""
     b, c, writes = claude(tmp_path, monkeypatch)
     try:
-        c.handle({"t": "say", "text": " / "})
-        c.handle({"t": "say", "text": "//"})
+        c.handle(Say(" / "))
+        c.handle(Say("//"))
         assert writes == [] and not c.busy
         events = [json.loads(line) for line in (tmp_path / "stop-test.jsonl").read_text(encoding="utf-8").splitlines()]
         notes = [e["text"] for e in events if e.get("t") == "note"]
         assert len(notes) == 2 and "lone /" in notes[0]
-        c.handle({"t": "say", "text": "hello"})
+        c.handle(Say("hello"))
         assert "".join(writes).endswith("hello\x1b[201~\r")  # a message is pasted and sent
     finally:
         b.out.close()
@@ -269,7 +270,7 @@ def test_answering_permission_and_question_syncs_busy(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _: None)
     c.busy = False
     c.asks["perm-1"] = {"Allow": "1", "Deny": "\x1b"}
-    c.command({"t": "answer", "id": "perm-1", "value": "Allow"})
+    c.command(Answer("perm-1", "Allow"))
     assert c.busy and b.status["state"] == "working"
     add(transcript, REPLY, DONE)
     c.read_transcript()
@@ -280,7 +281,7 @@ def test_answering_permission_and_question_syncs_busy(tmp_path, monkeypatch):
     c.hook({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_use_id": "q1",
             "tool_input": {"questions": [{"question": "Continue?", "options": [{"label": "Yes"}, {"label": "No"}]}]}})
     assert b.status["state"] == "needs_you"
-    c.command({"t": "answer", "id": "q1#0", "value": "Yes"})
+    c.command(Answer("q1#0", "Yes"))
     assert c.busy and b.status["state"] == "working"
     add(transcript, DONE)
     c.read_transcript()
@@ -292,7 +293,7 @@ def test_local_slash_command_clears_working_when_fresh(tmp_path, monkeypatch):
     b, c, transcript = transcript_turn(tmp_path, monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _: None)
     c.working(False)
-    c.command({"t": "say", "text": "/cost"})
+    c.command(Say("/cost"))
     assert c.busy and b.status["state"] == "working"
     # Historical local-command output does not clear the active command.
     with open(transcript, "a", encoding="utf-8") as f:

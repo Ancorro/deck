@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from .adapter import JsonRpcAdapter, btw_prompt
+from .protocol import Abort, Answer, Command, Say
 from .util import WINDOWS
 
 
@@ -440,51 +441,52 @@ class Acp(JsonRpcAdapter):
         with self.lock:
             return bool(self.asks) or super().asking()
 
-    def command(self, c: dict) -> None:
-        t = c.get("t")
-        if t == "say":
-            text = str(c.get("text", "")).strip()
-            if not text:
-                return
-            if not self.ready.is_set() or self.busy:
+    def command(self, c: Command) -> None:
+        match c:
+            case Say(text=raw):
+                text = raw.strip()
+                if not text:
+                    return
+                if not self.ready.is_set() or self.busy:
+                    with self.lock:
+                        self.queue.append(text)
+                    return
+                self._send_prompt(text)
+            case Abort():
                 with self.lock:
-                    self.queue.append(text)
-                return
-            self._send_prompt(text)
-        elif t == "abort":
-            with self.lock:
-                cancelled = list(self.asks.items())
-                self.asks.clear()
-            for aid, (kind, rid, _) in cancelled:
+                    cancelled = list(self.asks.items())
+                    self.asks.clear()
+                for aid, (kind, rid, _) in cancelled:
+                    if kind == "permission":
+                        self.reply_ok(rid, {"outcome": {"outcome": "cancelled"}})
+                    self.b.answered(aid, "Cancelled")
+                if self.session_id:
+                    self.notify("session/cancel", {"sessionId": self.session_id})
+            case Answer(id=raw_aid, value=val):
+                aid = str(raw_aid)
+                with self.lock:
+                    entry = self.asks.pop(aid, None)
+                if not entry:
+                    return
+                kind, rid, opts = entry
+                self.b.answered(aid, value=val)
+                self.b.state("working" if self.busy else "your_turn")
                 if kind == "permission":
-                    self.reply_ok(rid, {"outcome": {"outcome": "cancelled"}})
-                self.b.answered(aid, "Cancelled")
-            if self.session_id:
-                self.notify("session/cancel", {"sessionId": self.session_id})
-        elif t == "answer":
-            aid = str(c.get("id") or "")
-            with self.lock:
-                entry = self.asks.pop(aid, None)
-            if not entry:
-                return
-            kind, rid, opts = entry
-            val = c.get("value")
-            self.b.answered(aid, value=val)
-            self.b.state("working" if self.busy else "your_turn")
-            if kind == "permission":
-                if val == "Allow all this session":
-                    self.allow_all = True
-                    allow = next(
-                        (o for o in opts if "allow" in str(o.get("kind") or o.get("optionId") or "").lower()),
-                        opts[0] if opts else None,
-                    )
-                    outcome = {"outcome": "selected", "optionId": allow["optionId"]} if allow else {"outcome": "cancelled"}
-                elif val is None:
-                    outcome = {"outcome": "cancelled"}
-                else:
-                    match = next((o for o in opts if str(o.get("name") or o.get("optionId")) == str(val)), None)
-                    outcome = {"outcome": "selected", "optionId": match["optionId"]} if match else {"outcome": "cancelled"}
-                self.reply_ok(rid, {"outcome": outcome})
+                    if val == "Allow all this session":
+                        self.allow_all = True
+                        allow = next(
+                            (o for o in opts if "allow" in str(o.get("kind") or o.get("optionId") or "").lower()),
+                            opts[0] if opts else None,
+                        )
+                        outcome = {"outcome": "selected", "optionId": allow["optionId"]} if allow else {"outcome": "cancelled"}
+                    elif val is None:
+                        outcome = {"outcome": "cancelled"}
+                    else:
+                        match_opt = next((o for o in opts if str(o.get("name") or o.get("optionId")) == str(val)), None)
+                        outcome = {"outcome": "selected", "optionId": match_opt["optionId"]} if match_opt else {"outcome": "cancelled"}
+                    self.reply_ok(rid, {"outcome": outcome})
+            case _:
+                pass
 
     def slash_model(self, arg: str) -> None:
         if not self.available_models:

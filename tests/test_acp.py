@@ -6,6 +6,7 @@ from pathlib import Path
 from deck import agents, settings
 from deck.bridge.acp import Acp
 from deck.bridge.bridge import Bridge
+from deck.bridge.protocol import Abort, Answer, Say
 
 
 def _events(b: Bridge) -> list[dict]:
@@ -40,7 +41,7 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     assert a.ready.is_set()
 
     # User sends prompt
-    a.command({"t": "say", "text": "Inspect sample.txt"})
+    a.command(Say("Inspect sample.txt"))
     prompt_req = sent[-1]
     assert prompt_req["method"] == "session/prompt"
     assert prompt_req["params"]["sessionId"] == "acp-sess-42"
@@ -73,7 +74,7 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     assert any(e.get("t") == "msg" and any(blk.get("text") == "All good." for blk in e.get("blocks", [])) for e in evs)
 
     # Abort emits session/cancel notification
-    a.command({"t": "abort"})
+    a.command(Abort())
     assert sent[-1] == {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "acp-sess-42"}}
 
 
@@ -92,7 +93,7 @@ def test_acp_interactive_permission_card_and_binary_discovery(tmp_path, monkeypa
     })
     assert a.asking() is True
     ask_ev = next(e for e in _events(b) if e.get("t") == "ask")
-    a.command({"t": "answer", "id": ask_ev["id"], "value": "Allow once"})
+    a.command(Answer(ask_ev["id"], "Allow once"))
     assert sent[-1] == {"jsonrpc": "2.0", "id": "p2", "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
     assert a.asking() is False
 

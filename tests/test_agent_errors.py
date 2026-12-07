@@ -1,5 +1,6 @@
 """Provider failures must reach the chat, including failures absent from normal assistant output."""
 import json
+import threading
 
 import pytest
 
@@ -14,7 +15,8 @@ from deck.chat_bridge import Bridge, Claude
 def test_claude_stop_failure_reports_error_and_clears_working(tmp_path, payload, expected):
     b = Bridge(str(tmp_path), "failure")
     c = Claude.__new__(Claude)
-    c.b, c.busy, c.ysk, c.path = b, True, {"later": None}, None
+    c.b, c.busy, c.path = b, True, None
+    c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
     c.hook({"hook_event_name": "StopFailure", **payload})
     assert not c.busy
     assert json.loads(b.state_path.read_text(encoding="utf-8"))["state"] == "your_turn"

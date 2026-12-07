@@ -8,6 +8,7 @@ from pathlib import Path
 from ..config import project_slug
 from . import util
 from .adapter import JsonRpcAdapter, btw_prompt
+from .protocol import Abort, Answer, Command, Rename, Say, Unqueued
 from .util import OUT_LIMIT
 
 
@@ -90,24 +91,24 @@ class Pi(JsonRpcAdapter):
 
     slash_effort = slash_thinking  # Pi's effort is its thinking level
 
-    def command(self, c: dict) -> None:
-        t = c.get("t")
-        if t == "rename":  # the tab renamed: so is the session, as /resume and Pi's own lists show it
-            self.rpc({"type": "set_session_name", "name": str(c.get("title", ""))})
-            return
-        if t == "say" and str(c.get("text", "")).strip():
-            cmd = {"type": "prompt", "message": str(c["text"])}
-            if self.busy:
-                cmd["streamingBehavior"] = "steer"  # typed while working: delivered before its next model call
-            self.send(cmd)
-        elif t == "abort":
-            self.send({"type": "abort"})
-        elif t == "answer" and c.get("id") in self.asks:
-            method = self.asks.pop(c["id"])
-            v = c.get("value")
-            res = {"cancelled": True} if v is None else {"confirmed": v == "Yes"} if method == "confirm" else {"value": v}
-            self.send({"type": "extension_ui_response", "id": c["id"], **res})
-            self.b.answered(c["id"])
+    def command(self, c: Command) -> None:
+        match c:
+            case Rename(title=title):  # the tab renamed: so is the session, as /resume and Pi's own lists show it
+                self.rpc({"type": "set_session_name", "name": title})
+            case Say(text=text) if text.strip():
+                cmd: dict = {"type": "prompt", "message": text}
+                if self.busy:
+                    cmd["streamingBehavior"] = "steer"  # typed while working: delivered before its next model call
+                self.send(cmd)
+            case Abort():
+                self.send({"type": "abort"})
+            case Answer(id=aid, value=v) if aid in self.asks:
+                method = self.asks.pop(aid)
+                res = {"cancelled": True} if v is None else {"confirmed": v == "Yes"} if method == "confirm" else {"value": v}
+                self.send({"type": "extension_ui_response", "id": aid, **res})
+                self.b.answered(aid)
+            case _:
+                pass
 
     # its steering queue: a message typed while it works reaches it before its next model call; Edit takes back
     # those it hasn't (clear_queue), and its next steer brings them again once edited
@@ -118,7 +119,7 @@ class Pi(JsonRpcAdapter):
         if waiting:
             self.rpc({"type": "clear_queue"})
         for qid, _ in waiting:
-            self.b.emit({"t": "unqueued", "id": qid})
+            self.b.emit(Unqueued(qid))
 
     def message(self, msg: dict, live: bool) -> None:
         """A finished message (live, or from the history)."""

@@ -5,7 +5,9 @@ import json
 import pytest
 
 from deck import agents, buttons, config, settings
+from deck.bridge.adapter import Quiz
 from deck.bridge.bridge import edited_path
+from deck.bridge.protocol import Abort, Answer, Menu, Say
 from deck.chat_bridge import Agy, Bridge, resolve
 
 REAL_SPAWN = Agy.spawn  # the fixture stubs it out
@@ -58,7 +60,7 @@ def upd(a, update):
 def test_streams_thinking_text_tools_usage_and_title(agy):
     a = agy
     ready_session(a)
-    a.command({"t": "say", "text": "Read a file"})
+    a.command(Say("Read a file"))
     reqs = sent(a)
     prompt_req = next(r for r in reqs if r.get("method") == "session/prompt")
     assert prompt_req["params"]["prompt"] == [{"type": "text", "text": "Read a file"}]
@@ -116,11 +118,11 @@ def test_session_load_replays_history_and_falls_back_on_error(agy):
 def test_stop_sends_session_cancel_without_restarting(agy):
     a = agy
     ready_session(a)
-    a.command({"t": "say", "text": "Write an essay"})
+    a.command(Say("Write an essay"))
     prompt_req = next(r for r in sent(a) if r.get("method") == "session/prompt")
     killed = []
     a.kill = lambda: killed.append(True)
-    a.command({"t": "abort"})
+    a.command(Abort())
     assert not killed
     cancel = sent(a)[-1]
     assert cancel == {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "session-1"}}
@@ -132,12 +134,12 @@ def test_stop_sends_session_cancel_without_restarting(agy):
 def test_error_returns_control_and_next_prompt_works(agy):
     a = agy
     ready_session(a)
-    a.command({"t": "say", "text": "First"})
+    a.command(Say("First"))
     req1 = next(r for r in sent(a) if r.get("method") == "session/prompt")
     a.event({"jsonrpc": "2.0", "id": req1["id"], "error": {"code": -32000, "message": "Rate limited"}})
     assert not a.busy
     assert any(e.get("err") and e.get("text") == "Rate limited" for e in events(a))
-    a.command({"t": "say", "text": "Try again"})
+    a.command(Say("Try again"))
     assert a.busy
 
 
@@ -146,10 +148,10 @@ def test_model_and_effort_switch_in_place_without_restart(agy):
     ready_session(a)
     killed = []
     a.kill = lambda: killed.append(True)
-    a.handle({"t": "menu", "text": "/effort", "rid": "effort-menu"})
+    a.handle(Menu("/effort", "effort-menu"))
     menu = next(e for e in events(a) if e.get("rid") == "effort-menu")
     assert menu["options"] == ["Low", "Medium", "High", "Xhigh"]
-    a.handle({"t": "answer", "id": menu["id"], "value": "Xhigh"})
+    a.handle(Answer(menu["id"], "Xhigh"))
     req = sent(a)[-1]
     assert req["method"] == "session/set_config_option"
     assert req["params"] == {"sessionId": "session-1", "configId": "thought_level", "value": "xhigh"}
@@ -165,7 +167,7 @@ def test_model_and_effort_switch_in_place_without_restart(agy):
 def test_fixed_effort_model_explains_why_there_are_no_choices(agy):
     a = agy
     ready_session(a, model="gpt-oss-120b-medium", effort="", efforts=())
-    a.handle({"t": "menu", "text": "/effort", "rid": "fixed"})
+    a.handle(Menu("/effort", "fixed"))
     menu = next(e for e in events(a) if e.get("rid") == "fixed")
     assert menu["options"] == [] and "fixed reasoning effort" in menu["message"]
 
@@ -173,7 +175,7 @@ def test_fixed_effort_model_explains_why_there_are_no_choices(agy):
         {"id": "model", "currentValue": "gemini-pro-orchestrator-neon", "options": []},
         {"id": "mode", "currentValue": "default", "options": []},
     ]})
-    a.handle({"t": "menu", "text": "/effort", "rid": "orch-effort"})
+    a.handle(Menu("/effort", "orch-effort"))
     menu2 = next(e for e in events(a) if e.get("rid") == "orch-effort")
     assert menu2["options"] == [] and "Planner" in menu2["message"] and "Executor" in menu2["message"]
 
@@ -208,11 +210,11 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
     killed = []
     a.kill = lambda: killed.append(True)
     # /planner menu lists concrete non-orchestrator variants with planner models ranked first
-    a.handle({"t": "menu", "text": "/planner", "rid": "plan-menu"})
+    a.handle(Menu("/planner", "plan-menu"))
     menu = next(e for e in events(a) if e.get("rid") == "plan-menu")
     assert "Gemini 4 Neon (XHigh)" in menu["options"]
     assert all("Orchestrator" not in o for o in menu["options"])
-    a.handle({"t": "answer", "id": menu["id"], "value": "Gemini 4 Neon (XHigh)"})
+    a.handle(Answer(menu["id"], "Gemini 4 Neon (XHigh)"))
     assert a.orch_planner == "gemini-4-neon-xhigh"
     assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-neon-xhigh"}
     assert a.restarting and len(killed) == 1
@@ -241,7 +243,7 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
 def test_update_steps_emits_checklist_events_not_raw_tool_calls(agy):
     a = agy
     ready_session(a)
-    a.command({"t": "say", "text": "Do the work"})
+    a.command(Say("Do the work"))
     upd(a, {
         "sessionUpdate": "tool_call", "toolCallId": "st-1", "name": "update_steps", "status": "in_progress",
         "rawInput": {"steps": [{"title": "Inspect", "status": "in_progress"}, {"title": "Patch", "status": "pending"}]},
@@ -303,7 +305,7 @@ def test_native_permission_request_allow_and_allow_all(agy):
     ask = next(e for e in events(a) if e["t"] == "ask")
     assert "git --version" in ask["title"]
     assert ask["options"] == ["Allow", "Deny", "Allow all for session"]
-    a.handle({"t": "answer", "id": ask["id"], "value": "Allow all for session"})
+    a.handle(Answer(ask["id"], "Allow all for session"))
     assert sent(a)[-1] == {"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
     assert a.allow_all
 
@@ -371,10 +373,10 @@ def test_native_elicitation_single_and_multi_select(agy):
     })
     ask1 = [e for e in events(a) if e["t"] == "ask"][-1]
     assert ask1["options"] == ["Red", "Blue"] and not ask1["multi"]
-    a.handle({"t": "answer", "id": ask1["id"], "value": "Blue"})
+    a.handle(Answer(ask1["id"], "Blue"))
     ask2 = [e for e in events(a) if e["t"] == "ask"][-1]
     assert ask2["options"] == ["JSON", "YAML"] and ask2["multi"]
-    a.handle({"t": "answer", "id": ask2["id"], "value": ["JSON", "YAML"]})
+    a.handle(Answer(ask2["id"], ["JSON", "YAML"]))
     assert sent(a)[-1] == {
         "jsonrpc": "2.0", "id": "e1",
         "result": {"action": "accept", "content": {"q1": "2", "q2": ["1", "2"]}},
@@ -386,9 +388,9 @@ def test_mode_switch_in_place_and_restarts_when_leaving_yolo(agy):
     ready_session(a)
     killed = []
     a.kill = lambda: killed.append(True)
-    a.handle({"t": "menu", "text": "/mode", "rid": "mode"})
+    a.handle(Menu("/mode", "mode"))
     menu = next(e for e in events(a) if e.get("rid") == "mode")
-    a.handle({"t": "answer", "id": menu["id"], "value": "Plan"})
+    a.handle(Answer(menu["id"], "Plan"))
     assert a.mode == a.b.prefs["mode"] == "plan" and not a.yolo and not killed
     assert sent(a)[-1]["method"] == "session/set_mode"
     assert sent(a)[-1]["params"] == {"sessionId": "session-1", "modeId": "plan"}
@@ -454,7 +456,7 @@ def test_native_info_slash_command_uses_print_call(agy, monkeypatch):
         calls.append(argv)
         return type("Result", (), {"stdout": json.dumps({"status": "SUCCESS", "response": "Available commands"})})()
     monkeypatch.setattr(subprocess, "run", run)
-    a.handle({"t": "say", "text": "/help"})
+    a.handle(Say("/help"))
     assert calls[0][:3] == ["agy", "-p", "/help"]
     assert any(e.get("blocks") == [{"kind": "text", "text": "Available commands"}] for e in events(a))
     assert not a.busy
@@ -566,9 +568,8 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
 def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch):
     agy.busy, agy.conv = True, "c1"
     agy.asks["acp-perm-1"] = (99, {"Allow": "opt-allow"})
-    agy.quiz = {"key": "qz1", "aid": "qz1#0", "qs": [{"question": "Q", "options": ["A"]}], "i": 0, "answers": [],
-                "then": lambda _a: None}
-    agy.command({"t": "abort"})
+    agy.quiz = Quiz("qz1", [{"question": "Q", "options": ["A"]}], lambda _a: None)
+    agy.command(Abort())
     reqs = sent(agy)
     assert any(r.get("id") == 99 and r["result"]["outcome"]["outcome"] == "cancelled" for r in reqs)
     assert any(r.get("method") == "session/cancel" for r in reqs)
@@ -591,7 +592,7 @@ def test_agy_awaits_prefs_before_draining_queued_prompt(agy, monkeypatch):
     agy.ready = False
     order = []
     monkeypatch.setattr(agy, "rpc", lambda obj, then=None, **_kw: order.append(obj) or (then and then({}, None)))
-    agy.handle({"t": "say", "text": "queued first"})
+    agy.handle(Say("queued first"))
     assert not order  # still queued while prefs are not ready
 
     pending_done = []
@@ -665,18 +666,14 @@ def test_agy_native_queue_dispatches_while_busy_and_abort_declines_quiz(agy):
     assert Agy.NATIVE_QUEUE is True
     ready_session(agy)
     agy.working(True)
-    agy.handle({"t": "say", "text": "follow up while background task runs"})
+    agy.handle(Say("follow up while background task runs"))
     prompts = [r for r in sent(agy) if r.get("method") == "session/prompt"]
     assert len(prompts) == 1 and "follow up while background task runs" in prompts[0]["params"]["prompt"][0]["text"]
-    assert not agy._hold_queue
+    assert not agy.held
 
     declined = []
-    agy.quiz = {
-        "key": "qz1", "aid": "qz1#0",
-        "qs": [{"question": "Q", "options": ["A"]}], "i": 0, "answers": [],
-        "then": lambda ans: declined.append(ans),
-    }
-    agy.command({"t": "abort"})
+    agy.quiz = Quiz("qz1", [{"question": "Q", "options": ["A"]}], lambda ans: declined.append(ans))
+    agy.command(Abort())
     assert declined == [None]
     assert agy.quiz is None
 

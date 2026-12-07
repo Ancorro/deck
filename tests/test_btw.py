@@ -16,6 +16,7 @@ from deck.bridge import opencode as opencode_mod
 from deck.bridge import pi as pi_mod
 from deck.bridge import util
 from deck.bridge.acp import Acp
+from deck.bridge.protocol import BtwDismiss, Say
 from deck.chat_bridge import Agy, Bridge, Claude, Codex, OpenCode, Pi
 
 
@@ -109,7 +110,7 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
     bridge.user("Main prompt")
     bridge.msg("m1", [{"kind": "text", "text": "Main reply"}])
 
-    a.handle({"t": "say", "text": "/btw what config file?"})
+    a.handle(Say("/btw what config file?"))
     assert wait_for(lambda: any(e.get("t") == "btw" and e.get("status") == "done" for e in events(bridge)))
     # Main turn stayed busy, no user bubble or queued item was created for /btw
     assert a.busy is True
@@ -122,7 +123,7 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
     assert done_ev["text"] == "Quick answer"
 
     # btw_dismiss emits dismiss event
-    a.handle({"t": "btw_dismiss", "id": done_ev["id"]})
+    a.handle(BtwDismiss(done_ev["id"]))
     assert any(e["t"] == "btw_dismiss" and e["id"] == done_ev["id"] for e in events(bridge))
 
     # chat_text() completely excludes /btw events

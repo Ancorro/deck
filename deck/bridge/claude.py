@@ -16,6 +16,7 @@ from ..config import project_slug
 from . import util
 from .adapter import Adapter, btw_prompt, stamp_text
 from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
+from .protocol import Abort, Answer, Clear, Command, Say, Unqueued
 from .util import WINDOWS
 
 
@@ -469,41 +470,43 @@ class Claude(Adapter):
             self.write("\x15")
             time.sleep(0.02)
         for qid, _ in waiting:
-            self.b.emit({"t": "unqueued", "id": qid})
+            self.b.emit(Unqueued(qid))
 
     # ---- the page's commands ----
-    def command(self, c: dict) -> None:
-        t = c.get("t")
-        if t == "say" and str(c.get("text", "")).strip() and (aid := self.open_ask()):
-            # typed while a question is open: its "Type something" answer
-            with self._state_lock:
-                multi = bool((self.asks.get(aid) or {}).get("multi"))
-            if multi:
-                self.b.note("Pick the options above and Submit, or Skip")
-            else:
-                self.answer_q(aid, {"other": str(c["text"])})
-        elif t == "say" and str(c.get("text", "")).strip():
-            self.type(str(c["text"]))
-            self.working(True)
-        elif t == "abort":
-            self.write("\x1b")
-            self.cancelled_at = time.monotonic()
-            # Escape also cancels a rate-limit retry before any assistant reply. Claude writes no interruption
-            # record or Stop hook in that case, so acknowledge the user's cancellation here.
-            self.working(False)
-        elif t == "answer":
-            with self._state_lock:
-                entry = self.asks.get(c.get("id"))
-                if isinstance(entry, dict) and "q" in entry:
-                    self.answer_q(c["id"], c.get("value"))
-                    return
-                ask = self.asks.pop(c["id"], None) if c.get("id") in self.asks else None
-            if ask is not None:
-                self.b.answered(c["id"])
-                keys = ask.get(c.get("value"))
-                keys = keys if isinstance(keys, list) else [keys] if keys else []
-                self.keys(keys)
+    def command(self, c: Command) -> None:
+        match c:
+            case Say(text=text) if text.strip() and (aid := self.open_ask()):
+                # typed while a question is open: its "Type something" answer
+                with self._state_lock:
+                    multi = bool((self.asks.get(aid) or {}).get("multi"))
+                if multi:
+                    self.b.note("Pick the options above and Submit, or Skip")
+                else:
+                    self.answer_q(aid, {"other": text})
+            case Say(text=text) if text.strip():
+                self.type(text)
                 self.working(True)
+            case Abort():
+                self.write("\x1b")
+                self.cancelled_at = time.monotonic()
+                # Escape also cancels a rate-limit retry before any assistant reply. Claude writes no interruption
+                # record or Stop hook in that case, so acknowledge the user's cancellation here.
+                self.working(False)
+            case Answer(id=aid, value=val):
+                with self._state_lock:
+                    entry = self.asks.get(aid)
+                    if isinstance(entry, dict) and "q" in entry:
+                        self.answer_q(str(aid), val)
+                        return
+                    ask = self.asks.pop(aid, None) if aid in self.asks else None
+                if ask is not None:
+                    self.b.answered(aid)
+                    keys = ask.get(val)
+                    keys = keys if isinstance(keys, list) else [keys] if keys else []
+                    self.keys(keys)
+                    self.working(True)
+            case _:
+                pass
 
     def switch(self, resume_id: str) -> None:
         self.type(f"/resume {resume_id}" if resume_id else "/clear")
@@ -611,7 +614,7 @@ class Claude(Adapter):
         if e == "SessionStart" and h.get("transcript_path") and Path(h["transcript_path"]) != self.path:
             is_switch = self.path is not None
             if is_switch:  # /clear, /resume: another conversation
-                self.b.emit({"t": "clear"})
+                self.b.emit(Clear())
                 self.working(False)
             with self._state_lock:
                 self.path, self.pos, self.blocks, self.open_q, self.qstep = (

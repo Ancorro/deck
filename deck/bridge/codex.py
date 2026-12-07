@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import util
 from .adapter import JsonRpcAdapter, btw_prompt
+from .protocol import Abort, Answer, Command, Rename, Say
 from .util import OUT_LIMIT
 
 
@@ -316,57 +317,56 @@ class Codex(JsonRpcAdapter):
             self._write_cached_limits(now)
         self.bar()
 
-    def command(self, c: dict) -> None:
-        t = c.get("t")
-        if t == "rename" and self.thread:  # the tab renamed: so is the thread, as /resume and Codex's own lists show it
-            self.request("thread/name/set", {"threadId": self.thread, "name": str(c.get("title", ""))})
-            return
-        if t == "say" and str(c.get("text", "")).strip():
-            with self._qlock:
-                if not self.thread:
-                    self.queue.append(str(c["text"]))
-                    return
-                thread = self.thread
-            inp = [{"type": "text", "text": str(c["text"])}]
-            if self.turn:  # typed while working: steers the running turn
-                self.request("turn/steer", {"threadId": thread, "expectedTurnId": self.turn, "input": inp})
-            else:
-                mode_params = {}
-                if self._mode_override and self.mode in self.MODE_SPECS:
-                    approval, _, sandbox_policy = self.MODE_SPECS[self.mode]
-                    mode_params = {"approvalPolicy": approval, "sandboxPolicy": sandbox_policy}
-                def on_start_err(msg: str) -> None:
-                    self.b.note(msg, err=True)
-                    if not self.turn:
-                        self.working(False)
-
-                self._request_or_err("turn/start", {"threadId": thread, "input": inp,
-                                                    **({"model": self.model} if self.model else {}),
-                                                    **({"effort": self.effort} if self.effort else {}),
-                                                    **mode_params}, on_error=on_start_err)
-                self.working(True)
-        elif t == "abort" and self.turn:
-            self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
-        elif t == "abort" and self.busy:
-            self.stop_pending = True
-            if not self.turn:
-                self.working(False)
-        elif t == "answer":
-            aid = c.get("id")
-            with self._qlock:
-                rid = self.asks.pop(aid, None) if aid is not None else None
-            if rid is not None:
-                v = c.get("value")
-                if isinstance(rid, tuple):  # extra permissions: granted for this turn or the session, or none
-                    rid, asked = rid
-                    grant = {"permissions": asked, "scope": "session" if v == "Allow for session" else "turn"}
-                    self.send({"jsonrpc": "2.0", "id": rid,
-                               "result": grant if v in ("Allow", "Allow for session") else {"permissions": {}}})
+    def command(self, c: Command) -> None:
+        match c:
+            case Rename(title=title) if self.thread:  # the tab renamed: so is the thread, as /resume and Codex's own lists show it
+                self.request("thread/name/set", {"threadId": self.thread, "name": title})
+            case Say(text=text) if text.strip():
+                with self._qlock:
+                    if not self.thread:
+                        self.queue.append(text)
+                        return
+                    thread = self.thread
+                inp = [{"type": "text", "text": text}]
+                if self.turn:  # typed while working: steers the running turn
+                    self.request("turn/steer", {"threadId": thread, "expectedTurnId": self.turn, "input": inp})
                 else:
-                    decision = {"Allow": "accept", "Allow for session": "acceptForSession"}.get(v, "decline")
-                    self.send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
-                self.b.answered(aid)
-                self.b.state("working")
+                    mode_params = {}
+                    if self._mode_override and self.mode in self.MODE_SPECS:
+                        approval, _, sandbox_policy = self.MODE_SPECS[self.mode]
+                        mode_params = {"approvalPolicy": approval, "sandboxPolicy": sandbox_policy}
+                    def on_start_err(msg: str) -> None:
+                        self.b.note(msg, err=True)
+                        if not self.turn:
+                            self.working(False)
+
+                    self._request_or_err("turn/start", {"threadId": thread, "input": inp,
+                                                        **({"model": self.model} if self.model else {}),
+                                                        **({"effort": self.effort} if self.effort else {}),
+                                                        **mode_params}, on_error=on_start_err)
+                    self.working(True)
+            case Abort() if self.turn:
+                self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
+            case Abort() if self.busy:
+                self.stop_pending = True
+                if not self.turn:
+                    self.working(False)
+            case Answer(id=aid, value=v):
+                with self._qlock:
+                    rid = self.asks.pop(aid, None)
+                if rid is not None:
+                    if isinstance(rid, tuple):  # extra permissions: granted for this turn or the session, or none
+                        rid, asked = rid
+                        grant = {"permissions": asked, "scope": "session" if v == "Allow for session" else "turn"}
+                        self.send({"jsonrpc": "2.0", "id": rid,
+                                   "result": grant if v in ("Allow", "Allow for session") else {"permissions": {}}})
+                    else:
+                        decision = {"Allow": "accept", "Allow for session": "acceptForSession"}.get(v, "decline")
+                        self.send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
+                    self.b.answered(aid)
+                    self.b.state("working")
+            case _:
+                pass
 
     def item(self, it: dict, done: bool) -> None:
         kind, iid = it.get("type"), it.get("id")
@@ -451,7 +451,7 @@ class Codex(JsonRpcAdapter):
             self.thread = tid
             queued, self.queue = self.queue, []
             for text in queued:
-                self.command({"t": "say", "text": text})
+                self.command(Say(text))
 
     def started(self, _res=None) -> None:
         self.send({"jsonrpc": "2.0", "method": "initialized"})
@@ -641,7 +641,7 @@ class Codex(JsonRpcAdapter):
                 self.turn = None
                 self.stop_pending = False
                 if self.quiz:  # an unanswered question goes with its turn
-                    self.quiz_drop(self.quiz["key"])
+                    self.quiz_drop(self.quiz.key)
                 if turn.get("status") == "interrupted":
                     self.b.note("Stopped")
                 elif turn.get("status") == "failed":
@@ -683,8 +683,8 @@ class Codex(JsonRpcAdapter):
                 key = f"codex-{params.get('requestId')}"
                 with self._qlock:
                     had_ask = self.asks.pop(key, None) is not None
-                resolved = had_ask or bool(self.quiz and self.quiz["key"] == key)
-                if self.quiz and self.quiz["key"] == key:
+                resolved = had_ask or bool(self.quiz and self.quiz.key == key)
+                if self.quiz and self.quiz.key == key:
                     self.quiz_drop(key, "Resolved")
                 if had_ask:
                     self.b.answered(key, "Resolved")

@@ -4,6 +4,7 @@ import json
 import threading
 
 from deck.bridge.claude import Screen, screen_dialog
+from deck.bridge.protocol import Answer
 from deck.chat_bridge import Bridge, Claude
 
 # Claude Code 2.1.317 drawing its usage-credits dialog (recorded at 160x45): cursor moves, not spaces or newlines
@@ -39,7 +40,8 @@ def claude(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _: None)
     c = Claude.__new__(Claude)
     c.b = Bridge(str(tmp_path), "dialog")
-    c.open_q, c.asks, c.busy, c.ysk, c.dialog = {}, {}, True, {"later": None, "card": None}, None
+    c.open_q, c.asks, c.busy, c.dialog = {}, {}, True, None
+    c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
     c.grid_lock = threading.Lock()
     c.grid = Screen(45, 160)
     c.sent = []
@@ -58,7 +60,7 @@ def test_session_paused_card_shows_the_dialogs_options_and_presses_to_them(tmp_p
     c.hook({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Session paused"})
     ask = next(e for e in events(c) if e["t"] == "ask")
     assert ask["options"] == WANT[1] and ask["title"].startswith("**Session paused**\n\nFable 5.1 now uses")
-    c.command({"t": "answer", "id": ask["id"], "value": "Set up usage credits on claude.ai"})
+    c.command(Answer(ask["id"], "Set up usage credits on claude.ai"))
     assert c.sent == ["\x1b[B", "\r"]
     c.b.out.close()
 

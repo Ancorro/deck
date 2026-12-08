@@ -119,7 +119,7 @@ async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } 
   if (!dlg || !path) return;
   const seq = ++fileDlgSeq;
   const baseName = path.split(/[\\/]/).filter(Boolean).pop() || "File";
-  const dlBtn = $("#filedlgdl"), openLink = $("#filedlgopen"), codeBtn = $("#filedlgcode");
+  const dlBtn = $("#filedlgdl"), openLink = $("#filedlgopen"), codeBtn = $("#filedlgcode"), revealBtn = $("#filedlgreveal");
   $("#filedlgtitle").textContent = line ? `${baseName}:${line}` : baseName;
   $("#filedlgpath").textContent = path;
   $("#filedlgmeta").textContent = `Checking on ${host}…`;
@@ -127,6 +127,7 @@ async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } 
   dlBtn.hidden = true; dlBtn.disabled = false; dlBtn.textContent = "Download";
   openLink.hidden = true; openLink.removeAttribute("href");
   codeBtn.hidden = true;
+  if (revealBtn) { revealBtn.hidden = true; revealBtn.disabled = false; }
   $("#filedlgcopy").onclick = () => copyText(path).then(() => toast("Copied path")).catch(() => toast("Copy failed"));
   $("#filedlgcancel").onclick = () => dlg.close();
   if (!dlg.open) dlg.showModal();
@@ -137,6 +138,23 @@ async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } 
     $("#filedlgmeta").textContent = `${summary} — open or download this file?`;
     const viewUrl = `${hostBase(host)}/api/file?path=${encodeURIComponent(info.path)}`;
     const dlUrl = `${viewUrl}&download=1`;
+    if (revealBtn && info.can_reveal) {
+      const label = info.reveal_label || "Reveal in Explorer";
+      revealBtn.textContent = label;
+      revealBtn.hidden = false;
+      revealBtn.onclick = async () => {
+        revealBtn.disabled = true;
+        try {
+          await api("POST", `${hostBase(host)}/api/file/reveal`, { path: info.path });
+          dlg.close();
+          toast(label);
+        } catch (err) {
+          $("#filedlgerr").textContent = err.message || "Could not reveal file";
+        } finally {
+          revealBtn.disabled = false;
+        }
+      };
+    }
     if (info.text && wide.matches) {
       codeBtn.hidden = false;
       codeBtn.onclick = () => {

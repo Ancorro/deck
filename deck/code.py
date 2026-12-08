@@ -13,7 +13,10 @@ import hashlib
 import mimetypes
 import os
 import re
+import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 from . import config, store
@@ -236,6 +239,12 @@ def resolve_file(path: str) -> tuple[Path, dict]:
                     is_text = len(sample) == 8192 and _utf8_prefix_ok(sample)
         except OSError:
             pass
+    can_reveal = bool(
+        config.WINDOWS
+        or sys.platform == "darwin"
+        or ((os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("xdg-open"))
+    )
+    reveal_label = "Reveal in Explorer" if config.WINDOWS else ("Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder")
     return resolved, {
         "path": resolved.as_posix(),
         "dir": resolved.parent.as_posix(),
@@ -244,4 +253,20 @@ def resolve_file(path: str) -> tuple[Path, dict]:
         "type": ctype,
         "inline": is_safe_inline(ctype),
         "text": is_text,
+        "can_reveal": can_reveal,
+        "reveal_label": reveal_label,
     }
+
+
+def reveal_file(path: str) -> dict:
+    """Open the host OS file manager with the resolved file selected."""
+    resolved, info = resolve_file(path)
+    if config.WINDOWS:
+        subprocess.Popen(["explorer.exe", f"/select,{resolved}"])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(resolved)])
+    elif (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", str(resolved.parent)])
+    else:
+        raise ValueError("no desktop file manager available on this host")
+    return {"ok": True, "path": info["path"]}

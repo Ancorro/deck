@@ -197,3 +197,25 @@ async def test_local_file_routes_require_pairing_over_tunnel(client, repo, monke
     for route in ("/api/file/info", "/api/file"):
         r = await client.get(route, params={"path": str(repo / "README.md")})
         assert r.status == 401, route
+    r_rev = await client.post("/api/file/reveal", json={"path": str(repo / "README.md")})
+    assert r_rev.status == 401
+
+
+async def test_local_file_reveal(client, repo, monkeypatch):
+    launched = []
+    monkeypatch.setattr(code.config, "WINDOWS", True)
+    monkeypatch.setattr(code.subprocess, "Popen", lambda args: launched.append(args))
+
+    target = repo / "README.md"
+    info = await (await client.get("/api/file/info", params={"path": str(target)})).json()
+    assert info["can_reveal"] is True
+    assert info["reveal_label"] == "Reveal in Explorer"
+
+    r = await client.post("/api/file/reveal", json={"path": str(target)})
+    assert r.status == 200
+    body = await r.json()
+    assert body["ok"] is True
+    assert launched == [["explorer.exe", f"/select,{target.resolve()}"]]
+
+    assert (await client.post("/api/file/reveal", json={"path": str(repo / "missing.pdf")})).status == 404
+    assert (await client.post("/api/file/reveal", json={"path": str(repo)})).status == 403

@@ -304,9 +304,10 @@ test('file:// Markdown links and bare file:// URLs decode into clickable dialog 
 test('local file links open the confirmation dialog before any download', () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   const startSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/14-start.js'), 'utf8');
-  assert.match(html, /<dialog id="filedlg">[\s\S]*id="filedlgdl"[\s\S]*Download[\s\S]*<\/dialog>/);
+  assert.match(html, /<dialog id="filedlg">[\s\S]*id="filedlgreveal"[\s\S]*Reveal in Explorer[\s\S]*id="filedlgdl"[\s\S]*Download[\s\S]*<\/dialog>/);
   assert.match(startSrc, /e\.target\.closest\?\.\("\.cfilelink"\)[\s\S]*openFileDialog\(/);
   assert.match(startSrc, /function openFileDialog[\s\S]*dlg\.showModal\(\)[\s\S]*\/api\/file\/info\?path=/);
+  assert.match(startSrc, /\/api\/file\/reveal/);
   assert.match(startSrc, /dlBtn\.onclick\s*=\s*async/);
 });
 

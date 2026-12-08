@@ -271,17 +271,75 @@ def test_computer_mcp_flag_passed_in_session_new_and_load(tmp_path, monkeypatch)
         a.p = type("Process", (), {"stdin": io.BytesIO()})()
         assert "--computer-mcp" not in a.args
         assert a.computer_mcp == [{"name": "computer", "command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"], "env": []}]
+        # Even with empty instructions, _meta emits eagerMcpServers for computer_mcp
+        assert not a.instructions
         a.started({}, None)
         req = sent(a)[-1]
         assert req["method"] == "session/new"
         assert req["params"]["mcpServers"] == a.computer_mcp
+        assert req["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
         a.resume, a.conv = True, "conv-1"
         a.started({}, None)
         req2 = sent(a)[-1]
         assert req2["method"] == "session/load"
         assert req2["params"]["mcpServers"] == a.computer_mcp
+        assert req2["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
+        # Fallback to session/new after failed session/load preserves mcpServers and eagerMcpServers
+        a.session_ready(None, {"code": -32002, "message": "not found"})
+        req3 = sent(a)[-1]
+        assert req3["method"] == "session/new"
+        assert req3["params"]["mcpServers"] == a.computer_mcp
+        assert req3["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
+        # With instructions also set, both systemPrompt and eagerMcpServers are emitted
+        a.instructions = "Use computer tools."
+        assert a._meta() == {
+            "_meta": {"antigravity": {"systemPrompt": {"append": "Use computer tools."}, "eagerMcpServers": ["computer"]}}
+        }
     finally:
         b.out.close()
+
+
+def test_call_mcp_tool_unwraps_name_args_and_permission_prompt(agy):
+    a = agy
+    a.yolo = False
+    ready_session(a)
+    a.active_turns = 1
+
+    upd(a, {
+        "sessionUpdate": "tool_call", "toolCallId": "mcp-1", "name": "call_mcp_tool", "status": "in_progress",
+        "rawInput": {"ServerName": "playwright", "ToolName": "browser_navigate", "Arguments": {"url": "https://example.com"}},
+    })
+    # Follow-up update without rawInput must keep the unwrapped name and args
+    upd(a, {
+        "sessionUpdate": "tool_call_update", "toolCallId": "mcp-1", "name": "call_mcp_tool",
+        "status": "completed", "rawOutput": "Navigated",
+    })
+    evs = events(a)
+    tool_msgs = [e for e in evs if e["t"] == "msg" and e["m"] == "tool-mcp-1"]
+    assert len(tool_msgs) == 2
+    for m in tool_msgs:
+        assert m["blocks"] == [{"kind": "tool", "id": "mcp-1", "name": "playwright.browser_navigate",
+                                "args": {"url": "https://example.com"}}]
+    assert any(e["t"] == "tool_end" and e["id"] == "mcp-1" and e["out"] == "Navigated" for e in evs)
+
+    # Permission prompt for call_mcp_tool also unwraps server.tool
+    a.event({
+        "jsonrpc": "2.0", "id": "pm-1", "method": "session/request_permission",
+        "params": {
+            "sessionId": "session-1",
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "title": "MCP Tool click",
+                "rawInput": {"ServerName": "computer", "ToolName": "click", "Arguments": {"x": 10, "y": 20}},
+            },
+            "options": [
+                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            ],
+        },
+    })
+    ask = next(e for e in events(a) if e["t"] == "ask")
+    assert ask["title"].startswith("Allow computer.click?")
 
 
 def test_native_permission_request_allow_and_allow_all(agy):

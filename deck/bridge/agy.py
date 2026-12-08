@@ -94,6 +94,30 @@ def _load_computer_mcp(path: str) -> list[dict]:
     return out
 
 
+def _unwrap_mcp_tool(name: str, args: dict) -> tuple[str, dict]:
+    """Unwrap agy's lazy MCP wrapper (`call_mcp_tool`) to the inner server.tool name and arguments."""
+    if name != "call_mcp_tool" or not isinstance(args, dict):
+        return name, args
+    server = str(args.get("ServerName") or args.get("serverName") or args.get("server_name") or "").strip()
+    tool = str(args.get("ToolName") or args.get("toolName") or args.get("tool_name") or "").strip()
+    if not tool:
+        return name, args
+    inner = args.get("Arguments")
+    if inner is None:
+        inner = args.get("arguments")
+    if inner is None:
+        inner = {}
+    elif isinstance(inner, str):
+        try:
+            parsed = json.loads(inner)
+            inner = parsed if isinstance(parsed, dict) else {"value": inner}
+        except ValueError:
+            inner = {"value": inner}
+    elif not isinstance(inner, dict):
+        inner = {"value": inner}
+    return (f"{server}.{tool}" if server else tool), inner
+
+
 def _clean_tool_out(out: str) -> str:
     """Drop agy's per-step timestamp header and exit-0 boilerplate so tool output reads cleanly."""
     out = re.sub(r"^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?", "", out)
@@ -273,9 +297,13 @@ class Agy(JsonRpcAdapter):
         return self.rpc({"jsonrpc": "2.0", "method": method, "params": params}, then)
 
     def _meta(self) -> dict:
-        if not self.instructions:
-            return {}
-        return {"_meta": {"antigravity": {"systemPrompt": {"append": self.instructions}}}}
+        ag: dict = {}
+        if self.instructions:
+            ag["systemPrompt"] = {"append": self.instructions}
+        eager = [s["name"] for s in self.computer_mcp if isinstance(s, dict) and s.get("name")]
+        if eager:
+            ag["eagerMcpServers"] = eager
+        return {"_meta": {"antigravity": ag}} if ag else {}
 
     def _apply_config_options(self, opts: list[dict] | None) -> None:
         if opts is None:
@@ -1025,10 +1053,15 @@ class Agy(JsonRpcAdapter):
                 self.tool_seq += 1
             tid = str(u.get("toolCallId") or f"tool-{self.tool_seq}")
             prev = self.tools.get(tid) or {}
-            name = str(u.get("name") or prev.get("name") or u.get("title") or "tool")
-            args = u.get("rawInput") or u.get("args") or prev.get("args") or {}
-            if not isinstance(args, dict):
-                args = {"value": args}
+            raw_name = str(u.get("name") or prev.get("name") or u.get("title") or "tool")
+            raw_args = u.get("rawInput") or u.get("args")
+            args = (
+                (prev.get("args") or {}) if raw_args is None
+                else (raw_args if isinstance(raw_args, dict) else {"value": raw_args})
+            )
+            name, args = _unwrap_mcp_tool(raw_name, args)
+            if name == "call_mcp_tool" and prev.get("name") and prev["name"] != "call_mcp_tool":
+                name = prev["name"]
             if name == "update_steps" or "steps" in args and name.lower() in ("update_steps", "updatesteps", "update steps"):
                 raw_steps = args.get("steps")
                 if isinstance(raw_steps, list) and raw_steps:
@@ -1077,11 +1110,12 @@ class Agy(JsonRpcAdapter):
                 self.send({"jsonrpc": "2.0", "id": req_id,
                            "result": {"outcome": {"outcome": "selected", "optionId": allow_opt}}})
                 return
-            name = tc.get("name") or tc.get("kind") or "tool"
-            title = tc.get("title") or name
+            name = str(tc.get("name") or tc.get("kind") or "tool")
             args = tc.get("rawInput") or tc.get("args") or {}
             if not isinstance(args, dict):
                 args = {}
+            name, args = _unwrap_mcp_tool(name, args)
+            title = tc.get("title") or name
             detail = args.get("CommandLine") or args.get("Path") or args.get("Url") or ""
             edits = args.get("Edits") if isinstance(args.get("Edits"), list) else (
                 args.get("edits") if isinstance(args.get("edits"), list) else None

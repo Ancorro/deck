@@ -178,6 +178,37 @@ function parseFileUrl(rawUrl) {
   if (!decoded || decoded === "/" || decoded === "//") return null;
   return { path: decoded, line };
 }
+function parsePlainFilePath(raw, allowSpaces = false) {
+  let s = String(raw || "").replace(/&amp;/g, "&").trim();
+  if (!s || /^file:\/\//i.test(s) || /^[a-z]+:\/\//i.test(s)) return null;
+  if (/[<>"|*?\r\n`$;]|&&|\|\||&lt;|&gt;|&quot;/.test(s)) return null;
+  if (!allowSpaces && /\s/.test(s)) return null;
+  if (allowSpaces && /\s--?[A-Za-z]/.test(s)) return null;
+  let line = 0;
+  const hashM = s.match(/#L(\d+)(?:-L?\d+)?$/i);
+  if (hashM) {
+    line = parseInt(hashM[1], 10) || 0;
+    s = s.slice(0, -hashM[0].length);
+  } else {
+    const colM = s.match(/:(\d+)(?::\d+)?$/);
+    if (colM && s.length - colM[0].length > 2) {
+      line = parseInt(colM[1], 10) || 0;
+      s = s.slice(0, -colM[0].length);
+    }
+  }
+  if (!s || /[\\/]$/.test(s)) return null;
+  const isWin = /^[A-Za-z]:[\\/][^\\/]/.test(s);
+  const isHome = /^~[\\/][^\\/]/.test(s);
+  const isUnix = /^\/(?:home|Users|tmp|var|etc|opt|mnt|nfs|data|srv|root|Volumes)\/[^/]/.test(s);
+  if (!isWin && !isHome && !isUnix) return null;
+  const base = s.split(/[\\/]/).filter(Boolean).pop() || "";
+  if (!base || base === "." || base === "..") return null;
+  // Require a file-like basename (contains a dot or an explicit line number) so bare folder paths aren't mislinked
+  if (!line && !/\.[A-Za-z0-9]{1,10}$/.test(base) && !/^(?:Makefile|Dockerfile|LICENSE|README)$/i.test(base)) {
+    return null;
+  }
+  return { path: s, line };
+}
 function fileLinkHtml(labelHtml, parsed) {
   const lineAttr = parsed.line ? ` data-file-line="${parsed.line}"` : "";
   const tip = parsed.line ? `${parsed.path}:${parsed.line}` : parsed.path;
@@ -200,7 +231,10 @@ function mdInline(t) {
     }
   );
   return back(lines(style(mdEsc(t)
-    .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`))
+    .replace(/`([^`\n]+)`/g, (_, c) => {
+      const parsed = parsePlainFilePath(c, true);
+      return keep(parsed ? fileLinkHtml(`<code>${c}</code>`, parsed) : `<code>${c}</code>`);
+    })
     .replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*)\)/g,
       (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">${style(label)}</a>`))
     .replace(/\[([^\]\n]+)\]\((?:&lt;(file:\/\/(?:(?!&gt;)[^\n])+)&gt;|(file:\/\/[^\s()<]+(?:\([^\s()<]*\)[^\s()<]*)*))\)/gi,
@@ -208,13 +242,18 @@ function mdInline(t) {
         const parsed = parseFileUrl(angleUrl || plainUrl);
         return parsed ? keep(fileLinkHtml(style(label), parsed)) : all;
       }))
-    .replace(/(https?:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
+    .replace(/(https?:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/g, (u) => keep(`<a href="${u}" target="_blank" rel="noopener">${u}</a>`))
     .replace(/(file:\/\/(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/gi,
       (all) => {
         const parsed = parseFileUrl(all);
         if (!parsed) return all;
         const base = parsed.path.split(/[\\/]/).filter(Boolean).pop() || parsed.path;
         return keep(fileLinkHtml(mdEsc(parsed.line ? `${base}:${parsed.line}` : base), parsed));
+      })
+    .replace(/(^|[\s(\[])((?:[A-Za-z]:[\\/]|~[\\/]|\/(?:home|Users|tmp|var|etc|opt|mnt|nfs|data|srv|root|Volumes)\/)(?:[^\s<&\u0000\u0001]|&amp;)*(?:[^\s<&.,;:!?)\]\u0000\u0001]|&amp;))/g,
+      (all, lead, rawPath) => {
+        const parsed = parsePlainFilePath(rawPath, false);
+        return parsed ? `${lead}${keep(fileLinkHtml(rawPath, parsed))}` : all;
       })
     .replace(/(?:^&gt; ?.*(?:\n|$))+/gm, (q) => `<blockquote>${lines(q.replace(/\n$/, "").replace(/^&gt; ?/gm, ""))}</blockquote>`)));
 }

@@ -309,3 +309,31 @@ test('local file links open the confirmation dialog before any download', () => 
   assert.match(startSrc, /function openFileDialog[\s\S]*dlg\.showModal\(\)[\s\S]*\/api\/file\/info\?path=/);
   assert.match(startSrc, /dlBtn\.onclick\s*=\s*async/);
 });
+
+test('plain local file paths in inline code and prose become clickable file dialog buttons', () => {
+  const md = loadMarkdown();
+
+  const winCode = md('Saved to `C:\\Users\\alice\\work\\advisor_brief.docx`.');
+  assert.match(winCode, /<button type="button" class="cfilelink" data-file-path="C:\\Users\\alice\\work\\advisor_brief\.docx"/);
+  assert.match(winCode, /<code>C:\\Users\\alice\\work\\advisor_brief\.docx<\/code><\/button>/);
+
+  const winSpaces = md('Open `C:\\Users\\alice\\My Docs\\final brief.pdf` please.');
+  assert.match(winSpaces, /data-file-path="C:\\Users\\alice\\My Docs\\final brief\.pdf"/);
+
+  const winLine = md('See `C:/Users/alice/work/notes.md:42` and `/home/alice/report.md#L10-L20`.');
+  assert.match(winLine, /data-file-path="C:\/Users\/alice\/work\/notes\.md" data-file-line="42"/);
+  assert.match(winLine, /data-file-path="\/home\/alice\/report\.md" data-file-line="10"/);
+
+  const bareWin = md('Report at C:\\Users\\alice\\work\\advisor_brief.docx, ready now.');
+  assert.match(bareWin, /<button type="button" class="cfilelink" data-file-path="C:\\Users\\alice\\work\\advisor_brief\.docx"/);
+  assert.match(bareWin, /, ready now\./);
+
+  const barePosix = md('Check ~/Desktop/notes.md and (/home/alice/out.png).');
+  assert.match(barePosix, /data-file-path="~\/Desktop\/notes\.md"/);
+  assert.match(barePosix, /data-file-path="\/home\/alice\/out\.png"/);
+
+  // Non-file paths, folders, commands, and URLs must not be turned into file links
+  const notFiles = md('Run `git -C C:\\Users\\alice\\repo status`, check `C:\\Users\\alice\\work\\`, or visit https://example.com/home/alice/report.pdf.');
+  assert.doesNotMatch(notFiles, /cfilelink/);
+  assert.match(notFiles, /<a href="https:\/\/example\.com\/home\/alice\/report\.pdf"/);
+});

@@ -87,6 +87,9 @@
    unzoomed, at a font the zoom bigger, so its text stays sharp */
 html { zoom: var(--uizoom, 1); }
 .termhost { zoom: calc(1 / var(--uizoom, 1)); }
+/* Web pane pages render unzoomed too: Chromium's CDP gives iframe element boxes without the parent's zoom, so
+   Playwright clicks inside a zoomed iframe miss by 1/zoom */
+#webbody iframe { zoom: calc(1 / var(--uizoom, 1)); }
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
 body { background: var(--bg); color: var(--frame-text); font: 400 var(--fs)/1.5 var(--ui); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; padding: 0; }

@@ -164,6 +164,7 @@ func openWindow(url string) error {
 		}
 		if m.T == "hide" {
 			if child != 0 {
+				_ = pane.Hide() // the site sees itself hidden and stops drawing
 				showWindow.Call(child, swHide)
 			}
 			return
@@ -191,6 +192,7 @@ func openWindow(url string) error {
 			if p := pending; p != nil { // what came meanwhile: the latest box, or hidden
 				m.X, m.Y, m.W, m.H = p.X, p.Y, p.W, p.H
 				if p.T == "hide" {
+					_ = pane.Hide()
 					showWindow.Call(child, swHide)
 					if m.URL != "" {
 						pane.Navigate(m.URL)
@@ -208,6 +210,9 @@ func openWindow(url string) error {
 		// on top of Deck's own page, over the pane's box
 		setWindowPos.Call(child, 0, uintptr(int32(m.X)), uintptr(int32(m.Y)), uintptr(int32(m.W)), uintptr(int32(m.H)),
 			swpNoActivate|swpShowWindow)
+		// Showing the holder window isn't enough: WebView2 keeps the page hidden (nothing drawn, a gray box) until it is
+		// told the view is visible
+		_ = pane.Show()
 		pane.Resize()
 		if m.T == "web" && m.URL != "" {
 			pane.Navigate(m.URL)

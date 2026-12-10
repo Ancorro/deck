@@ -230,9 +230,9 @@ def input_box(lines: list[str]) -> bool:
 
 
 def screen_dialog(lines: list[str]):
-    """The choice dialog at the bottom of Claude's screen (rows of options, one marked ❯, above "Enter to confirm"):
+    """The choice dialog at the bottom of Claude's screen (rows of options, one marked ❯, above "enter to confirm"):
     (its text above the options, [option labels], index of the marked one), or None while none shows."""
-    end = next((i for i in range(len(lines) - 1, -1, -1) if "Enter to confirm" in lines[i]), None)
+    end = next((i for i in range(len(lines) - 1, -1, -1) if re.search(r"enter to confirm", lines[i], re.I)), None)
     mark = next((i for i in range(end - 1, -1, -1) if lines[i].lstrip().startswith("❯")), None) if end else None
     if mark is None:
         return None
@@ -424,7 +424,7 @@ class Claude(Adapter):
                 if not self.ready and input_box(self.grid.lines()):
                     self.ready = True
             self.retry_notice(data)
-            if not self.trust_asked and re.search(r"trust\s+this\s+folder", self.screen):
+            if not self.trust_asked and re.search(r"trust\s+this\s+folder", self.screen, re.I):
                 self.trust_asked = True  # the user starts these sessions in their own folders: trust, don't ask
                 time.sleep(0.3)
                 self.write("\x1b[B\r")

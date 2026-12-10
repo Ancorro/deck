@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Fixed Claude Code choice-dialog scraping (`screen_dialog` in `deck/bridge/claude.py`) for Claude Code 2.1.341+ lower-case key hints (`enter to confirm · esc to cancel`) by matching the dialog footer and folder-trust prompt case-insensitively.
 - Fixed Gemini (`agy` 1.5.26+) Computer sessions and lazy MCP tool cards in `deck/bridge/agy.py`: `_meta()` now emits `_meta.antigravity.eagerMcpServers` for Deck's `computer_mcp` servers on `session/new` and `session/load` even when `instructions` is empty, and `call_mcp_tool` updates (and permission prompts) unwrap the inner `ServerName`/`ToolName` and `Arguments` so chat shows the real MCP tool name and arguments.
 - Added Up/Down arrow message history recall to both the main composer (`#msg`) and PC Split Chat (`#chat2msg`): pressing **Up** steps backward through the session's previous user messages (merging replayed chat history with locally sent commands such as `/btw` and terminal composer lines, stripping Deck context notes and excluding peer-agent messages), pressing **Down** steps forward back to your preserved draft, and multi-line or edited messages preserve normal cursor movement once you click, arrow horizontally, or type.
 - Added compact browser tabs, direct embedded Google (`webhp?igu=1` / `search?igu=1`, omnibox search, **G** and **+** new-tab buttons), and a **⤢** expand-viewer toggle (`#app.review.webwide`) to PC **Web view** while keeping top chrome slim for maximum viewer area.

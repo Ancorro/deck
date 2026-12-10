@@ -35,6 +35,17 @@ def test_refusal_dialog_numbered_options_and_marker_below_the_first():
     assert screen_dialog(["❯ hello", "nothing to confirm"]) is None
 
 
+def test_lowercase_dialog_footer():
+    """Claude Code 2.1.341 changed dialog key hints to lower case ("enter to confirm · esc to cancel")."""
+    lines = ["─" * 40, "  Session paused", "  This message was flagged.", "    1. Switch to Opus 5.5",
+             "  ❯ 2. Edit prompt and retry with Fable 5.1", "", "  enter to confirm · esc to cancel"]
+    assert screen_dialog(lines) == ("Session paused\nThis message was flagged.",
+                                    ["Switch to Opus 5.5", "Edit prompt and retry with Fable 5.1"], 1)
+    s = Screen(45, 160)
+    s.feed(CREDITS.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"))
+    assert screen_dialog(s.lines()) == WANT
+
+
 def claude(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _: None)
     c = Claude.__new__(Claude)

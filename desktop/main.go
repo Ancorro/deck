@@ -7,6 +7,7 @@
 //
 //	deck [open [#fragment]]  open Deck in the default browser (starting `deck run` first if Deck isn't up)
 //	deck window [#fragment]  the same in the Deck app window (Windows; the browser where WebView2 is missing)
+//	deck chrome [#fragment]  the same in a Chrome app-mode window (chrome.go; Edge if no Chrome, else the browser)
 //	deck-app [#fragment]     the app window, as `deck window` (what the Start menu entry runs)
 //	deck shortcut            add (or update) the Start menu entry for the app window (Windows)
 //	deck run                 start Deck and the tunnel, and restart them when they exit (what logon autostart runs)
@@ -358,9 +359,9 @@ func run() error {
 	return nil
 }
 
-// Open Deck's page (`?pc`: no handset frame), starting `deck run` first if Deck isn't up: in the default browser, or
-// the Deck window (inWindow: a process of its own, `deck window-run URL`).
-func openDeck(fragment string, inWindow bool) error {
+// Open Deck's page (`?pc`: no handset frame), starting `deck run` first if Deck isn't up: in the default browser, the
+// Deck window (how "window": a process of its own, `deck window-run URL`) or the Chrome app window (how "chrome").
+func openDeck(fragment, how string) error {
 	if !deckUp() && supervisor() == 0 {
 		exe, _ := os.Executable()
 		// deck-app.exe hands `run` to deck.exe beside it: one program supervises and stamps the app version, so
@@ -385,7 +386,12 @@ func openDeck(fragment string, inWindow bool) error {
 	if fragment = strings.TrimPrefix(fragment, "#"); fragment != "" {
 		url += "#" + fragment // e.g. devices-pair: straight to a new pairing code
 	}
-	if runtime.GOOS == "windows" && inWindow {
+	if how == "chrome" {
+		if err := openChrome(url); err == nil {
+			return nil
+		}
+	}
+	if runtime.GOOS == "windows" && how == "window" {
 		exe, _ := os.Executable()
 		if app := filepath.Join(filepath.Dir(exe), "deck-app.exe"); !appBuild() && fileExists(app) {
 			exe = app // the window gets deck-app.exe's icon and taskbar name
@@ -501,8 +507,8 @@ func main() {
 	}
 	var err error
 	switch args[0] {
-	case "open", "window":
-		err = openDeck(args[1], args[0] == "window")
+	case "open", "window", "chrome":
+		err = openDeck(args[1], args[0])
 	case "window-run": // what `window` starts; the browser if the window can't open (no WebView2 runtime)
 		if !webURL(args[1]) {
 			err = errors.New("invalid URL")
@@ -518,7 +524,7 @@ func main() {
 	case "shortcut":
 		err = shortcut()
 	default:
-		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | run | stop | install | uninstall | shortcut]")
+		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | chrome [#fragment] | run | stop | install | uninstall | shortcut]")
 		os.Exit(2)
 	}
 	if err != nil && appBuild() {

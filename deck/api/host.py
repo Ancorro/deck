@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import agents, auth, config, logins, screen, sessions, settings, site, store
+from .. import agents, auth, chrome_window, config, logins, screen, sessions, settings, site, store
 from . import access, bad_request, read_json_obj, ws_pipe
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -353,6 +353,23 @@ async def start_login(request):
         return bad_request(e)
 
 
+async def get_chrome(request):
+    """The Deck Chrome window's sign-in state (deck/chrome_window.py), for Settings → General → Logins on this PC only."""
+    if not access.is_local(request):
+        raise web.HTTPForbidden()
+    return web.json_response(await asyncio.to_thread(chrome_window.status))
+
+
+async def chrome_signin(request):
+    if not access.is_local(request):
+        raise web.HTTPForbidden()
+    try:
+        await asyncio.to_thread(chrome_window.open_signin)
+    except ValueError as e:
+        return bad_request(e)
+    return web.json_response({"ok": True})
+
+
 async def get_hosts(_):
     return web.json_response(settings.hosts())
 
@@ -688,6 +705,8 @@ def routes() -> list:
         web.get("/api/hosts", get_hosts),
         web.get("/api/logins", get_logins),
         web.post("/api/logins/{tool}", start_login),
+        web.get("/api/chrome", get_chrome),
+        web.post("/api/chrome/signin", chrome_signin),
         web.post("/api/transcribe", transcribe),
         web.get("/api/transcribe/models", transcribe_models),
         web.get("/ws/transcribe", transcribe_ws),

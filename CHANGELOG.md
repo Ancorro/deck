@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added a **Chrome** row to Settings → General → Logins on the PC: **Sign in** opens Chrome's sign-in page in the Deck Chrome window's own profile (`deck/chrome_window.py`, `GET /api/chrome`, `POST /api/chrome/signin`, this PC only), so its extensions, passwords and sync come in.
 - Added `deck chrome`: Deck in a Chrome app-mode window, beside the WebView2 app window, with its own profile and a loopback DevTools port (`DECK_CHROME_CDP_PORT`, default 9224) for Playwright MCP.
 - Fixed the Deck app window's Web pane showing a blank gray box: `desktop/window_windows.go` now tells the embedded WebView2 it is visible when the pane is shown (and hidden when it is hidden), instead of only showing its holder window.
 - Fixed Claude Code choice-dialog scraping (`screen_dialog` in `deck/bridge/claude.py`) for Claude Code 2.1.341+ lower-case key hints (`enter to confirm · esc to cancel`) by matching the dialog footer and folder-trust prompt case-insensitively.

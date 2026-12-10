@@ -158,7 +158,36 @@ async function renderLogins(box, { fresh = false, only = "" } = {}) {
       t.signedin ? h("span", { class: "loginok" }, "✓ Signed in")
         : h("button", { type: "button", class: "ghost small", onclick: (e) => startLogin(target, t, box, only, e.currentTarget) }, "Log in")));
   }
+  const chrome = only ? null : await chromeRow(box);
+  if (chrome) rows.push(chrome);
   box.replaceChildren(...(rows.length ? rows : [h("small", { class: "sethint" }, "no agents or tools found on the hosts that answered")]));
+}
+// The Deck Chrome window's own Chrome profile (deck chrome, deck/chrome_window.py): sign it in to Chrome for your
+// extensions, passwords and sync. Only on the PC itself (/api/chrome answers 403 elsewhere).
+async function chromeRow(box) {
+  const c = await api("GET", "/api/chrome").catch(() => null);
+  if (!c?.installed) return null;
+  const what = c.account ? `Deck's Chrome window · ${c.account}` : "Deck's Chrome window: extensions, passwords, sync";
+  return h("div", { class: "setlogin" },
+    h("span", { class: "loginname" }, "Chrome"),
+    h("span", { class: "loginwhat", title: what }, what),
+    c.account ? h("span", { class: "loginok" }, "✓ Signed in")
+      : h("button", { type: "button", class: "ghost small", onclick: (e) => chromeSignin(box, e.currentTarget) }, "Sign in"));
+}
+async function chromeSignin(box, btn) {
+  btn.disabled = true;
+  try {
+    await api("POST", "/api/chrome/signin");
+    toast("Chrome: sign in in the Deck Chrome window, then turn on sync");
+    clearInterval(loginWatch);
+    let n = 0;
+    loginWatch = setInterval(async () => {
+      const c = await api("GET", "/api/chrome").catch(() => null);
+      if (c?.account) { clearInterval(loginWatch); toast(`Chrome is signed in as ${c.account}`); renderLogins(box); }
+      else if (++n > 60) clearInterval(loginWatch);
+    }, 5000);
+  } catch (e) { toast(e.message); }
+  finally { if (btn.isConnected) btn.disabled = false; }
 }
 async function startLogin(host, t, box, only, btn = null) {
   if (btn) btn.disabled = true;

@@ -5,10 +5,11 @@ import os
 import secrets
 import signal
 import subprocess
+import sys
 import time
 from html import escape as html_escape
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 from aiohttp import web
@@ -22,7 +23,7 @@ _ASSETS_CACHE: dict[str, Any] = {"at": 0.0, "v": ""}
 _INDEX_CACHE: store.FileCache[str] = store.FileCache()
 APP_LINK_TTL = 600
 _app_links: dict[str, float] = {}
-_RUNNING_COMMIT: str | None = None
+_running_commit: str | None = None
 
 
 def assets_version() -> str:
@@ -86,10 +87,10 @@ def git_head() -> str:
 
 
 def running_commit() -> str:
-    global _RUNNING_COMMIT
-    if _RUNNING_COMMIT is None:
-        _RUNNING_COMMIT = git_head()
-    return _RUNNING_COMMIT
+    global _running_commit
+    if _running_commit is None:
+        _running_commit = git_head()
+    return _running_commit
 
 
 def _settings_payload() -> dict[str, Any]:
@@ -143,7 +144,7 @@ async def get_logins(request: web.Request) -> web.Response:
                 timeout=aiohttp.ClientTimeout(total=50, sock_connect=3),
             ) as r:
                 data = await r.json() if r.status == 200 else None
-                return name, data if isinstance(data, list) else None
+                return name, cast(list[dict[str, Any]], data) if isinstance(data, list) else None
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
             return name, None
 
@@ -171,14 +172,15 @@ async def update(_request: web.Request) -> web.Response:
         out = (await p.communicate())[0].decode("utf-8", "replace").strip()
         return p.returncode, out
 
-    old = _RUNNING_COMMIT if _RUNNING_COMMIT is not None else (await git("rev-parse", "--short", "HEAD"))[1]
+    old = _running_commit if _running_commit is not None else (await git("rev-parse", "--short", "HEAD"))[1]
     code, out = await git("pull", "--ff-only", "-q")
     if code:
         return web.json_response({"error": out or "git pull failed"}, status=500)
     new = (await git("rev-parse", "--short", "HEAD"))[1]
     if new != old:
         def _restart_unix() -> None:
-            os.spawnlp(os.P_NOWAIT, "systemctl", "systemctl", "--user", "restart", "deck")
+            if sys.platform != "win32":
+                os.spawnlp(os.P_NOWAIT, "systemctl", "systemctl", "--user", "restart", "deck")
         asyncio.get_running_loop().call_later(0.5, restart_windows if config.WINDOWS else _restart_unix)
     return web.json_response({"host": config.HOST_NAME, "old": old, "new": new, "restarting": new != old})
 
@@ -196,7 +198,7 @@ def restart_windows() -> None:
     signal.raise_signal(signal.SIGINT)
 
 
-def routes() -> list[web.RouteDef]:
+def routes() -> list[web.AbstractRouteDef]:
     return [
         web.get("/api/settings", get_settings),
         web.put("/api/settings", put_settings),

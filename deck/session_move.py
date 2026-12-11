@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, cast
 
 import aiohttp
 
@@ -79,7 +79,9 @@ def _read(f: IO[bytes] | None, limit: int) -> bytes:
 
 
 def _conversation_id(item: dict[str, Any]) -> tuple[str, str]:
-    kind, conv = item.get("type"), str((item.get("state") or {}).get("resume") or "")
+    raw_state = item.get("state")
+    state = cast(dict[str, Any], raw_state) if isinstance(raw_state, dict) else {}
+    kind, conv = item.get("type"), str(state.get("resume") or "")
     if kind == "pi":  # its session file's path on the other host: here it goes under this folder's
         conv = conv.replace("\\", "/").rsplit("/", 1)[-1]
     s = agents.spec(kind)
@@ -155,7 +157,7 @@ def refolder_pi(f: Path, folder: str) -> None:
         head = json.loads(lines[0])
     except ValueError:
         return
-    if isinstance(head, dict) and head.get("type") == "session":
+    if isinstance(head, dict) and cast(dict[str, Any], head).get("type") == "session":
         lines[0] = json.dumps({**head, "cwd": folder}, separators=(",", ":"))
         store.write_bytes(f, "\n".join(lines).encode("utf-8"))
 
@@ -182,10 +184,10 @@ async def _post(url: str, body: bytes, key: str, host: str) -> dict[str, Any]:
         if r.status == 404:
             raise ValueError(f"{host}'s Deck is too old for Move host: update it first")
         try:
-            res = await r.json(content_type=None)
+            raw_res = await r.json(content_type=None)
         except ValueError:
-            res = {}
-        res = res if isinstance(res, dict) else {}
+            raw_res = {}
+        res: dict[str, Any] = cast(dict[str, Any], raw_res) if isinstance(raw_res, dict) else {}
         if r.status != 200:
             raise ValueError(f"{host}: {res.get('error') or r.status}")
         return res

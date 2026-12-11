@@ -1,125 +1,129 @@
-"""Agent and tool logins on this host (Settings → General → Logins, and the setup's login step): whether each installed CLI
-(command-line tool) is signed in, by its own read-only status command, and a terminal tab that runs its own login
-(user 2026-11-08: "an easy way to new CLI users to log in, they are not used to cli"; "part of a set up sequence, not
-a script"; "also in settings"). Deck never sees or stores the login itself: each tool keeps its own."""
+"""Agent and tool logins on this host: read-only status checks and terminal tabs that run each tool's own login."""
 import concurrent.futures
 import os
 import re
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import agents, config
 
-# Each tool: its name in the page, how to find it, its status command (exit 0 = signed in, read-only: it never starts a
-# login or changes one), its login command (run in a Deck terminal tab; each prints a sign-in link the tab makes
-# clickable) and, for the page, what the login is for. Pi signs in inside its own app, so it is not here. agy has no
-# login or status command: `agy models` answers only when signed in, and its tab opens agy itself, which asks to sign in
-# (user 2026-11-10: add agy to the login list).
-TOOLS = {
-    "claude": {"name": "Claude Code", "status": ["claude", "auth", "status"], "login": "claude auth login",
-               "what": "Anthropic account: Claude Code sessions"},
-    "codex": {"name": "Codex", "status": ["codex", "login", "status"], "login": "codex login --device-auth",
-              "what": "ChatGPT account: Codex sessions"},
-    "opencode": {"name": "OpenCode", "status": ["opencode", "auth", "list"], "login": "opencode auth login",
-                 "what": "model providers for OpenCode (its free model needs none)", "optional": True},
-    "gh": {"name": "GitHub", "status": ["gh", "auth", "status"],
-           "login": "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
-           "what": "GitHub account: agents push code and open pull requests"},
-    "agy": {"name": "Gemini", "status": ["agy", "models"], "login": "agy",
-            "what": "Google account: Gemini (agy) sessions", "optional": True},
-    "hf": {"name": "Hugging Face", "status": ["hf", "auth", "whoami"], "login": "hf auth login",
-           "what": "Hugging Face account: models and datasets", "optional": True},
+
+@dataclass(frozen=True, slots=True)
+class LoginTool:
+    name: str
+    status: tuple[str, ...]
+    login: str
+    what: str
+    optional: bool = False
+
+
+TOOLS: dict[str, LoginTool] = {
+    "claude": LoginTool("Claude Code", ("claude", "auth", "status"), "claude auth login",
+                        "Anthropic account: Claude Code sessions"),
+    "codex": LoginTool("Codex", ("codex", "login", "status"), "codex login --device-auth",
+                       "ChatGPT account: Codex sessions"),
+    "opencode": LoginTool("OpenCode", ("opencode", "auth", "list"), "opencode auth login",
+                          "model providers for OpenCode (its free model needs none)", optional=True),
+    "gh": LoginTool("GitHub", ("gh", "auth", "status"),
+                    "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
+                    "GitHub account: agents push code and open pull requests"),
+    "agy": LoginTool("Gemini", ("agy", "models"), "agy", "Google account: Gemini (agy) sessions", optional=True),
+    "hf": LoginTool("Hugging Face", ("hf", "auth", "whoami"), "hf auth login",
+                    "Hugging Face account: models and datasets", optional=True),
 }
-_cache: dict = {"at": 0.0, "list": []}
+_cache: dict[str, Any] = {"at": 0.0, "list": []}
 _lock = threading.Lock()
-TTL = 20  # seconds a check is reused: the page polls while a login tab is open
+TTL = 20
 
 
 def find(tool: str) -> str:
-    """The tool's program, or "" where it isn't installed. Also the user-level folders a service's PATH may lack."""
     return agents.find_binary(tool)
 
 
 def _signed_in(tool: str, path: str) -> bool:
-    argv = [path, *TOOLS[tool]["status"][1:]]
+    argv = [path, *TOOLS[tool].status[1:]]
     try:
         r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45,
                            stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"}, **config.OWN_CONSOLE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    if tool == "opencode":  # always exits 0: signed in when it lists a credential ("N credentials", N > 0)
+    if tool == "opencode":
         clean = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
         return r.returncode == 0 and any(w.isdigit() and int(w) > 0 for line in clean.splitlines()
                                          if "credential" in line for w in line.split())
-    if tool == "agy":  # no status command: its model list comes back only when signed in
+    if tool == "agy":
         return r.returncode == 0 and "sign in" not in (r.stdout + r.stderr).lower() and "\t" in r.stdout
     return r.returncode == 0
 
 
-def status(fresh: bool = False) -> list[dict]:
-    """[{tool, name, what, installed, signedin, optional}] for every tool installed here, checked in parallel."""
+def status(fresh: bool = False) -> list[dict[str, Any]]:
+    """[{tool, name, what, optional, signedin}] for every tool installed here, checked in parallel."""
     with _lock:
-        if not fresh and time.time() - _cache["at"] < TTL:
-            return _cache["list"]
+        if not fresh and time.time() - float(_cache["at"]) < TTL:
+            return list(_cache["list"])
         found = {t: find(t) for t in TOOLS}
         here = [t for t in TOOLS if found[t]]
+        def _check(tool: str) -> bool:
+            return _signed_in(tool, found[tool])
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(here) or 1, 3)) as pool:
-            signed = dict(zip(here, pool.map(lambda t: _signed_in(t, found[t]), here)))
-        out = [{"tool": t, "name": TOOLS[t]["name"], "what": TOOLS[t]["what"], "optional": bool(TOOLS[t].get("optional")),
+            signed = dict(zip(here, pool.map(_check, here)))
+        out = [{"tool": t, "name": TOOLS[t].name, "what": TOOLS[t].what, "optional": TOOLS[t].optional,
                 "signedin": signed[t]} for t in here]
         _cache.update(at=time.time(), list=out)
         return out
 
 
-def merge(per_host: list[tuple[str, list[dict]]]) -> list[dict]:
+def merge(per_host: list[tuple[str, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
     """Combine per-host login status lists into one unified list in TOOLS order."""
-    by_tool: dict[str, dict] = {}
+    by_tool: dict[str, dict[str, Any]] = {}
     for host, items in per_host:
         for item in items or []:
-            tool = item.get("tool")
+            tool = str(item.get("tool") or "")
             if not tool:
                 continue
+            spec = TOOLS.get(tool)
             entry = by_tool.setdefault(tool, {
                 "tool": tool,
-                "name": item.get("name") or TOOLS.get(tool, {}).get("name", tool),
-                "what": item.get("what") or TOOLS.get(tool, {}).get("what", ""),
-                "optional": bool(item.get("optional", TOOLS.get(tool, {}).get("optional", False))),
-                "hosts": [],
-                "missing": [],
+                "name": item.get("name") or (spec.name if spec else tool),
+                "what": item.get("what") or (spec.what if spec else ""),
+                "optional": bool(item.get("optional", spec.optional if spec else False)),
+                "hosts": [], "missing": [],
             })
             if host not in entry["hosts"]:
                 entry["hosts"].append(host)
             if not item.get("signedin") and host not in entry["missing"]:
                 entry["missing"].append(host)
     ordered = [k for k in TOOLS if k in by_tool] + [k for k in by_tool if k not in TOOLS]
-    return [
-        {**by_tool[k], "signedin": not by_tool[k]["missing"]}
-        for k in ordered
-    ]
+    return [{**by_tool[k], "signedin": not by_tool[k]["missing"]} for k in ordered]
 
 
-def login_key(tool: str) -> dict:
+def login_key(tool: str) -> dict[str, Any]:
     """The script key a login tab runs: the tool's own login, then its status, in the home folder."""
-    if tool not in TOOLS:
+    spec = TOOLS.get(tool)
+    if not spec:
         raise ValueError(f"unknown tool: {tool}")
-    if not find(tool):
-        raise ValueError(f"{TOOLS[tool]['name']} isn't installed on {config.HOST_NAME}")
-    # Never over a working login: some tools drop the saved one as their login starts (Codex removes auth.json)
-    if _signed_in(tool, find(tool)):
-        raise ValueError(f"{TOOLS[tool]['name']} is already signed in on {config.HOST_NAME}")
-    _cache["at"] = 0.0  # the next check is fresh
-    status_cmd = " ".join(TOOLS[tool]["status"])
-    if tool == "opencode":
-        check = (f'esc=$(printf "\\033"); {status_cmd} 2>/dev/null | sed "s/${{esc}}\\[[0-9;]*m//g" '
-                 "| grep -Eq '(^|[[:space:]])[1-9][0-9]*[[:space:]]+credential'")
-    elif tool == "agy":
-        check = (f"_out=$({status_cmd} 2>&1) && ! printf '%s' \"$_out\" | grep -qi 'sign in' "
-                 "&& printf '%s' \"$_out\" | grep -q \"$(printf '\\t')\"")
-    else:
-        check = f"{status_cmd} >/dev/null 2>&1"
+    exe = find(tool)
+    if not exe:
+        raise ValueError(f"{spec.name} isn't installed on {config.HOST_NAME}")
+    if _signed_in(tool, exe):
+        raise ValueError(f"{spec.name} is already signed in on {config.HOST_NAME}")
+    _cache["at"] = 0.0
+    status_cmd = " ".join(spec.status)
+    match tool:
+        case "opencode":
+            check = (f'esc=$(printf "\\033"); {status_cmd} 2>/dev/null | sed "s/${{esc}}\\[[0-9;]*m//g" '
+                     "| grep -Eq '(^|[[:space:]])[1-9][0-9]*[[:space:]]+credential'")
+        case "agy":
+            check = (f"_out=$({status_cmd} 2>&1) && ! printf '%s' \"$_out\" | grep -qi 'sign in' "
+                     "&& printf '%s' \"$_out\" | grep -q \"$(printf '\\t')\"")
+        case _:
+            check = f"{status_cmd} >/dev/null 2>&1"
     done = f"echo; {check} && echo 'Signed in. You can close this tab.' " \
            "|| echo 'Not signed in yet: run it again from Settings → General → Logins.'"
-    return {"id": f"login-{tool}", "label": f"{TOOLS[tool]['name']} login", "type": "shell",
-            "cwd": str(Path.home()), "text": f"{TOOLS[tool]['login']}; {done}"}
+    return {"id": f"login-{tool}", "label": f"{spec.name} login", "type": "shell",
+            "cwd": str(Path.home()), "text": f"{spec.login}; {done}"}

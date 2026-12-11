@@ -130,7 +130,8 @@ async def get_shelf_file(request: web.Request) -> web.FileResponse:
 
     def _lookup() -> tuple[dict[str, Any], Path | None]:
         items = shelf.load()
-        it: dict[str, Any] = next((x for x in items if x.get("id") == item_id), {})
+        empty: dict[str, Any] = {}
+        it = next((x for x in items if x.get("id") == item_id), empty)
         return it, shelf.file_path(item_id, items)
 
     it, f = await asyncio.to_thread(_lookup)

@@ -122,7 +122,7 @@ def test_phase3_create_worktree_and_phase4_checkpoints(tmp_path):
 async def test_git_api_routes(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path / "api-repo")
     (repo / "hello.txt").write_text("line 1\nchanged\n", encoding="utf-8")
-    monkeypatch.setattr("deck.sessions.list_sessions", lambda: [])
+    monkeypatch.setattr("deck.sessions.list_sessions", list)
     app = server.make_app()
     async with TestClient(TestServer(app)) as cli:
         r = await cli.get("/api/git/status", params={"root": str(repo)})

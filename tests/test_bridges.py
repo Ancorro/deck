@@ -274,8 +274,7 @@ def test_background_swap_returns_immediately_and_preserves_mid_swap_messages(tmp
         cmds = []
         with open(in_path, "rb") as f:
             f.seek(b.command_pos)
-            for line in f.read().splitlines():
-                cmds.append(json.loads(line))
+            cmds.extend(json.loads(line) for line in f.read().splitlines())
         assert [c["text"] for c in cmds if c.get("t") == "say"] == ["during swap"]
     finally:
         b.out.close()

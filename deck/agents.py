@@ -283,8 +283,8 @@ MODELS_EMPTY_TTL = 300.0
 async def _local_models(kind: str) -> list[dict[str, Any]] | None:
     if kind == "codex":
         raw = await asyncio.to_thread(cast(Any, bridge_codex).live_models, [])
-        data = (raw or {}).get("data") or []
-        return [m for m in data if isinstance(m, dict) and not m.get("hidden")] or None
+        data = cast(list[Any], cast(dict[str, Any], raw).get("data") or []) if isinstance(raw, dict) else []
+        return [cast(dict[str, Any], m) for m in data if isinstance(m, dict) and not cast(dict[str, Any], m).get("hidden")] or None
     s = spec(kind)
     return await asyncio.to_thread(cli_models, s.id) if s else None
 
@@ -452,7 +452,7 @@ def conversation_root(kind: str, folder: str) -> Path:
 def computer_config() -> dict[str, Any] | None:
     """This host's computer.json (config.COMPUTER_FILE), or None when computer use isn't set up here."""
     cfg = store.read_json(Path(config.COMPUTER_FILE), None)
-    return cast(dict[str, Any], cfg) if isinstance(cfg, dict) and cfg.get("python") else None
+    return cast(dict[str, Any], cfg) if isinstance(cfg, dict) and cast(dict[str, Any], cfg).get("python") else None
 
 
 def computer_mcp_file() -> tuple[Path, str, list[str]]:
@@ -512,7 +512,7 @@ def env_prefix(kind: str, session: str, *, computer: bool) -> list[str]:
     pw = config.HOME / ".config" / "playwright-mcp.json"
     if pw.exists():
         raw = store.read_json(pw, {})
-        url = raw.get("url") if isinstance(raw, dict) else None
+        url = cast(dict[str, Any], raw).get("url") if isinstance(raw, dict) else None
         mcp["playwright"] = {"type": "remote", "url": url if isinstance(url, str) and url else "http://127.0.0.1:8931/mcp"}
     if computer:
         _path, py, args = computer_mcp_file()
@@ -531,7 +531,7 @@ def env_prefix(kind: str, session: str, *, computer: bool) -> list[str]:
 
 def _saved(field: str, kind: str) -> Any:
     row = settings.load_settings().get(field)
-    return row.get(kind) if isinstance(row, dict) else None
+    return cast(dict[str, Any], row).get(kind) if isinstance(row, dict) else None
 
 
 def effort_args(kind: str, level: str | None = None) -> list[str]:
@@ -543,7 +543,7 @@ def effort_args(kind: str, level: str | None = None) -> list[str]:
 def model_args(kind: str, model: str | None = None) -> list[str]:
     """The agent's flag for model, else its Settings default model, or nothing (the agent's own default)."""
     model = model or _saved("model", kind)
-    return ["--model", model] if kind in AGENTS and valid_model(kind, model) else []
+    return ["--model", model] if isinstance(model, str) and kind in AGENTS and valid_model(kind, model) else []
 
 
 def _model_effort(s: AgentSpec, b: dict[str, Any]) -> list[str]:

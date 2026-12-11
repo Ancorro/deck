@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Fixed signing in to Google from the Web pane in a browser or the Deck Chrome window: Google's Sign in link was blocked by the frame sandbox and its login page refuses frames. A **Sign in** button in the pane bar opens Google's login in a small window of the same profile and reloads the pane when you come back.
 - Added a **Chrome** row to Settings → General → Logins on the PC: **Sign in** opens Chrome's sign-in page in the Deck Chrome window's own profile (`deck/chrome_window.py`, `GET /api/chrome`, `POST /api/chrome/signin`, this PC only), so its extensions, passwords and sync come in.
 - Added `deck chrome`: Deck in a Chrome app-mode window, beside the WebView2 app window, with its own profile and a loopback DevTools port (`DECK_CHROME_CDP_PORT`, default 9224) for Playwright MCP.
 - Fixed the Deck app window's Web pane showing a blank gray box: `desktop/window_windows.go` now tells the embedded WebView2 it is visible when the pane is shown (and hidden when it is hidden), instead of only showing its holder window.

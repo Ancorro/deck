@@ -386,6 +386,15 @@ $("#webwide")?.addEventListener("click", () => {
 });
 $("#docreload").onclick = () => { if (reviewDoc) openDoc(reviewDoc, true); };
 $("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); };
+// Sign in (browser and Chrome window only): Google's own Sign in link tries to take over the whole Deck page, which the
+// frame sandbox blocks, and Google's login page refuses to load in a frame. So sign in in a small window of the same
+// browser profile, then reload the pane when Deck gets focus back so the frame picks up the login cookies.
+const SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.google.com%2F";
+if (deckHost) $("#websignin")?.remove();
+$("#websignin")?.addEventListener("click", () => {
+  window.open(SIGNIN_URL, "deck-signin", "popup,width=520,height=700");
+  window.addEventListener("focus", () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); }, { once: true });
+});
 document.addEventListener("click", (e) => {
   const a = webOn && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
   if (!a || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;

@@ -15,6 +15,9 @@ select = [
     "PLC0415",  # imports at the top
     "ERA",  # no commented-out code
     "RET", "PIE", "PERF",
+    "ARG",  # unused arguments: parameters kept "for later"
+    "C4", "FURB",  # roundabout comprehensions and builtins
+    "PGH",  # blanket `type: ignore` and `noqa` without a code
 ]
 ignore = [
     "E731",  # lambdas assigned to names: short local helpers read better than a def
@@ -25,6 +28,7 @@ ignore = [
     "SIM112",  # ProgramFiles, SystemRoot: Windows spells its variables this way
     "RET505", "RET506",  # else after return: either form reads fine
     "ANN401",  # Any at JSON boundaries
+    "FURB167",  # re.I over re.IGNORECASE: the short flags are standard
 ]
 
 [lint.mccabe]
@@ -36,5 +40,5 @@ max-returns = 6
 max-statements = 40
 
 [lint.per-file-ignores]
-"tests/*.py" = ["E501", "ANN", "PLR", "C901", "BLE", "S110", "PLC0415"]  # fixtures hold long sample lines of agent output
+"tests/*.py" = ["E501", "ANN", "PLR", "C901", "BLE", "S110", "PLC0415", "ARG"]  # fixtures hold long sample lines of agent output
 "deploy/*" = ["ANN"]

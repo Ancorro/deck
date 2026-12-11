@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added **+ Note** to the shelf: a new empty Markdown note that opens in an editor (the reader on a PC, full screen on a phone). The reader's **Edit** works again for notes and text documents, not only skill files.
 - Added **Last used** to Settings → General → New sessions → Default agent (`agentlast`): each agent session you start becomes the default, so `+` opens the agent you used last.
 - Added **Switch account** beside each signed-in tool in Settings → General → Logins (`POST /api/logins/{tool}?switch=1`): a tab signs the tool out and runs its login again; machine notes with `bin/switch-login.py` handle the tools whose login comes from a stored token.
 - Embedded a full Chrome browser window (`--new-window`) inside the Deck Chrome window's Web pane (`deck/chrome_pane.py`, `POST /api/chrome/pane`), reparented into the Deck window with Deck's duplicate tab/address bar hidden: Chrome tabs, bookmarks bar, address bar, extensions, passwords, sync, and Google sign-in all work natively inside the pane, and links clicked in chat open as real Chrome tabs. Removed the WebView2 desktop window so there is one PC app (Chrome app mode) and removed the popup Sign in workaround.

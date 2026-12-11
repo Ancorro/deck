@@ -445,6 +445,7 @@ A column right of the chat (`deck/shelf.py`, `DATA/shelf.json`, synced to every 
 |---|---|
 | **Save turn** on a reply | Your message, the reply, tool calls and their output |
 | **Save messages** on a reply | The agent's words only |
+| **+ Note** | A new empty Markdown note (`Note YYYY-MM-DD HH.MM.md`), opened to write in (see [Documents and Review](#documents-and-review)) |
 | **+ File** | A document (see [Documents and Review](#documents-and-review)) |
 | Agent: `POST /api/shelf/pin` | A web page link; one item per address, so pinning again updates it. Can be made its project's main page |
 | Agent: `POST /api/shelf/link {path, title}` | A linked document (see below) |
@@ -464,13 +465,15 @@ A column right of the chat (`deck/shelf.py`, `DATA/shelf.json`, synced to every 
 
 **+ File** on the shelf adds PDF (Portable Document Format) files, Word files (`.docx`) and text files, 30 MB at most. The file stays on the host it was added on (`DATA/shelf-files/<id>`, with any text beside it as `<id>.txt`); other hosts open it through that host.
 
-**Review** (PC view tab) puts the chat on the left and a read-only reader on the right, with a tab per open item. Drag a document or saved turn in from the shelf, or drop a file from the computer (it goes on the shelf too). Drag the divider to share the width; double-click it for half and half. **Notes** opens a machine notes file. **↻** shows the open document as saved now. The reader also redraws by itself within 2 s when an agent or another device changes a text document. **Download** saves the open document's file (a PDF as the PDF, from whichever host has it); a document's shelf card has **Download** too, on a PC and a phone. **Tell agent** (`readernote`, shared with Code view) names the open documents in your next message.
+**+ Note** on the shelf makes an empty Markdown document there (`POST /api/shelf` with `kind: "doc"`, empty `text` and a title) and opens it with the editor open: the reader's on a PC, a full-screen editor on a phone (whose **Open** also has **Edit** for text documents). **Save** or Ctrl+S keeps it (`PUT /api/shelf/{id}/text`).
+
+**Review** (PC view tab) puts the chat on the left and a reader on the right, with a tab per open item. Drag a document or saved turn in from the shelf, or drop a file from the computer (it goes on the shelf too). Drag the divider to share the width; double-click it for half and half. **Notes** opens a machine notes file. **↻** shows the open document as saved now. The reader also redraws by itself within 2 s when an agent or another device changes a text document. **Download** saves the open document's file (a PDF as the PDF, from whichever host has it); a document's shelf card has **Download** too, on a PC and a phone. **Tell agent** (`readernote`, shared with Code view) names the open documents in your next message.
 
 | Format | Display | Editing |
 |---|---|---|
 | PDF, Word | Link to open in a browser tab + Download | — (read-only) |
-| Markdown | Formatted; **Source** in the bar shows the raw text, **Rendered** formats it again (remembered per browser; saved turns too) | Use Code view for files |
-| Other text | As is | Use Code view for files |
+| Markdown | Formatted; **Source** in the bar shows the raw text, **Rendered** formats it again (remembered per browser; saved turns too) | **Edit** in the bar for notes and text documents (saved turns: no); **Save** or Ctrl+S |
+| Other text | As is | **Edit** in the bar; **Save** or Ctrl+S |
 
 `+` and `−` zoom text and Markdown documents.
 

@@ -85,6 +85,22 @@ async def test_shelf_list_cuts_every_long_text(client):
     assert (await (await client.get(f"/api/shelf/{turn['id']}")).json())["text"] == long
 
 
+
+async def test_shelf_note_starts_empty_and_saves_its_text(client):
+    # + Note (user 2026-12-11: "Let me add item to the shelf, Right now it does not open a text editor"): an empty
+    # document with a title is a new note; the reader's editor saves its text through the shelf's text route
+    r = await client.post("/api/shelf", json={"kind": "doc", "text": "", "title": "Note 2026-12-11 11.40.md"})
+    assert r.status == 200
+    note = await r.json()
+    assert note["kind"] == "doc" and note["text"] == "" and "file" not in note
+    r = await client.put(f"/api/shelf/{note['id']}/text", json={"text": "# Plan\n\nfirst line"})
+    assert r.status == 200 and (await r.json())["text"] == "# Plan\n\nfirst line"
+    got = await (await client.get(f"/api/shelf/{note['id']}")).json()
+    assert got["text"] == "# Plan\n\nfirst line" and got["title"] == "Note 2026-12-11 11.40.md"
+    # Still refused: an empty turn, and an empty document with no title
+    assert (await client.post("/api/shelf", json={"kind": "turn", "text": ""})).status == 400
+    assert (await client.post("/api/shelf", json={"kind": "doc", "text": "  "})).status == 400
+
 async def test_board_posts_updates_by_key_and_removes(client):
     # A session posts cards; the same session and key update its card in place and bring it to the top
     r = await client.post("/api/board", json={"title": "Run 1", "text": "epoch 1", "kind": "status", "key": "run1",

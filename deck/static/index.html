@@ -275,7 +275,7 @@
           <div id="doctabs"></div>
           <button type="button" id="docreload" class="ghost small" hidden aria-label="Refresh" title="Refresh: show the document as saved now (an agent's edits)">↻</button>
           <button type="button" id="docsrc" class="ghost small" hidden>Source</button>
-          <button type="button" id="docedit" class="ghost small" hidden title="Edit this skill file">Edit</button>
+          <button type="button" id="docedit" class="ghost small" hidden title="Edit this text">Edit</button>
           <button type="button" id="docsave" class="primary small" hidden title="Save changes (Ctrl+S)">Save</button>
           <button type="button" id="docdl" class="ghost small" hidden title="Save this document's file (a PDF as the PDF)">Download</button>
           <label id="docsend" class="ghost small" title="Tell the agent which documents are open here, with your next message"><input type="checkbox" id="docsendon"> Tell agent</label>
@@ -451,6 +451,7 @@
              shelf's name and Agents can read -->
         <button type="button" id="shelfhead" class="colhead" aria-label="Collapse or expand the shelf"><span class="shelflabel">Shelf</span><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
         <div id="shelfrow"><span class="shelfrowname">Shelf</span>
+          <button type="button" id="shelfnote" class="ghost small" title="Write a new note">+ Note</button>
           <button type="button" id="shelffile" class="ghost small" title="Add a PDF or text file">+ File</button>
           <label id="shelfshare" title="Agents can read the shelf">Agents <input type="checkbox" id="shelfagents"></label></div>
         <input type="file" id="docfile" hidden multiple

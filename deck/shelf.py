@@ -4,9 +4,9 @@ Shelf: new items go). Dragging reorders it and groups items into folders (an ite
 folders in folders); Autoname names a folder from its contents. Delete moves an item, or a folder with its contents, to
 the trash, restorable for a month.
 
-A document (kind "doc": a PDF or text file added with + File) holds its text, read in the browser, for agents and
-search; the file itself stays on the host it was added on (DATA/shelf-files/<id>, plus <id>.txt with the text), shown
-in the Review view. Its "file": {name, type, size, host, path}.
+A document (kind "doc": a PDF or text file added with + File, or a note written with + Note) holds its text, read
+in the browser, for agents and search; the file itself stays on the host it was added on (DATA/shelf-files/<id>, plus
+<id>.txt with the text), shown in the Review view. Its "file": {name, type, size, host, path}.
 
 A link (kind "link": a web page an agent pinned, POST /api/shelf/pin) holds its "url", a title and a note (text); one
 item per address, so pinning a page again updates it (a project keeps one artifact page and adds to it). One link can be
@@ -64,7 +64,9 @@ def add(raw: dict, meta: dict | None = None, top: bool = False) -> dict:
     kind, text = raw.get("kind"), str(raw.get("text", "")).strip()
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
-    if not text:
+    # A new note (+ Note on the shelf) starts as an empty document with a title (user 2026-12-11: "Let me add item to
+    # the shelf, Right now it does not open a text editor")
+    if not text and not (kind == "doc" and str(raw.get("title", "")).strip()):
         raise ValueError("nothing to save")
     if len(text) > (MAX_DOC_TEXT if kind == "doc" else MAX_TEXT):
         raise ValueError("too long")

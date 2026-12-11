@@ -574,11 +574,13 @@ async function openDoc(id, fresh = false) {
   watchLinked(it);
   const md = it.kind !== "doc" || /\.(md|markdown)$/i.test(it.title || "") || it.file?.type === "text/markdown";
   const editBtn = $("#docedit"), saveBtn = $("#docsave");
+  // Skill files and text documents (a note, a txt/md/code file) edit here; PDFs, Word files and saved turns don't
+  const editable = !!it.skill || isTextDoc(it);
   const text = () => {
     docEditing = false;
     docDirty = false;
     $("#docsrc").hidden = !md;
-    if (editBtn) { editBtn.hidden = !it.skill; editBtn.textContent = "Edit"; }
+    if (editBtn) { editBtn.hidden = !editable; editBtn.textContent = "Edit"; }
     if (saveBtn) { saveBtn.hidden = true; saveBtn.disabled = true; }
     body.replaceChildren(md && !docSource
       ? Object.assign(h("div", { class: "cprose" }), { innerHTML: chatMarkdown(frontMatterAsCode(it.text)) })
@@ -586,7 +588,7 @@ async function openDoc(id, fresh = false) {
     if (switching) body.scrollTop = 0;
   };
   const enterEdit = () => {
-    if (!it.skill) return;
+    if (!editable) return;
     clearDocWatch();
     docEditing = true;
     docDirty = false;
@@ -598,14 +600,15 @@ async function openDoc(id, fresh = false) {
       if (!saveBtn || saveBtn.disabled) return;
       saveBtn.disabled = true;
       try {
-        await api("PUT", "/api/skills/file", { path: it.skill, text: ta.value });
+        if (it.skill) await api("PUT", "/api/skills/file", { path: it.skill, text: ta.value });
+        else await saveDocText(it, ta.value);
         it.text = ta.value;
-        skillDocs.set(id, it);
+        if (it.skill) skillDocs.set(id, it);
         docDirty = false;
         toast("Saved");
       } catch (err) {
         saveBtn.disabled = false;
-        toast(err.message || "Could not save skill file");
+        toast(err.message || "Could not save");
       }
     };
     if (saveBtn) {
@@ -627,7 +630,7 @@ async function openDoc(id, fresh = false) {
     ta.focus();
   };
   if (editBtn) {
-    editBtn.hidden = !it.skill;
+    editBtn.hidden = !editable;
     editBtn.textContent = "Edit";
     editBtn.onclick = () => {
       if (!docEditing) { enterEdit(); return; }
@@ -663,7 +666,18 @@ async function openDoc(id, fresh = false) {
     );
     return;
   }
-  return text();
+  text();
+  if (editNext === id) { editNext = ""; enterEdit(); }
+}
+// A text document: kind "doc" with no file (a note) or a text file; saved by the shelf's text route on the host that
+// keeps its file (deck/shelf.py edit_text)
+const isTextDoc = (it) => it?.kind === "doc" && !it.skill && (!it.file || String(it.file.type || "").startsWith("text/"));
+const saveDocText = (it, text) => api("PUT", `${hostBase(it.file?.host)}/api/shelf/${it.id}/text`, { text });
+let editNext = "";
+// Open a document in the reader with its editor open (+ Note on the shelf)
+function editDoc(id) {
+  editNext = id;
+  return openDoc(id);
 }
 
 let linkWatch = 0, linkBusy = false;
@@ -706,5 +720,5 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, openDoc, openLink, openSkillReview, openWeb, setReview, setReviewPane, setWeb, webOn };
+export { docFileUrl, docTitle, editDoc, isTextDoc, openDoc, saveDocText, openLink, openSkillReview, openWeb, setReview, setReviewPane, setWeb, webOn };
 coreHooks.docDirty = () => docEditing && docDirty;

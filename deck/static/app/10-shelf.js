@@ -1,6 +1,6 @@
 // ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
-  $, AGENT_NAME, api, attached, boardOn, chat2On, chatView, copyText, fit, h, hostOf, pluginsOn, popMenu, prefs,
+  $, AGENT_NAME, api, attached, boardOn, chat2On, chatView, confirmTwice, copyText, fit, h, hostOf, pluginsOn, popMenu, prefs,
   realName, renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
 } from "./01-core.js";
 import { screenOn, show } from "./02-prefs.js";
@@ -9,7 +9,7 @@ import { openSession } from "./06-terminal.js";
 import { chat2Name, chatShell, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
-import { docFileUrl, docTitle, openDoc, openLink, openSkillReview, setReview } from "./11-review.js";
+import { docFileUrl, docTitle, editDoc, isTextDoc, openDoc, openLink, openSkillReview, saveDocText, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
 function turnText(n, kind, v = chatView) {
@@ -581,6 +581,24 @@ $("#docfile").onchange = async (e) => {
   if (last) { toast(files.length > 1 ? `${files.length} files on the shelf` : `${last.title} is on the shelf`); if (reviewOn) openDoc(last.id); }
 };
 $("#shelffile").onclick = () => $("#docfile").click();
+// + Note: a new empty Markdown document on the shelf, opened to write in: the reader's editor on a wide screen, a full
+// screen editor on a phone (user 2026-12-11: "Let me add item to the shelf, Right now it does not open a text editor")
+const noteTitle = () => {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  return `Note ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.md`;
+};
+async function newNote() {
+  const it = await api("POST", "/api/shelf", { kind: "doc", text: "", title: noteTitle() });
+  shelfOpenIds.add(it.id);
+  if (shelfOpen) loadShelf();
+  if (wide.matches) { setReview(true); show("term"); return editDoc(it.id); }
+  return writeFull(it);
+}
+$("#shelfnote").onclick = (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  newNote().catch((err) => toast(err.message || "Could not make a note")).finally(() => { b.disabled = false; });
+};
 
 const projBar = h("div", { class: "projbar", hidden: "" });
 const chatProject = () => chatShell ? sessions.find((x) => x.name === attached)?.project || "" : "";
@@ -613,8 +631,33 @@ async function readFull(it) {
   let pre = h("pre", { class: "doctext" }, f.text);
   if (it.kind !== "doc") { pre = h("div", { class: "cprose fullprose" }); pre.innerHTML = chatMarkdown(f.text); }
   const close = h("button", { type: "button", class: "ghost small", onclick: () => box.remove() }, "Close");
-  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), close), pre);
+  const edit = isTextDoc(it) ? h("button", { type: "button", class: "ghost small", onclick: () => { box.remove(); writeFull({ ...it, text: f.text }); } }, "Edit") : "";
+  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), edit, close), pre);
   document.body.append(box);
+}
+// A text document's full-screen editor (phones; the reader's editor on a wide screen): Save (or Ctrl+S) keeps it
+function writeFull(it) {
+  const ta = h("textarea", { class: "doceditor fulledit", spellcheck: "true", "aria-label": `Edit ${docTitle(it)}` });
+  ta.value = it.text || "";
+  let saved = ta.value;
+  const save = async () => {
+    saveBtn.disabled = true;
+    try { await saveDocText(it, ta.value); saved = ta.value; it.text = saved; toast("Saved"); if (shelfOpen) loadShelf(); }
+    catch (err) { saveBtn.disabled = false; toast(err.message || "Could not save"); }
+  };
+  const saveBtn = h("button", { type: "button", class: "primary small", disabled: "", onclick: save }, "Save");
+  const close = h("button", { type: "button", class: "ghost small", onclick: (e) => {
+    if (ta.value !== saved && !confirmTwice(e.currentTarget, "Discard?")) return;
+    box.remove();
+  } }, "Close");
+  ta.addEventListener("input", () => { saveBtn.disabled = ta.value === saved; });
+  ta.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); if (!saveBtn.disabled) save(); }
+  });
+  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), saveBtn, close), ta);
+  document.body.append(box);
+  ta.focus();
+  return box;
 }
 async function downloadItem(it, b) {
   const f = await fullItem(it), name = fileName(it);

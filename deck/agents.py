@@ -1,77 +1,108 @@
 # ruff: noqa: E501  (the context prompt is prose: its lines stay whole)
-"""The agents Deck runs (Claude Code, Codex, OpenCode, Pi, agy): which are installed here, the flags
-that set their permissions, model and effort, the context Deck gives each one, and the command line that starts one."""
+"""The agents Deck runs (Claude Code, Codex, OpenCode, Pi, agy, a generic ACP agent): one AgentSpec each, which are
+installed here, the context Deck gives each one, its model list, and the command line that starts one."""
+import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal, cast, get_args
 
-from . import computer_mcp, config, store
+import aiohttp
 
-# Centralized agent registry: UI metadata, CLI flags, effort/model defaults, and binary discovery.
-AGENT_SPECS = (
-    {"id": "claude", "name": "Claude", "glyph": "✳",
-     "yolo_flag": ["--dangerously-skip-permissions"],
-     "efforts": ("low", "medium", "high", "xhigh", "max"), "effort_flag": lambda x: ["--effort", x],
-     "models": ("fable", "opus", "sonnet", "haiku"),
-     "extra_bins": (".local/bin/claude",)},
-    {"id": "codex", "name": "Codex", "glyph": "❖",
-     "yolo_flag": ["--dangerously-bypass-approvals-and-sandbox"],
-     "efforts": ("minimal", "low", "medium", "high", "xhigh"),
-     "effort_flag": lambda x: ["-c", f"model_reasoning_effort={x}"],
-     "models": (),
-     "extra_bins": (".local/bin/codex",)},
-    {"id": "opencode", "name": "OpenCode", "glyph": "▣",
-     "yolo_flag": ["--auto"],
-     "efforts": (), "effort_flag": None,
-     "models": (), "model_hint": "provider/model",
-     "extra_bins": (".local/bin/opencode", ".opencode/bin/opencode")},
-    {"id": "pi", "name": "Pi", "glyph": "π",
-     "yolo_flag": None, "no_yolo": True,
-     "efforts": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
-     "effort_flag": lambda x: ["--thinking", x],
-     "models": (),
-     "extra_bins": (".local/bin/pi", ".pi/agent/bin/pi", ".pi/agent/bin/pi.cmd")},
-    {"id": "agy", "name": "Gemini", "glyph": "◭",
-     "yolo_flag": ["--dangerously-skip-permissions"],
-     "efforts": ("low", "medium", "high", "xhigh", "max"), "effort_flag": lambda x: ["--effort", x],
-     "models": (), "model_hint": "agy",
-     "extra_bins": ()},
-    {"id": "acp", "name": "ACP", "glyph": "◈",
-     "yolo_flag": ["--yolo"],
-     "efforts": (), "effort_flag": None,
-     "models": (), "no_model_list": True,
-     "extra_bins": ()},
-)
-SPECS_BY_ID = {s["id"]: s for s in AGENT_SPECS}
-AGENTS = tuple(s["id"] for s in AGENT_SPECS)
-AGENT_LABELS = {s["id"]: s["name"] for s in AGENT_SPECS}
-TYPES = ("shell", *AGENTS)  # a script key's types
-# "Skip permissions" (YOLO): the agent runs tools and commands without asking. Pi never asks, so it has no flag.
-YOLO_FLAGS = {s["id"]: s["yolo_flag"] for s in AGENT_SPECS if s.get("yolo_flag")}
-EFFORT_FLAG = {s["id"]: s["effort_flag"] for s in AGENT_SPECS if s.get("effort_flag")}
-EFFORTS = {s["id"]: s["efforts"] for s in AGENT_SPECS if s.get("efforts")}
-MODELS = {**{s["id"]: s["models"] for s in AGENT_SPECS}, "computer": ()}
-MODEL_FLAG = {kind: (lambda x: ["--model", x]) for kind in AGENTS}
+from . import auth, computer_mcp, config, settings, site, store
+from .bridge import codex as bridge_codex
+from .bridge import util as bridge_util
+
+AgentKind = Literal["claude", "codex", "opencode", "pi", "agy", "acp"]
+# How Deck's context reaches the agent: a file named by --deck-context (app-server and ACP agents), Claude's and Pi's
+# system prompt flags, or OpenCode's config in its environment (env_prefix)
+ContextVia = Literal["deck-context", "append-file", "append", "env"]
+# How a chat's tab name reaches its conversation: a command to its bridge, or a line in Claude's transcript
+RenameVia = Literal["bridge", "transcript", "none"]
 
 
-def client_specs() -> list[dict]:
-    """Serializable agent specs for the frontend UI."""
-    out = []
-    for s in AGENT_SPECS:
-        row: dict = {"id": s["id"], "name": s["name"], "glyph": s["glyph"]}
-        if s.get("efforts"):
-            row["effort"] = list(s["efforts"])
-        if s.get("model_hint"):
-            row["modelHint"] = s["model_hint"]
-        if s.get("no_yolo"):
+@dataclass(frozen=True, slots=True)
+class AgentSpec:
+    id: AgentKind
+    name: str
+    glyph: str
+    context: ContextVia
+    yolo: tuple[str, ...] = ()  # "Skip permissions": it runs tools without asking. Pi never asks, so it has none.
+    efforts: tuple[str, ...] = ()
+    effort_flag: tuple[str, ...] = ()  # "{}" is the level
+    models: tuple[str, ...] = ()  # a fixed model list (Claude's aliases); others ask the CLI (model_list)
+    model_list: tuple[str, ...] = ()  # the CLI's arguments that print its models
+    model_hint: str = ""
+    bins: tuple[str, ...] = ()  # per-user install paths under home, tried after PATH
+    rename: RenameVia = "none"
+    movable: bool = False  # Move host can carry its conversation (session_move.py)
+    # Computer sessions began on Claude: there they are plain "Computer", have their own Default model row, and the
+    # desktop's instructions come with its MCP server rather than in the context
+    computer_home: bool = False
+    writable_root: tuple[str, ...] = ()  # "{}" is a folder its sandbox may write (the key builder's DATA)
+
+    def effort_args(self, level: str) -> list[str]:
+        return [a.format(level) for a in self.effort_flag]
+
+    def client(self) -> dict[str, Any]:
+        """The spec as the page reads it (01-core.js)."""
+        row: dict[str, Any] = {"id": self.id, "name": self.name, "glyph": self.glyph}
+        if self.efforts:
+            row["effort"] = list(self.efforts)
+        if self.model_hint:
+            row["modelHint"] = self.model_hint
+        if not self.yolo:
             row["noYolo"] = True
-        if s.get("no_model_list"):
+        if self.id == "acp":
             row["noModelList"] = True
-        out.append(row)
-    return out
+        return row
+
+
+EFFORTS_5 = ("low", "medium", "high", "xhigh", "max")
+SPECS: dict[AgentKind, AgentSpec] = {s.id: s for s in (
+    AgentSpec("claude", "Claude", "✳", "append-file", yolo=("--dangerously-skip-permissions",), efforts=EFFORTS_5,
+              effort_flag=("--effort", "{}"), models=("fable", "opus", "sonnet", "haiku"), bins=(".local/bin/claude",),
+              rename="transcript", movable=True, computer_home=True),
+    AgentSpec("codex", "Codex", "❖", "deck-context", yolo=("--dangerously-bypass-approvals-and-sandbox",),
+              efforts=("minimal", "low", "medium", "high", "xhigh"), effort_flag=("-c", "model_reasoning_effort={}"),
+              bins=(".local/bin/codex",), rename="bridge", movable=True,
+              writable_root=("-c", "sandbox_workspace_write.writable_roots=[{}]")),
+    AgentSpec("opencode", "OpenCode", "▣", "env", yolo=("--auto",), model_list=("models",), model_hint="provider/model",
+              bins=(".local/bin/opencode", ".opencode/bin/opencode"), rename="bridge", movable=True),
+    AgentSpec("pi", "Pi", "π", "append", efforts=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+              effort_flag=("--thinking", "{}"), model_list=("--list-models",),
+              bins=(".local/bin/pi", ".pi/agent/bin/pi", ".pi/agent/bin/pi.cmd"), rename="bridge", movable=True),
+    AgentSpec("agy", "Gemini", "◭", "deck-context", yolo=("--dangerously-skip-permissions",), efforts=EFFORTS_5,
+              effort_flag=("--effort", "{}"), model_list=("models",), model_hint="agy"),
+    AgentSpec("acp", "ACP", "◈", "deck-context", yolo=("--yolo",)),
+)}
+AGENTS: tuple[AgentKind, ...] = get_args(AgentKind)
+TYPES = ("shell", *AGENTS)  # a script key's types
+# Default model rows: each agent's, and Claude's Computer sessions' own
+MODEL_ROWS = (*AGENTS, "computer")
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,255}")
+
+
+def spec(kind: object) -> AgentSpec | None:
+    return SPECS.get(cast(AgentKind, kind)) if isinstance(kind, str) else None
+
+
+def valid_model(kind: object, model: object) -> bool:
+    """Model catalogs change independently of Deck; accept aliases and provider/model IDs, never flags or whitespace."""
+    return kind in MODEL_ROWS and isinstance(model, str) and bool(MODEL_ID.fullmatch(model))
+
+
+def client_specs() -> list[dict[str, Any]]:
+    return [s.client() for s in SPECS.values()]
+
+
 # What Deck ships for the agents (deploy/agents/) and where the bridge is
 _DEPLOY = Path(__file__).resolve().parent.parent / "deploy" / "agents"
 SAMPLING_PLUGIN = _DEPLOY / "opencode-sampling.js"  # OpenCode: Harness → Sampling, applied per request
@@ -108,26 +139,29 @@ def notes_files() -> list[str]:
     return ["AGENTS.md", f"hosts/{config.HOST_NAME.lower()}.md"]
 
 
-def _native_infra(kind: str) -> bool:
-    """True when this agent CLI already loads infra rules natively, avoiding duplicate full injection."""
-    home = config.HOME
+def _read(path: Path) -> str:
     try:
-        if kind == "claude":
-            txt = (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8", errors="replace")
-            return "AGENTS.md" in txt or bool(re.search(r"(?m)^@.*(?:AGENTS\.md|infra)", txt))
-        if kind == "codex":
-            txt = (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
-            return "Generated by" in txt or "AGENTS.md" in txt or "infra/AGENTS.md" in txt
-        if kind == "agy":
-            return (home / ".gemini" / "config" / "rules" / "infra.md").is_file()
-        if kind == "opencode":
-            for name in ("opencode.jsonc", "opencode.json"):
-                p = home / ".config" / "opencode" / name
-                if p.is_file() and "AGENTS.md" in p.read_text(encoding="utf-8", errors="replace"):
-                    return True
+        return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        pass
-    return False
+        return ""
+
+
+def _native_infra(kind: str) -> bool:
+    """This agent CLI already loads the notes itself, so its context only points at them."""
+    home = config.HOME
+    match kind:
+        case "claude":
+            text = _read(home / ".claude" / "CLAUDE.md")
+            return "AGENTS.md" in text or bool(re.search(r"(?m)^@.*(?:AGENTS\.md|infra)", text))
+        case "codex":
+            text = _read(home / ".codex" / "AGENTS.md")
+            return "Generated by" in text or "AGENTS.md" in text
+        case "agy":
+            return (home / ".gemini" / "config" / "rules" / "infra.md").is_file()
+        case "opencode":
+            return any("AGENTS.md" in _read(home / ".config" / "opencode" / n) for n in ("opencode.jsonc", "opencode.json"))
+        case _:
+            return False
 
 
 def deck_context(kind: str = "") -> str:
@@ -138,25 +172,27 @@ def deck_context(kind: str = "") -> str:
             for name in notes_files():
                 try:
                     text = (repo / name).read_text(encoding="utf-8").strip()
-                    notes += f"\n\n# {name} (from {repo.name}, as of this session's start; follow it)\n\n{text}"
                 except OSError:
-                    pass
+                    continue
+                notes += f"\n\n# {name} (from {repo.name}, as of this session's start; follow it)\n\n{text}"
     return DECK_CONTEXT.format(host=config.HOST_NAME, notes=notes, port=os.environ.get("DECK_PORT", "8787"))
 
 
-def _context_text(kind: str, *, computer: bool = False) -> str:
-    try:
-        text = deck_context(kind)
-    except TypeError:  # unit tests patching deck_context with a zero-arg stub
-        text = deck_context()
-    if computer and kind != "claude" and (cfg := computer_config()):
+def _context_text(kind: AgentKind, *, computer: bool) -> str:
+    text = deck_context(kind)
+    if computer and not SPECS[kind].computer_home and (cfg := computer_config()):
         text += "\n\n" + computer_mcp.instructions(cfg)
     return text
 
 
+def _write_note(fname: str, text: str) -> str:
+    note = config.DATA / fname
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(text + "\n", encoding="utf-8")
+    return note.as_posix()
+
+
 # ---- which agents are installed here ----
-
-
 
 def agy_path() -> str:
     """Also find Google's default install before a running service inherits the updated PATH."""
@@ -169,38 +205,31 @@ def agy_path() -> str:
 
 def acp_command() -> str:
     """Configured stdio command line for the generic ACP adapter, or '' if not set."""
-    from . import settings
     return str(settings.load_settings().get("acp_command") or os.environ.get("DECK_ACP_CMD") or "").strip()
+
+
+def split_command(raw: str) -> list[str]:
+    """A configured command line as arguments; on Windows, quotes around one are dropped. [] when it doesn't parse."""
+    try:
+        parts = shlex.split(raw, posix=not config.WINDOWS)
+    except ValueError:
+        return []
+    return [p[1:-1] if config.WINDOWS and len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
 
 
 def find_binary(cmd: str) -> str:
     """Locate a CLI binary on PATH or in standard per-user install locations."""
     if cmd == "acp":
-        import shlex
-        raw = acp_command()
-        if not raw:
-            return ""
-        parts = shlex.split(raw, posix=not config.WINDOWS)
-        if not parts:
-            return ""
-        exe = parts[0]
-        if config.WINDOWS and len(exe) >= 2 and exe[0] == exe[-1] and exe[0] in ('"', "'"):
-            exe = exe[1:-1]
-        return shutil.which(exe) or (exe if Path(exe).is_file() else "")
+        exe = next(iter(split_command(acp_command())), "")
+        return (shutil.which(exe) or (exe if Path(exe).is_file() else "")) if exe else ""
     if path := shutil.which(cmd):
         return path
     if cmd == "agy":
         return agy_path()
-    if spec := SPECS_BY_ID.get(cmd):
-        for rel in spec.get("extra_bins", ()):
-            if (p := config.HOME / rel).is_file():
-                return str(p)
-        return ""
-    for d in (".local/bin", ".opencode/bin", "AppData/Roaming/npm"):
-        for name in (cmd, f"{cmd}.exe", f"{cmd}.cmd"):
-            if (p := config.HOME / d / name).is_file():
-                return str(p)
-    return ""
+    if s := spec(cmd):
+        return next((str(p) for rel in s.bins if (p := config.HOME / rel).is_file()), "")
+    return next((str(p) for d in (".local/bin", ".opencode/bin", "AppData/Roaming/npm")
+                 for name in (cmd, f"{cmd}.exe", f"{cmd}.cmd") if (p := config.HOME / d / name).is_file()), "")
 
 
 def agents_installed() -> list[str]:
@@ -208,169 +237,356 @@ def agents_installed() -> list[str]:
     return [a for a in AGENTS if find_binary(a)]
 
 
+# ---- their model lists ----
+
+def _model_row(kind: AgentKind, line: str) -> dict[str, str] | None:
+    """One line of the CLI's model list: Pi prints `provider model ...` under a header, agy tab-separated columns."""
+    cols = line.split("\t") if kind == "agy" else line.split()
+    if kind == "pi":
+        if len(cols) < 2 or cols[0] == "provider":
+            return None
+        cols = [f"{cols[0]}/{cols[1]}"]
+    mid = cols[0].strip() if cols else ""
+    if not valid_model(kind, mid) or (kind in ("opencode", "pi") and "/" not in mid):
+        return None
+    return {"model": mid, "displayName": cols[1].strip() if len(cols) > 1 else mid}
+
+
+def cli_models(kind: AgentKind, argv0: list[str] | None = None) -> list[dict[str, str]] | None:
+    """The agent's models: Claude's fixed aliases, else what its CLI lists. None: no list."""
+    s = SPECS[kind]
+    if s.models:
+        return [{"model": m, "displayName": m.capitalize()} for m in s.models]
+    if not s.model_list:
+        return None
+    if argv0 is None:
+        try:
+            argv0 = bridge_util.resolve(kind)
+        except SystemExit:
+            return None
+    try:
+        out = subprocess.run([*argv0, *s.model_list], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=30, stdin=subprocess.DEVNULL, **config.OWN_CONSOLE).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [r for line in out.splitlines() if (r := _model_row(kind, line))] or None
+
+
+_models_cache: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
+_models_empty_at: dict[str, float] = {}
+_models_inflight: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
+_models_disk_loaded: Path | None = None
+MODELS_TTL = 1800.0
+MODELS_EMPTY_TTL = 300.0
+
+
+async def _local_models(kind: str) -> list[dict[str, Any]] | None:
+    if kind == "codex":
+        raw = await asyncio.to_thread(cast(Any, bridge_codex).live_models, [])
+        data = cast(list[Any], cast(dict[str, Any], raw).get("data") or []) if isinstance(raw, dict) else []
+        return [cast(dict[str, Any], m) for m in data if isinstance(m, dict) and not cast(dict[str, Any], m).get("hidden")] or None
+    s = spec(kind)
+    return await asyncio.to_thread(cli_models, s.id) if s else None
+
+
+def _load_models_disk() -> None:
+    global _models_disk_loaded
+    path = config.DATA / "models_cache.json"
+    if _models_disk_loaded == path:
+        return
+    _models_disk_loaded = path
+    raw = store.read_json(path, None)
+    if not isinstance(raw, dict):
+        return
+    for kind, entry in cast(dict[str, Any], raw).items():
+        if kind in _models_cache or not isinstance(entry, dict):
+            continue
+        ed = cast(dict[str, Any], entry)
+        ts, data = ed.get("at"), ed.get("data")
+        if isinstance(ts, (int, float)) and isinstance(data, list) and data:
+            _models_cache[kind] = (float(ts), cast(list[dict[str, Any]], data), str(ed.get("host") or config.HOST_NAME))
+
+
+def _save_models_disk() -> None:
+    payload = {k: {"at": ts, "data": d, "host": h} for k, (ts, d, h) in list(_models_cache.items()) if d}
+    try:
+        store.write_json(config.DATA / "models_cache.json", payload, indent=None, trailing_newline=False)
+    except OSError:
+        return
+
+
+def _refresh_local_models(kind: str) -> asyncio.Task[list[dict[str, Any]]]:
+    task = _models_inflight.get(kind)
+    if task and not task.done():
+        return task
+
+    async def _run() -> list[dict[str, Any]]:
+        try:
+            data = await _local_models(kind) or []
+            now = time.time()
+            if data:
+                _models_cache[kind] = (now, data, config.HOST_NAME)
+                _models_empty_at.pop(kind, None)
+                await asyncio.to_thread(_save_models_disk)
+            else:
+                _models_empty_at[kind] = now
+            return data
+        finally:
+            if _models_inflight.get(kind) is task:
+                _models_inflight.pop(kind, None)
+
+    task = asyncio.create_task(_run())
+    _models_inflight[kind] = task
+    return task
+
+
+async def all_models_payload(*, fresh: bool = False) -> dict[str, Any]:
+    """Installed agents and their cached/refreshed model catalogs for the composer model picker."""
+    _load_models_disk()
+    installed = await asyncio.to_thread(agents_installed)
+    now = time.time()
+
+    async def load_one(kind: str) -> dict[str, Any]:
+        sp = SPECS[cast(AgentKind, kind)]
+        hit = _models_cache.get(kind)
+        if not fresh and hit:
+            data = hit[1]
+            if now - hit[0] >= MODELS_TTL:
+                _refresh_local_models(kind)
+        elif not fresh and (now - _models_empty_at.get(kind, 0.0) < MODELS_EMPTY_TTL):
+            data = []
+        else:
+            data = await _refresh_local_models(kind)
+        return {"id": kind, "name": sp.name, "glyph": sp.glyph, "models": data}
+
+    return {"providers": list(await asyncio.gather(*(load_one(k) for k in installed)))}
+
+
+async def agent_models_payload(kind: str, peer_http: Any, *, here: bool = False) -> tuple[dict[str, Any], int]:
+    """Model list for one agent, locally or from the peer with the fullest list. Returns (payload, HTTP status)."""
+    if kind not in AGENTS:
+        return {"error": f"unknown agent: {kind}"}, 400
+    if here or not auth.host_key():
+        res = await _local_models(kind)
+        return ({"data": res}, 200) if res is not None else ({"error": f"Could not load {kind} models on this host"}, 503)
+    _load_models_disk()
+    hit = _models_cache.get(kind)
+    if hit and time.time() - hit[0] < MODELS_TTL:
+        return {"data": hit[1], "host": hit[2]}, 200
+
+    async def ask(name: str) -> list[dict[str, Any]] | None:
+        h = site.host_of(name)
+        if not h:
+            return None
+        if h.get("current"):
+            return await _local_models(kind)
+        try:
+            async with peer_http.get(f"{str(h['url']).rstrip('/')}/api/models/{kind}?here=1",
+                                     headers={"Authorization": f"Bearer {auth.host_key()}"},
+                                     timeout=aiohttp.ClientTimeout(total=40, sock_connect=3)) as r:
+                return (await r.json()).get("data") or None if r.status == 200 else None
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+            return None
+
+    names = site.order()
+    got = [(len(r), -i, name, r) for i, (name, r) in enumerate(zip(names, await asyncio.gather(*map(ask, names)))) if r]
+    if not got:
+        return {"error": f"Could not load {kind} models on any host"}, 503
+    _, _, name, result = max(got, key=lambda g: g[:2])
+    _models_cache[kind] = (time.time(), result, name)
+    await asyncio.to_thread(_save_models_disk)
+    return {"data": result, "host": name}, 200
+
+
+# ---- where each agent keeps a conversation (Move host: session_move.py; a Claude tab's name: sessions.py) ----
+
+def pi_dir() -> Path:
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or config.HOME / ".pi" / "agent")
+
+
+def _newest(found: list[Path], what: str) -> Path:
+    if not found:
+        raise ValueError(f"this chat's {what} wasn't found")
+    return found[-1]
+
+
+def conversation_files(kind: str, name: str, conv: str) -> dict[str, Path]:
+    """A chat's conversation file(s) by their path under conversation_root, the conversation first. Claude's
+    transcript has a sidecar folder (subagents, tool results); OpenCode's is the export its bridge writes each turn."""
+    match kind:
+        case "claude":
+            t = _newest(sorted((config.HOME / ".claude" / "projects").glob(f"*/{conv}.jsonl"), key=lambda f: f.stat().st_mtime),
+                        "Claude transcript")
+            side = t.with_suffix("")
+            return {t.name: t, **{f.relative_to(t.parent).as_posix(): f for f in side.rglob("*") if f.is_file()}}
+        case "codex":
+            root = config.HOME / ".codex" / "sessions"
+            f = _newest(sorted(root.glob(f"**/rollout-*{conv}.jsonl")), "Codex rollout")
+            return {f.relative_to(root).as_posix(): f}
+        case "pi":
+            f = Path(conv)
+            return {_newest([f] if f.is_file() else [], "Pi session file").name: f}
+        case _:
+            f = config.CHAT_DIR / f"{name}.opencode.json"
+            if not f.is_file():
+                raise ValueError("OpenCode hasn't saved this chat yet")
+            return {f"{conv}.json": f}
+
+
+def conversation_root(kind: str, folder: str) -> Path:
+    """Where a moved conversation goes: Claude and Pi look by the folder it runs in, Codex by the path given at resume;
+    OpenCode's export waits next to the chats till `opencode import` takes it in."""
+    match kind:
+        case "claude":
+            return config.HOME / ".claude" / "projects" / config.project_slug(folder, "claude")
+        case "codex":
+            return config.HOME / ".codex" / "sessions"
+        case "pi":
+            return pi_dir() / "sessions" / config.project_slug(folder, "pi")
+        case _:
+            return config.CHAT_DIR / "moved"
+
+
 # ---- Computer sessions: any agent with this host's desktop as tools (computer_mcp.py), shown above the chat ----
 
-def computer_config() -> dict | None:
+def computer_config() -> dict[str, Any] | None:
     """This host's computer.json (config.COMPUTER_FILE), or None when computer use isn't set up here."""
     cfg = store.read_json(Path(config.COMPUTER_FILE), None)
-    return cfg if isinstance(cfg, dict) and cfg.get("python") else None
+    return cast(dict[str, Any], cfg) if isinstance(cfg, dict) and cast(dict[str, Any], cfg).get("python") else None
 
 
-def computer_mcp_file() -> tuple[Path, str, list[str], dict]:
-    """Write DATA/computer-mcp.json for this host's desktop MCP server and return (path, command, args, cfg)."""
+def computer_mcp_file() -> tuple[Path, str, list[str]]:
+    """Write DATA/computer-mcp.json for this host's desktop MCP server and return (path, command, args)."""
     cfg = computer_config()
     if not cfg:
         raise ValueError("computer use isn't set up on this host (computer.json, docs/guide.md#computer-sessions)")
     py = os.path.expanduser(cfg["python"])
     args = [COMPUTER_MCP.as_posix(), Path(config.COMPUTER_FILE).as_posix()]
-    mcp = {"mcpServers": {"computer": {"command": py, "args": args}}}
     path = config.DATA / "computer-mcp.json"
-    store.write_json(path, mcp, indent=None, trailing_newline=False)
-    return path, py, args, cfg
+    store.write_json(path, {"mcpServers": {"computer": {"command": py, "args": args}}}, indent=None, trailing_newline=False)
+    return path, py, args
 
 
-def computer_args(kind: str = "claude") -> list[str]:
+def computer_args(kind: str) -> list[str]:
     """Agent flags for a Computer session: the desktop tools as an MCP server."""
-    path, py, args, _cfg = computer_mcp_file()
-    if kind == "claude":
-        # --allowedTools=X, one argument: as two, the flag (which takes a list) would also swallow the first message,
-        # which the bridge passes after these
-        return ["--mcp-config", path.as_posix(), "--allowedTools=mcp__computer"]
-    if kind == "codex":
-        return ["-c", "mcp_servers.computer.command=" + json.dumps(py),
-                "-c", "mcp_servers.computer.args=" + json.dumps(args)]
-    if kind in ("agy", "acp"):
-        return ["--computer-mcp", path.as_posix()]
-    if kind == "pi":
-        return ["-e", str(PI_COMPUTER)]
-    if kind == "opencode":
-        return []  # OpenCode receives mcp.computer in OPENCODE_CONFIG_CONTENT (env_prefix)
-    return []
-
-
-def _computer_args(kind: str) -> list[str]:
-    try:
-        return computer_args(kind)
-    except TypeError:  # unit tests patching computer_args with a zero-arg stub
-        return computer_args()
+    path, py, args = computer_mcp_file()
+    match kind:
+        case "claude":  # --allowedTools=X, one argument: as two, the list flag would also swallow the first message
+            return ["--mcp-config", path.as_posix(), "--allowedTools=mcp__computer"]
+        case "codex":
+            return ["-c", "mcp_servers.computer.command=" + json.dumps(py), "-c", "mcp_servers.computer.args=" + json.dumps(args)]
+        case "agy" | "acp":
+            return ["--computer-mcp", path.as_posix()]
+        case "pi":
+            return ["-e", str(PI_COMPUTER)]
+        case _:  # OpenCode gets mcp.computer in OPENCODE_CONFIG_CONTENT (env_prefix)
+            return []
 
 
 # ---- how each agent is started ----
 
+def context_args(s: AgentSpec, session: str, *, computer: bool) -> list[str]:
+    """Tell the agent it is in a Deck session (env vars alone are invisible to it)."""
+    if s.context == "env":
+        return []
+    note = _write_note(f"{session}-context.md", _context_text(s.id, computer=computer))
+    match s.context:
+        case "deck-context":  # a file the app-server or ACP bridge reads: the context can outgrow a command line
+            cmd = acp_command() if s.id == "acp" else ""
+            return ["--deck-context", note, *(["--acp-cmd", cmd] if cmd else [])]
+        case "append-file":
+            return ["--append-system-prompt-file", note]
+        case "append":
+            return ["--append-system-prompt", note]
 
-def context_args(kind: str, session: str = "", *, computer: bool = False) -> list[str]:
-    """Tell Claude/Codex/Pi they are in a Deck session (env vars alone are invisible to them)."""
-    text = _context_text(kind, computer=computer)
-    if kind in ("claude", "pi"):
-        fname = f"{session}-context.md" if session else "agent-context.md"
-        note = config.DATA / fname
-        note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text(text + "\n", encoding="utf-8")
-        return ["--append-system-prompt-file" if kind == "claude" else "--append-system-prompt", note.as_posix()]
-    if kind == "codex":
-        return ["-c", "developer_instructions=" + json.dumps(text)]  # a JSON string is a valid TOML string
-    return []
 
-
-def env_prefix(kind: str, session: str = "", *, computer: bool = False) -> list[str]:
+def env_prefix(kind: str, session: str, *, computer: bool) -> list[str]:
     """Per-agent environment variables stripped and applied by bridges.split_env."""
     if kind == "pi":
-        if not computer:
-            return []
-        path, *_ = computer_mcp_file()
-        return ["env", f"DECK_COMPUTER_MCP={path.as_posix()}"]
+        return ["env", f"DECK_COMPUTER_MCP={computer_mcp_file()[0].as_posix()}"] if computer else []
     if kind != "opencode":
         return []
-    fname = f"{session}-opencode-context.md" if session else "opencode-context.md"
-    note = config.DATA / fname
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(_context_text("opencode", computer=computer) + "\n", encoding="utf-8")
-    config_: dict = {"instructions": [note.as_posix()]}
+    cfg: dict[str, Any] = {"instructions": [_write_note(f"{session}-opencode-context.md",
+                                                        _context_text("opencode", computer=computer))]}
+    mcp: dict[str, Any] = {}
     pw = config.HOME / ".config" / "playwright-mcp.json"
     if pw.exists():
-        pw_cfg = store.read_json(pw, {})
-        url = pw_cfg.get("url") if isinstance(pw_cfg, dict) and isinstance(pw_cfg.get("url"), str) else ""
-        config_.setdefault("mcp", {})["playwright"] = {"type": "remote", "url": url or "http://127.0.0.1:8931/mcp"}
+        raw = store.read_json(pw, {})
+        url = cast(dict[str, Any], raw).get("url") if isinstance(raw, dict) else None
+        mcp["playwright"] = {"type": "remote", "url": url if isinstance(url, str) and url else "http://127.0.0.1:8931/mcp"}
     if computer:
-        _path, py, args, _cfg = computer_mcp_file()
-        config_.setdefault("mcp", {})["computer"] = {"type": "local", "command": [py, *args]}
-    # Harness → Sampling: its plugin reads them from the settings file at each request, and skips the models
-    # that take none (the skip list, which the chat bridge keeps)
-    config_["plugin"] = [SAMPLING_PLUGIN.as_uri()]
+        _path, py, args = computer_mcp_file()
+        mcp["computer"] = {"type": "local", "command": [py, *args]}
+    if mcp:
+        cfg["mcp"] = mcp
+    # Harness → Sampling: its plugin reads them from the settings file at each request, and skips the models that take
+    # none (the skip list, which the chat bridge keeps)
+    cfg["plugin"] = [SAMPLING_PLUGIN.as_uri()]
     # Forward slashes: the MSYS env/bash in front of it unescape one level of backslashes, leaving invalid JSON
     # ("C:\Users") that makes OpenCode answer every request with a 400 ConfigJsonError.
     return ["env", f"DECK_SAMPLING={config.settings_path().as_posix()}",
             f"DECK_SAMPLING_SKIP={(config.DATA / 'opencode-sampling-skip.json').as_posix()}",
-            "OPENCODE_CONFIG_CONTENT=" + json.dumps(config_)]
+            "OPENCODE_CONFIG_CONTENT=" + json.dumps(cfg)]
 
 
-def build_argv(b: dict) -> list[str]:
+def _saved(field: str, kind: str) -> Any:
+    row = settings.load_settings().get(field)
+    return cast(dict[str, Any], row).get(kind) if isinstance(row, dict) else None
+
+
+def effort_args(kind: str, level: str | None = None) -> list[str]:
+    """The agent's flag for level, else its Settings default effort, or nothing (the agent's own default)."""
+    s, level = spec(kind), level or _saved("effort", kind)
+    return s.effort_args(level) if s and isinstance(level, str) and level in s.efforts else []
+
+
+def model_args(kind: str, model: str | None = None) -> list[str]:
+    """The agent's flag for model, else its Settings default model, or nothing (the agent's own default)."""
+    model = model or _saved("model", kind)
+    return ["--model", model] if isinstance(model, str) and kind in AGENTS and valid_model(kind, model) else []
+
+
+def _model_effort(s: AgentSpec, b: dict[str, Any]) -> list[str]:
+    """Settings defaults, or the key's own; a chat's own /model, /effort pick overrides them. A Claude Computer session
+    has its own Default model row; blank, it takes Claude's."""
+    kind = s.id
+    picked = b.get("model") or (_saved("model", "computer") if b.get("computer") and s.computer_home else None)
+    model, effort = model_args(kind, picked), effort_args(kind, b.get("effort"))
+    if kind == "agy" and model and effort:  # agy encodes effort in its model ID when suffixed; conflicting flags fail
+        new_m, replaced = re.subn(r"-(low|medium|high|xhigh|max)$", "-" + effort[1], model[1])
+        if replaced:
+            return [model[0], new_m]
+    return [*model, *effort]
+
+
+def build_argv(b: dict[str, Any]) -> list[str]:
     """Command for a script key (in tmux) or an agent session (its detached bridge, deck/bridges.py)."""
     kind, text = b["type"], b["text"]
     if kind == "shell":  # an asking key's inputs are "$1", "$2"..., arguments (never spliced into the script)
         args = b.get("args") or ([b["arg"]] if b.get("arg") else [])
         return [config.BASH, "-lc", text, *(["deck", *args] if args else [])]
-    is_computer = bool(b.get("computer"))
-    is_clean = bool(b.get("clean"))
-    is_wsl = bool(b.get("wsl")) and config.WINDOWS
+    s = SPECS[kind]
+    computer, clean = bool(b.get("computer")), bool(b.get("clean"))
     custom_bin = str(b.get("bin") or "").strip()
-    yolo = YOLO_FLAGS.get(kind, []) if b.get("yolo") else []
-    # Settings defaults, or the key's own; a chat's own /model, /effort pick overrides them. A Claude Computer session
-    # has its own Default model row; blank, it takes Claude's. Other agents use their own Default model.
-    from . import settings
-    picked = b.get("model") or ((settings.load_settings().get("model") or {}).get("computer") if is_computer and kind == "claude" else None)
-    model, effort = model_args(kind, picked), effort_args(kind, b.get("effort"))
-    if kind == "agy" and model and effort:  # agy encodes effort in its model ID when suffixed; conflicting flags fail
-        new_m, replaced = re.subn(r"-(low|medium|high|xhigh|max)$", "-" + effort[1], model[1])
-        if replaced:
-            model[1] = new_m
-            effort = []
-    yolo = [*yolo, *model, *effort]
     session = str(b.get("session") or b.get("id") or "session")
-    if is_clean:
-        context = []
-    elif kind in ("codex", "agy", "acp"):  # send context via file to app-server / ACP
-        note = config.DATA / f"{session}-context.md"
-        note.parent.mkdir(parents=True, exist_ok=True)
-        note.write_text(_context_text(kind, computer=is_computer) + "\n", encoding="utf-8")
-        context = ["--deck-context", note.as_posix()]
-        if kind == "acp" and (cmd := acp_command()):
-            context = [*context, "--acp-cmd", cmd]
-    else:
-        context = context_args(kind, session=session, computer=is_computer)
-    clean_flags = [*([ "--clean" ] if is_clean else []), *(["--bin", custom_bin] if custom_bin else [])]
-    args = [*clean_flags, *context, *(["-e", str(PI_NAME)] if kind == "pi" and not is_clean else []), *yolo, *b.get("extra", []),
-            *(_computer_args(kind) if is_computer and not is_clean else [])]
-    if is_wsl:
+    args = [*(["--clean"] if clean else []), *(["--bin", custom_bin] if custom_bin else []),
+            *([] if clean else context_args(s, session, computer=computer)),
+            *(["-e", str(PI_NAME)] if kind == "pi" and not clean else []),
+            *(s.yolo if b.get("yolo") else ()), *_model_effort(s, b), *b.get("extra", []),
+            *(computer_args(kind) if computer and not clean else [])]
+    resume = "1" if b.get("resume") else "0"
+    if b.get("wsl") and config.WINDOWS:
         wsl_cwd = str(b.get("wsl_cwd") or b.get("cwd") or "~").strip() or "~"
         return [sys.executable, str(CHAT_BRIDGE), "wsl", str(config.CHAT_DIR), session, wsl_cwd,
-                "--", kind, "1" if b.get("resume") else "0", text, "--", *args]
+                "--", kind, resume, text, "--", *args]
     # Run detached by deck/bridges.py, not in tmux. Windows: natively; elsewhere through login bash for user PATH.
-    bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), session,
-              "1" if b.get("resume") else "0", text, "--", *args]
+    bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), session, resume, text, "--", *args]
     login = [] if config.WINDOWS else [config.BASH, "-lc", 'exec "$@"', "deck"]
-    prefix = [] if is_clean else env_prefix(kind, session=session, computer=is_computer)
+    prefix = [] if clean else env_prefix(kind, session, computer=computer)
     return [*prefix, *login, *bridge]
 
 
-def effort_args(kind: str, level: str | None = None) -> list[str]:
-    """The agent's flag for level, else its Settings default effort, or nothing (the agent's own default)."""
-    from . import settings
-    level = level or (settings.load_settings().get("effort") or {}).get(kind)
-    return EFFORT_FLAG[kind](level) if level in EFFORTS.get(kind, ()) else []
-
-
-def model_args(kind: str, model: str | None = None) -> list[str]:
-    """The agent's flag for model, else its Settings default model, or nothing (the agent's own default)."""
-    from . import settings
-    model = model or (settings.load_settings().get("model") or {}).get(kind)
-    return MODEL_FLAG[kind](model) if settings.valid_model(kind, model) else []
-
-
-def resolve_cwd(b: dict) -> str:
+def resolve_cwd(b: dict[str, Any]) -> str:
     """The folder a key runs in: its own, else home for a script and the default folder for an agent."""
-    from . import settings
     default = str(config.HOME) if b["type"] == "shell" else settings.default_folder()
     return os.path.expanduser(b["cwd"] or default)
-
-

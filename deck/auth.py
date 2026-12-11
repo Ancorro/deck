@@ -12,85 +12,76 @@ import hashlib
 import os
 import secrets
 import sys
-import threading
 import time
 import uuid
+from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, cast
 
 from . import config
 from . import store as jstore
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 CODE_TTL = 300
 COOKIE = "deck_device"
-_CACHE_LOCK = threading.Lock()
-_DEV_CACHE: dict = {"key": None, "data": None}
-_HOST_KEY_CACHE: dict = {"key": None, "val": ""}
+_DEV_CACHE: jstore.FileCache[dict[str, Any]] = jstore.FileCache()
+_HOST_KEY_CACHE: jstore.FileCache[str] = jstore.FileCache()
 
 
-def store_path():
+def store_path() -> Path:
     return config.DATA / "devices.json"
 
 
-def host_key_path():
+def host_key_path() -> Path:
     return config.DATA / "host-key"
 
 
-def _stat_sig(p):
-    try:
-        st = p.stat()
-        return (str(p), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (str(p), -1, -1)
-
-
-def _normalize_store(data) -> dict:
-    if not isinstance(data, dict):
-        data = {}
-    data.setdefault("devices", [])
+def _normalize_store(data: Any) -> dict[str, Any]:
+    d: dict[str, Any] = cast(dict[str, Any], data) if isinstance(data, dict) else {}
+    d.setdefault("devices", [])
     now = time.time()
-    codes = [c for c in data.get("codes", []) if c["expires"] > now]
-    data["codes"] = codes
+    codes = [c for c in d.get("codes", []) if c["expires"] > now]
+    d["codes"] = codes
     active_claims = {c.get("claim") for c in codes if c.get("claim")}
-    data["devices"] = [d for d in data["devices"] if not d.get("pending") or d.get("id") in active_claims]
-    return data
+    d["devices"] = [x for x in d["devices"] if not x.get("pending") or x.get("id") in active_claims]
+    return d
 
 
-def _read_cached() -> dict:
-    p = store_path()
-    sig = _stat_sig(p)
-    with _CACHE_LOCK:
-        if _DEV_CACHE["key"] == sig and _DEV_CACHE["data"] is not None:
-            d = _DEV_CACHE["data"]
-            now = time.time()
-            if all(c["expires"] > now for c in d.get("codes", [])):
-                return d
+def _codes_live(d: dict[str, Any]) -> bool:
+    now = time.time()
+    return all(c["expires"] > now for c in d.get("codes", []))
+
+
+def _read_cached() -> dict[str, Any]:
+    if (hit := _DEV_CACHE.peek(store_path(), valid=_codes_live)) is not None:
+        return hit
     with store(write=False) as d:
         return d
 
 
 @contextmanager
-def store(write: bool = True):
+def store(write: bool = True) -> Generator[dict[str, Any]]:
     """devices.json under a lock (the server and `deck-pair` both write it); write=False for plain reads."""
     p = store_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
-        if config.WINDOWS:
-            import msvcrt
+        if sys.platform == "win32":
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # released when the file closes
         else:
-            import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         raw = _normalize_store(jstore.read_json(p, {}))
         yield raw
         if not write:
-            with _CACHE_LOCK:
-                _DEV_CACHE.update(key=_stat_sig(p), data={"devices": [dict(x) for x in raw["devices"]],
-                                                          "codes": [dict(c) for c in raw["codes"]]})
+            _DEV_CACHE.set(p, {"devices": [dict(x) for x in raw["devices"]], "codes": [dict(c) for c in raw["codes"]]})
             return
         jstore.write_json(p, raw, indent=2, mode=0o600)
-        with _CACHE_LOCK:
-            _DEV_CACHE.update(key=None, data=None)
+        _DEV_CACHE.clear()
 
 
 def _hash(secret: str) -> str:
@@ -107,7 +98,7 @@ def enforced() -> bool:
 
 # ---- pairing ----
 
-def new_code(by: str) -> dict:
+def new_code(by: str) -> dict[str, Any]:
     """One-time pairing code; `by` names who must approve (a device id, or "host" for deck-pair)."""
     code = secrets.token_urlsafe(9)
     with store() as d:
@@ -129,7 +120,7 @@ def claim(code: str, name: str) -> str:
     return token
 
 
-def pending(code: str) -> dict | None:
+def pending(code: str) -> dict[str, str] | None:
     """The device waiting on this code, for the approver to see."""
     with store(write=False) as d:
         c = next((c for c in d["codes"] if c["hash"] == _hash(code)), None)
@@ -153,34 +144,33 @@ def decide(code: str, by: str, allow: bool) -> None:
 
 # ---- checking requests ----
 
-def device_for(token: str | None, touch: bool = True) -> dict | None:
+def _find_dev(d: dict[str, Any], h: str) -> dict[str, Any] | None:
+    return next((x for x in d["devices"] if secrets.compare_digest(x["hash"], h)), None)
+
+
+def device_for(token: str | None, touch: bool = True) -> dict[str, Any] | None:
     """The device a cookie belongs to (pending included; callers check `pending`)."""
     if not token:
         return None
     h = _hash(token)
-    find = lambda d: next((x for x in d["devices"] if secrets.compare_digest(x["hash"], h)), None)
-    dev = find(_read_cached())
+    dev = _find_dev(_read_cached(), h)
     if dev and touch and time.time() - dev.get("last_seen", 0) > 60:  # record last use about once a minute
         with store() as d:
-            if (x := find(d)):
+            if (x := _find_dev(d, h)):
                 x["last_seen"] = int(time.time())
     return dict(dev) if dev else None
 
 
+def _read_host_key(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
 def host_key() -> str:
     """Shared by the user's hosts (notes sync, updates). Copy ~/.config/deck/host-key to each host."""
-    p = host_key_path()
-    sig = _stat_sig(p)
-    with _CACHE_LOCK:
-        if _HOST_KEY_CACHE["key"] == sig:
-            return _HOST_KEY_CACHE["val"]
-    try:
-        val = p.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        val = ""
-    with _CACHE_LOCK:
-        _HOST_KEY_CACHE.update(key=_stat_sig(p), val=val)
-    return val
+    return _HOST_KEY_CACHE.get(host_key_path(), _read_host_key)
 
 
 def is_host(authorization: str | None) -> bool:
@@ -188,7 +178,7 @@ def is_host(authorization: str | None) -> bool:
     return bool(key and authorization and secrets.compare_digest(authorization, f"Bearer {key}"))
 
 
-def devices() -> list[dict]:
+def devices() -> list[dict[str, Any]]:
     with store(write=False) as d:
         return [{k: x[k] for k in ("id", "name", "created", "last_seen")} | {"pending": bool(x.get("pending"))}
                 for x in d["devices"]]
@@ -200,6 +190,16 @@ def remove(dev_id: str) -> None:
 
 
 # ---- deck-pair: pair a device from the host itself ----
+
+def _print_qr(link: str) -> None:
+    try:
+        import qrcode  # noqa: PLC0415  (optional for minimal CLI installs)
+    except ImportError:
+        return
+    q = cast(Any, qrcode).QRCode(border=1)
+    q.add_data(link)
+    q.print_ascii(invert=True)
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="deck-pair", description="Pair a phone or browser with this Deck.")
@@ -214,13 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         link += f"&iroh={config.IROH_ID.read_text(encoding='utf-8').strip()}&name={config.HOST_NAME}"
     except OSError:
         pass
-    try:
-        import qrcode
-        q = qrcode.QRCode(border=1)
-        q.add_data(link)
-        q.print_ascii(invert=True)
-    except ImportError:
-        pass
+    _print_qr(link)
     print(f"\nScan, or open on the device: {link}\nValid 5 minutes, once. Waiting for the device…")
     while time.time() < c["expires"]:
         p = pending(c["code"])

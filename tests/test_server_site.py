@@ -48,15 +48,24 @@ async def test_snapshot_pull_and_push(node):
 
 
 async def test_site_answer_for_the_page_and_a_writer_refuses_pushes(node):
+    import io
+    import tarfile
+
     client, _ = node
     r = await client.get("/api/site")
     s = await r.json()
     assert s["role"] == "follower" and s["me"] == config.HOST_NAME and "order" in s
-    assert (await client.post("/api/site/replay", json={"entries": []}, headers=HOST)).status == 409
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz"):
+        pass
+    empty_tar = buf.getvalue()
+    assert (await client.post("/api/site/replay", data=empty_tar,
+                              headers={**HOST, "Content-Type": "application/gzip"})).status == 409
     site.become_writer()
     assert (await (await client.get("/api/site")).json())["role"] == "writer"
     assert (await client.post("/api/site/snapshot", data=b"", headers=HOST)).status == 409
-    assert (await client.post("/api/site/replay", json={"entries": []}, headers=HOST)).status == 200
+    assert (await client.post("/api/site/replay", data=empty_tar,
+                              headers={**HOST, "Content-Type": "application/gzip"})).status == 200
 
 
 async def test_a_follower_forwards_a_clients_write_to_the_writer(node, monkeypatch):

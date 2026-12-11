@@ -11,7 +11,7 @@ import sys
 from . import agents, buttons
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="deck-key", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
@@ -24,17 +24,18 @@ def main(argv=None):
     r = sub.add_parser("remove")
     r.add_argument("id")
     args = p.parse_args(argv)
-    if args.cmd == "list":
-        print(json.dumps(buttons.load_buttons(), indent=2))
-    elif args.cmd == "add":
-        try:
-            b = buttons.upsert_button({k: getattr(args, k) for k in ("label", "type", "text", "cwd", "id")})
-        except ValueError as e:
-            sys.exit(f"error: {e}")
-        print(f"saved key {b['id']}: {b['label']}")
-    else:
-        buttons.delete_button(args.id)
-        print(f"removed {args.id}")
+    match args.cmd:
+        case "list":
+            print(json.dumps(buttons.load_buttons(), indent=2))
+        case "add":
+            try:
+                b = buttons.upsert_button({k: getattr(args, k) for k in ("label", "type", "text", "cwd", "id")})
+            except ValueError as e:
+                sys.exit(f"error: {e}")
+            print(f"saved key {b['id']}: {b['label']}")
+        case _:
+            buttons.delete_button(args.id)
+            print(f"removed {args.id}")
 
 
 if __name__ == "__main__":

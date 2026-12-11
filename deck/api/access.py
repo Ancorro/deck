@@ -1,5 +1,6 @@
 """Access middlewares (origin, pairing auth, follower forwarding, cache/gzip) and device pairing routes."""
 import asyncio
+import io
 import ipaddress
 import json
 import mimetypes
@@ -9,17 +10,32 @@ import re
 import shutil
 import subprocess
 import time
+from typing import Any, cast
 from urllib.parse import urlsplit
 
+import aiohttp
+import qrcode
+import qrcode.image.svg
 from aiohttp import web
+from aiohttp.typedefs import Handler
 
 from .. import auth, config, sessions, settings, shelf, site
 from . import bad_request, host, read_json_obj
+from . import sessions as sessions_api
+
+OPEN = ("/", "/sw.js", "/api/me", "/api/pair/claim")
+_WHOIS: dict[str, tuple[str, float]] = {}
+STARTS = re.compile(r"/api/(agent|shell|bug|build|run(/[^/]+)?|logins/[^/]+|session-trash/[^/]+/restore|move-in)")
+WRITES = re.compile(
+    r"/api/(buttons|settings|shelf(-arrange)?|board|devices|pair/(start|claim|decide)|plugins/[^/]+/toggle)(/|$)"
+)
+SESSION_WRITES = re.compile(r"/api/(sessions|run|agent|bug|build|shell|session-trash|move-in)(/|$)")
+COMPRESS = re.compile(r"text/|application/(json|javascript)|image/svg")
 
 
-def via_tunnel(request) -> bool:
+def via_tunnel(request: web.Request) -> bool:
     sock = request.transport and request.transport.get_extra_info("sockname")
-    return bool(sock) and sock[1] == config.TUNNEL_PORT
+    return bool(sock) and int(sock[1]) == config.TUNNEL_PORT
 
 
 def allowed_origins() -> set[str]:
@@ -42,7 +58,7 @@ def known_host(h: str) -> bool:
 
 
 @web.middleware
-async def origin_guard(request, handler):
+async def origin_guard(request: web.Request, handler: Handler) -> web.StreamResponse:
     if not known_host(request.host):
         raise web.HTTPForbidden(text=f"host {request.host} not allowed (add its address to DECK_ORIGINS)")
     unsafe = (request.method not in ("GET", "HEAD") or "/ws/" in request.path
@@ -54,7 +70,7 @@ async def origin_guard(request, handler):
     return await handler(request)
 
 
-def is_local(request) -> bool:
+def is_local(request: web.Request) -> bool:
     if request.remote not in ("127.0.0.1", "::1") or via_tunnel(request):
         return False
     xff = request.headers.get("X-Forwarded-For")
@@ -64,19 +80,15 @@ def is_local(request) -> bool:
     return xff.split(",")[-1].strip() in own
 
 
-OPEN = ("/", "/sw.js", "/api/me", "/api/pair/claim")
-_WHOIS: dict[str, tuple[str, float]] = {}
-
-
 def tailnet_device(ip: str) -> str:
-    name, at = _WHOIS.get(ip, ("", 0))
+    name, at = _WHOIS.get(ip, ("", 0.0))
     if time.time() - at < 3600:
         return name
     ts = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
     try:
         out = subprocess.run([ts, "whois", "--json", ip], capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=3, **config.OWN_CONSOLE)
-        name = json.loads(out.stdout)["Node"].get("ComputedName", "") if out.returncode == 0 else ""
+        name = str(json.loads(out.stdout)["Node"].get("ComputedName", "")) if out.returncode == 0 else ""
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
         name = ""
     if len(_WHOIS) >= 256:
@@ -93,7 +105,7 @@ def _format_local_name(name: str) -> str:
     return name if name and name.lower() != config.HOST_NAME.lower() else "this PC"
 
 
-async def alocal_name(request) -> str:
+async def alocal_name(request: web.Request) -> str:
     if not is_local(request):
         return ""
     xff = request.headers.get("X-Forwarded-For")
@@ -101,30 +113,32 @@ async def alocal_name(request) -> str:
     return _format_local_name(name)
 
 
-async def asender(request, via=None) -> str:
+async def asender(request: web.Request, via: Any = None) -> str:
     dev = request.get("device", {}).get("name") or await alocal_name(request)
     if not dev and auth.is_host(request.headers.get("Authorization")):
         dev = request.headers.get("X-Deck-Device", "")
     return ", ".join(x for x in (str(dev)[:40], str(via or "")[:20]) if x)
 
 
-STARTS = re.compile(r"/api/(agent|shell|bug|build|run(/[^/]+)?|logins/[^/]+|session-trash/[^/]+/restore|move-in)")
+def _hosting_block(request: web.Request) -> web.Response | None:
+    if settings.settings().get("hosting", True):
+        return None
+    if via_tunnel(request):
+        return web.json_response({"error": "this PC doesn't host sessions"}, status=403)
+    if request.method == "POST" and STARTS.fullmatch(request.path):
+        return web.json_response(
+            {"error": "this PC doesn't host sessions: enable hosting in Settings to start sessions here"}, status=409)
+    return None
 
 
 @web.middleware
-async def auth_guard(request, handler):
+async def auth_guard(request: web.Request, handler: Handler) -> web.StreamResponse:
+    if blocked := _hosting_block(request):
+        return blocked
     p = request.path
-    if not settings.settings().get("hosting", True):
-        if via_tunnel(request):
-            return web.json_response({"error": "this PC doesn't host sessions"}, status=403)
-        if request.method == "POST" and STARTS.fullmatch(p):
-            return web.json_response(
-                {"error": "this PC doesn't host sessions: enable hosting in Settings to start sessions here"},
-                status=409)
     norm_static = posixpath.normpath(p).lower() if p.startswith("/static/") else ""
     is_apk = norm_static == "/static/deck.apk" or p.lower().rstrip("/").endswith("/deck.apk")
-    if p in OPEN or (p.startswith("/static/") and not is_apk) \
-            or auth.is_host(request.headers.get("Authorization")) \
+    if p in OPEN or (p.startswith("/static/") and not is_apk) or auth.is_host(request.headers.get("Authorization")) \
             or (norm_static == "/static/deck.apk" and host.app_link_ok(request.query.get("t", ""))):
         return await handler(request)
     dev = await asyncio.to_thread(auth.device_for, request.cookies.get(auth.COOKIE))
@@ -139,19 +153,12 @@ async def auth_guard(request, handler):
     return await handler(request)
 
 
-WRITES = re.compile(
-    r"/api/(buttons|settings|shelf(-arrange)?|board|devices|pair/(start|claim|decide)|plugins/[^/]+/toggle)(/|$)"
-)
-SESSION_WRITES = re.compile(r"/api/(sessions|run|agent|bug|build|shell|session-trash|move-in)(/|$)")
-
-
 @web.middleware
-async def site_forward(request, handler):
+async def site_forward(request: web.Request, handler: Handler) -> web.StreamResponse:
     if request.method in ("POST", "PUT", "DELETE") and SESSION_WRITES.match(request.path):
         try:
             return await site_forward_(request, handler)
         finally:
-            from . import sessions as sessions_api
             sessions_api.poke(request.app)
     return await site_forward_(request, handler)
 
@@ -161,15 +168,15 @@ def _no_writer() -> web.Response:
                               "retry": True}, status=503)
 
 
-def _approver(request) -> str:
-    return request.get("device", {}).get("id") or ("host" if is_local(request) else "open")
+def _approver(request: web.Request) -> str:
+    return str(request.get("device", {}).get("id") or ("host" if is_local(request) else "open"))
 
 
-async def forward_to_writer(request, data: bytes | None, extra_headers: dict | None = None) -> web.Response:
+async def forward_to_writer(request: web.Request, data: bytes | None,
+                            extra_headers: dict[str, str] | None = None) -> web.Response:
     w = site.writer()
     if not w or w.get("current"):
         return _no_writer()
-    import aiohttp
     headers = {"Authorization": f"Bearer {auth.host_key()}", "X-Deck-Device": await asender(request),
                "X-Deck-Client-Host": request.host,
                "X-Forwarded-Proto": request.headers.get("X-Forwarded-Proto") or request.scheme,
@@ -177,7 +184,7 @@ async def forward_to_writer(request, data: bytes | None, extra_headers: dict | N
     if request.content_type and request.can_read_body:
         headers["Content-Type"] = request.headers["Content-Type"]
     try:
-        async with request.app["peer_http"].request(request.method, f"{w['url'].rstrip('/')}{request.path_qs}",
+        async with request.app["peer_http"].request(request.method, f"{str(w['url']).rstrip('/')}{request.path_qs}",
                                                     data=data, headers=headers,
                                                     timeout=aiohttp.ClientTimeout(total=60, sock_connect=4)) as r:
             resp = web.Response(body=await r.read(), status=r.status,
@@ -195,85 +202,81 @@ def from_internal_host(request: web.Request) -> bool:
     return auth.is_host(request.headers.get("Authorization")) and not request.headers.get("X-Deck-Proxy")
 
 
-async def site_forward_(request, handler):
-    if request.method in ("POST", "PUT", "DELETE") and WRITES.match(request.path) and site.role() != "writer" \
-            and not from_internal_host(request):
-        data = await request.read() or None
-        extra: dict[str, str] = {}
-        if request.path == "/api/settings" and request.method == "PUT":
-            try:
-                body = json.loads(data or b"{}")
-            except ValueError as e:
-                return bad_request(e)
-            if not isinstance(body, dict):
-                return bad_request("JSON object required")
-            local_part = {k: v for k, v in body.items() if k in site.PER_NODE}
-            shared_part = {k: v for k, v in body.items() if k not in site.PER_NODE}
-            saved = None
-            if local_part:
+def _parse_obj(data: bytes | None) -> dict[str, Any]:
+    body = json.loads(data or b"{}")
+    if not isinstance(body, dict):
+        raise ValueError("JSON object required")
+    return cast(dict[str, Any], body)
+
+
+async def _forward_settings(request: web.Request, data: bytes | None) -> web.Response:
+    try:
+        body = _parse_obj(data)
+    except ValueError as e:
+        return bad_request(e)
+    local_part = {k: v for k, v in body.items() if k in site.PER_NODE}
+    shared_part = {k: v for k, v in body.items() if k not in site.PER_NODE}
+    saved = None
+    if local_part:
+        try:
+            saved = await asyncio.to_thread(settings.save_settings, local_part)
+        except ValueError as e:
+            return bad_request(e)
+    if not shared_part and local_part:
+        return web.json_response(saved)
+    return await forward_to_writer(request, json.dumps(shared_part).encode("utf-8"))
+
+
+async def _prepare_forward_body(request: web.Request, data: bytes | None) -> bytes | None:
+    if request.path == "/api/shelf/link":
+        body = _parse_obj(data)
+        body["info"] = await asyncio.to_thread(shelf.link_info, body)
+        return json.dumps(body).encode("utf-8")
+    if request.path == "/api/shelf/pin":
+        body = _parse_obj(data)
+        name = str(body.get("session", ""))
+        if body.get("main") and body.get("folder") and await asyncio.to_thread(sessions.session_exists, name):
+            await asyncio.to_thread(sessions.set_session_project, name, folder=str(body["folder"]))
+        if name and "meta" not in body and (meta := await asyncio.to_thread(sessions.session_meta, name)):
+            body["meta"] = meta
+        return json.dumps(body).encode("utf-8")
+    if (m := re.fullmatch(r"/api/shelf/([^/]+)/text", request.path)) and request.method == "PUT":
+        body = _parse_obj(data)
+        if patch := await asyncio.to_thread(shelf.edit_local_linked, m[1], str(body.get("text", ""))):
+            body["file_patch"] = patch
+            return json.dumps(body).encode("utf-8")
+    return data
+
+
+async def site_forward_(request: web.Request, handler: Handler) -> web.StreamResponse:
+    if request.method not in ("POST", "PUT", "DELETE") or not WRITES.match(request.path) \
+            or site.role() == "writer" or from_internal_host(request):
+        return await handler(request)
+    data = await request.read() or None
+    if request.path == "/api/settings" and request.method == "PUT":
+        return await _forward_settings(request, data)
+    extra: dict[str, str] = {}
+    if request.path in ("/api/pair/start", "/api/pair/decide"):
+        extra["X-Deck-Approver"] = _approver(request)
+        if request.path == "/api/pair/start":
+            resp = await forward_to_writer(request, data, extra)
+            if resp.status == 200 and isinstance(resp.body, (bytes, bytearray)) and resp.body:
                 try:
-                    saved = await asyncio.to_thread(settings.save_settings, local_part)
-                except ValueError as e:
-                    return bad_request(e)
-            if not shared_part and local_part:
-                return web.json_response(saved)
-            data = json.dumps(shared_part).encode("utf-8")
-        elif request.path in ("/api/pair/start", "/api/pair/decide"):
-            extra["X-Deck-Approver"] = _approver(request)
-            if request.path == "/api/pair/start":
-                resp = await forward_to_writer(request, data, extra)
-                if resp.status == 200 and resp.body:
-                    try:
-                        payload = json.loads(resp.body)
-                        if isinstance(payload, dict):
-                            return web.json_response(payload | _local_pair_meta())
-                    except ValueError:
-                        pass
-                return resp
-        elif request.path == "/api/shelf/link":
-            try:
-                body = json.loads(data or b"{}")
-                if not isinstance(body, dict):
-                    raise ValueError("JSON object required")
-                body["info"] = await asyncio.to_thread(shelf.link_info, body)
-                data = json.dumps(body).encode("utf-8")
-            except ValueError as e:
-                return bad_request(e)
-        elif request.path == "/api/shelf/pin":
-            try:
-                body = json.loads(data or b"{}")
-                if not isinstance(body, dict):
-                    raise ValueError("JSON object required")
-                name = str(body.get("session", ""))
-                if body.get("main") and body.get("folder") and await asyncio.to_thread(sessions.session_exists, name):
-                    await asyncio.to_thread(sessions.set_session_project, name, folder=str(body["folder"]))
-                if name and "meta" not in body:
-                    meta = await asyncio.to_thread(sessions.session_meta, name)
-                    if meta:
-                        body["meta"] = meta
-                data = json.dumps(body).encode("utf-8")
-            except ValueError as e:
-                return bad_request(e)
-        elif (m := re.fullmatch(r"/api/shelf/([^/]+)/text", request.path)) and request.method == "PUT":
-            try:
-                body = json.loads(data or b"{}")
-                if not isinstance(body, dict):
-                    raise ValueError("JSON object required")
-                patch = await asyncio.to_thread(shelf.edit_local_linked, m[1], str(body.get("text", "")))
-                if patch:
-                    body["file_patch"] = patch
-                    data = json.dumps(body).encode("utf-8")
-            except ValueError as e:
-                return bad_request(e)
-        return await forward_to_writer(request, data, extra)
-    return await handler(request)
-
-
-COMPRESS = re.compile(r"text/|application/(json|javascript)|image/svg")
+                    payload = json.loads(resp.body)
+                    if isinstance(payload, dict):
+                        return web.json_response(cast(dict[str, Any], payload) | _local_pair_meta())
+                except ValueError:
+                    pass
+            return resp
+    try:
+        data = await _prepare_forward_body(request, data)
+    except ValueError as e:
+        return bad_request(e)
+    return await forward_to_writer(request, data, extra)
 
 
 @web.middleware
-async def revalidate(request, handler):
+async def revalidate(request: web.Request, handler: Handler) -> web.StreamResponse:
     resp = await handler(request)
     if not resp.prepared:
         resp.headers.setdefault("X-Frame-Options", "DENY")
@@ -287,16 +290,15 @@ async def revalidate(request, handler):
     elif request.path.startswith("/api/"):
         resp.headers["X-Deck-Assets"] = host.assets_version()
     ctype = mimetypes.guess_type(request.path)[0] if isinstance(resp, web.FileResponse) else resp.content_type
-    cond_file = isinstance(resp, web.FileResponse) and (
-        "If-None-Match" in request.headers or "If-Modified-Since" in request.headers
-    )
+    cond_file = isinstance(resp, web.FileResponse) and ("If-None-Match" in request.headers
+                                                        or "If-Modified-Since" in request.headers)
     if not resp.prepared and resp.status == 200 and not cond_file and COMPRESS.match(ctype or "") \
             and "gzip" in request.headers.get("Accept-Encoding", "") and "Range" not in request.headers:
         resp.enable_compression(web.ContentCoding.gzip)
     return resp
 
 
-async def get_me(request):
+async def get_me(request: web.Request) -> web.Response:
     dev = await asyncio.to_thread(auth.device_for, request.cookies.get(auth.COOKIE), False)
     local = is_local(request)
     return web.json_response({"enforced": (auth.enforced() or via_tunnel(request)) and not local, "local": local,
@@ -304,22 +306,22 @@ async def get_me(request):
                               "pending": bool(dev and dev.get("pending"))})
 
 
-def _local_pair_meta() -> dict:
+def _local_pair_meta() -> dict[str, Any]:
     try:
-        iroh = config.IROH_ID.read_text(encoding="utf-8").strip()
+        iroh: str | None = config.IROH_ID.read_text(encoding="utf-8").strip()
     except OSError:
         iroh = None
     url = next((h["url"] for h in settings.hosts()["hosts"] if h["current"]), None)
     return {"iroh": iroh, "name": config.HOST_NAME, "url": url}
 
 
-async def pair_start(request):
+async def pair_start(request: web.Request) -> web.Response:
     by = request.headers.get("X-Deck-Approver") if from_internal_host(request) else ""
     code = await asyncio.to_thread(auth.new_code, by or _approver(request))
     return web.json_response(code | _local_pair_meta())
 
 
-async def pair_claim(request):
+async def pair_claim(request: web.Request) -> web.Response:
     body = await read_json_obj(request)
     try:
         token = await asyncio.to_thread(auth.claim, str(body.get("code", "")), str(body.get("name", "")))
@@ -328,8 +330,7 @@ async def pair_claim(request):
     resp = web.json_response({"ok": True})
     if from_internal_host(request) and request.headers.get("X-Deck-Client-Host"):
         chost = request.headers["X-Deck-Client-Host"].split(":")[0]
-        proto = request.headers.get("X-Forwarded-Proto", "").lower()
-        secure = proto == "https" or chost not in ("127.0.0.1", "localhost")
+        secure = request.headers.get("X-Forwarded-Proto", "").lower() == "https" or chost not in ("127.0.0.1", "localhost")
     else:
         local = request.host.split(":")[0] in ("127.0.0.1", "localhost")
         secure = not local or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
@@ -337,11 +338,11 @@ async def pair_claim(request):
     return resp
 
 
-async def pair_pending(request):
+async def pair_pending(request: web.Request) -> web.Response:
     return web.json_response({"device": await asyncio.to_thread(auth.pending, request.query.get("code", ""))})
 
 
-async def pair_decide(request):
+async def pair_decide(request: web.Request) -> web.Response:
     body = await read_json_obj(request)
     by = request.headers.get("X-Deck-Approver") if from_internal_host(request) else ""
     try:
@@ -352,32 +353,28 @@ async def pair_decide(request):
 
 
 def _make_qr_svg(url: str) -> bytes:
-    import io
-
-    import qrcode
-    import qrcode.image.svg
-    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, border=2)
+    img = cast(Any, qrcode).make(url, image_factory=qrcode.image.svg.SvgPathImage, border=2)
     buf = io.BytesIO()
     img.save(buf)
     return buf.getvalue()
 
 
-async def pair_qr(request):
+async def pair_qr(request: web.Request) -> web.Response:
     svg = await asyncio.to_thread(_make_qr_svg, request.query.get("url", ""))
     return web.Response(body=svg, content_type="image/svg+xml")
 
 
-async def get_devices(request):
+async def get_devices(request: web.Request) -> web.Response:
     me = request.get("device", {}).get("id")
     return web.json_response([d | {"me": d["id"] == me} for d in await asyncio.to_thread(auth.devices)])
 
 
-async def del_device(request):
+async def del_device(request: web.Request) -> web.Response:
     await asyncio.to_thread(auth.remove, request.match_info["id"])
     return web.json_response({"ok": True})
 
 
-def routes() -> list:
+def routes() -> list[web.RouteDef]:
     return [
         web.get("/api/me", get_me),
         web.post("/api/pair/start", pair_start),

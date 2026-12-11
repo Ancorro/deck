@@ -1,5 +1,6 @@
 """Git integration endpoints for the Code view (status, diff, stage, commit, pull, push, PR, checkpoints)."""
 import asyncio
+from typing import Any, cast
 
 from aiohttp import web
 
@@ -15,72 +16,68 @@ def _git_err(e: Exception) -> web.Response:
     return bad_request(e)
 
 
-async def git_status(request):
+def _paths_arg(b: dict[str, Any]) -> list[str] | None:
+    paths = b.get("paths")
+    if isinstance(paths, str):
+        return [paths]
+    return [str(p) for p in cast(list[Any], paths)] if isinstance(paths, list) else None
+
+
+async def git_status(request: web.Request) -> web.Response:
     try:
         return web.json_response(await asyncio.to_thread(git.repo_info, request.query.get("root", "")))
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_diff(request):
+async def git_diff(request: web.Request) -> web.Response:
     q = request.query
     try:
-        out = await asyncio.to_thread(
-            git.file_diff, q.get("root", ""), q.get("path", ""), staged=q.get("staged") in ("1", "true"),
-        )
+        out = await asyncio.to_thread(git.file_diff, q.get("root", ""), q.get("path", ""),
+                                      staged=q.get("staged") in ("1", "true"))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_stage(request):
+async def git_stage(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        paths = b.get("paths")
-        if isinstance(paths, str):
-            paths = [paths]
-        out = await asyncio.to_thread(git.stage, str(b.get("root", "")), paths, all_=bool(b.get("all")))
+        out = await asyncio.to_thread(git.stage, str(b.get("root", "")), _paths_arg(b), all_=bool(b.get("all")))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_unstage(request):
+async def git_unstage(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        paths = b.get("paths")
-        if isinstance(paths, str):
-            paths = [paths]
-        out = await asyncio.to_thread(git.unstage, str(b.get("root", "")), paths, all_=bool(b.get("all")))
+        out = await asyncio.to_thread(git.unstage, str(b.get("root", "")), _paths_arg(b), all_=bool(b.get("all")))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_discard(request):
+async def git_discard(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        paths = b.get("paths")
-        if isinstance(paths, str):
-            paths = [paths]
-        out = await asyncio.to_thread(git.discard, str(b.get("root", "")), paths or [])
+        out = await asyncio.to_thread(git.discard, str(b.get("root", "")), _paths_arg(b) or [])
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_commit(request):
+async def git_commit(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        out = await asyncio.to_thread(
-            git.commit, str(b.get("root", "")), str(b.get("message", "")), stage_all=bool(b.get("stage_all")),
-        )
+        out = await asyncio.to_thread(git.commit, str(b.get("root", "")), str(b.get("message", "")),
+                                      stage_all=bool(b.get("stage_all")))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_pull(request):
+async def git_pull(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
         return web.json_response(await asyncio.to_thread(git.pull, str(b.get("root", ""))))
@@ -88,32 +85,28 @@ async def git_pull(request):
         return _git_err(e)
 
 
-async def git_push(request):
+async def git_push(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        out = await asyncio.to_thread(
-            git.push, str(b.get("root", "")),
-            set_upstream=bool(b.get("set_upstream")),
-            confirm_public=bool(b.get("confirm_public")),
-        )
+        out = await asyncio.to_thread(git.push, str(b.get("root", "")),
+                                      set_upstream=bool(b.get("set_upstream")),
+                                      confirm_public=bool(b.get("confirm_public")))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_pr(request):
+async def git_pr(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        out = await asyncio.to_thread(
-            git.create_pr, str(b.get("root", "")), str(b.get("title", "")), str(b.get("body", "")),
-            base=str(b.get("base", "")), draft=bool(b.get("draft")),
-        )
+        out = await asyncio.to_thread(git.create_pr, str(b.get("root", "")), str(b.get("title", "")),
+                                      str(b.get("body", "")), base=str(b.get("base", "")), draft=bool(b.get("draft")))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_checkpoints(request):
+async def git_checkpoints(request: web.Request) -> web.Response:
     q = request.query
     try:
         items = await asyncio.to_thread(git.list_checkpoints, q.get("root", ""), q.get("session", ""))
@@ -122,34 +115,28 @@ async def git_checkpoints(request):
         return _git_err(e)
 
 
-async def git_create_checkpoint(request):
+async def git_create_checkpoint(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
         turn = b.get("turn")
-        out = await asyncio.to_thread(
-            git.create_checkpoint, str(b.get("root", "")), str(b.get("session", "manual")),
-            None if turn is None else int(turn), label=str(b.get("label", "")),
-        )
-        if out is None:
-            return bad_request("not a Git repository")
-        return web.json_response(out)
+        out = await asyncio.to_thread(git.create_checkpoint, str(b.get("root", "")), str(b.get("session", "manual")),
+                                      None if turn is None else int(turn), label=str(b.get("label", "")))
+        return bad_request("not a Git repository") if out is None else web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-async def git_restore_checkpoint(request):
+async def git_restore_checkpoint(request: web.Request) -> web.Response:
     b = await read_json_obj(request)
     try:
-        paths = b.get("paths")
-        if isinstance(paths, str):
-            paths = [paths]
-        out = await asyncio.to_thread(git.restore_checkpoint, str(b.get("root", "")), str(b.get("ref", "")), paths=paths)
+        out = await asyncio.to_thread(git.restore_checkpoint, str(b.get("root", "")), str(b.get("ref", "")),
+                                      paths=_paths_arg(b))
         return web.json_response(out)
     except (OSError, TypeError, ValueError, RuntimeError) as e:
         return _git_err(e)
 
 
-def routes() -> list:
+def routes() -> list[web.RouteDef]:
     return [
         web.get("/api/git/status", git_status),
         web.get("/api/git/diff", git_diff),

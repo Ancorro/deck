@@ -315,7 +315,8 @@ async def test_shelf_file_csp_for_pdf_vs_docx_and_skill_shelf_stat(client, tmp_p
     })
     r_pdf = await client.get(f"/api/shelf/{pdf_it['id']}/file")
     assert r_pdf.status == 200
-    assert r_pdf.headers["Content-Security-Policy"] == "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
+    assert r_pdf.headers["X-Frame-Options"] == "SAMEORIGIN"
+    assert r_pdf.headers["Content-Security-Policy"] == "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
     assert r_pdf.headers["Content-Disposition"] == "inline"
 
     docx_f = tmp_path / "doc.docx"
@@ -403,3 +404,79 @@ async def test_agent_session_send_passes_now_and_plugin_ui_escapes_errors(client
     assert err.headers.get("X-Content-Type-Options") == "nosniff"
     text = await err.text()
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text and "<script>alert" not in text
+
+
+def _make_docx_bytes() -> bytes:
+    import io
+    import zipfile
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Report Title</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Hello world.</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>'
+        '<w:tbl>'
+        '<w:tr><w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc></w:tr>'
+        '<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>'
+        '</w:tbl>'
+        '</w:body></w:document>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("word/document.xml", xml)
+    return buf.getvalue()
+
+
+async def test_review_mode_shelf_images_docx_and_json_edit(client, tmp_path):
+    from deck import shelf
+
+    # 1. Raster image upload + inline serving; SVG stays rejected/non-inline for XSS safety.
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    doc = shelf.add({"kind": "doc", "title": "Chart", "text": "(image)"})
+    r_up = await client.put(f"/api/shelf/{doc['id']}/file", params={"name": "chart.png", "type": "image/png"}, data=png_bytes)
+    assert r_up.status == 200
+    r_img = await client.get(f"/api/shelf/{doc['id']}/file")
+    assert r_img.status == 200
+    assert r_img.headers["Content-Type"].startswith("image/png")
+    assert r_img.headers["Content-Disposition"] == "inline"
+    assert r_img.headers["X-Content-Type-Options"] == "nosniff"
+    assert r_img.headers["Content-Security-Policy"] == "sandbox; default-src 'none'; frame-ancestors 'none'"
+
+    r_svg = await client.put(f"/api/shelf/{doc['id']}/file", params={"name": "bad.svg", "type": "image/svg+xml"},
+                             data=b"<svg/>")
+    assert r_svg.status == 400
+
+    # Linking a local raster image works and sets image/webp.
+    img_f = tmp_path / "shot.webp"
+    img_f.write_bytes(b"RIFFxxxxWEBP")
+    linked_img = shelf.link_file({"path": str(img_f), "title": "Shot"})
+    assert linked_img["file"]["type"] == "image/webp"
+
+    # 2. DOCX upload & link extract headings, paragraphs, list items, and tables to Markdown.
+    docx_bytes = _make_docx_bytes()
+    docx_doc = shelf.add({"kind": "doc", "title": "Spec", "text": "(word)"})
+    r_docx = await client.put(f"/api/shelf/{docx_doc['id']}/file", params={"name": "spec.docx", "type": shelf.DOCX},
+                              data=docx_bytes)
+    assert r_docx.status == 200
+    saved_docx = await r_docx.json()
+    assert "# Report Title" in saved_docx["text"]
+    assert "Hello world." in saved_docx["text"]
+    assert "- First item" in saved_docx["text"]
+    assert "| Col A | Col B |" in saved_docx["text"] and "| 1 | 2 |" in saved_docx["text"]
+
+    docx_f = tmp_path / "linked.docx"
+    docx_f.write_bytes(docx_bytes)
+    linked_docx = shelf.link_file({"path": str(docx_f)})
+    assert "# Report Title" in linked_docx["text"] and "| Col A | Col B |" in linked_docx["text"]
+
+    # 3. PUT /api/shelf/{id}/text edits application/json shelf docs (both linked and uploaded).
+    json_f = tmp_path / "config.json"
+    json_f.write_text('{"a": 1}\n', encoding="utf-8")
+    json_it = shelf.link_file({"path": str(json_f), "title": "Config"})
+    assert json_it["file"]["type"] == "application/json"
+    r_edit = await client.put(f"/api/shelf/{json_it['id']}/text", json={"text": '{"a": 2}\n'})
+    assert r_edit.status == 200
+    assert json_f.read_text(encoding="utf-8") == '{"a": 2}\n'
+    assert shelf.edit_local_linked(json_it["id"], '{"a": 3}\n') is not None
+    assert json_f.read_text(encoding="utf-8") == '{"a": 3}\n'

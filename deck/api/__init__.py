@@ -1,12 +1,15 @@
 """Deck's web API: consolidated route modules and shared HTTP helpers."""
 import asyncio
 import json
+from typing import Any, cast
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from .. import alerts, auth
 from .. import links as linked_pcs
 from .. import plugins as plugin_mgr
+from .. import screen as screen_mod
 from .. import site as site_state
 
 
@@ -14,7 +17,7 @@ def bad_request(e: Exception | str) -> web.Response:
     return web.json_response({"error": str(e)}, status=400)
 
 
-async def read_json_obj(request: web.Request, *, optional: bool = False) -> dict:
+async def read_json_obj(request: web.Request, *, optional: bool = False) -> dict[str, Any]:
     if optional and not request.can_read_body:
         return {}
     raw = await request.read()
@@ -26,7 +29,7 @@ async def read_json_obj(request: web.Request, *, optional: bool = False) -> dict
         raise web.HTTPBadRequest(text=json.dumps({"error": "invalid JSON"}), content_type="application/json") from None
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text=json.dumps({"error": "JSON object required"}), content_type="application/json")
-    return body
+    return cast(dict[str, Any], body)
 
 
 def host_only(request: web.Request) -> None:
@@ -34,8 +37,8 @@ def host_only(request: web.Request) -> None:
         raise web.HTTPForbidden()
 
 
-async def ws_pipe(ws: web.WebSocketResponse, up) -> web.WebSocketResponse:
-    async def pipe(a, b):
+async def ws_pipe(ws: web.WebSocketResponse, up: Any) -> web.WebSocketResponse:
+    async def pipe(a: Any, b: Any) -> None:
         async for m in a:
             if m.type == WSMsgType.BINARY:
                 await b.send_bytes(m.data)
@@ -54,10 +57,11 @@ async def ws_pipe(ws: web.WebSocketResponse, up) -> web.WebSocketResponse:
     return ws
 
 
-from . import access, git, host, plugins, sessions, shelf_board, site_peers, terminal, web_proxy  # noqa: E402
+from . import access, git, host, plugins, sessions, shelf_board, site_peers, terminal, transcribe, web_proxy  # noqa: E402
 
-# Register `host` before `terminal` so literal `/ws/transcribe` is never shadowed by `/ws/{name}` on aiohttp 3.8.x.
-ROUTE_MODULES = (sessions, site_peers, shelf_board, git, web_proxy, host, terminal, plugins, access)
+# Register `transcribe` before `terminal` so literal `/ws/transcribe` is never shadowed by `/ws/{name}` on aiohttp 3.8.x.
+ROUTE_MODULES = (sessions, site_state, site_peers, shelf_board, git, web_proxy, transcribe, screen_mod, host, terminal,
+                 plugins, access)
 
 
 def make_app() -> web.Application:
@@ -66,8 +70,7 @@ def make_app() -> web.Application:
     app["origins"] = access.allowed_origins()
     app.add_routes([r for m in ROUTE_MODULES for r in m.routes()])
 
-    async def start(app):
-        import aiohttp
+    async def start(app: web.Application) -> None:
         loop = asyncio.get_running_loop()
         app["peer_http"] = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         app["peerstate"] = {"wanted": 0.0, "seen": {}, "pushed": {}, "changed": 0.0}
@@ -85,12 +88,12 @@ def make_app() -> web.Application:
             site_peers.peers_loop(app),
             site_state.loop(app),
             linked_pcs.loop(app),
-            host.phone_idle_loop(app),
-            host.vnc_idle_loop(app),
+            screen_mod.phone_idle_loop(app),
+            screen_mod.vnc_idle_loop(app),
             plugin_mgr.idle_loop(app),
         )]
 
-    async def stop(app):
+    async def stop(app: web.Application) -> None:
         bg = list(app.get("bg_tasks") or ())
         for t in [*app["tasks"], *bg]:
             t.cancel()
@@ -99,7 +102,7 @@ def make_app() -> web.Application:
         linked_pcs.stop_all()
         await app["peer_http"].close()
 
-    async def first_list(app):
+    async def first_list(app: web.Application) -> None:
         try:
             await asyncio.wait_for(app["livestate"]["ready"].wait(), 10)
         except TimeoutError:

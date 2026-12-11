@@ -21,6 +21,9 @@ class Fake:
     def mouse(self):
         return self.pos
 
+    def origin(self):
+        return 0, 0
+
     def click(self, x, y, button="left", clicks=1):
         self.did.append(("click", x, y, button, clicks))
 

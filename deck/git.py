@@ -10,8 +10,9 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, cast
 
-from . import agents, code, config
+from . import agents, code, config, settings
 
 GIT_TIMEOUT = 30
 NET_TIMEOUT = 60
@@ -25,7 +26,7 @@ def _git_bin() -> str:
 
 
 def _run_git(cwd: Path, args: list[str], *, timeout: int = GIT_TIMEOUT,
-             env: dict | None = None, check: bool = False) -> subprocess.CompletedProcess:
+             env: dict[str, str] | None = None, check: bool = False) -> subprocess.CompletedProcess[str]:
     full_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", **(env or {})}
     try:
         res = subprocess.run(
@@ -70,12 +71,17 @@ def _safe_repo_entry(top: Path, rel: str) -> Path:
     return parent / parts[-1]
 
 
+def _is_junction(target: Path) -> bool:
+    fn = getattr(target, "is_junction", None)
+    return bool(fn and fn())
+
+
 def _is_link_entry(target: Path) -> bool:
-    return target.is_symlink() or (hasattr(target, "is_junction") and target.is_junction())
+    return target.is_symlink() or _is_junction(target)
 
 
 def _remove_untracked_entry(target: Path) -> None:
-    if hasattr(target, "is_junction") and target.is_junction():
+    if _is_junction(target):
         target.rmdir()
     elif target.is_symlink() or not target.is_dir():
         target.unlink(missing_ok=True)
@@ -120,11 +126,56 @@ def _repo_for_file(root: str, rel: str) -> tuple[Path, str]:
     return top, target.relative_to(top).as_posix()
 
 
-def _parse_porcelain_v2_z(raw: str) -> dict:
+def _parse_branch_header(branch: dict[str, Any], tok: str) -> None:
+    parts = tok[2:].split(" ")
+    key = parts[0]
+    if key == "branch.oid" and len(parts) > 1:
+        branch["oid"] = "" if parts[1] == "(initial)" else parts[1]
+    elif key == "branch.head" and len(parts) > 1:
+        branch["head"] = parts[1]
+    elif key == "branch.upstream" and len(parts) > 1:
+        branch["upstream"] = parts[1]
+    elif key == "branch.ab" and len(parts) > 2:
+        try:
+            branch["ahead"] = int(parts[1].lstrip("+"))
+            branch["behind"] = abs(int(parts[2].lstrip("-")))
+        except ValueError:
+            return
+
+
+def _parse_porcelain_entry(tok: str, orig: str) -> dict[str, Any] | None:
+    entry: dict[str, Any] | None = None
+    match tok[0]:
+        case "?":
+            entry = {"path": tok[2:], "index": "?", "worktree": "?", "status": "untracked",
+                     "staged": False, "unstaged": True, "untracked": True}
+        case "1":
+            parts = tok.split(" ", 8)
+            if len(parts) >= 9:
+                idx, wt = parts[1][0], parts[1][1]
+                entry = {"path": parts[8], "index": idx, "worktree": wt, "status": _xy_label(idx, wt),
+                         "staged": idx != ".", "unstaged": wt != ".", "untracked": False}
+        case "2":
+            parts = tok.split(" ", 9)
+            if len(parts) >= 10:
+                idx, wt = parts[1][0], parts[1][1]
+                entry = {"path": parts[9], "orig_path": orig, "index": idx, "worktree": wt, "status": _xy_label(idx, wt),
+                         "staged": idx != ".", "unstaged": wt != ".", "untracked": False}
+        case "u":
+            parts = tok.split(" ", 10)
+            if len(parts) >= 11:
+                entry = {"path": parts[10], "index": parts[1][0], "worktree": parts[1][1], "status": "conflict",
+                         "staged": False, "unstaged": True, "untracked": False, "conflict": True}
+        case _:
+            pass
+    return entry
+
+
+def _parse_porcelain_v2_z(raw: str) -> dict[str, Any]:
     """Parse `git status --porcelain=v2 --branch -z` output."""
     tokens = raw.split("\0")
-    branch = {"head": "", "oid": "", "upstream": "", "ahead": 0, "behind": 0}
-    files: list[dict] = []
+    branch: dict[str, Any] = {"head": "", "oid": "", "upstream": "", "ahead": 0, "behind": 0}
+    files: list[dict[str, Any]] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -132,62 +183,13 @@ def _parse_porcelain_v2_z(raw: str) -> dict:
         if not tok:
             continue
         if tok.startswith("# "):
-            parts = tok[2:].split(" ")
-            key = parts[0]
-            if key == "branch.oid" and len(parts) > 1:
-                branch["oid"] = "" if parts[1] == "(initial)" else parts[1]
-            elif key == "branch.head" and len(parts) > 1:
-                branch["head"] = parts[1]
-            elif key == "branch.upstream" and len(parts) > 1:
-                branch["upstream"] = parts[1]
-            elif key == "branch.ab" and len(parts) > 2:
-                try:
-                    branch["ahead"] = int(parts[1].lstrip("+"))
-                    branch["behind"] = abs(int(parts[2].lstrip("-")))
-                except ValueError:
-                    pass
+            _parse_branch_header(branch, tok)
             continue
-        kind = tok[0]
-        if kind == "?":
-            path = tok[2:]
-            files.append({"path": path, "index": "?", "worktree": "?", "status": "untracked",
-                          "staged": False, "unstaged": True, "untracked": True})
-        elif kind == "1":
-            # 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-            parts = tok.split(" ", 8)
-            if len(parts) < 9:
-                continue
-            xy, path = parts[1], parts[8]
-            idx, wt = xy[0], xy[1]
-            files.append({
-                "path": path, "index": idx, "worktree": wt,
-                "status": _xy_label(idx, wt),
-                "staged": idx != ".", "unstaged": wt != ".", "untracked": False,
-            })
-        elif kind == "2":
-            # 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
-            parts = tok.split(" ", 9)
-            orig = tokens[i] if i < len(tokens) else ""
+        orig = tokens[i] if tok[0] == "2" and i < len(tokens) else ""
+        if tok[0] == "2":
             i += 1
-            if len(parts) < 10:
-                continue
-            xy, path = parts[1], parts[9]
-            idx, wt = xy[0], xy[1]
-            files.append({
-                "path": path, "orig_path": orig, "index": idx, "worktree": wt,
-                "status": _xy_label(idx, wt),
-                "staged": idx != ".", "unstaged": wt != ".", "untracked": False,
-            })
-        elif kind == "u":
-            # u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
-            parts = tok.split(" ", 10)
-            if len(parts) < 11:
-                continue
-            xy, path = parts[1], parts[10]
-            files.append({
-                "path": path, "index": xy[0], "worktree": xy[1],
-                "status": "conflict", "staged": False, "unstaged": True, "untracked": False, "conflict": True,
-            })
+        if (entry := _parse_porcelain_entry(tok, orig)) is not None:
+            files.append(entry)
     return {"branch": branch, "files": files}
 
 
@@ -224,7 +226,7 @@ def _remote_visibility(top: Path) -> str:
     return ""
 
 
-def repo_info(root: str) -> dict:
+def repo_info(root: str) -> dict[str, Any]:
     """Repository branch, ahead/behind, remote, and changed files (`git status --porcelain=v2 --branch -z`)."""
     top = repo_root(root)
     if top is None:
@@ -273,7 +275,7 @@ def _git_show_text(top: Path, spec: str) -> tuple[str, bool]:
         return "", True
 
 
-def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
+def file_diff(root: str, rel: str, *, staged: bool = False) -> dict[str, Any]:
     """Return original + current text (for editable CodeMirror MergeView) and unified patch for one file."""
     top, rel_posix = _repo_for_file(root, rel)
     p = top / rel_posix
@@ -348,7 +350,7 @@ def file_diff(root: str, rel: str, *, staged: bool = False) -> dict:
     }
 
 
-def stage(root: str, paths: list[str] | None = None, *, all_: bool = False) -> dict:
+def stage(root: str, paths: list[str] | None = None, *, all_: bool = False) -> dict[str, Any]:
     top = _require_repo(root)
     if all_:
         _run_git(top, ["add", "-A"], check=True)
@@ -360,7 +362,7 @@ def stage(root: str, paths: list[str] | None = None, *, all_: bool = False) -> d
     return repo_info(top.as_posix())
 
 
-def unstage(root: str, paths: list[str] | None = None, *, all_: bool = False) -> dict:
+def unstage(root: str, paths: list[str] | None = None, *, all_: bool = False) -> dict[str, Any]:
     top = _require_repo(root)
     has_head = _run_git(top, ["rev-parse", "--verify", "HEAD"]).returncode == 0
     if all_:
@@ -379,7 +381,7 @@ def unstage(root: str, paths: list[str] | None = None, *, all_: bool = False) ->
     return repo_info(top.as_posix())
 
 
-def discard(root: str, paths: list[str]) -> dict:
+def discard(root: str, paths: list[str]) -> dict[str, Any]:
     """Discard working-tree changes for the given paths (untracked files are deleted)."""
     top = _require_repo(root)
     clean = [_rel_in_repo(root, top, p) for p in (paths or []) if str(p).strip()]
@@ -396,7 +398,7 @@ def discard(root: str, paths: list[str]) -> dict:
     return repo_info(top.as_posix())
 
 
-def commit(root: str, message: str, *, stage_all: bool = False) -> dict:
+def commit(root: str, message: str, *, stage_all: bool = False) -> dict[str, Any]:
     top = _require_repo(root)
     msg = str(message or "").strip()
     if not msg:
@@ -408,13 +410,13 @@ def commit(root: str, message: str, *, stage_all: bool = False) -> dict:
     return {"oid": oid, "output": (res.stdout or "").strip(), "status": repo_info(top.as_posix())}
 
 
-def pull(root: str) -> dict:
+def pull(root: str) -> dict[str, Any]:
     top = _require_repo(root)
     res = _run_git(top, ["pull", "--ff-only"], timeout=NET_TIMEOUT, check=True)
     return {"output": (res.stdout or res.stderr or "Up to date.").strip(), "status": repo_info(top.as_posix())}
 
 
-def push(root: str, *, set_upstream: bool = False, confirm_public: bool = False) -> dict:
+def push(root: str, *, set_upstream: bool = False, confirm_public: bool = False) -> dict[str, Any]:
     top = _require_repo(root)
     if not confirm_public:
         vis = _remote_visibility(top)
@@ -433,7 +435,7 @@ def push(root: str, *, set_upstream: bool = False, confirm_public: bool = False)
     return {"output": (res.stdout or res.stderr or "Pushed.").strip(), "status": repo_info(top.as_posix())}
 
 
-def create_pr(root: str, title: str, body: str = "", *, base: str = "", draft: bool = False) -> dict:
+def create_pr(root: str, title: str, body: str = "", *, base: str = "", draft: bool = False) -> dict[str, Any]:
     top = _require_repo(root)
     title = str(title or "").strip()
     if not title:
@@ -467,7 +469,7 @@ def _safe_slug(text: str, fallback: str = "session") -> str:
     return s or fallback
 
 
-def create_worktree(cwd: str, session_hint: str = "") -> dict:
+def create_worktree(cwd: str, session_hint: str = "") -> dict[str, Any]:
     """Create a sibling Git worktree on a fresh deck/<slug> branch from HEAD."""
     top = _require_repo(cwd)
     if _run_git(top, ["rev-parse", "--verify", "HEAD"]).returncode != 0:
@@ -491,7 +493,7 @@ def _safe_session_ref(session: str) -> str:
 def _next_turn_number(top: Path, safe_session: str) -> int:
     prefix = f"refs/deck/checkpoints/{safe_session}/"
     res = _run_git(top, ["for-each-ref", "--format=%(refname)", prefix])
-    nums = []
+    nums: list[int] = []
     for line in res.stdout.splitlines():
         tail = line.strip().removeprefix(prefix)
         if tail.isdigit():
@@ -499,7 +501,7 @@ def _next_turn_number(top: Path, safe_session: str) -> int:
     return (max(nums) + 1) if nums else 1
 
 
-def create_checkpoint(root: str, session: str, turn: int | None = None, *, label: str = "") -> dict | None:
+def create_checkpoint(root: str, session: str, turn: int | None = None, *, label: str = "") -> dict[str, Any] | None:
     """Capture the entire working tree (tracked + untracked non-ignored files) into a hidden Git ref without
     modifying the repository's real index or HEAD."""
     top = repo_root(root)
@@ -555,7 +557,7 @@ def create_checkpoint(root: str, session: str, turn: int | None = None, *, label
             pass
 
 
-def list_checkpoints(root: str, session: str = "") -> list[dict]:
+def list_checkpoints(root: str, session: str = "") -> list[dict[str, Any]]:
     """List saved Deck checkpoint refs for a session (or all sessions in the repo), newest first."""
     top = repo_root(root)
     if top is None:
@@ -565,7 +567,7 @@ def list_checkpoints(root: str, session: str = "") -> list[dict]:
     res = _run_git(top, ["for-each-ref", "--sort=-creatordate", f"--format={fmt}", prefix])
     if res.returncode != 0:
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for line in res.stdout.splitlines():
         parts = line.split("\0")
         if len(parts) < 5:
@@ -575,19 +577,16 @@ def list_checkpoints(root: str, session: str = "") -> list[dict]:
             continue
         tail = ref.removeprefix("refs/deck/checkpoints/").split("/")
         sess_part, turn_str = tail[0], tail[1]
-        meta = {}
+        meta: dict[str, Any] = {}
         try:
             parsed = json.loads(subj)
             if isinstance(parsed, dict):
-                meta = parsed
+                meta = cast(dict[str, Any], parsed)
         except ValueError:
             pass
         out.append({
-            "ref": ref,
-            "session": str(meta.get("session") or sess_part),
-            "turn": int(turn_str),
-            "commit": commit_oid[:12],
-            "tree": tree_oid,
+            "ref": ref, "session": str(meta.get("session") or sess_part), "turn": int(turn_str),
+            "commit": commit_oid[:12], "tree": tree_oid,
             "ts": int(meta.get("ts") or (int(ts_raw) if ts_raw.isdigit() else 0)),
             "label": str(meta.get("label") or ""),
         })
@@ -595,7 +594,7 @@ def list_checkpoints(root: str, session: str = "") -> list[dict]:
     return out
 
 
-def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -> dict:
+def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -> dict[str, Any]:
     """Restore working-tree files from a validated hidden Deck checkpoint ref, creating a safety snapshot first."""
     top = _require_repo(root)
     if not CHECKPOINT_REF_RE.fullmatch(str(ref or "")):
@@ -612,8 +611,6 @@ def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -
             raise ValueError("no files specified")
         _run_git(top, ["checkout", ref, "--", *clean], check=True)
     else:
-        # Remove non-ignored working-tree files that did not exist in the target snapshot, then restore snapshot files
-        # without clobbering the real Git index or HEAD.
         raw_tree = _run_git(top, ["ls-tree", "-r", "--name-only", "-z", ref], check=True).stdout
         snap_files = {f for f in raw_tree.split("\0") if f}
         fd, tmp_idx = tempfile.mkstemp(prefix="deck-git-restore-")
@@ -622,14 +619,13 @@ def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -
             os.unlink(tmp_idx)
             env = {"GIT_INDEX_FILE": tmp_idx}
             _run_git(top, ["add", "-A"], env=env, check=True)
-            cur_files = set(f for f in _run_git(top, ["ls-files", "-z"], env=env, check=True).stdout.split("\0") if f)
+            cur_files = {f for f in _run_git(top, ["ls-files", "-z"], env=env, check=True).stdout.split("\0") if f}
             for extra in sorted(cur_files - snap_files, reverse=True):
                 target = _safe_repo_entry(top, extra)
                 if _is_link_entry(target):
                     _remove_untracked_entry(target)
                 elif target.is_file():
                     target.unlink(missing_ok=True)
-            # Checkout every file from the checkpoint tree directly into the working tree via temp index
             _run_git(top, ["read-tree", ref], env=env, check=True)
             _run_git(top, ["checkout-index", "-a", "-f"], env=env, check=True)
         finally:
@@ -640,12 +636,11 @@ def restore_checkpoint(root: str, ref: str, *, paths: list[str] | None = None) -
     return {"restored": ref, "safety": safety, "status": repo_info(top.as_posix())}
 
 
-def maybe_checkpoint_cwd(cwd: str, session: str, turn: int | None = None) -> dict | None:
+def maybe_checkpoint_cwd(cwd: str, session: str, turn: int | None = None) -> dict[str, Any] | None:
     """Best-effort turn-end checkpoint when Settings → General → Advanced → Git turn checkpoints is enabled."""
-    from . import settings
     try:
         if not settings.load_settings().get("git_checkpoints"):
             return None
         return create_checkpoint(cwd, session, turn)
-    except Exception:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None

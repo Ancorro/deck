@@ -7,23 +7,31 @@ import re
 import signal
 import struct
 import subprocess
+import sys
 import threading
 import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any, cast
 
 from aiohttp import WSMsgType, web
 
 from .. import config, sessions
 from . import access, bad_request
 
-if config.WINDOWS:
-    from winpty import PtyProcess
+if sys.platform == "win32":
+    from winpty import PtyProcess  # type: ignore[import-not-found]
 else:
     import fcntl
     import pty
     import termios
 
+INLINE_MEDIA = re.compile(r"image/(png|jpeg|gif|webp|avif|bmp)|(audio|video)/[\w.+-]+")
+PROMPT_LINE = re.compile(r"^\s*❯\s+\S")
+DA_REPLY = re.compile(r"\x1b\[[?>][0-9;]*c")
 
-def chat_resume_at(path, log: str, seen: str) -> int:
+
+def chat_resume_at(path: Path, log: str, seen: str) -> int:
     if not log or not seen.isdigit():
         return 0
     try:
@@ -42,7 +50,7 @@ def chat_resume_at(path, log: str, seen: str) -> int:
         return 0
 
 
-def _read_chat_delta(path, pos: int, buf: bytes) -> tuple[int, bytes, list[bytes]]:
+def _read_chat_delta(path: Path, pos: int, buf: bytes) -> tuple[int, bytes, list[bytes]]:
     try:
         size = path.stat().st_size
     except OSError:
@@ -62,10 +70,32 @@ def _read_chat_delta(path, pos: int, buf: bytes) -> tuple[int, bytes, list[bytes
     return pos, buf, lines
 
 
-async def terminal_chat(ws, request, name: str, log: str = "", seen: str = ""):
+async def _handle_chat_ws_msg(request: web.Request, name: str, m: dict[str, Any]) -> None:
+    match m.get("t"):
+        case "say":
+            if not str(m.get("d", "")).strip():
+                return
+            cmd: dict[str, Any] = {"t": "say", "text": str(m.get("d", "")),
+                                   "from": await access.asender(request, m.get("via"))}
+            if "now" in m:
+                cmd["now"] = bool(m.get("now"))
+            await asyncio.to_thread(sessions.chat_command, name, cmd)
+        case "in" if m.get("d") in ("\x1b", "\x03"):
+            await asyncio.to_thread(sessions.chat_command, name, {"t": "abort"})
+        case "abort" | "answer" | "sendnow" | "unhold" | "btw_abort" | "btw_dismiss":
+            await asyncio.to_thread(sessions.chat_command, name, {k: m[k] for k in ("t", "id", "value") if k in m})
+        case "menu":
+            await asyncio.to_thread(sessions.chat_command, name,
+                                    {"t": "menu", "text": str(m.get("text", "")), "rid": str(m.get("rid", ""))})
+        case _:
+            return
+
+
+async def terminal_chat(ws: web.WebSocketResponse, request: web.Request, name: str,
+                        log: str = "", seen: str = "") -> web.WebSocketResponse:
     path = config.CHAT_DIR / f"{name}.jsonl"
 
-    async def follow():
+    async def follow() -> None:
         pos = await asyncio.to_thread(chat_resume_at, path, log, seen)
         buf = b""
         while not ws.closed:
@@ -81,47 +111,24 @@ async def terminal_chat(ws, request, name: str, log: str = "", seen: str = ""):
                 continue
             try:
                 m = json.loads(msg.data)
-            except (ValueError, json.JSONDecodeError):
+            except ValueError:
                 continue
-            if not isinstance(m, dict):
-                continue
-            if m.get("t") == "say":
-                if not str(m.get("d", "")).strip():
-                    continue
-                frm = await access.asender(request, m.get("via"))
-                cmd = {"t": "say", "text": str(m.get("d", "")), "from": frm}
-                if "now" in m:
-                    cmd["now"] = bool(m.get("now"))
-                await asyncio.to_thread(sessions.chat_command, name, cmd)
-            elif m.get("t") == "in" and m.get("d") in ("\x1b", "\x03"):
-                await asyncio.to_thread(sessions.chat_command, name, {"t": "abort"})
-            elif m.get("t") in ("abort", "answer", "sendnow", "unhold", "btw_abort", "btw_dismiss"):
-                await asyncio.to_thread(sessions.chat_command, name, {k: m[k] for k in ("t", "id", "value") if k in m})
-            elif m.get("t") == "menu":
-                await asyncio.to_thread(
-                    sessions.chat_command,
-                    name,
-                    {"t": "menu", "text": str(m.get("text", "")), "rid": str(m.get("rid", ""))},
-                )
+            if isinstance(m, dict):
+                await _handle_chat_ws_msg(request, name, cast(dict[str, Any], m))
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     return ws
 
 
-INLINE_MEDIA = re.compile(r"image/(png|jpeg|gif|webp|avif|bmp)|(audio|video)/[\w.+-]+")
-
-
-def chat_media_file(name: str, file: str):
-    if not sessions.valid_session_name(name):
-        return None
-    if not re.fullmatch(r"\w[\w-]{0,119}(\.[A-Za-z0-9]{1,8})?", file):
+def chat_media_file(name: str, file: str) -> Path | None:
+    if not sessions.valid_session_name(name) or not re.fullmatch(r"\w[\w-]{0,119}(\.[A-Za-z0-9]{1,8})?", file):
         return None
     f = config.CHAT_DIR / f"{name}.media" / file
     return f if f.is_file() else None
 
 
-def chat_media_headers(file: str) -> dict:
+def chat_media_headers(file: str) -> dict[str, str]:
     kind = mimetypes.guess_type(file)[0] or "application/octet-stream"
     inline = bool(INLINE_MEDIA.fullmatch(kind))
     return {"Content-Type": kind if inline else "application/octet-stream", "X-Content-Type-Options": "nosniff",
@@ -129,14 +136,14 @@ def chat_media_headers(file: str) -> dict:
             "Content-Disposition": "inline" if inline else f'attachment; filename="{file}"'}
 
 
-async def chat_media(request):
+async def chat_media(request: web.Request) -> web.FileResponse:
     f = chat_media_file(request.match_info["name"], request.match_info["file"])
     if f is None:
         raise web.HTTPNotFound()
     return web.FileResponse(f, headers=chat_media_headers(f.name))
 
 
-async def chat_upload(request):
+async def chat_upload(request: web.Request) -> web.Response:
     name = request.match_info["name"]
     if (not sessions.valid_session_name(name)
             or not await asyncio.to_thread(sessions.session_exists, name)
@@ -147,7 +154,7 @@ async def chat_upload(request):
         return bad_request("empty file")
     base = re.sub(r"[^\w .,()+-]", "_", request.query.get("name", ""))[:150].strip(" .") or "file"
 
-    def save():
+    def save() -> dict[str, Any]:
         d = config.CHAT_DIR / f"{name}.uploads"
         d.mkdir(parents=True, exist_ok=True)
         stem, dot, ext = base.rpartition(".") if "." in base else (base, "", "")
@@ -161,39 +168,38 @@ async def chat_upload(request):
     return web.json_response(await asyncio.to_thread(save))
 
 
-PROMPT_LINE = re.compile(r"^\s*❯\s+\S")
-DA_REPLY = re.compile(r"\x1b\[[?>][0-9;]*c")
-
-
 def _cancel_copy_mode(name: str) -> None:
     target = f"={name}:"
     if sessions.tmux("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() == "1":
         sessions.tmux("send-keys", "-t", target, "-X", "cancel")
 
 
-async def terminal_input(name: str, m: dict, write, scrolled: list[bool] | None = None) -> None:
-    if m.get("t") in ("in", "say"):
-        if m["t"] == "in":
+async def terminal_input(name: str, m: dict[str, Any], write: Callable[[str], None],
+                         scrolled: list[bool] | None = None) -> None:
+    match m.get("t"):
+        case "in":
             if scrolled is None or scrolled[0]:
                 await asyncio.to_thread(_cancel_copy_mode, name)
                 if scrolled is not None:
                     scrolled[0] = False
             write(str(m.get("d", "")))
-        else:
+        case "say":
             await asyncio.to_thread(_cancel_copy_mode, name)
             await sessions.type_line(name, str(m.get("d", "")))
-    elif m.get("t") == "scroll":
-        if scrolled is not None:
-            scrolled[0] = True
-        try:
-            lines = int(m.get("lines", 0) or 0)
-        except (TypeError, ValueError):
-            lines = 0
-        await asyncio.to_thread(scroll_terminal, name, lines)
-    elif m.get("t") == "prevprompt":
-        if scrolled is not None:
-            scrolled[0] = True
-        await asyncio.to_thread(prev_prompt, name)
+        case "scroll":
+            if scrolled is not None:
+                scrolled[0] = True
+            try:
+                lines = int(m.get("lines", 0) or 0)
+            except (TypeError, ValueError):
+                lines = 0
+            await asyncio.to_thread(scroll_terminal, name, lines)
+        case "prevprompt":
+            if scrolled is not None:
+                scrolled[0] = True
+            await asyncio.to_thread(prev_prompt, name)
+        case _:
+            return
 
 
 def prev_prompt(name: str) -> None:
@@ -202,12 +208,13 @@ def prev_prompt(name: str) -> None:
                           "#{alternate_on} #{mouse_any_flag} #{pane_height}").stdout.split()
     if flags[:2] == ["1", "1"]:
         height = int(flags[2])
-        screen = lambda: sessions.tmux("capture-pane", "-p", "-t", target).stdout.splitlines()
-        seen = {ln.strip() for ln in screen() if PROMPT_LINE.match(ln)}
+        def _screen() -> list[str]:
+            return sessions.tmux("capture-pane", "-p", "-t", target).stdout.splitlines()
+        seen = {ln.strip() for ln in _screen() if PROMPT_LINE.match(ln)}
         for _ in range(60):
             sessions.tmux("send-keys", "-t", target, "-l", "\x1b[<64;1;1M" * 5)
             time.sleep(0.05)
-            for line in screen()[:max(3, height // 3)]:
+            for line in _screen()[:max(3, height // 3)]:
                 if PROMPT_LINE.match(line) and line.strip() not in seen:
                     return
         return
@@ -238,10 +245,33 @@ def scroll_terminal(name: str, lines: int) -> None:
         sessions.tmux("send-keys", "-t", target, "-X", "cancel")
 
 
-async def _ws_pty_loop(ws, name: str, out_q: asyncio.Queue, on_resize, on_write, on_text=None, on_drain=None):
+async def _dispatch_ws_text(raw_text: str, name: str, on_resize: Callable[[int, int], Awaitable[None]],
+                            on_write: Callable[[str], None], on_text: Callable[[dict[str, Any]], bool] | None,
+                            scrolled: list[bool]) -> None:
+    try:
+        raw = json.loads(raw_text)
+    except ValueError:
+        return
+    if not isinstance(raw, dict):
+        return
+    m = cast(dict[str, Any], raw)
+    if m.get("t") == "resize":
+        try:
+            cols, rows = max(2, int(m["cols"])), max(2, int(m["rows"]))
+        except (KeyError, TypeError, ValueError):
+            return
+        await on_resize(cols, rows)
+    elif not on_text or on_text(m):
+        await terminal_input(name, m, on_write, scrolled)
+
+
+async def _ws_pty_loop(ws: web.WebSocketResponse, name: str, out_q: asyncio.Queue[bytes | None],
+                       on_resize: Callable[[int, int], Awaitable[None]], on_write: Callable[[str], None],
+                       on_text: Callable[[dict[str, Any]], bool] | None = None,
+                       on_drain: Callable[[], None] | None = None) -> None:
     scrolled = [True]
 
-    async def sender_loop():
+    async def sender_loop() -> None:
         while not ws.closed:
             chunk = await out_q.get()
             if on_drain is not None:
@@ -254,30 +284,14 @@ async def _ws_pty_loop(ws, name: str, out_q: asyncio.Queue, on_resize, on_write,
     sender_task = asyncio.ensure_future(sender_loop())
     try:
         async for msg in ws:
-            if msg.type != WSMsgType.TEXT:
-                continue
-            try:
-                m = json.loads(msg.data)
-            except (ValueError, json.JSONDecodeError):
-                continue
-            if not isinstance(m, dict):
-                continue
-            if m.get("t") == "resize":
-                try:
-                    cols, rows = max(2, int(m["cols"])), max(2, int(m["rows"]))
-                except (KeyError, TypeError, ValueError):
-                    continue
-                await on_resize(cols, rows)
-            else:
-                if on_text and not on_text(m):
-                    continue
-                await terminal_input(name, m, on_write, scrolled)
+            if msg.type == WSMsgType.TEXT:
+                await _dispatch_ws_text(msg.data, name, on_resize, on_write, on_text, scrolled)
     finally:
         sender_task.cancel()
         await asyncio.gather(sender_task, return_exceptions=True)
 
 
-async def terminal(request):
+async def terminal(request: web.Request) -> web.WebSocketResponse:
     name = request.match_info["name"]
     if not sessions.valid_session_name(name) or not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound()
@@ -288,206 +302,212 @@ async def terminal(request):
     if sessions.bridges.exists(name):
         await ws.close(code=4004, message=b"chat session: no terminal")
         return ws
-    if config.WINDOWS:
-        return await _terminal_windows(ws, name)
-    return await _terminal_unix(ws, name)
+    return await (_terminal_windows(ws, name) if sys.platform == "win32" else _terminal_unix(ws, name))
 
 
-async def _terminal_unix(ws, name: str):
+class _UnixTerminal:
+    """PTY attach/resize/backpressure controller for one Unix tmux WebSocket."""
+
+    def __init__(self, ws: web.WebSocketResponse, fd: int, proc: subprocess.Popen[bytes]) -> None:
+        self.ws = ws
+        self.fd = fd
+        self.proc = proc
+        self.loop = asyncio.get_running_loop()
+        self.out_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
+        self.reading = True
+        self.eof_sent = False
+
+    def stop_reading(self) -> None:
+        if self.reading:
+            self.reading = False
+            self.loop.remove_reader(self.fd)
+
+    def on_drain(self) -> None:
+        if not self.reading and not self.eof_sent and not self.out_q.full() and not self.ws.closed:
+            self.reading = True
+            self.loop.add_reader(self.fd, self.on_output)
+
+    def on_output(self) -> None:
+        if self.out_q.full():
+            self.stop_reading()
+            return
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError:
+            data = b""
+        if data:
+            self.out_q.put_nowait(data)
+            if self.out_q.full():
+                self.stop_reading()
+            return
+        self.eof_sent = True
+        self.stop_reading()
+        if self.out_q.full():
+            self.loop.create_task(self.out_q.put(None))
+        else:
+            self.out_q.put_nowait(None)
+
+    async def resize(self, cols: int, rows: int) -> None:
+        if sys.platform != "win32":
+            fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def write(self, d: str) -> None:
+        buf = memoryview(d.encode("utf-8"))
+        while buf:
+            buf = buf[os.write(self.fd, buf):]
+
+    async def close(self) -> None:
+        self.stop_reading()
+        if sys.platform != "win32":
+            try:
+                os.killpg(self.proc.pid, signal.SIGHUP)
+            except OSError:
+                try:
+                    self.proc.send_signal(signal.SIGHUP)
+                except OSError:
+                    pass
+        os.close(self.fd)
+        await self.loop.run_in_executor(None, self.proc.wait)
+
+
+async def _terminal_unix(ws: web.WebSocketResponse, name: str) -> web.WebSocketResponse:
+    if sys.platform == "win32":
+        raise RuntimeError("unix terminal unavailable on Windows")
     fd, slave_fd = pty.openpty()
     try:
         proc = subprocess.Popen(
-            ["tmux", "attach-session", "-t", f"={name}"],
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env={**os.environ, "TERM": "xterm-256color"},
-            start_new_session=True,
-            close_fds=True,
+            ["tmux", "attach-session", "-t", f"={name}"], stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+            env={**os.environ, "TERM": "xterm-256color"}, start_new_session=True, close_fds=True,
         )
-    except Exception:
+    except OSError:
         os.close(slave_fd)
         os.close(fd)
         raise
     os.close(slave_fd)
-    loop = asyncio.get_running_loop()
-    out_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
-    reading = True
-    eof_sent = False
-
-    def stop_reading():
-        nonlocal reading
-        if reading:
-            reading = False
-            loop.remove_reader(fd)
-
-    def on_drain():
-        nonlocal reading
-        if not reading and not eof_sent and not out_q.full() and not ws.closed:
-            reading = True
-            loop.add_reader(fd, on_output)
-
-    def on_output():
-        nonlocal eof_sent
-        if out_q.full():
-            stop_reading()
-            return
-        try:
-            data = os.read(fd, 65536)
-        except OSError:
-            data = b""
-        if data:
-            out_q.put_nowait(data)
-            if out_q.full():
-                stop_reading()
-        else:
-            eof_sent = True
-            stop_reading()
-            if out_q.full():
-                loop.create_task(out_q.put(None))
-            else:
-                out_q.put_nowait(None)
-
-    async def on_resize(cols: int, rows: int) -> None:
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-    def write_all(d: str) -> None:
-        buf = memoryview(d.encode("utf-8"))
-        while buf:
-            n = os.write(fd, buf)
-            buf = buf[n:]
-
-    loop.add_reader(fd, on_output)
+    term = _UnixTerminal(ws, fd, proc)
+    term.loop.add_reader(fd, term.on_output)
     try:
-        await _ws_pty_loop(ws, name, out_q, on_resize, write_all, on_drain=on_drain)
+        await _ws_pty_loop(ws, name, term.out_q, term.resize, term.write, on_drain=term.on_drain)
     finally:
-        stop_reading()
-        try:
-            os.killpg(proc.pid, signal.SIGHUP)
-        except (OSError, ProcessLookupError):
-            try:
-                proc.send_signal(signal.SIGHUP)
-            except OSError:
-                pass
-        os.close(fd)
-        await loop.run_in_executor(None, proc.wait)
+        await term.close()
     return ws
 
 
-async def _terminal_windows(ws, name: str):
-    loop = asyncio.get_running_loop()
-    out_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
-    client = None
-    size = None
-    resize_task = None
-    first_timer = None
-    closed = False
-    pty_lock = threading.Lock()
+class _WinTerminal:
+    """ConPTY attach/resize/pump controller for one Windows tmux WebSocket."""
 
-    def attach(rows: int, cols: int):
-        nonlocal client
-        with pty_lock:
-            if closed:
-                return None
-        p = PtyProcess.spawn([config.TMUX, "attach-session", "-t", f"={name}"], dimensions=(rows, cols),
-                             env=dict(os.environ, TERM="xterm-256color"))
-        with pty_lock:
-            if closed:
-                detach(p)
-                return None
-            old = client
-            client = p
+    def __init__(self, ws: web.WebSocketResponse, name: str, loop: asyncio.AbstractEventLoop) -> None:
+        self.ws, self.name, self.loop = ws, name, loop
+        self.out_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
+        self.client: Any = None
+        self.size: tuple[int, int] | None = None
+        self.resize_task: asyncio.Task[None] | None = None
+        self.closed = False
+        self.lock = threading.Lock()
 
-        def pump():
-            asked = True
-            while True:
-                try:
-                    data = p.read(65536)
-                    if asked and "\x1b[c" in data:
-                        asked = False
-                        data = data.replace("\x1b[c", "", 1)
-                        p.write("\x1b[?1;2c")
-                except Exception:
-                    break
-                if data and client is p:
-                    try:
-                        asyncio.run_coroutine_threadsafe(out_q.put(data.encode("utf-8")), loop).result(timeout=30)
-                    except Exception:
-                        break
-            if client is p:
-                try:
-                    asyncio.run_coroutine_threadsafe(out_q.put(None), loop)
-                except Exception:
-                    pass
-
-        threading.Thread(target=pump, daemon=True).start()
-        return old
-
-    def write(data: str) -> None:
-        try:
-            if client:
-                client.write(data)
-        except EOFError:
-            pass
-
-    def detach(p) -> None:
+    def detach(self, p: Any) -> None:
         try:
             p.terminate(force=True)
-        except Exception:
-            pass
+        except (OSError, RuntimeError):
+            return
 
-    async def apply_resize(new: tuple[int, int]) -> None:
-        old = await loop.run_in_executor(None, attach, *new)
+    def attach(self, rows: int, cols: int) -> Any:
+        with self.lock:
+            if self.closed:
+                return None
+        p = cast(Any, PtyProcess).spawn([config.TMUX, "attach-session", "-t", f"={self.name}"],
+                                        dimensions=(rows, cols), env=dict(os.environ, TERM="xterm-256color"))
+        with self.lock:
+            if self.closed:
+                self.detach(p)
+                return None
+            old, self.client = self.client, p
+        threading.Thread(target=self._pump, args=(p,), daemon=True).start()
+        return old
+
+    def _pump(self, p: Any) -> None:
+        asked = True
+        while True:
+            try:
+                data = p.read(65536)
+                if asked and "\x1b[c" in data:
+                    asked = False
+                    data = data.replace("\x1b[c", "", 1)
+                    p.write("\x1b[?1;2c")
+            except (EOFError, OSError, RuntimeError):
+                break
+            if data and self.client is p:
+                try:
+                    asyncio.run_coroutine_threadsafe(self.out_q.put(data.encode("utf-8")), self.loop).result(timeout=30)
+                except (TimeoutError, RuntimeError):
+                    break
+        if self.client is p:
+            try:
+                asyncio.run_coroutine_threadsafe(self.out_q.put(None), self.loop)
+            except RuntimeError:
+                return
+
+    def write(self, data: str) -> None:
+        try:
+            if self.client:
+                self.client.write(data)
+        except EOFError:
+            return
+
+    async def apply_resize(self, new: tuple[int, int]) -> None:
+        old = await self.loop.run_in_executor(None, self.attach, *new)
         if old:
-            loop.call_later(1.5, lambda o=old: loop.run_in_executor(None, detach, o))
+            self.loop.call_later(1.5, lambda: self.loop.run_in_executor(None, self.detach, old))
 
-    def first_attach():
-        if client is None and not ws.closed:
-            nonlocal size
-            size = (40, 120)
-            loop.create_task(apply_resize(size))
+    async def on_resize(self, cols: int, rows: int) -> None:
+        new = (rows, cols)
+        if new == self.size:
+            return
+        self.size = new
+        if self.resize_task and not self.resize_task.done():
+            self.resize_task.cancel()
+
+        async def delayed() -> None:
+            await asyncio.sleep(0.15)
+            if not self.ws.closed and self.size == new:
+                await self.apply_resize(new)
+
+        self.resize_task = self.loop.create_task(delayed())
+
+    def on_text(self, m: dict[str, Any]) -> bool:
+        if m.get("t") != "in":
+            return True
+        if not self.client:
+            return False
+        m["d"] = DA_REPLY.sub("", str(m.get("d", "")))
+        return bool(m["d"])
+
+
+async def _terminal_windows(ws: web.WebSocketResponse, name: str) -> web.WebSocketResponse:
+    loop = asyncio.get_running_loop()
+    ctl = _WinTerminal(ws, name, loop)
+
+    def first_attach() -> None:
+        if ctl.client is None and not ws.closed:
+            ctl.size = (40, 120)
+            loop.create_task(ctl.apply_resize(ctl.size))
 
     first_timer = loop.call_later(2, first_attach)
-
-    async def on_resize(cols: int, rows: int) -> None:
-        nonlocal size, resize_task
-        new = (rows, cols)
-        if new != size:
-            size = new
-            if resize_task and not resize_task.done():
-                resize_task.cancel()
-
-            async def delayed():
-                await asyncio.sleep(0.15)
-                if not ws.closed and size == new:
-                    await apply_resize(new)
-
-            resize_task = loop.create_task(delayed())
-
-    def on_text(m: dict) -> bool:
-        if not client and m.get("t") == "in":
-            return False
-        if m.get("t") == "in":
-            m["d"] = DA_REPLY.sub("", str(m.get("d", "")))
-            return bool(m["d"])
-        return True
-
     try:
-        await _ws_pty_loop(ws, name, out_q, on_resize, write, on_text)
+        await _ws_pty_loop(ws, name, ctl.out_q, ctl.on_resize, ctl.write, ctl.on_text)
     finally:
-        with pty_lock:
-            closed = True
-            old, client = client, None
-        if first_timer:
-            first_timer.cancel()
-        if resize_task and not resize_task.done():
-            resize_task.cancel()
+        with ctl.lock:
+            ctl.closed = True
+            old, ctl.client = ctl.client, None
+        first_timer.cancel()
+        if ctl.resize_task and not ctl.resize_task.done():
+            ctl.resize_task.cancel()
         if old:
-            await loop.run_in_executor(None, detach, old)
+            await loop.run_in_executor(None, ctl.detach, old)
     return ws
 
 
-def routes() -> list:
+def routes() -> list[web.RouteDef]:
     return [
         web.get("/api/sessions/{name}/media/{file}", chat_media),
         web.post("/api/sessions/{name}/upload", chat_upload),

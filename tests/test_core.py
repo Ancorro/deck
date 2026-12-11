@@ -154,7 +154,7 @@ def test_default_model_setting_is_a_launch_flag_and_validated():
 def test_computer_sessions_have_their_own_default_model(monkeypatch):
     """Settings → General → New sessions → Default model, its Computer row: a Computer session's model, also on Restart (which
     rebuilds the key without one); blank, it takes Claude's; plain Claude sessions keep Claude's."""
-    monkeypatch.setattr(agents, "computer_args", lambda: [])  # no computer.json in the test's data folder
+    monkeypatch.setattr(agents, "computer_args", lambda *_: [])  # no computer.json in the test's data folder
     flag = lambda argv: argv[argv.index("--model") + 1] if "--model" in argv else None
     plain = buttons.clean_button({"label": "x", "type": "claude", "text": "hi"})
     computer = {**plain, "computer": True}

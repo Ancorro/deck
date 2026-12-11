@@ -122,7 +122,12 @@ class Agy(Acp):
                     *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
 
     def _session_meta(self) -> Json:
-        return {"_meta": {"antigravity": {"systemPrompt": {"append": self.instructions}}}} if self.instructions else {}
+        ag: Json = {}
+        if self.instructions:
+            ag["systemPrompt"] = {"append": self.instructions}
+        if eager := [str(s["name"]) for s in self.computer_mcp if s.get("name")]:
+            ag["eagerMcpServers"] = eager  # load the computer tools up front, not behind call_mcp_tool's lookup
+        return {"_meta": {"antigravity": ag}} if ag else {}
 
     def _wrap_prompt(self, text: str) -> str:
         return text

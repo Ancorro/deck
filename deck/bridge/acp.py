@@ -1,5 +1,6 @@
 """Agent Client Protocol (ACP, JSON-RPC 2.0 over stdio) adapter: shared by generic ACP agents (`acp_command` /
 `DECK_ACP_CMD` / `--acp-cmd`) and subclasses such as Agy (`agy.py`)."""
+import json
 import os
 import re
 import shlex
@@ -67,9 +68,26 @@ def _elicitation_content(specs: list[Json], answers: list[list[str]]) -> Json:
     return content
 
 
+def unwrap_mcp_call(name: str, args: Json) -> tuple[str, Json]:
+    """agy's lazy MCP wrapper `call_mcp_tool` {ServerName, ToolName, Arguments}: the inner server.tool and its arguments."""
+    pick = lambda *ks: next((args[k] for k in ks if args.get(k) is not None), None)
+    tool = str(pick("ToolName", "toolName", "tool_name") or "").strip()
+    if name != "call_mcp_tool" or not tool:
+        return name, args
+    server = str(pick("ServerName", "serverName", "server_name") or "").strip()
+    inner = pick("Arguments", "arguments")
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            pass
+    return (f"{server}.{tool}" if server else tool), (
+        util.obj(inner) if isinstance(inner, dict) else {} if inner is None else {"value": inner})
+
+
 def _permission_prompt(tc: Json) -> str:
-    name, title = str(tc.get("name") or tc.get("kind") or ""), str(tc.get("title") or "")
-    args = util.obj(tc.get("rawInput") or tc.get("args"))
+    name, args = unwrap_mcp_call(str(tc.get("name") or tc.get("kind") or ""), util.obj(tc.get("rawInput") or tc.get("args")))
+    title = str(tc.get("title") or "")
     detail = str(args.get("CommandLine") or args.get("Path") or args.get("Url") or "")
     if len(util.arr(args.get("Edits") or args.get("edits"))) > 1:
         detail = f"{detail or title} ({len(util.arr(args.get('Edits') or args.get('edits')))} edits)"
@@ -379,6 +397,9 @@ class Acp(JsonRpcAdapter):
         raw_in = u.get("rawInput") or u.get("args")
         args = (util.obj(raw_in) if isinstance(raw_in, dict) else
                 {"value": raw_in} if raw_in is not None else util.obj(prev.get("args")))
+        name, args = unwrap_mcp_call(name, args)
+        if name == "call_mcp_tool" and prev.get("name"):  # a later update without the wrapper's arguments
+            name = str(prev["name"])
         if name.lower().replace("_", "").replace(" ", "") == "updatesteps":
             if raw_steps := util.arr(args.get("steps")):
                 self.steps_turn = self.steps_turn or 1

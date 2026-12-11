@@ -6,10 +6,8 @@ const path = require("node:path");
 const root = path.join(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
-test("Agy native queue and peer sendnow flags remain enabled", () => {
-  const agy = read("deck/bridge/agy.py");
+test("peer messages are sent now, not queued", () => {
   const sessionsApi = read("deck/api/sessions.py");
-  assert.match(agy, /class Agy\(JsonRpcAdapter\):[\s\S]*?NATIVE_QUEUE = True/);
   assert.match(sessionsApi, /sessions\.chat_command,\s*name,\s*\{"t": "say", "text": text, "from": who, "now": True\}/);
 });
 
@@ -61,4 +59,24 @@ test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reco
 
   const css = read("deck/static/style.css");
   assert.match(css, /#chat2pane \.chat2working \.dot \{[^}]*animation:\s*chatpulse\s/);
+});
+
+test("Web pane iframes undo the UI-size zoom so Playwright clicks inside them land", () => {
+  // Chromium reports iframe element boxes without a zoomed parent's zoom, so at UI size 90% Playwright clicks
+  // inside the Web pane landed 1/0.9 too far right and down (found 2026-12-09).
+  const css = read("deck/static/style.css");
+  assert.match(css, /html \{ zoom: var\(--uizoom, 1\); \}/, "test assumes the page is zoomed by --uizoom");
+  assert.match(css, /#webbody iframe \{ zoom: calc\(1 \/ var\(--uizoom, 1\)\); \}/);
+});
+
+test("Web pane in Deck Chrome app uses /api/chrome/pane, hides duplicate Deck chrome, and has no popup sign-in button", () => {
+  const html = read("deck/static/index.html");
+  assert.doesNotMatch(html, /id="websignin"/);
+  const reviewJs = read("deck/static/app/11-review.js");
+  assert.match(reviewJs, /\/api\/chrome\/pane/);
+  assert.match(reviewJs, /display-mode: standalone/);
+  assert.match(reviewJs, /classList\.add\("chrome-pane"\)/);
+  assert.doesNotMatch(reviewJs, /allow-top-navigation/);
+  const css = read("deck/static/style.css");
+  assert.match(css, /#webpane\.chrome-pane > \.webtabbar, #webpane\.chrome-pane > #webform \{ display: none; \}/);
 });

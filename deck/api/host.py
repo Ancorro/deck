@@ -14,8 +14,8 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import web
 
-from .. import agents, auth, config, logins, sessions, settings, site, store
-from . import bad_request, read_json_obj
+from .. import agents, auth, chrome_pane, chrome_window, config, logins, sessions, settings, site, store
+from . import access, bad_request, read_json_obj
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 APP_PARTS = STATIC / "app"
@@ -161,6 +161,36 @@ async def start_login(request: web.Request) -> web.Response:
         return bad_request(e)
 
 
+def _this_pc(request: web.Request) -> None:
+    """The Deck Chrome window is this PC's own: only its own browser may drive it."""
+    if not access.is_local(request):
+        raise web.HTTPForbidden()
+
+
+async def get_chrome(request: web.Request) -> web.Response:
+    """The Deck Chrome window's sign-in state (deck/chrome_window.py), for Settings → General → Logins."""
+    _this_pc(request)
+    return web.json_response(await asyncio.to_thread(chrome_window.status))
+
+
+async def chrome_signin(request: web.Request) -> web.Response:
+    _this_pc(request)
+    try:
+        await asyncio.to_thread(chrome_window.open_signin)
+    except ValueError as e:
+        return bad_request(e)
+    return web.json_response({"ok": True})
+
+
+async def chrome_pane_cmd(request: web.Request) -> web.Response:
+    """Control the embedded Chrome Web pane inside the Deck Chrome app window (Windows)."""
+    _this_pc(request)
+    try:
+        return web.json_response(await chrome_pane.handle(await read_json_obj(request)))
+    except ValueError as e:
+        return bad_request(e)
+
+
 async def get_hosts(_request: web.Request) -> web.Response:
     return web.json_response(settings.hosts())
 
@@ -207,6 +237,9 @@ def routes() -> list[web.AbstractRouteDef]:
         web.get("/api/hosts", get_hosts),
         web.get("/api/logins", get_logins),
         web.post("/api/logins/{tool}", start_login),
+        web.get("/api/chrome", get_chrome),
+        web.post("/api/chrome/signin", chrome_signin),
+        web.post("/api/chrome/pane", chrome_pane_cmd),
         web.post("/api/update", update),
         web.get("/", index),
         web.get("/sw.js", service_worker),

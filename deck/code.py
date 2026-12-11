@@ -3,7 +3,10 @@ import hashlib
 import mimetypes
 import os
 import re
+import shutil
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -206,4 +209,29 @@ def resolve_file(path: str) -> tuple[Path, dict[str, Any]]:
         "path": resolved.as_posix(), "dir": resolved.parent.as_posix(), "name": resolved.name,
         "size": st.st_size, "type": ctype, "inline": is_safe_inline(ctype),
         "text": _is_utf8_text(resolved, st.st_size, ctype),
+        "can_reveal": _reveal_argv(resolved) is not None, "reveal_label": REVEAL_LABEL,
     }
+
+
+REVEAL_LABEL = "Reveal in Explorer" if config.WINDOWS else "Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder"
+
+
+def _reveal_argv(f: Path) -> list[str] | None:
+    """The command that opens the file manager at f, or None on a host without a desktop."""
+    if config.WINDOWS:
+        return ["explorer.exe", f"/select,{f}"]
+    if sys.platform == "darwin":
+        return ["open", "-R", str(f)]
+    if (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("xdg-open"):
+        return ["xdg-open", str(f.parent)]
+    return None
+
+
+def reveal_file(path: str) -> dict[str, Any]:
+    """Open the host's file manager with the file selected."""
+    resolved, info = resolve_file(path)
+    argv = _reveal_argv(resolved)
+    if argv is None:
+        raise ValueError("no desktop file manager available on this host")
+    subprocess.Popen(argv)
+    return {"ok": True, "path": info["path"]}

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, Any, cast
 
-from ..agents import find_binary
+from .. import agents  # a module import: agents imports the bridge adapters for their model lists
 from .protocol import Json
 
 WINDOWS = sys.platform == "win32"
@@ -25,7 +25,7 @@ OUT_LIMIT = 4000  # characters of tool output kept per call
 
 def resolve(cmd: str) -> list[str]:
     """argv for a CLI. Windows: npm-style .cmd shims run via node/exe directly."""
-    path = find_binary(cmd)
+    path = agents.find_binary(cmd)
     if not path:
         raise SystemExit(f"{cmd} not found")
     if WINDOWS and path.lower().endswith(".cmd"):

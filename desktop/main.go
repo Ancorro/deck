@@ -1,13 +1,14 @@
 // Deck PC app: keeps this PC's Deck and its iroh tunnel running in the background, and opens Deck's page: in the Deck
-// app window (Windows: deck-app.exe, window_windows.go) or in the browser (http://127.0.0.1:8787/?pc).
+// Chrome app window (chrome.go) or in the default browser (http://127.0.0.1:8787/?pc).
 //
 // The same program builds twice on Windows: deck.exe (a console program: run, stop, install, open) and deck-app.exe
-// (-ldflags "-H windowsgui": no console window; with no command it opens the app window). The Start menu's Deck entry
-// starts deck-app.exe (user 2026-11-14: "make a deck native app again").
+// (-ldflags "-H windowsgui": no console window; with no command it opens the Deck Chrome window). The Start menu's Deck
+// entry starts deck-app.exe (user 2026-11-14: "make a deck native app again").
 //
 //	deck [open [#fragment]]  open Deck in the default browser (starting `deck run` first if Deck isn't up)
-//	deck window [#fragment]  the same in the Deck app window (Windows; the browser where WebView2 is missing)
-//	deck-app [#fragment]     the app window, as `deck window` (what the Start menu entry runs)
+//	deck window [#fragment]  open Deck in the Chrome app window (chrome.go; Edge if no Chrome, else the browser)
+//	deck chrome [#fragment]  alias for `deck window`
+//	deck-app [#fragment]     the Chrome app window, as `deck window` (what the Start menu entry runs)
 //	deck shortcut            add (or update) the Start menu entry for the app window (Windows)
 //	deck run                 start Deck and the tunnel, and restart them when they exit (what logon autostart runs)
 //	deck stop                stop them, then (Windows) tmux and the agents in it
@@ -358,9 +359,9 @@ func run() error {
 	return nil
 }
 
-// Open Deck's page (`?pc`: no handset frame), starting `deck run` first if Deck isn't up: in the default browser, or
-// the Deck window (inWindow: a process of its own, `deck window-run URL`).
-func openDeck(fragment string, inWindow bool) error {
+// Open Deck's page (`?pc`: no handset frame), starting `deck run` first if Deck isn't up: in the default browser or in
+// the Deck Chrome app window (how "window" or "chrome").
+func openDeck(fragment, how string) error {
 	if !deckUp() && supervisor() == 0 {
 		exe, _ := os.Executable()
 		// deck-app.exe hands `run` to deck.exe beside it: one program supervises and stamps the app version, so
@@ -382,18 +383,14 @@ func openDeck(fragment string, inWindow bool) error {
 		}
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/?pc", port())
+	if how == "window" || how == "chrome" {
+		url += "&chrome=1"
+	}
 	if fragment = strings.TrimPrefix(fragment, "#"); fragment != "" {
 		url += "#" + fragment // e.g. devices-pair: straight to a new pairing code
 	}
-	if runtime.GOOS == "windows" && inWindow {
-		exe, _ := os.Executable()
-		if app := filepath.Join(filepath.Dir(exe), "deck-app.exe"); !appBuild() && fileExists(app) {
-			exe = app // the window gets deck-app.exe's icon and taskbar name
-		}
-		c := exec.Command(exe, "window-run", url)
-		hide(c)
-		if err := c.Start(); err == nil {
-			c.Process.Release()
+	if how == "window" || how == "chrome" {
+		if err := openChrome(url); err == nil {
 			return nil
 		}
 	}
@@ -501,14 +498,8 @@ func main() {
 	}
 	var err error
 	switch args[0] {
-	case "open", "window":
-		err = openDeck(args[1], args[0] == "window")
-	case "window-run": // what `window` starts; the browser if the window can't open (no WebView2 runtime)
-		if !webURL(args[1]) {
-			err = errors.New("invalid URL")
-		} else if err = openWindow(args[1]); err != nil {
-			err = browse(args[1])
-		}
+	case "open", "window", "chrome":
+		err = openDeck(args[1], args[0])
 	case "run":
 		err = run()
 	case "stop":
@@ -518,7 +509,7 @@ func main() {
 	case "shortcut":
 		err = shortcut()
 	default:
-		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | run | stop | install | uninstall | shortcut]")
+		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | chrome [#fragment] | run | stop | install | uninstall | shortcut]")
 		os.Exit(2)
 	}
 	if err != nil && appBuild() {

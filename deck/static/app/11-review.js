@@ -12,7 +12,16 @@ const WEB_ACTIVE_KEY = "deck-web-active";
 const WEB_WIDE_KEY = "deck-web-wide";
 const GOOGLE_URL = "https://www.google.com/";
 const GOOGLE_EMBED_URL = "https://www.google.com/webhp?igu=1";
-const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
+const isLocalHost = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+const isChromeApp = isLocalHost && (
+  window.matchMedia?.("(display-mode: standalone)")?.matches
+  || new URLSearchParams(location.search).get("chrome") === "1"
+);
+const deckHost = typeof window.deckHost === "function"
+  ? window.deckHost
+  : isChromeApp
+    ? (raw) => api("POST", "/api/chrome/pane", JSON.parse(raw))
+    : null;
 const googleHomeUrl = () => (deckHost ? GOOGLE_URL : GOOGLE_EMBED_URL);
 
 let webUrl = "", webFrame = null, pendingHostUrl = "";
@@ -130,22 +139,30 @@ function syncWebWide() {
     btn.title = webWide ? "Show chat beside viewer" : "Expand viewer (hide chat)";
   }
 }
-function syncHost(url = "") {
+let lastHostKey = "";
+function syncHost(url = "", { open = false } = {}) {
   if (!deckHost) return;
-  const r = $("#webbody").getBoundingClientRect(), d = devicePixelRatio;
+  const r = $("#webbody").getBoundingClientRect();
   const covered = !isWebOn() || !webUrl || r.width < 40 || r.height < 40
     || Boolean(document.querySelector("dialog[open], #tabmenu"));
   if (covered) {
-    if (url) pendingHostUrl = url;
+    if (url && open) pendingHostUrl = url;
+    if (lastHostKey === "hide") return;
+    lastHostKey = "hide";
     deckHost(JSON.stringify({ t: "hide" })).catch(() => {});
     return;
   }
-  const sendUrl = url || pendingHostUrl;
+  const sendUrl = (open ? url : "") || pendingHostUrl;
   pendingHostUrl = "";
-  deckHost(JSON.stringify({ t: sendUrl ? "web" : "bounds", url: sendUrl,
-    x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d })).catch(() => {});
+  const key = `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)},${window.innerWidth},${window.innerHeight},${devicePixelRatio}`;
+  if (!sendUrl && key === lastHostKey) return;
+  lastHostKey = key;
+  deckHost(JSON.stringify({ t: sendUrl ? "open" : "bounds", url: sendUrl,
+    x: r.left, y: r.top, w: r.width, h: r.height,
+    iw: window.innerWidth, ih: window.innerHeight, dpr: devicePixelRatio })).catch(() => {});
 }
 if (deckHost) {
+  if (isChromeApp) $("#webpane")?.classList.add("chrome-pane");
   let queued = 0;
   const later = () => { if (isWebOn() && !queued) queued = requestAnimationFrame(() => { queued = 0; syncHost(); }); };
   new ResizeObserver(later).observe($("#webbody"));
@@ -153,6 +170,11 @@ if (deckHost) {
   const dlgObs = new MutationObserver(later);
   for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
   new MutationObserver(later).observe(document.body, { childList: true });
+  if (isChromeApp) {
+    window.addEventListener("pagehide", () => {
+      navigator.sendBeacon?.("/api/chrome/pane", new Blob([JSON.stringify({ t: "hide" })], { type: "application/json" }));
+    });
+  }
 }
 function renderWebTabs() {
   const strip = $("#webtabs");
@@ -190,7 +212,7 @@ function directWebFrame(url) {
     sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
     allow: "clipboard-write; fullscreen" });
 }
-async function loadWebTab(tab, url) {
+async function loadWebTab(tab, url, { open = false } = {}) {
   tab.url = url;
   tab.title = webTabLabel(url);
   tab.loaded = true;
@@ -205,7 +227,7 @@ async function loadWebTab(tab, url) {
   if (deckHost) {
     webFrame = null;
     body.replaceChildren();
-    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url));
+    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url, { open }));
     return;
   }
   if (!tab.slot) {
@@ -318,7 +340,7 @@ function enterWeb({ sync = true } = {}) {
     else syncWebSlots();
   }
   saveWebTabs();
-  if (sync) syncHost(deckHost ? webUrl : "");
+  if (sync) syncHost("");
 }
 function leaveWeb() {
   $("#webpane").hidden = true;
@@ -363,7 +385,7 @@ async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, ta
     activateWebTab(tab.id);
     return;
   }
-  await loadWebTab(tab, url);
+  await loadWebTab(tab, url, { open: newTab });
 }
 window.addEventListener("message", (e) => {
   if (!webFrame || e.source !== webFrame.contentWindow) return;

@@ -129,6 +129,9 @@ def main(argv: list[str]) -> int:
     lock_path = os.environ.get(LOCK_ENV)
     _lock = hold_lock() if lock_path else None  # held till this process ends
     util.windows_env()
+    # Importing deck.config (claude.py, pi.py) sets the server's MSYS=noglob in this process again, after
+    # bridges.spawn removed it; the agent's Git Bash then splits quoted arguments wrong and Bash tool calls fail
+    os.environ.pop("MSYS", None)
     agent, folder, session, resume, first = argv[:5]
     raw_args = list(argv[argv.index("--") + 1:]) if "--" in argv else []
     clean, custom_bin, args = _parse_bridge_flags(raw_args)

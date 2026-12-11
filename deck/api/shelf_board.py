@@ -336,6 +336,15 @@ async def get_local_file(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(f, headers=headers)
 
 
+async def reveal_local_file(request: web.Request) -> web.Response:
+    try:
+        body = await read_json_obj(request)
+        out = await asyncio.to_thread(code.reveal_file, str(body.get("path", "")))
+        return web.json_response(out)
+    except (OSError, ValueError) as e:
+        return _code_err(e)
+
+
 def routes() -> list[web.RouteDef]:
     return [
         web.get("/api/shelf", get_shelf),
@@ -369,4 +378,5 @@ def routes() -> list[web.RouteDef]:
         web.put("/api/code/file", code_save),
         web.get("/api/file/info", file_info),
         web.get("/api/file", get_local_file),
+        web.post("/api/file/reveal", reveal_local_file),
     ]

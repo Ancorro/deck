@@ -125,6 +125,31 @@ def test_a_bridge_gets_no_msys_or_tmux_variables(tmp_path, monkeypatch):
     assert env["DECK_SESSION_NAME"] == "deck-env" and env["DECK_SESSION"] == "1"
 
 
+def test_the_bridge_drops_msys_that_importing_config_sets_again(tmp_path):
+    """spawn() removes MSYS, but the bridge imports deck.config (claude.py), which sets MSYS=noglob on Windows;
+    Claude then inherited it and every quoted Bash tool command with a space failed to parse."""
+    out = tmp_path / "env.json"
+    code = f"""
+import json, os, sys
+os.environ["MSYS"] = "noglob"  # as importing deck.config leaves it on Windows
+from deck.bridge import main as m
+class Stop(Exception): pass
+def fake(b, args, resume, cwd):
+    json.dump({{"MSYS": os.environ.get("MSYS")}}, open({str(out)!r}, "w"))
+    raise Stop
+m.ADAPTERS["claude"] = fake
+try:
+    m.main(["claude", {str(tmp_path)!r}, "deck-msys-test", "0", ""])
+except Stop:
+    pass
+"""
+    env = {k: v for k, v in os.environ.items() if k not in ("MSYS", "DECK_BRIDGE_LOCK")}
+    r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(__file__)), env=env,
+                       timeout=60, capture_output=True, text=True)
+    assert out.exists(), r.stderr[-2000:]
+    assert json.loads(out.read_text()) == {"MSYS": None}
+
+
 def test_a_bridge_has_no_living_parent(tmp_path):
     """A tree kill of the server (taskkill /T, by parent ids) must not reach it: its launcher has already exited."""
     name = "deck-chat-orphan"

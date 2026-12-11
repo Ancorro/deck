@@ -1,46 +1,38 @@
 // ---- start: what runs once the whole script is in ----
 import {
-  $, HOME_HOST, api, attached, chat2On, chatView, codeOn, clock, connectLive, copyText, dropLive, fullName,
-  hostBase, hostOf, liveOn, poll, prefs, registerCoreHooks, sessions, setAttached, setWs, toast, view, wide, ws,
+  $, api, clock, closeSocket, connectLive, copyText, dropLive, fmtSize, fullName, HOME_HOST, hostBase, hostOf,
+  liveOn, onEvent, poll, S, toast, wide,
 } from "./01-core.js";
-import { applyPrefs, computerScreen, loadPrefs, sessionKey, setBoard, setScreen, show } from "./02-prefs.js";
-import { showPairGate } from "./03-pairing.js";
+import { applyPrefs, computerScreen, loadPrefs, loadSavedPane, sessionKey, setPane, show } from "./02-prefs.js";
+import "./03-pairing.js";
 import { loadButtons, renderPad } from "./04-pad.js";
-import { renaming, renderChips } from "./05-tabs.js";
+import { renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
-import { chat2Name, chatCache, chatShell, connectChat, noteChats, pruneChatCopies, setChat2, syncChat2Picker } from "./07-chat.js";
-import { hasAnyAttachments, preloadModels, useDraft } from "./09-composer.js";
+import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies, sidePane, syncChat2Picker } from "./07-chat.js";
+import { preloadModels, useDraft } from "./09-composer.js";
 import { loadBoard, loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
-import { openDoc, openWeb, setReview, setWeb } from "./11-review.js";
-import { codeDirty, codeFollow, openCodeFile, setCode } from "./12-code.js";
-import { hostList, loadHosts, renderLogins, saveSetting } from "./13-settings.js";
-import { loadPlugins, setPlugins } from "./13-plugins.js";
+import { codeFollow, openCodeFile } from "./12-code.js";
+import { loadHosts, renderLogins, saveSetting } from "./13-settings.js";
+import { loadPlugins } from "./13-plugins.js";
 
-let boardSeq = null;
-registerCoreHooks({
-  onSyncChange: () => { loadPrefs(); loadButtons(); loadHosts(); if (shelfOpen || chatShell) loadShelf(); },
-  hasAnyAttachments,
-  isRenaming: () => renaming,
-  codeDirty,
-  remoteHost: () => hostList.find((x) => !x.current && x.url)?.name || "",
-  showPairGate,
-  onSessions: (_list, rev) => {
-    pruneChatCopies();
-    noteChats(sessions);
-    renderProjBar();
-    syncChat2Picker();
-    if (wantChat2 && wide.matches && !chat2On && sessions.some((s) => s.chat && !s.draft)) {
-      wantChat2 = false;
-      setChat2(true);
-    }
-    if (rev !== boardSeq) { boardSeq = rev; loadBoard(true); } else loadBoard();
-  },
-  onRender: () => {
-    renderPad();
-    if (view === "term") renderChips();
-    computerScreen();
-    if (codeOn) codeFollow();
-  },
+let boardSeq = null, wantChat2 = false;
+onEvent("sync", () => { loadPrefs(); loadButtons(); loadHosts(); if (shelfOpen || chatShell) loadShelf(); });
+onEvent("sessions", ({ rev }) => {
+  pruneChatCopies();
+  noteChats(S.sessions);
+  renderProjBar();
+  syncChat2Picker();
+  if (wantChat2 && wide.matches && S.pane.k !== "chat2" && S.sessions.some((s) => s.chat && !s.draft)) {
+    wantChat2 = false;
+    setPane({ k: "chat2" });
+  }
+  if (rev !== boardSeq) { boardSeq = rev; loadBoard(true); } else loadBoard();
+});
+onEvent("render", () => {
+  renderPad();
+  if (S.view === "term") renderChips();
+  computerScreen();
+  if (S.pane.k === "code") codeFollow();
 });
 
 applyPrefs();
@@ -85,7 +77,7 @@ loadPlugins();
 preloadModels();
 const prefsReady = loadPrefs();
 prefsReady.then(async () => {
-  if (!prefs.fresh) return;
+  if (!S.prefs.fresh) return;
   const me = await fetch("/api/me").then((r) => r.json()).catch(() => null);
   if (me?.local) $("#hostask").showModal();
 });
@@ -133,7 +125,7 @@ async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } 
   try {
     const info = await api("GET", `${hostBase(host)}/api/file/info?path=${encodeURIComponent(path)}`);
     if (seq !== fileDlgSeq || !dlg.open) return;
-    const summary = [fileTypeLabel(info), fmtFileSize(info.size), `on ${host}`].filter(Boolean).join(" · ");
+    const summary = [fileTypeLabel(info), fmtSize(info.size), `on ${host}`].filter(Boolean).join(" · ");
     $("#filedlgmeta").textContent = `${summary} — open or download this file?`;
     const viewUrl = `${hostBase(host)}/api/file?path=${encodeURIComponent(info.path)}`;
     const dlUrl = `${viewUrl}&download=1`;
@@ -147,8 +139,8 @@ async function openFileDialog(path, { host = HOME_HOST, line = 0, folder = "" } 
           root = norm;
           rel = info.path.slice(norm.length + 1);
         }
-        if (view !== "term") show("term");
-        if (!codeOn) setCode(true);
+        if (S.view !== "term") show("term");
+        if (S.pane.k !== "code") setPane({ k: "code" });
         openCodeFile(host, root, rel, line);
       };
     }
@@ -197,16 +189,14 @@ document.addEventListener("click", (e) => {
   const path = btn.dataset.filePath || "";
   if (!path) return;
   const line = parseInt(btn.dataset.fileLine || "0", 10) || 0;
-  const sessName = btn.closest("#chat2pane") && chat2Name ? chat2Name : attached;
+  const sessName = btn.closest("#chat2pane") && sidePane.name ? sidePane.name : S.attached;
   const host = sessName ? hostOf(sessName) : HOME_HOST;
-  const folder = sessName ? (sessions.find((s) => s.name === sessName)?.folder || "") : "";
+  const folder = sessName ? (S.sessions.find((s) => s.name === sessName)?.folder || "") : "";
   openFileDialog(path, { host, line, folder });
 });
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
-let lastView = "board", wantChat2 = false;
-try { lastView = localStorage.getItem("deck-view") || "board"; } catch { /* default */ }
 poll();
 connectLive();
 setInterval(() => { if (document.visibilityState === "visible" && !liveOn()) poll(); }, 2000);
@@ -216,28 +206,26 @@ function resumePage() {
   if (document.visibilityState !== "visible") { lastResume = 0; dropLive(); } else connectLive();
   if (startingTerminal) return;
   if (document.visibilityState !== "visible") {
-    if (ws) { ws.onclose = null; ws.close(); setWs(null); }
-    for (const v of chatCache.values()) {
-      if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; }
-    }
+    S.ws = closeSocket(S.ws);
+    for (const v of chatCache.values()) v.socket = closeSocket(v.socket);
     return;
   }
   const now = Date.now();
   if (now - lastResume < 300) return;
   lastResume = now;
   poll();
-  if (view === "term" && attached && chatView?.name === attached) {
-    const v = chatView;
-    if (v.socket) { v.socket.onclose = null; v.socket.close(); v.socket = null; setWs(null); }
-    connectChat(attached);
-  } else if (view === "term" && attached) {
+  if (S.view === "term" && S.attached && S.chatView?.name === S.attached) {
+    S.chatView.socket = closeSocket(S.chatView.socket);
+    S.ws = null;
+    connectChat(S.attached);
+  } else if (S.view === "term" && S.attached) {
     detach();
     restoreTerminal();
   }
-  if (view === "term" && chat2On && chat2Name) {
-    const cv2 = chatCache.get(chat2Name);
-    if (cv2?.socket) { cv2.socket.onclose = null; cv2.socket.close(); cv2.socket = null; }
-    connectChat(chat2Name);
+  if (S.view === "term" && S.pane.k === "chat2" && sidePane.name) {
+    const cv2 = chatCache.get(sidePane.name);
+    if (cv2) cv2.socket = closeSocket(cv2.socket);
+    connectChat(sidePane.name);
   }
 }
 document.addEventListener("visibilitychange", resumePage);
@@ -246,38 +234,22 @@ window.addEventListener("online", resumePage);
 
 (async () => {
   await prefsReady;
-  setAttached(fullName(prefs[sessionKey()] || null));
-  useDraft(attached);
-  const wantBoardOrScreen = wide.matches && (lastView === "screen" || lastView === "board");
-  if (!wantBoardOrScreen && wide.matches) {
-    try {
-      const was = localStorage.getItem("deck-review"), page = localStorage.getItem("deck-web");
-      const code = JSON.parse(localStorage.getItem("deck-code") || "null");
-      const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
-      if (code?.on) setCode(true);
-      else if (page) { setWeb(true, { sync: false }); if (page !== "1") openWeb(page, { showTerm: false }); }
-      else if (plug?.on || was) {
-        const pid = plug?.on ? (plug.id || "") : "shelf";
-        hostsReady.then(() => loadPlugins()).then(() => {
-          if (view !== "term") return;
-          setPlugins(true, pid);
-          if (pid === "shelf" && was && was !== "1") openDoc(was);
-        });
-      } else if (localStorage.getItem("deck-chat2-open") === "1" && lastView === "term") {
-        wantChat2 = true;
-      }
-    } catch { /* private mode */ }
-  } else if (!wide.matches && lastView !== "board") {
-    try {
-      const plug = JSON.parse(localStorage.getItem("deck-plugins") || "null");
-      if (plug?.on) {
-        const pid = plug.id || "";
-        hostsReady.then(() => loadPlugins()).then(() => { if (view === "term") setPlugins(true, pid); });
-      }
-    } catch { /* private mode */ }
+  S.attached = fullName(S.prefs[sessionKey()] || null);
+  useDraft(S.attached);
+  const saved = loadSavedPane();
+  S.chat2Wanted = saved.chat2Wanted;
+  if (saved.view === "board" && !wide.matches) {
+    show("board", false);
+  } else {
+    const p = saved.pane;
+    if (p.k === "plugin") {
+      hostsReady.then(() => loadPlugins()).then(() => { if (S.view === "term") setPane(p); });
+    } else if (p.k === "chat2" && wide.matches) {
+      wantChat2 = true;
+    } else if (p.k !== "none" && (wide.matches || (p.k === "review" && p.shelf))) {
+      setPane(p, { sync: false });
+    }
+    show("term");
   }
-  if (lastView === "screen" && wide.matches) { setWeb(false); setReview(false); setCode(false); setBoard(false); setScreen(true); }
-  else if (lastView === "board" && wide.matches) { setWeb(false); setReview(false); setCode(false); setScreen(false); setBoard(true); }
-  if (lastView === "board" && !wide.matches) show("board", false); else show("term");
   startingTerminal = false;
 })();

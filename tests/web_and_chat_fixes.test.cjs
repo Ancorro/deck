@@ -15,7 +15,7 @@ test("Agy native queue and peer sendnow flags remain enabled", () => {
 
 test("Split Chat #chat2say submit does not wipe input before reading and fixes Resume TypeError", () => {
   const chatJs = read("deck/static/app/07-chat.js");
-  const submitSlice = chatJs.slice(chatJs.indexOf('$("#chat2say")?.addEventListener("submit"'), chatJs.indexOf("registerCoreHooks("));
+  const submitSlice = chatJs.slice(chatJs.indexOf("function submitChat2("), chatJs.indexOf("const setChatShell"));
   assert.match(submitSlice, /stopChat2Dictation\(true\);/);
   assert.doesNotMatch(submitSlice, /useChat2Draft\(null\);/, "#chat2say submit must not wipe input with useChat2Draft(null)");
   assert.match(submitSlice, /if \(!typed\.startsWith\("\/"\)\) setOptimisticWorking\(v, true\);/);
@@ -48,12 +48,12 @@ test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback and
 test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reconnect, confirmTwice label, and chatpulse CSS", () => {
   const startJs = read("deck/static/app/14-start.js");
   const bootIdx = startJs.indexOf("await prefsReady;");
-  const webIdx = startJs.indexOf('localStorage.getItem("deck-web")');
-  assert.ok(bootIdx > 0 && webIdx > bootIdx, "deck-web/code/plugins restore must wait for prefsReady");
-  assert.match(startJs, /if \(cv2\?\.socket\) \{ cv2\.socket\.onclose = null; cv2\.socket\.close\(\); cv2\.socket = null; \}/);
+  const paneIdx = startJs.indexOf("loadSavedPane()");
+  assert.ok(bootIdx > 0 && paneIdx > bootIdx, "side-pane restore must wait for prefsReady");
+  assert.match(startJs, /if \(cv2\) cv2\.socket = closeSocket\(cv2\.socket\);/);
 
   const chatJs = read("deck/static/app/07-chat.js");
-  assert.match(chatJs, /if \(v === chatView\) clearTimeout\(reconnectTimer\);\s*else clearTimeout\(v\.reconnectTimer\);/);
+  assert.match(chatJs, /clearTimeout\(v === S\.chatView \? S\.reconnectTimer : v\.reconnectTimer\);/);
 
   const coreJs = read("deck/static/app/01-core.js");
   assert.match(coreJs, /function confirmTwice\(btn, label = "Tap again"\)/);

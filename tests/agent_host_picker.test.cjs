@@ -8,8 +8,8 @@ const source = fs.readFileSync(path.join(__dirname, '../deck/static/app/05-tabs.
 const start = source.indexOf('let newSessionRequest =');
 const end = source.indexOf('$("#newclose")', start);
 const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
-const helpers = core.slice(core.indexOf('const AGENT_NAME'), core.indexOf('\n', core.indexOf('const AGENT_NAME'))) + '\n' +
-  core.slice(core.indexOf('function agentsOn'), core.indexOf('function icon')) + '\n' +
+const helpers = core.slice(core.indexOf('const AGENTS ='), core.indexOf('const TEXT_LABEL')) + '\n' +
+  core.slice(core.indexOf('const agentsOn ='), core.indexOf('function icon')) + '\n' +
   core.slice(core.indexOf('const hostBase ='), core.indexOf('\n', core.indexOf('const hostBase ='))) + '\n';
 
 function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] }) {
@@ -20,7 +20,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
   const store = new Map();
   let seq = 0;
   const ctx = {
-    HOME_HOST: 'cloud', prefs, ICON: { computer: '▭' },
+    HOME_HOST: 'cloud', S: { prefs }, ICON: { computer: '▭' },
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
     $: (selector) => selector === '#newsess' ? dialog : (selector === '#newlist' ? list : null),
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children }), icon: (type) => type,

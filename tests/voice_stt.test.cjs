@@ -35,7 +35,7 @@ test('13-settings.js applySttModelOptions defers replacement while select is foc
   };
   const hint = { textContent: '' };
   const ctx = {
-    prefs: { stt_model: 'parakeet-v2' },
+    S: { prefs: { stt_model: 'parakeet-v2' } },
     document: { activeElement: list },
     $: (s) => (s === '#sttmodels' ? list : s === '#stthint' ? hint : null),
     h: (_tag, attrs, text) => ({
@@ -61,7 +61,7 @@ test('13-settings.js applySttModelOptions defers replacement while select is foc
   assert.equal(list.replaced, 0, 'must not replaceChildren while #sttmodels is focused');
 
   // User changes selection before blur, then blurs -> updates options and keeps new value + hint
-  ctx.prefs.stt_model = 'whisper-turbo';
+  ctx.S.prefs.stt_model = 'whisper-turbo';
   ctx.document.activeElement = null;
   listeners.blur();
   assert.equal(list.replaced, 1);

@@ -1,8 +1,6 @@
 // ---- the terminal: the open session on screen (xterm.js over a WebSocket to its host), touch scrolling ----
 import {
-  $, KEYS, attached, chatNames, chatView, fit, fullName, h, isDraft, led, listSessions, poll, prefs,
-  reconnectTimer, sessions, setAttached, setFit, setReconnectTimer, setTerm, setWs,
-  shownTheme, term, termFont, toast, view, wide, ws, wsPath,
+  $, fullName, h, isDraft, KEYS, listSessions, poll, S, shownTheme, termFont, toast, wide, wsPath,
 } from "./01-core.js";
 import { placeHarness, saveState, sessionKey, show } from "./02-prefs.js";
 import { renderChips } from "./05-tabs.js";
@@ -13,9 +11,9 @@ import { openLink } from "./11-review.js";
 
 function openSession(name) {
   name = fullName(name);
-  if (attached !== name && !(chatView && chatNames.has(name))) detach();
+  if (S.attached !== name && !(S.chatView && S.chatNames.has(name))) detach();
   useDraft(name);
-  setAttached(name);
+  S.attached = name;
   show("term", false);
   attach(name);
 }
@@ -24,9 +22,9 @@ function openSession(name) {
 async function attachNewest() {
   try {
     await poll();
-    const newest = sessions.filter((s) => s.running).sort((a, b) => b.created - a.created)[0];
+    const newest = S.sessions.filter((s) => s.running).sort((a, b) => b.created - a.created)[0];
     if (!newest) return;
-    useDraft(newest.name); setAttached(newest.name); attach(newest.name); poll();
+    useDraft(newest.name); S.attached = newest.name; attach(newest.name); poll();
   }
   catch (e) { toast(e.message); }
 }
@@ -38,52 +36,52 @@ function termTheme() {
   const cs = getComputedStyle($("#term")), v = (k, d) => cs.getPropertyValue(k).trim() || d;
   const light = shownTheme() === "light";
   const background = v("--pane", light ? "#fafbfc" : "#161920"), foreground = v("--pane-text", light ? "#14171f" : "#eef1f6");
-  return { background, foreground, cursor: led, cursorAccent: background, selectionBackground: `${led}44`, ...(light ? LIGHT_ANSI : {}) };
+  return { background, foreground, cursor: S.led, cursorAccent: background, selectionBackground: `${S.led}44`, ...(light ? LIGHT_ANSI : {}) };
 }
 
 function attach(name) {
   name = fullName(name);
-  if (!isDraft(name) && prefs[sessionKey()] !== name) saveState({ [sessionKey()]: name });
-  if (chatNames.has(name)) { attachChat(name); renderChips(); return; }
-  if (chatView) detach();
-  if (term) { connectTerminal(name); return; }
-  setTerm(new Terminal({
+  if (!isDraft(name) && S.prefs[sessionKey()] !== name) saveState({ [sessionKey()]: name });
+  if (S.chatNames.has(name)) { attachChat(name); renderChips(); return; }
+  if (S.chatView) detach();
+  if (S.term) { connectTerminal(name); return; }
+  S.term = new Terminal({
     fontSize: termFont(), fontFamily: "'IBM Plex Mono', 'Noto Sans Symbols 2', ui-monospace, monospace", cursorBlink: true, scrollback: 5000,
     theme: termTheme(),
-  }));
-  setFit(new FitAddon.FitAddon());
-  term.loadAddon(fit);
-  if (window.WebLinksAddon) term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, url) => { ev.preventDefault(); openLink(url); }));
+  });
+  S.fit = new FitAddon.FitAddon();
+  S.term.loadAddon(S.fit);
+  if (window.WebLinksAddon) S.term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, url) => { ev.preventDefault(); openLink(url); }));
   const host = h("div", { class: "termhost" });
   $("#term").replaceChildren(host);
-  term.open(host);
+  S.term.open(host);
   setTermTyping();
   phoneTyping(host);
-  fit.fit();
+  S.fit.fit();
   connectTerminal(name);
   document.fonts?.ready.then(() => {
-    if (!term) return;
-    const f = term.options.fontFamily;
-    term.options.fontFamily = `${f} `; term.options.fontFamily = f;
+    if (!S.term) return;
+    const f = S.term.options.fontFamily;
+    S.term.options.fontFamily = `${f} `; S.term.options.fontFamily = f;
     sendSize();
   });
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const MOUSE = /^(\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3})+$/;
-  term.onData((d) => { if (!(coarse && MOUSE.test(d))) send(d); });
+  S.term.onData((d) => { if (!(coarse && MOUSE.test(d))) send(d); });
   renderChips();
 }
 
 function setTermTyping() {
-  const box = window.matchMedia("(pointer: coarse)").matches && prefs.composer !== false;
-  term.textarea.readOnly = box;
-  if (box) term.textarea.setAttribute("inputmode", "none"); else term.textarea.removeAttribute("inputmode");
+  const box = window.matchMedia("(pointer: coarse)").matches && S.prefs.composer !== false;
+  S.term.textarea.readOnly = box;
+  if (box) S.term.textarea.setAttribute("inputmode", "none"); else S.term.textarea.removeAttribute("inputmode");
 }
 
 let typingReset = () => {};
 function phoneTyping(host) {
-  const box = term.textarea;
+  const box = S.term.textarea;
   let sent = "";
-  const on = () => window.matchMedia("(pointer: coarse)").matches && prefs.composer === false;
+  const on = () => window.matchMedia("(pointer: coarse)").matches && S.prefs.composer === false;
   const sync = () => {
     const now = box.value;
     let p = 0;
@@ -112,52 +110,52 @@ function phoneTyping(host) {
 }
 
 function connectTerminal(name) {
-  if (ws && ws.readyState < 2) return;
-  clearTimeout(reconnectTimer);
+  if (S.ws && S.ws.readyState < 2) return;
+  clearTimeout(S.reconnectTimer);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}`);
-  setWs(socket);
+  S.ws = socket;
   socket.binaryType = "arraybuffer";
-  socket.onopen = () => { if (ws === socket) { term.reset(); sendSize(); } };
-  socket.onmessage = (e) => { if (ws === socket) term.write(new Uint8Array(e.data)); };
+  socket.onopen = () => { if (S.ws === socket) { S.term.reset(); sendSize(); } };
+  socket.onmessage = (e) => { if (S.ws === socket) S.term.write(new Uint8Array(e.data)); };
   socket.onclose = () => {
-    if (ws !== socket) return;
-    setWs(null);
-    term?.write("\r\n\x1b[90m[reconnecting…]\x1b[0m\r\n");
-    if (view === "term" && attached === name && document.visibilityState === "visible") {
-      setReconnectTimer(setTimeout(() => restoreTerminal(), 1500));
+    if (S.ws !== socket) return;
+    S.ws = null;
+    S.term?.write("\r\n\x1b[90m[reconnecting…]\x1b[0m\r\n");
+    if (S.view === "term" && S.attached === name && document.visibilityState === "visible") {
+      S.reconnectTimer = setTimeout(() => restoreTerminal(), 1500);
     }
   };
 }
 
 async function restoreTerminal() {
-  if (view !== "term" || !attached || isDraft(attached)) return;
-  const name = attached;
+  if (S.view !== "term" || !S.attached || isDraft(S.attached)) return;
+  const name = S.attached;
   try {
     const live = await listSessions();
     noteChats(live);
-    if (view !== "term" || attached !== name) return;
+    if (S.view !== "term" || S.attached !== name) return;
     if (!live.some((s) => s.name === name)) {
-      detach(); setAttached(null); saveState({ [sessionKey()]: "" });
+      detach(); S.attached = null; saveState({ [sessionKey()]: "" });
       toast("That session has ended");
-      if (view === "term") await attachNewest();
+      if (S.view === "term") await attachNewest();
       return;
     }
     attach(name);
   } catch {
-    clearTimeout(reconnectTimer);
-    setReconnectTimer(setTimeout(restoreTerminal, 3000));
+    clearTimeout(S.reconnectTimer);
+    S.reconnectTimer = setTimeout(restoreTerminal, 3000);
   }
 }
 
 function detach() {
-  clearTimeout(reconnectTimer);
+  clearTimeout(S.reconnectTimer);
   detachTermTouch();
-  if (chatView) parkChat();
-  else if (ws) { ws.onclose = null; ws.close(); }
-  setWs(null);
-  if (term) { term.dispose(); setTerm(null); }
-  setFit(null);
+  if (S.chatView) parkChat();
+  else if (S.ws) { S.ws.onclose = null; S.ws.close(); }
+  S.ws = null;
+  if (S.term) { S.term.dispose(); S.term = null; }
+  S.fit = null;
   if (chatShell) {
     setChatShell(false);
     document.querySelector(":is(.keybar, #say, .brand) .chatstatus")?.remove();
@@ -168,7 +166,7 @@ function detach() {
     $("#term").replaceChildren();
     $("#term").classList.remove("chat");
     projBar.hidden = true;
-    $("#say").hidden = prefs.composer === false;
+    $("#say").hidden = S.prefs.composer === false;
     placeHarness();
     $("#agentbar").hidden = true;
     delete $("#agentbar").dataset.key;
@@ -177,12 +175,12 @@ function detach() {
 }
 
 // ---- input to the session ----
-function send(d) { if (ws?.readyState !== 1) return false; ws.send(JSON.stringify({ t: "in", d })); return true; }
+function send(d) { if (S.ws?.readyState !== 1) return false; S.ws.send(JSON.stringify({ t: "in", d })); return true; }
 const VIA = window.Capacitor ? "phone app" : matchMedia("(pointer: coarse)").matches && !wide.matches ? "phone browser" : "PC browser";
 function say(d, extra = null) {
   const payload = { t: "say", d, via: VIA, ...(extra || {}) };
-  if (ws?.readyState === 1) { ws.send(JSON.stringify(payload)); return true; }
-  if (chatView && !isDraft(chatView.name)) return queueChatPayload(chatView, payload);
+  if (S.ws?.readyState === 1) { S.ws.send(JSON.stringify(payload)); return true; }
+  if (S.chatView && !isDraft(S.chatView.name)) return queueChatPayload(S.chatView, payload);
   return false;
 }
 if (wide.matches) {
@@ -190,28 +188,28 @@ if (wide.matches) {
   window.addEventListener("popstate", () => {
     if (!wide.matches) return;
     history.pushState({ deckBack: true }, "");
-    if (view === "term" && ws?.readyState === 1) ws.send(JSON.stringify({ t: "prevprompt" }));
+    if (S.view === "term" && S.ws?.readyState === 1) S.ws.send(JSON.stringify({ t: "prevprompt" }));
   });
 }
 function sendSize() {
-  if (!term || ws?.readyState !== 1) return;
-  fit.fit();
-  ws.send(JSON.stringify({ t: "resize", cols: term.cols, rows: term.rows }));
+  if (!S.term || S.ws?.readyState !== 1) return;
+  S.fit.fit();
+  S.ws.send(JSON.stringify({ t: "resize", cols: S.term.cols, rows: S.term.rows }));
 }
 
 let termTouch = null, fling = 0, scrollOwed = 0, scrollRaf = 0;
 const termSurface = $("#term");
-const lineHeight = () => Math.max(1, termSurface.clientHeight / (term?.rows || 1));
+const lineHeight = () => Math.max(1, termSurface.clientHeight / (S.term?.rows || 1));
 function scrollBy(lines) {
   scrollOwed += lines;
   if (!scrollRaf) scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0;
     const n = Math.trunc(scrollOwed);
-    if (!n || !term) return;
+    if (!n || !S.term) return;
     scrollOwed -= n;
-    if (term.buffer.active.type === "alternate") {
-      if (ws?.readyState === 1) ws.send(JSON.stringify({ t: "scroll", lines: n }));
-    } else term.scrollLines(n);
+    if (S.term.buffer.active.type === "alternate") {
+      if (S.ws?.readyState === 1) S.ws.send(JSON.stringify({ t: "scroll", lines: n }));
+    } else S.term.scrollLines(n);
   });
 }
 function detachTermTouch() {
@@ -239,7 +237,7 @@ termSurface.addEventListener("touchstart", (ev) => {
 function termMove(ev) {
   if (ev.deckSeen) return;
   ev.deckSeen = true;
-  if (!termTouch || ev.touches.length !== 1 || !term) return;
+  if (!termTouch || ev.touches.length !== 1 || !S.term) return;
   const y = ev.touches[0].clientY;
   const delta = termTouch.y - y;
   if (!termTouch.moved && Math.abs(delta) < 8) return;
@@ -277,7 +275,7 @@ new ResizeObserver(() => {
   clearTimeout(sizeTimer);
   sizeTimer = setTimeout(() => {
     sendSize();
-    if (chatView && chatShown()) refreshBars(false);
+    if (S.chatView && chatShown()) refreshBars(false);
   }, 120);
 }).observe($("#term"));
 for (const k of document.querySelectorAll(".keys button[data-k]")) k.onclick = () => { typingReset(); send(KEYS[k.dataset.k]); };

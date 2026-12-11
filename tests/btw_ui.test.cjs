@@ -67,13 +67,13 @@ test('09-composer.js exposes /btw in SLASH_COMMANDS, handles empty /btw reopen, 
   const js = read('deck/static/app/09-composer.js');
   assert.match(js, /\{\s*name:\s*"btw",\s*desc:\s*"Ask a quick side question without adding to chat history"\s*\}/);
   assert.match(js, /if\s*\(hasOpenBtw\(\)\)\s*\{\s*dismissOpenBtw\(\);\s*\}/);
-  assert.match(js, /if\s*\(!reopenBtw\(chatView\)\)\s*toast\("Usage: \/btw <question>"\)/);
+  assert.match(js, /if\s*\(!reopenBtw\(S\.chatView\)\)\s*toast\("Usage: \/btw <question>"\)/);
   assert.match(js, /if\s*\(isDraft\(target\)\)\s*\{\s*toast\("Send a first message before using \/btw"\);/);
 });
 
 test('07-chat.js renders streaming /btw overlay, supports history paging, stop, copy, dismiss, and reopen without polluting main chat', () => {
   const js = read('deck/static/app/07-chat.js');
-  const slice = js.slice(js.indexOf('function renderBtw('), js.indexOf('function chatEvent('));
+  const slice = js.slice(js.indexOf('function btwPrimaryAction('), js.indexOf('function askOtherControls('));
   const sentWs = [];
   const copied = [];
   const toasts = [];
@@ -88,8 +88,9 @@ test('07-chat.js renders streaming /btw overlay, supports history paging, stop, 
     chatMarkdown: (t) => `<md>${t}</md>`,
     copyText: async (t) => { copied.push(t); },
     toast: (t) => toasts.push(t),
-    chatView: v,
-    chat2View: null,
+    S: { chatView: v },
+    sidePane: { view: null },
+    ALL_PANES: [{ view: v }, { view: null }],
     document: { activeElement: null },
   };
   vm.createContext(ctx);
@@ -138,12 +139,12 @@ test('07-chat.js renders streaming /btw overlay, supports history paging, stop, 
 
 test('07-chat.js Split Chat right pane handles /btw without setting optimistic working', () => {
   const js = read('deck/static/app/07-chat.js');
-  const submit = js.slice(js.indexOf('$("#chat2say")?.addEventListener("submit"'), js.indexOf('registerCoreHooks('));
+  const submit = js.slice(js.indexOf('function submitChat2Btw('), js.indexOf('const setChatShell'));
   assert.match(submit, /btwMatch\s*=\s*\/\^\\\/btw/);
   assert.match(submit, /if\s*\(!reopenBtw\(v\)\)\s*toast\("Usage: \/btw <question>"\)/);
   // /btw branch returns before setOptimisticWorking(v, true)
-  const btwIdx = submit.indexOf('if (btwMatch)');
-  const optIdx = submit.indexOf('setOptimisticWorking(v, true)');
+  const btwIdx = submit.indexOf('submitChat2Btw(v, inp, rawVal, typed)');
+  const optIdx = submit.indexOf('setOptimisticWorking(v, true)', btwIdx);
   assert.ok(btwIdx > 0 && optIdx > btwIdx);
 });
 

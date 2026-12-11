@@ -1,42 +1,41 @@
 // ---- the tab column: every host's sessions as tabs (folders, drag to arrange, rename, menus), + for a new
 // session, the trash of closed chats ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, HOME_HOST, ICON, agentsOn, api, attached, chat2On, clearPendingDelete,
-  clearSessionPatch, confirmTwice, createDraft, dropDraft, fullName, getDraft, h, hostBase,
-  hostOf, hostRow, hostsSeen, icon, isDraft, markPendingDelete, patchSession, poll, popMenu,
-  prefs, sessions, setAttached, startPointerDrag, tint, toast, trashIcon, upsertSession, wide,
+  $, AGENT_NAME, AGENT_TYPES, agentsOn, api, clearPendingDelete, clearSessionPatch, confirmTwice, createDraft,
+  dropDraft, fullName, getDraft, h, HOME_HOST, hostBase, hostOf, hostRow, ICON, icon, isDraft, markPendingDelete,
+  patchSession, poll, popMenu, S, startPointerDrag, tint, toast, trashIcon, upsertSession, wide,
 } from "./01-core.js";
 import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
 import { attachNewest, detach, openSession } from "./06-terminal.js";
 import {
-  chat2Name, chatCache, evictChat, migrateDraftChat, openChat2,
-  setOptimisticWorking, showOptimisticSending, swapChats, syncChat2Picker,
+  chatCache, evictChat, migrateDraftChat, openChat2,
+  setOptimisticWorking, showOptimisticSending, sidePane, swapChats, syncChat2Picker,
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { hostLabel, hostList } from "./13-settings.js";
 
-let tabOrder = prefs.tabs || [], tabDrag = false;
+let tabOrder = S.prefs.tabs || [], tabDrag = false;
 function renderChips() {
-  if (tabDrag || renaming) return;
+  if (tabDrag || S.renaming) return;
   const ranks = tabOrder.map(fullName);
   const rank = (s) => { const i = ranks.indexOf(s.name); return i < 0 ? Infinity : i; };
-  const order = sessions.filter((s) => s.running || s.name === attached)
+  const order = S.sessions.filter((s) => s.running || s.name === S.attached)
     .sort((a, b) => a.created - b.created).sort((a, b) => rank(a) - rank(b) || 0);
-  const folders = (prefs.tabfolders || []).map((f) => ({ ...f, tabs: order.filter((s) => f.tabs.includes(s.name)).map((s) => s.name) }))
+  const folders = (S.prefs.tabfolders || []).map((f) => ({ ...f, tabs: order.filter((s) => f.tabs.includes(s.name)).map((s) => s.name) }))
     .filter((f) => f.tabs.length);
   const folderOf = new Map(folders.flatMap((f) => f.tabs.map((n) => [n, f])));
-  const cls = (s) => `chip c-${s.state || "idle"}${s.name === attached ? " on" : ""}` +
+  const cls = (s) => `chip c-${s.state || "idle"}${s.name === S.attached ? " on" : ""}` +
     `${s.host !== HOME_HOST ? " remote" : ""}${s.offline ? " off" : ""}${folderOf.has(s.name) ? " infolder" : ""}`;
   const fcls = (f) => {
     const kids = order.filter((s) => f.tabs.includes(s.name));
-    return `chip tabfolder${f.open ? " open" : ""}${kids.some((s) => s.name === attached) ? " hason" : ""}` +
+    return `chip tabfolder${f.open ? " open" : ""}${kids.some((s) => s.name === S.attached) ? " hason" : ""}` +
       `${kids.some((s) => s.state === "needs_you") ? " c-needs_you" : ""}`;
   };
   const title = (s) => `${s.title || s.label}${s.host !== HOME_HOST ? ` · on ${hostLabel(s.host)}${s.offline ? " (offline)" : ""}` : ""}`;
   const key = order.map((s) => `${s.name}\t${s.label}\t${s.title || ""}\t${tint(s.name)}`).join("\n") +
-    `\n${JSON.stringify(folders.map((f) => [f.id, f.title, f.open, f.tabs]))}\n${JSON.stringify(prefs.hostshut || [])}` +
-    `\n${hostsSeen.map((x) => `${x.name}:${x.online}`).join(",")}|${hostList.map((x) => `${x.name}:${x.aka || ""}:${x.led || ""}`).join(",")}|${prefs.hosting}`;
+    `\n${JSON.stringify(folders.map((f) => [f.id, f.title, f.open, f.tabs]))}\n${JSON.stringify(S.prefs.hostshut || [])}` +
+    `\n${S.hostsSeen.map((x) => `${x.name}:${x.online}`).join(",")}|${hostList.map((x) => `${x.name}:${x.aka || ""}:${x.led || ""}`).join(",")}|${S.prefs.hosting}`;
   const box = $("#chips");
   if (box.dataset.key === key) {
     for (const s of order) {
@@ -57,7 +56,7 @@ function renderChips() {
   }, h("span", { class: "cicon tinted", title: s.label }, s.type === "terminal" ? "$" : s.computer ? ICON.computer : icon(s.type)), h("span", { class: "cidle" }),
     h("span", { class: "ctext" }, h("span", { class: "csub" }, h("span", {}, s.title || s.label))));
   const header = (f) => h("button", { class: fcls(f), "data-folder": f.id, title: `${f.title} (${f.tabs.length})`,
-    onclick: () => saveFolders((prefs.tabfolders || []).map((x) => x.id === f.id ? { ...x, open: !x.open } : x)) },
+    onclick: () => saveFolders((S.prefs.tabfolders || []).map((x) => x.id === f.id ? { ...x, open: !x.open } : x)) },
     h("span", { class: "cicon fchev" }, "›"),
     h("span", { class: "ctext" }, h("span", { class: "fname" }, f.title), h("span", { class: "fcount" }, f.tabs.length)));
   const units = [], done = new Set();
@@ -81,9 +80,9 @@ function renderChips() {
   else {
     const rankHost = (n) => n === HOME_HOST ? -1 : (i => i < 0 ? 999 : i)(hostList.findIndex((x) => x.name === n));
     for (const host of hostsHere.sort((a, b) => rankHost(a) - rankHost(b))) {
-      const off = hostsSeen.find((x) => x.name === host)?.online === false;
+      const off = S.hostsSeen.find((x) => x.name === host)?.online === false;
       const x = hostList.find((y) => y.name === host);
-      const shut = (prefs.hostshut || []).includes(host), mine = units.filter((u) => u.host === host);
+      const shut = (S.prefs.hostshut || []).includes(host), mine = units.filter((u) => u.host === host);
       items.push(h("div", { class: `chiphost${host === HOME_HOST ? " here" : ""}${shut ? " shut" : ""}`, style: `--hostled: ${x?.led || "var(--screen-dim)"}` },
         h("button", { type: "button", class: "chfold", title: shut ? `Show ${hostLabel(host)}'s sessions` : `Hide ${hostLabel(host)}'s sessions`,
           "aria-expanded": String(!shut), onclick: () => toggleHost(host) },
@@ -91,7 +90,7 @@ function renderChips() {
           shut ? h("em", {}, String(mine.reduce((k, u) => k + u.els.filter((e) => e.dataset.name).length, 0))) : null,
           h("span", { class: "fchev" }, "›")),
         off ? h("em", {}, "offline") : null,
-        off || (host === HOME_HOST && prefs.hosting === false) ? null : h("button", { class: "chnew", title: `New session on ${hostLabel(host)}`,
+        off || (host === HOME_HOST && S.prefs.hosting === false) ? null : h("button", { class: "chnew", title: `New session on ${hostLabel(host)}`,
           "aria-label": `New session on ${hostLabel(host)}`, ...newPress(host) }, "+")));
       if (!shut) items.push(...mine.flatMap((u) => u.els));
     }
@@ -112,7 +111,7 @@ function renderChips() {
 }
 
 function toggleHost(host) {
-  const shut = new Set(prefs.hostshut || []);
+  const shut = new Set(S.prefs.hostshut || []);
   if (!shut.delete(host)) shut.add(host);
   saveState({ hostshut: [...shut] });
   $("#chips").dataset.key = "";
@@ -120,24 +119,24 @@ function toggleHost(host) {
 }
 
 function saveFolders(fs, extra = {}) {
-  const live = new Set(sessions.map((s) => s.name));
+  const live = new Set(S.sessions.map((s) => s.name));
   saveState({ ...extra, tabfolders: fs.map((f) => ({ ...f, tabs: f.tabs.filter((n) => live.has(n)) })).filter((f) => f.tabs.length) });
   $("#chips").dataset.key = "";
   renderChips();
 }
 function renameFolder(head) {
-  if (renaming) return;
-  const f = (prefs.tabfolders || []).find((x) => x.id === head.dataset.folder);
+  if (S.renaming) return;
+  const f = (S.prefs.tabfolders || []).find((x) => x.id === head.dataset.folder);
   if (!f) return;
-  renaming = true;
+  S.renaming = true;
   const input = h("input", { class: "tabname foldername", value: f.title, "aria-label": "Folder name", maxlength: "40" });
   head.replaceWith(input);
   input.focus(); input.select();
   let done = false;
   const finish = (save) => {
     if (done) return;
-    done = true; renaming = false;
-    saveFolders((prefs.tabfolders || []).map((x) => x.id === f.id && save ? { ...x, title: input.value.trim() || "Folder" } : x));
+    done = true; S.renaming = false;
+    saveFolders((S.prefs.tabfolders || []).map((x) => x.id === f.id && save ? { ...x, title: input.value.trim() || "Folder" } : x));
   };
   input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
   input.addEventListener("blur", () => finish(true));
@@ -150,7 +149,7 @@ $("#chips").addEventListener("contextmenu", (e) => {
   if (window.matchMedia("(pointer: coarse)").matches) return renameFolder(head);
   popMenu(e.clientX, e.clientY, (item) => [
     item("Rename", () => renameFolder(head)),
-    item("Ungroup", () => saveFolders((prefs.tabfolders || []).filter((x) => x.id !== head.dataset.folder)))]);
+    item("Ungroup", () => saveFolders((S.prefs.tabfolders || []).filter((x) => x.id !== head.dataset.folder)))]);
 });
 
 function arrangeTabs(on) {
@@ -170,7 +169,7 @@ startPointerDrag($("#chips"), {
   onDown(e) {
     const c = e.target.closest(".chip[data-name]");
     if (!c) return null;
-    const s = sessions.find((x) => x.name === c.dataset.name);
+    const s = S.sessions.find((x) => x.name === c.dataset.name);
     return { target: c, c, into: null, dropPane: null, isLiveChat: Boolean(s?.chat && !s.offline) };
   },
   immediate: (_, e) => e.pointerType === "mouse" || $("#chips").classList.contains("arranging"),
@@ -197,7 +196,7 @@ startPointerDrag($("#chips"), {
       } else if (hit?.closest("#chat2pane")) {
         st.dropPane = "right";
         $("#chat2pane")?.classList.add("dropchat");
-      } else if (chat2On && hit?.closest("#screencol")) {
+      } else if ((S.pane.k === "chat2") && hit?.closest("#screencol")) {
         st.dropPane = "left";
         $("#term")?.classList.add("dropchat");
       } else {
@@ -239,14 +238,14 @@ startPointerDrag($("#chips"), {
       box.dataset.key = "";
       renderChips();
       if (side === "right") openChat2(name);
-      else if (name === chat2Name) swapChats();
-      else if (name !== attached) openSession(name);
+      else if (name === sidePane.name) swapChats();
+      else if (name !== S.attached) openSession(name);
       return;
     }
     const menu = st.held && !st.moved ? { name: st.c.dataset.name, x: st.x, y: st.y } : null;
     if (st.moved) {
       const name = st.c.dataset.name, into = st.into;
-      let fs = (prefs.tabfolders || []).map((f) => ({ ...f, tabs: f.tabs.filter((n) => n !== name) }));
+      let fs = (S.prefs.tabfolders || []).map((f) => ({ ...f, tabs: f.tabs.filter((n) => n !== name) }));
       if (into?.classList.contains("tabfolder")) {
         box.insertBefore(st.c, [...box.querySelectorAll(`.chip[data-folder="${CSS.escape(into.dataset.folder)}"]`)].pop()?.nextSibling || into.nextSibling);
         fs = fs.map((f) => f.id === into.dataset.folder ? { ...f, tabs: [...f.tabs, name] } : f);
@@ -262,7 +261,7 @@ startPointerDrag($("#chips"), {
         if (fid) fs = fs.map((f) => f.id === fid ? { ...f, tabs: [...f.tabs, name] } : f);
       }
       const vis = [...box.querySelectorAll(".chip[data-name]")].map((c) => c.dataset.name);
-      const hiddenKept = tabOrder.filter((n) => !vis.includes(n) && (sessions.some((s) => s.name === n) || hostsSeen.some((x) => x.name === hostOf(n) && x.online !== true)));
+      const hiddenKept = tabOrder.filter((n) => !vis.includes(n) && (S.sessions.some((s) => s.name === n) || S.hostsSeen.some((x) => x.name === hostOf(n) && x.online !== true)));
       tabOrder = [...vis, ...hiddenKept];
       saveFolders(fs, { tabs: tabOrder });
     }
@@ -282,19 +281,19 @@ $("#chips").addEventListener("contextmenu", (e) => {
 });
 
 function tapChip(name, ev = null) {
-  const s = sessions.find((x) => x.name === name);
+  const s = S.sessions.find((x) => x.name === name);
   if (s?.offline) return toast(`${s.host} is offline: its chats wait there till it's back`);
   if (padOpen && !wide.matches) $("#padhead").click();
   const isLiveChat = Boolean(s?.chat);
   if (wide.matches && ev?.shiftKey && isLiveChat) {
-    if (name === attached && chat2On && chat2Name) return swapChats();
-    if (name !== attached) { openChat2(name); return; }
+    if (name === S.attached && (S.pane.k === "chat2") && sidePane.name) return swapChats();
+    if (name !== S.attached) { openChat2(name); return; }
   }
-  if (name !== attached) openSession(name);
+  if (name !== S.attached) openSession(name);
 }
 
 function tabMenu(chip, x, y) {
-  const s = sessions.find((v) => v.name === chip.dataset.name);
+  const s = S.sessions.find((v) => v.name === chip.dataset.name);
   if (!s) return;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   popMenu(x, y, (item) => [
@@ -305,12 +304,12 @@ function tabMenu(chip, x, y) {
       catch (e) { toast(e.message); }
     }) : null,
     s.chat && !s.draft && AGENT_TYPES.includes(s.type) && s.type !== "agy" ? item("Move host", () => {
-      if (s.name !== attached) openSession(s.name);
+      if (s.name !== S.attached) openSession(s.name);
       $("#movesess").click();
     }) : null,
     coarse ? item("Arrange", () => arrangeTabs(true)) : null,
     item("Close", () => {
-      if (s.name === attached) return killCurrent();
+      if (s.name === S.attached) return killCurrent();
       if (isDraft(s.name)) { dropDraft(s.name); evictChat(s.name); return; }
       markPendingDelete(s.name);
       evictChat(s.name);
@@ -332,13 +331,12 @@ function scriptMenu(b, x, y) {
 }
 
 // Rename a tab in place: opens #padcol if shut and replaces the button with a <div class="chip on"> holding an input.
-let renaming = false;
 function renameTab(chip) {
-  if (renaming) return;
-  const s = sessions.find((x) => x.name === chip.dataset.name);
+  if (S.renaming) return;
+  const s = S.sessions.find((x) => x.name === chip.dataset.name);
   if (!s) return;
   if ($("#padcol").classList.contains("shut")) $("#padhead").click();
-  renaming = true;
+  S.renaming = true;
   const input = h("input", { class: "tabname", value: s.title || s.label, "aria-label": "Tab name", maxlength: "80" });
   const wrap = h("div", { class: "chip on", style: `--tint: ${tint(s.name)}` },
     h("span", { class: "cicon tinted" }, s.type === "terminal" ? "$" : s.computer ? ICON.computer : icon(s.type)),
@@ -352,7 +350,7 @@ function renameTab(chip) {
     done = true;
     const nextTitle = input.value.trim();
     const changed = save && nextTitle !== (s.title || s.label);
-    renaming = false;
+    S.renaming = false;
     $("#chips").dataset.key = "";
     if (changed) {
       if (isDraft(s.name)) {
@@ -450,14 +448,14 @@ async function openNew(host = "", pick = false, { pane = "" } = {}) {
   const dlg = $("#newsess");
   const inRight = pane === "chat2";
   const remote = host && host !== HOME_HOST;
-  const straight = !pick && prefs.agentpick === false;
-  if (straight && !remote && agentsOn(prefs).includes(prefs.agent)) return startAgent(prefs.agent, false, host, false, { pane });
+  const straight = !pick && S.prefs.agentpick === false;
+  if (straight && !remote && agentsOn(S.prefs).includes(S.prefs.agent)) return startAgent(S.prefs.agent, false, host, false, { pane });
   const heading = host ? (inRight ? `New chat on ${host}` : `New session on ${host}`) : (inRight ? "New chat" : "New session");
   dlg.querySelector("h2").textContent = heading;
   if ($("#newwt")) $("#newwt").checked = false;
   const renderChoices = (available) => {
     const agents = agentsOn(available);
-    if (straight && agents.includes(prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(prefs.agent, false, host, false, { pane }); }
+    if (straight && agents.includes(S.prefs.agent)) { if (dlg.open) dlg.close(); return startAgent(S.prefs.agent, false, host, false, { pane }); }
     if (!dlg.open) dlg.showModal();
     const row = (glyph, title, run, keepOpen = false) => hostRow({ glyph, title, onclick: () => { if (!keepOpen) dlg.close(); return run(); } });
     const wantWt = () => Boolean($("#newwt")?.checked);
@@ -477,7 +475,7 @@ async function openNew(host = "", pick = false, { pane = "" } = {}) {
     };
     showMain();
   };
-  if (!remote) return renderChoices(prefs);
+  if (!remote) return renderChoices(S.prefs);
   const cached = getCachedHostSettings(host);
   if (cached) {
     const out = renderChoices(cached);
@@ -576,21 +574,21 @@ async function newShell(host = "") {
 }
 
 async function killCurrent() {
-  if (!attached) return;
-  const name = attached;
+  if (!S.attached) return;
+  const name = S.attached;
   const tabs = [...document.querySelectorAll("#chips .chip[data-name]")].map((c) => c.dataset.name);
   const i = tabs.indexOf(name), next = tabs[i + 1] ?? tabs[i - 1];
-  detach(); setAttached(null); saveState({ [sessionKey()]: "" });
+  detach(); S.attached = null; saveState({ [sessionKey()]: "" });
   if (isDraft(name)) {
     dropDraft(name);
     evictChat(name);
-    if (next && sessions.some((s) => s.name === next && s.running)) openSession(next);
+    if (next && S.sessions.some((s) => s.name === next && s.running)) openSession(next);
     else attachNewest();
     return;
   }
   markPendingDelete(name);
   evictChat(name);
-  if (next && sessions.some((s) => s.name === next && s.running)) openSession(next);
+  if (next && S.sessions.some((s) => s.name === next && s.running)) openSession(next);
   else attachNewest();
   api("DELETE", `/api/sessions/${encodeURIComponent(name)}`)
     .then(() => { clearPendingDelete(name); loadTabTrash(); })
@@ -717,4 +715,4 @@ async function loadTabTrash() {
 
 const setTabOrder = (v) => { tabOrder = v; };
 
-export { loadTabTrash, materializeDraft, openNew, renaming, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder, warmHostSettings };
+export { loadTabTrash, materializeDraft, openNew, renderChips, scriptMenu, setTabOrder, tabDrag, tabOrder, warmHostSettings };

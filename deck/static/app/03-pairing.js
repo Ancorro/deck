@@ -1,5 +1,5 @@
 // ---- pairing: this device must be paired before it may use the Deck ----
-import { $, api, confirmTwice, h, hostRow, renderList, since, toast } from "./01-core.js";
+import { $, api, confirmTwice, h, hostRow, onEvent, renderList, since, toast } from "./01-core.js";
 
 let pairCode = null;
 function showPairGate(mode) {
@@ -124,5 +124,7 @@ for (const [btn, allow] of [["#pairallow", true], ["#pairdeny", false]]) $(btn).
   renderDevices();
 };
 $("#pairapprove").addEventListener("cancel", (e) => e.preventDefault());
+
+onEvent("pair", (mode) => showPairGate(mode));
 
 export { showPairGate };

@@ -1,18 +1,18 @@
 // ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
-  $, AGENT_NAME, api, attached, boardOn, chat2On, chatView, copyText, fit, h, hostOf, pluginsOn, popMenu, prefs,
-  realName, renderList, reviewOn, sessions, since, startPointerDrag, toast, trashIcon, uiZoom, view, wide,
+  $, AGENT_NAME, api, copyText, h, hostOf, popMenu, realName, renderList, S, since, startPointerDrag, toast,
+  trashIcon, uiZoom, wide,
 } from "./01-core.js";
-import { screenOn, show } from "./02-prefs.js";
+import { show } from "./02-prefs.js";
 import { padOpen } from "./04-pad.js";
 import { openSession } from "./06-terminal.js";
-import { chat2Name, chatShell, toolArg } from "./07-chat.js";
+import { chatShell, sidePane, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
 import { docFileUrl, docTitle, openDoc, openLink, openSkillReview, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
-function turnText(n, kind, v = chatView) {
+function turnText(n, kind, v = S.chatView) {
   const box = v.box, out = [], nl = kind === "nl";
   let head = box.querySelector(`.cturn[data-for="${n}"]`)?.previousElementSibling;
   while (head && !head.matches(".cmsg.user")) head = head.previousElementSibling;
@@ -36,10 +36,10 @@ function turnText(n, kind, v = chatView) {
   }
   return { text: out.join("\n\n"), title: asked.split("\n")[0].slice(0, 120) };
 }
-async function saveTurn(n, kind, btn, v = chatView) {
+async function saveTurn(n, kind, btn, v = S.chatView) {
   const { text, title } = turnText(n, kind, v);
   try {
-    const model = (v === chatView ? ($("#agentbar")?.dataset.model || $("#agentbar .model")?.textContent) : (v?.lastStatus?.parts?.[0])) || "";
+    const model = (v === S.chatView ? ($("#agentbar")?.dataset.model || $("#agentbar .model")?.textContent) : (v?.lastStatus?.parts?.[0])) || "";
     await api("POST", "/api/shelf", { kind, text, title, session: v.name, model });
     btn.textContent = "Saved ✓";
     loadShelf();
@@ -55,9 +55,9 @@ async function fullItem(it) {
 }
 async function loadShelf() {
   const shelf = $("#shelf");
-  if (pluginsOn && !wide.matches) shelf.classList.remove("shut");
-  else if (!screenOn && !boardOn) shelf.classList.toggle("shut", !shelfOpen);
-  $("#shelfagents").checked = !!prefs.shelfagents;
+  if (S.pane.k === "review" && S.pane.shelf && !wide.matches) shelf.classList.remove("shut");
+  else if (S.pane.k !== "screen" && S.pane.k !== "board") shelf.classList.toggle("shut", !shelfOpen);
+  $("#shelfagents").checked = !!S.prefs.shelfagents;
   if (shelfDragging || $("#shelflist input:focus")) { shelfDeferred = true; return; }
   const seq = ++shelfSeq;
   let items = [];
@@ -105,7 +105,7 @@ async function loadShelf() {
     el.addEventListener("toggle", fill);
     if (!it.deleted) { keepOpen(el, it); fill(); }
     if (!it.deleted && it.kind !== "link") el.firstChild.addEventListener("dblclick", (e) => {
-      if (!reviewOn || e.target.closest(".shelfdel, .shelfopen")) return;
+      if (!(S.pane.k === "review") || e.target.closest(".shelfdel, .shelfopen")) return;
       getSelection()?.removeAllRanges();
       openDoc(it.id);
     });
@@ -192,8 +192,8 @@ function renderDeckFiles() {
     [deckSkills?.notes?.path ? h("div", { class: "dpath", title: deckSkills.notes.path }, shortPath(deckSkills.notes.path)) : null,
       ...(deckSkills?.error ? [h("div", { class: "dnone" }, "Couldn't read the notes folder")]
         : noteList.length ? noteList.map(noteFile) : deckSkills ? [h("div", { class: "dnone" }, "No AGENTS.md (DECK_NOTES)")] : [])]);
-  const disabledSet = new Set(prefs.disabled_skills || []);
-  const isSkillDisabled = (s) => disabledSet.has(s.name) || Boolean(s.disabled && !Array.isArray(prefs.disabled_skills));
+  const disabledSet = new Set(S.prefs.disabled_skills || []);
+  const isSkillDisabled = (s) => disabledSet.has(s.name) || Boolean(s.disabled && !Array.isArray(S.prefs.disabled_skills));
   const list = deckSkills?.skills || [];
   const file = (s, f) => h("button", { type: "button", class: "dfile", title: `${s.name}/${f}`, onclick: () => openSkillFile(`${s.name}/${f}`) },
     h("span", { class: "dfdir" }, f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : ""), f.split("/").pop());
@@ -221,7 +221,7 @@ let skillShelfOpen = false;
 try { skillShelfOpen = localStorage.getItem("deck-skill-shelf") === "open"; } catch { /* default shut */ }
 const skillShelfExpanded = new Set();
 let skillShelfQuery = "";
-const disabledSkillsSet = () => new Set(Array.isArray(prefs.disabled_skills) ? prefs.disabled_skills
+const disabledSkillsSet = () => new Set(Array.isArray(S.prefs.disabled_skills) ? S.prefs.disabled_skills
   : (deckSkills?.skills || []).filter((x) => x.disabled).map((x) => x.name));
 async function toggleSkillDisabled(name, disable) {
   const cur = new Set(disabledSkillsSet());
@@ -247,7 +247,7 @@ function skillContextMenu(e, s, filePath) {
   popMenu(e.clientX, e.clientY, (item) => [
     ...(!off ? [
       item(`Insert /${s.name} into chat`, () => insertSkillIntoChat(s.name, "main")),
-      ...(chat2On && chat2Name ? [item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2"))] : []),
+      ...((S.pane.k === "chat2") && sidePane.name ? [item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2"))] : []),
     ] : []),
     item("Open & edit", () => (wide.matches ? openSkillReview(filePath) : openSkillFile(filePath))),
     item(off ? "Enable" : "Disable", () => toggleSkillDisabled(s.name, !off)),
@@ -330,7 +330,7 @@ $("#skillshelfhead")?.addEventListener("click", () => {
   skillShelfOpen = !skillShelfOpen;
   try { localStorage.setItem("deck-skill-shelf", skillShelfOpen ? "open" : "shut"); } catch { /* fine */ }
   renderSkillShelf();
-  fit?.fit();
+  S.fit?.fit();
 });
 $("#skillshelfreload")?.addEventListener("click", () => {
   deckSkills = null;
@@ -455,7 +455,7 @@ let shelfDragEnd = 0;
       if (!st.drop) { if (shelfDeferred) { shelfDeferred = false; loadShelf(); } return; }
       if (st.drop.reader) {
         const it = shelfLive.find((x) => x.id === st.id);
-        if (it?.kind === "link") openLink(it.url); else { if (!reviewOn) setReview(true); openDoc(st.id); }
+        if (it?.kind === "link") openLink(it.url); else { if (!(S.pane.k === "review")) setReview(true); openDoc(st.id); }
       }
       else if (st.drop.chat) attachFromShelf(st.id);
       else shelfMove(st.id, st.drop.id, st.drop.zone);
@@ -537,17 +537,17 @@ $("#shelfhead").onclick = () => {
   if (shelfOpen) loadShelf();
 };
 $("#shelf").addEventListener("click", (e) => {
-  if (wide.matches || pluginsOn || !shelfOpen || Date.now() - shelfDragEnd < 500) return;
+  if (wide.matches || (S.pane.k === "review" && S.pane.shelf) || !shelfOpen || Date.now() - shelfDragEnd < 500) return;
   if (e.target === $("#shelf") || e.target === $("#shelflist")) $("#shelfhead").click();
 });
 document.addEventListener("click", (e) => {
   if (wide.matches || e.target.closest("dialog, #tabmenu, .fullread")) return;
   let shut = false;
   if (padOpen && !e.target.closest("#padcol")) { $("#padhead").click(); shut = true; }
-  if (!pluginsOn && shelfOpen && !e.target.closest("#shelf") && Date.now() - shelfDragEnd >= 500) { $("#shelfhead").click(); shut = true; }
+  if (!(S.pane.k === "review" && S.pane.shelf) && shelfOpen && !e.target.closest("#shelf") && Date.now() - shelfDragEnd >= 500) { $("#shelfhead").click(); shut = true; }
   if (shut) { e.preventDefault(); e.stopPropagation(); }
 }, true);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && chatView) loadShelf(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.chatView) loadShelf(); });
 $("#shelfagents").onchange = (e) => saveSetting({ shelfagents: e.target.checked });
 
 // ---- documents ----
@@ -578,12 +578,12 @@ $("#docfile").onchange = async (e) => {
     catch (err) { toast(err.message || `${f.name}: couldn't read it`); }
   }
   if (shelfOpen) loadShelf();
-  if (last) { toast(files.length > 1 ? `${files.length} files on the shelf` : `${last.title} is on the shelf`); if (reviewOn) openDoc(last.id); }
+  if (last) { toast(files.length > 1 ? `${files.length} files on the shelf` : `${last.title} is on the shelf`); if ((S.pane.k === "review")) openDoc(last.id); }
 };
 $("#shelffile").onclick = () => $("#docfile").click();
 
 const projBar = h("div", { class: "projbar", hidden: "" });
-const chatProject = () => chatShell ? sessions.find((x) => x.name === attached)?.project || "" : "";
+const chatProject = () => chatShell ? S.sessions.find((x) => x.name === S.attached)?.project || "" : "";
 function renderProjBar() {
   const p = chatProject();
   const it = p && shelfLive.filter((x) => x.kind === "link" && x.main && x.project === p).sort((a, b) => b.main - a.main)[0];
@@ -647,7 +647,7 @@ let boardCards = [], boardTick = 0, boardStamp = "", boardFilter = "all", boardL
 const boardPending = new Map(); // id -> { deleted: number, until: number }
 const BOARD_SETTLE_MS = 8000;
 const boardSeen = () => +(localStorage.getItem("deck-board-seen") || 0);
-const boardVisible = () => view === "board" || (view === "term" && boardOn && wide.matches);
+const boardVisible = () => S.view === "board" || (S.view === "term" && (S.pane.k === "board") && wide.matches);
 const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
 const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
 const matchesFilter = (c, f) => f === "all" || (f === "note" ? !["alert", "status"].includes(c.kind || "note") : c.kind === f);
@@ -761,11 +761,11 @@ function boardRead(c) {
   dlg.showModal();
 }
 function boardSessionName(f) {
-  const s = sessions.find((x) => x.name === f);
+  const s = S.sessions.find((x) => x.name === f);
   return s ? `${s.title || s.label || realName(f)} · ${hostOf(f)}` : f;
 }
 function boardCard(c) {
-  const from = cardFrom(c), fromS = sessions.find((x) => x.name === from), live = !!fromS;
+  const from = cardFrom(c), fromS = S.sessions.find((x) => x.name === from), live = !!fromS;
   const fromLabel = fromS?.title || fromS?.label || realName(from);
   const kind = c.kind || "note";
   const md = (t) => { const d = h("div", { class: "cprose boardtext" }); d.innerHTML = chatMarkdown(t); return d; };

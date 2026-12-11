@@ -1,11 +1,11 @@
 // ---- Web (PC): tabbed web viewer beside the chat, with embedded Google and expand mode ----
-import { $, HOME_HOST, api, boardOn, chat2On, codeOn, confirmTwice, coreHooks, fit, h, hostBase, pluginsOn, reviewOn, setReviewOn, toast, view } from "./01-core.js";
-import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
+import {
+  $, api, confirmTwice, h, HOME_HOST, hostBase, S, toast, wide,
+} from "./01-core.js";
+import { restorePane, setPane, show } from "./02-prefs.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachQuote } from "./09-composer.js";
 import { DOCX, addDoc, downloadItem, fullItem, loadShelf, shelfLive, shelfOpen } from "./10-shelf.js";
-import { setCode } from "./12-code.js";
-import { setPlugins } from "./13-plugins.js";
 
 const WEB_TABS_KEY = "deck-web-tabs";
 const WEB_ACTIVE_KEY = "deck-web-active";
@@ -15,7 +15,8 @@ const GOOGLE_EMBED_URL = "https://www.google.com/webhp?igu=1";
 const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
 const googleHomeUrl = () => (deckHost ? GOOGLE_URL : GOOGLE_EMBED_URL);
 
-let webOn = false, webUrl = "", webFrame = null, pendingHostUrl = "";
+let webUrl = "", webFrame = null, pendingHostUrl = "";
+const isWebOn = () => S.pane.k === "web";
 let webTabs = [], webActiveId = "", webTabSeq = 0, webWide = false;
 try { webWide = localStorage.getItem(WEB_WIDE_KEY) === "1"; } catch { /* fine */ }
 
@@ -96,7 +97,6 @@ function webTabLabel(url) {
 }
 function saveWebTabs() {
   try {
-    localStorage.setItem("deck-web", webOn ? webUrl || "1" : "");
     localStorage.setItem(WEB_TABS_KEY, JSON.stringify(webTabs.slice(0, 20).map((t) => ({ id: t.id, url: t.url }))));
     localStorage.setItem(WEB_ACTIVE_KEY, webActiveId || "");
     localStorage.setItem(WEB_WIDE_KEY, webWide ? "1" : "");
@@ -123,7 +123,7 @@ function activeWebTab() {
   return webTabs.find((t) => t.id === webActiveId) || webTabs[0] || null;
 }
 function syncWebWide() {
-  $("#app")?.classList.toggle("webwide", Boolean(webOn && webWide));
+  $("#app")?.classList.toggle("webwide", Boolean(isWebOn() && webWide));
   const btn = $("#webwide");
   if (btn) {
     btn.setAttribute("aria-pressed", String(Boolean(webWide)));
@@ -133,7 +133,7 @@ function syncWebWide() {
 function syncHost(url = "") {
   if (!deckHost) return;
   const r = $("#webbody").getBoundingClientRect(), d = devicePixelRatio;
-  const covered = !webOn || !webUrl || r.width < 40 || r.height < 40
+  const covered = !isWebOn() || !webUrl || r.width < 40 || r.height < 40
     || Boolean(document.querySelector("dialog[open], #tabmenu"));
   if (covered) {
     if (url) pendingHostUrl = url;
@@ -147,7 +147,7 @@ function syncHost(url = "") {
 }
 if (deckHost) {
   let queued = 0;
-  const later = () => { if (webOn && !queued) queued = requestAnimationFrame(() => { queued = 0; syncHost(); }); };
+  const later = () => { if (isWebOn() && !queued) queued = requestAnimationFrame(() => { queued = 0; syncHost(); }); };
   new ResizeObserver(later).observe($("#webbody"));
   window.addEventListener("resize", later);
   const dlgObs = new MutationObserver(later);
@@ -297,39 +297,38 @@ function closeWebTab(id) {
   renderWebTabs();
   saveWebTabs();
 }
-function setWeb(on, { sync = true } = {}) {
-  webOn = on;
-  if (on && reviewOn) setReview(false);
-  if (on && codeOn) setCode(false);
-  if (on && pluginsOn) setPlugins(false);
-  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
-  $("#webpane").hidden = !on;
+function enterWeb({ sync = true } = {}) {
+  $("#webpane").hidden = false;
   syncWebWide();
-  if (on) {
-    if (!webTabs.length) {
-      const url = googleHomeUrl();
-      const tab = { id: `w${++webTabSeq}`, url, title: webTabLabel(url), slot: null, frame: null, loaded: false, req: 0 };
-      webTabs.push(tab);
-      webActiveId = tab.id;
-      webUrl = url;
-    }
-    const cur = activeWebTab();
-    if (cur) {
-      webActiveId = cur.id;
-      webUrl = cur.url;
-      $("#webaddr").value = cur.url;
-      $("#webout").href = cur.url;
-      renderWebTabs();
-      if (!deckHost && !cur.loaded) loadWebTab(cur, cur.url);
-      else syncWebSlots();
-    }
+  if (!webTabs.length) {
+    const url = googleHomeUrl();
+    const tab = { id: `w${++webTabSeq}`, url, title: webTabLabel(url), slot: null, frame: null, loaded: false, req: 0 };
+    webTabs.push(tab);
+    webActiveId = tab.id;
+    webUrl = url;
+  }
+  const cur = activeWebTab();
+  if (cur) {
+    webActiveId = cur.id;
+    webUrl = cur.url;
+    $("#webaddr").value = cur.url;
+    $("#webout").href = cur.url;
+    renderWebTabs();
+    if (!deckHost && !cur.loaded) loadWebTab(cur, cur.url);
+    else syncWebSlots();
   }
   saveWebTabs();
-  syncSplit();
-  fit?.fit();
-  if (sync || !on) syncHost(on && deckHost ? webUrl : "");
+  if (sync) syncHost(deckHost ? webUrl : "");
+}
+function leaveWeb() {
+  $("#webpane").hidden = true;
+  $("#app")?.classList.remove("webwide");
+  saveWebTabs();
+  syncHost("");
+}
+function setWeb(on, { sync = true } = {}) {
+  if (on) setPane({ k: "web" }, { sync });
+  else if (isWebOn()) setPane({ k: "none" });
 }
 async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, tabId = "" } = {}) {
   const url = normalizeWebUrl(raw);
@@ -358,8 +357,8 @@ async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, ta
   $("#webaddr").value = url;
   $("#webout").href = url;
   const reuseLoaded = newTab && !fresh && tab.loaded && tab.url === url && tab.slot;
-  if (!webOn || (showTerm && view !== "term")) { setWeb(true, { sync: false }); if (showTerm) show("term"); }
-  else setWeb(true, { sync: false });
+  if (!isWebOn() || (showTerm && S.view !== "term")) { setPane({ k: "web" }, { sync: false }); if (showTerm) show("term"); }
+  else setPane({ k: "web" }, { sync: false });
   if (reuseLoaded && !deckHost) {
     activateWebTab(tab.id);
     return;
@@ -381,59 +380,66 @@ $("#webwide")?.addEventListener("click", () => {
   webWide = !webWide;
   syncWebWide();
   saveWebTabs();
-  fit?.fit();
+  S.fit?.fit();
   syncHost();
 });
 $("#docreload").onclick = () => { if (reviewDoc) openDoc(reviewDoc, true); };
 $("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); };
 document.addEventListener("click", (e) => {
-  const a = webOn && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
+  const a = isWebOn() && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
   if (!a || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;
   try { if (new URL(a.href).origin === location.origin) return; } catch { return; }
   e.preventDefault(); e.stopPropagation();
   openWeb(a.href, { newTab: true });
 }, true);
-const openLink = (url) => webOn ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener");
+const openLink = (url) => isWebOn() ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener");
 
-// ---- Review (PC): read-only document view beside the chat ----
+// ---- Review (PC): document view beside the chat ----
 let reviewDoc = "", docBodyDoc = "", docRender = 0, docTabs = [], reviewCur = null, docEditing = false, docDirty = false;
-try { docTabs = JSON.parse(localStorage.getItem("deck-review-tabs") || "[]"); } catch { /* none */ }
+const syncDocDirty = () => { S.docDirty = docEditing && docDirty; };
+try {
+  const saved = JSON.parse(localStorage.getItem("deck-review-tabs") || "[]");
+  if (Array.isArray(saved)) docTabs = saved;
+  else if (saved && typeof saved === "object") { docTabs = saved.tabs || []; reviewDoc = saved.doc || ""; }
+} catch { /* none */ }
 const docTitle = (it) => it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
 function saveReview() {
   try {
-    localStorage.setItem("deck-review", reviewOn ? reviewDoc || "1" : "");
-    localStorage.setItem("deck-review-tabs", JSON.stringify(docTabs));
+    localStorage.setItem("deck-review-tabs", JSON.stringify({ tabs: docTabs, doc: reviewDoc }));
   } catch { /* fine */ }
 }
 function clearDocWatch() { clearInterval(linkWatch); linkWatch = 0; }
-function setReviewPane(on) {
-  setReviewOn(on);
-  $("#docpane").hidden = !on;
-  saveReview();
-  if (on) { docTabsRender(); if (reviewCur) watchLinked(reviewCur); }
-  else clearDocWatch();
-}
-function setReview(on) {
-  if (on) {
-    setPlugins(true, "shelf");
-    return;
+function enterReview(withShelf = true) {
+  const showDoc = wide.matches;
+  $("#docpane").hidden = !showDoc;
+  $("#shelf").hidden = !withShelf;
+  $("#app").classList.toggle("plugging", withShelf && !wide.matches);
+  if (withShelf) {
+    $("#shelf").classList.toggle("shut", wide.matches ? !shelfOpen : false);
+    loadShelf();
   }
+  saveReview();
+  if (showDoc) {
+    docTabsRender().then(() => { if (reviewDoc && !reviewCur) openDoc(reviewDoc); });
+    if (reviewCur) watchLinked(reviewCur);
+  }
+}
+function leaveReview() {
   docEditing = false;
   docDirty = false;
-  setReviewPane(false);
-  syncSplit();
-  fit?.fit();
+  syncDocDirty();
+  $("#docpane").hidden = true;
+  $("#shelf").hidden = true;
+  $("#app").classList.remove("plugging");
+  clearDocWatch();
+  saveReview();
+}
+function setReview(on, withShelf = true) {
+  if (on) setPane({ k: "review", shelf: withShelf });
+  else if (S.pane.k === "review") setPane({ k: "none" });
 }
 function openSkillReview(path) {
-  if (webOn) setWeb(false);
-  if (codeOn) setCode(false);
-  if (pluginsOn) setPlugins(false);
-  if (screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (boardOn) setBoard(false);
-  if (chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
-  setReviewPane(true);
-  syncSplit();
-  fit?.fit();
+  setPane({ k: "review", shelf: false });
   show("term");
   return openDoc(`skill:${path}`, true);
 }
@@ -500,10 +506,9 @@ function closeDoc(id, btn = null) {
     docDirty = false;
     reviewDoc = docTabs.at(-1) || "";
     if (reviewDoc) return openDoc(reviewDoc);
-    if (!pluginsOn && reviewOn) {
+    if (S.pane.k === "review" && !S.pane.shelf) {
       saveReview();
-      setReview(false);
-      coreHooks.restoreChat2?.();
+      restorePane();
       return;
     }
   }
@@ -580,6 +585,7 @@ async function openDoc(id, fresh = false) {
         it.text = ta.value;
         skillDocs.set(id, it);
         docDirty = false;
+        syncDocDirty();
         toast("Saved");
       } catch (err) {
         saveBtn.disabled = false;
@@ -593,6 +599,7 @@ async function openDoc(id, fresh = false) {
     }
     ta.addEventListener("input", () => {
       docDirty = ta.value !== (it.text || "");
+      syncDocDirty();
       if (saveBtn) saveBtn.disabled = !docDirty;
     });
     ta.addEventListener("keydown", (e) => {
@@ -653,12 +660,12 @@ function watchLinked(it) {
   if (!it.file?.linked && (it.kind !== "doc" || (it.file && !it.file.type.startsWith("text/")))) return;
   let seen = null;
   linkWatch = setInterval(async () => {
-    if (reviewDoc !== it.id || !reviewOn || view !== "term") { clearDocWatch(); return; }
+    if (reviewDoc !== it.id || !(S.pane.k === "review") || S.view !== "term") { clearDocWatch(); return; }
     if (document.hidden || linkBusy) return;
     linkBusy = true;
     try {
       const key = await docVersion(it).catch(() => null);
-      if (key === null || reviewDoc !== it.id || !reviewOn || view !== "term") return;
+      if (key === null || reviewDoc !== it.id || !(S.pane.k === "review") || S.view !== "term") return;
       if (seen !== null && key !== seen) {
         const keep = $("#docbody").scrollTop;
         await openDoc(it.id, true);
@@ -684,5 +691,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, openDoc, openLink, openSkillReview, openWeb, setReview, setReviewPane, setWeb, webOn };
-coreHooks.docDirty = () => docEditing && docDirty;
+export { docFileUrl, docTitle, enterReview, enterWeb, leaveReview, leaveWeb, openDoc, openLink, openSkillReview, openWeb, setReview, setWeb };

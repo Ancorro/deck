@@ -1,12 +1,13 @@
-// The page's script, loaded as ES modules from deck/static/app/14-start.js:
-// core, prefs, pairing, pad, tabs, terminal, chat, markdown, composer, shelf, review, code, settings, start.
-//
-// Core: shared agent config, consolidated helpers, shared state, the API (every host's sessions through this host), polling.
-const coreHooks = {};
-function registerCoreHooks(hooks) { Object.assign(coreHooks, hooks); }
-const $ = (s) => document.querySelector(s);
+// @ts-check
+// Core: shared agent config, consolidated helpers, single state object S, the API, and live session stream.
+
+/** @param {string} s @returns {HTMLElement | null} */
+const $ = (s) => /** @type {HTMLElement | null} */ (document.querySelector(s));
+
+/** @type {Record<string, string>} */
 const KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", ctrlc: "\x03", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C", enter: "\r" };
-const AGENT_NAME = { claude: "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", agy: "Gemini", acp: "ACP" };
+
+/** @type {AgentSpec[]} */
 const AGENTS = [
   { id: "claude", name: "Claude", glyph: "✳", effort: ["low", "medium", "high", "xhigh", "max"] },
   { id: "codex", name: "Codex", glyph: "❖", effort: ["minimal", "low", "medium", "high", "xhigh"] },
@@ -15,15 +16,21 @@ const AGENTS = [
   { id: "agy", name: "Gemini", glyph: "◭", modelHint: "agy", effort: ["low", "medium", "high", "xhigh", "max"] },
   { id: "acp", name: "ACP", glyph: "◈", noModelList: true },
 ];
+/** @type {Record<string, string>} */
+const AGENT_NAME = Object.fromEntries(AGENTS.map((a) => [a.id, a.name]));
+/** @type {Record<string, string>} */
 const TEXT_LABEL = { shell: "Command", ...Object.fromEntries(AGENTS.map((a) => [a.id, "Prompt (optional)"])) };
+/** @type {Record<string, string>} */
 const ICON = { shell: "›_", ...Object.fromEntries(AGENTS.map((a) => [a.id, a.glyph])), terminal: "$", computer: "▭" };
-// A script key that takes what the user types when it runs: its command uses "$1" ("$2"...), or it names fields.
+/** @type {string[]} */
+const AGENT_TYPES = AGENTS.map((a) => a.id);
+
+/** @param {ButtonItem | null | undefined} b */
 const asksArg = (b) => b?.type === "shell" && (!!b.fields?.length || /\$(\d|\{\d\}|@)/.test(b.text || ""));
-// Agents set up on a host: its settings' `agents` list.
-function agentsOn(s) {
-  return Array.isArray(s.agents) ? s.agents : [];
-}
-// Claude/Codex use the brand marks from the SVG sprite in index.html; other types are text glyphs.
+/** @param {Prefs} s @returns {string[]} */
+const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents : []);
+
+/** @param {string} type @returns {string | SVGSVGElement} */
 function icon(type) {
   if (type !== "claude" && type !== "codex") return ICON[type] || "›_";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -33,18 +40,29 @@ function icon(type) {
   svg.append(use);
   return svg;
 }
-// Each session's logo gets its own colour (its tab and its Agents card), so tabs of the same agent tell apart.
+
 const TINTS = ["#ff6a33", "#3d8bff", "#1fa855", "#a070ff", "#ec4f8f", "#10a5b5", "#c99400"];
-let tintFor = null, tintMap = new Map();
+/** @type {Session[] | null} */
+let tintFor = null;
+/** @type {Map<string, string>} */
+let tintMap = new Map();
+
+/** @param {string} name */
+function hashTint(name) {
+  let i = 7;
+  for (let j = 0; j < name.length; j++) i = (i * 31 + name.charCodeAt(j)) >>> 0;
+  return i % TINTS.length;
+}
+
+/** @param {string} name */
 function tint(name) {
-  if (tintFor !== sessions) {
-    tintFor = sessions;
+  if (tintFor !== S.sessions) {
+    tintFor = S.sessions;
     tintMap = new Map();
     const used = new Set();
-    for (const s of [...sessions].sort((a, b) => a.created - b.created || (a.name < b.name ? -1 : 1))) {
-      let i = 7;
-      for (let j = 0; j < s.name.length; j++) i = (i * 31 + s.name.charCodeAt(j)) >>> 0;
-      i %= TINTS.length;
+    const sorted = [...S.sessions].sort((a, b) => a.created - b.created || (a.name < b.name ? -1 : 1));
+    for (const s of sorted) {
+      let i = hashTint(s.name);
       for (let k = 0; k < TINTS.length && used.has(i); k++) i = (i + 1) % TINTS.length;
       used.add(i);
       tintMap.set(s.name, TINTS[i]);
@@ -52,7 +70,8 @@ function tint(name) {
   }
   return tintMap.get(name) ?? TINTS[0];
 }
-const AGENT_TYPES = Object.keys(AGENT_NAME); // sessions that are agents (not shells or terminals)
+
+/** @param {AgentSpec[] | undefined} specs */
 function applyAgentSpecs(specs) {
   if (!Array.isArray(specs) || !specs.length) return;
   const oldIds = AGENTS.map((a) => a.id);
@@ -66,27 +85,100 @@ function applyAgentSpecs(specs) {
   AGENT_TYPES.splice(0, AGENT_TYPES.length, ...specs.map((a) => a.id));
 }
 
-// ---- shared state ----
-let view = "deck"; // the view on screen: "term" (Terminal, with Review, Code, Web, or Screen) or "board"
-let buttons = []; // the Pad's script keys (/api/buttons)
-let sessions = []; // every host's sessions (/api/sessions/all), named host/name
-let hostsSeen = []; // each host's last answer: online true, false (its last list kept), or null
-let syncSeen = ""; // the shared state's revision (sync.rev) at the last poll
-let term, fit, ws, attached = null; // the xterm.js terminal, its fit addon, the open socket; attached = open session
-let reconnectTimer;
-let reviewOn = false; // Review: the Chat view with a document beside the chat (PC)
-let codeOn = false; // Code: the Chat view with a code editor beside the chat and a file tree for the shelf (PC)
-let boardOn = false; // Board: the Chat view with the Board beside the chat (PC)
-let pluginsOn = false; // Plugins: Antigravity-compatible plugins and MCP App panes beside Chat (PC) or full-screen (phone)
-let chat2On = false; // Two-chat view: a second live chat pane beside Chat on PC, expanded from the right-edge thin column
-let chatNames = new Set(), chatView = null; // chat sessions by name; chatView: the open chat
-let menuReq = null; // the tool row's open menu (openMenu): {rid, btn}
-let menuSession = null; // the session that menu was opened in (placeHarness closes it when another is opened)
-let led = "#ff4f12"; // the host's LED colour from /api/hosts; also the terminal cursor
-let prefs = { agent: "claude", folder: "", yolo: false, theme: "system", palette: "default", font: 13, pcfont: 13 };
-try { Object.assign(prefs, JSON.parse(localStorage.getItem("deck-prefs") || "{}")); } catch { /* defaults */ }
-// PC layout: wide viewport (>= 1100px) or mouse-driven screen (pointer: fine), with ?pc / ?pc=0 override (index.html).
-// Keeps small PC browser windows in the PC UI instead of flipping to the phone UI; html.pc stays in sync with wide.matches.
+// ---- safe storage & utility helpers ----
+/** @param {string} raw @returns {unknown} */
+function safeParse(raw) {
+  try {
+    return /** @type {unknown} */ (JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+/** @template T @param {string} key @param {T} fallback @returns {T} */
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const val = /** @type {T | undefined} */ (safeParse(raw));
+    return val ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** @param {string} key @param {unknown} val @returns {boolean} */
+function writeJson(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {WebSocket | null | undefined} sock @returns {null} */
+function closeSocket(sock) {
+  if (sock) {
+    sock.onclose = null;
+    sock.close();
+  }
+  return null;
+}
+
+/** @param {number | undefined} n @returns {string} */
+function fmtSize(n) {
+  if (typeof n !== "number" || n < 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+// ---- single page state object & typed event bus ----
+/** @type {Prefs} */
+const defaultPrefs = { agent: "claude", folder: "", yolo: false, theme: "system", palette: "default", font: 13, pcfont: 13 };
+
+/** @type {State} */
+const S = {
+  view: "deck",
+  pane: { k: "none" },
+  buttons: [],
+  sessions: [],
+  hostsSeen: [],
+  syncSeen: "",
+  term: null,
+  fit: null,
+  ws: null,
+  attached: null,
+  reconnectTimer: 0,
+  chatNames: new Set(),
+  chatView: null,
+  menuReq: null,
+  menuSession: null,
+  led: "#ff4f12",
+  prefs: Object.assign(defaultPrefs, readJson("deck-prefs", {})),
+  chat2Wanted: false,
+  docDirty: false,
+  codeDirty: false,
+  renaming: false,
+  hasAttachments: false,
+  remoteHost: "",
+};
+
+/** @type {Map<string, Set<(detail: unknown) => void>>} */
+const bus = new Map();
+/** @param {"sync" | "sessions" | "render" | "pair"} name @param {(detail: unknown) => void} fn */
+function onEvent(name, fn) {
+  const set = bus.get(name) || new Set();
+  set.add(fn);
+  bus.set(name, set);
+}
+/** @param {"sync" | "sessions" | "render" | "pair"} name @param {unknown} [detail] */
+function emitEvent(name, detail) {
+  for (const fn of bus.get(name) || []) fn(detail);
+}
+
+// ---- layout & theme media queries ----
 const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
 function isPcLayout() {
   try {
@@ -95,8 +187,10 @@ function isPcLayout() {
     const saved = localStorage.getItem("deck-pc");
     if (saved === "1") return true;
     if (saved === "0") return false;
-  } catch { /* private mode */ }
-  return !!window.__TAURI_INTERNALS__ || wideMq.matches;
+  } catch {
+    return wideMq.matches;
+  }
+  return wideMq.matches;
 }
 function syncPcClass() {
   const on = isPcLayout();
@@ -104,8 +198,10 @@ function syncPcClass() {
   return on;
 }
 syncPcClass();
+
 const wide = {
   get matches() { return isPcLayout(); },
+  /** @param {string} type @param {(ev: MediaQueryListEvent) => void} fn @param {boolean | AddEventListenerOptions} [opts] */
   addEventListener(type, fn, opts) {
     if (type !== "change") return;
     let prev = isPcLayout();
@@ -116,53 +212,73 @@ const wide = {
   },
 };
 const sysDark = window.matchMedia("(prefers-color-scheme: dark)");
-const shownTheme = () => prefs.theme === "system" ? (sysDark.matches ? "dark" : "light") : prefs.theme;
-const fontKey = () => wide.matches ? "pcfont" : "font";
-const font = () => prefs[fontKey()] ?? 13;
-const uiKey = () => wide.matches ? "pcui" : "ui";
-const uiZoom = () => (prefs[uiKey()] ?? 100) / 100;
-const uiTextKey = () => wide.matches ? "pcuitext" : "uitext";
-const uiText = () => (prefs[uiTextKey()] ?? 100) / 100;
+function shownTheme() {
+  if (S.prefs.theme !== "system") return S.prefs.theme;
+  return sysDark.matches ? "dark" : "light";
+}
+const fontKey = () => (wide.matches ? "pcfont" : "font");
+const font = () => Number(S.prefs[fontKey()] ?? 13);
+const uiKey = () => (wide.matches ? "pcui" : "ui");
+const uiZoom = () => Number(S.prefs[uiKey()] ?? 100) / 100;
+const uiTextKey = () => (wide.matches ? "pcuitext" : "uitext");
+const uiText = () => Number(S.prefs[uiTextKey()] ?? 100) / 100;
 const termFont = () => Math.round(font() * uiZoom());
 
-async function listSessions() { return takeSessions(await api("GET", "/api/sessions/all")); }
-function takeSessions(all) {
-  hostsSeen = all.hosts;
-  const v = String(all.sync?.rev ?? "");
-  if (syncSeen && v !== syncSeen) coreHooks.onSyncChange?.();
-  syncSeen = v;
-  return all.hosts.flatMap((x) => x.sessions.filter((s) => s.deck).map((s) => ({ ...s, name: `${x.name}/${s.name}`,
-    host: x.name, offline: x.online === false })));
+/** @typedef {{ hosts: HostSeen[]; sync?: { rev?: string | number } }} SessionsAll */
+
+/** @returns {Promise<Session[]>} */
+async function listSessions() {
+  const data = /** @type {SessionsAll} */ (await api("GET", "/api/sessions/all"));
+  return takeSessions(data);
 }
 
-// Tiny element builder; all user text goes through textContent.
+/** @param {SessionsAll} all @returns {Session[]} */
+function takeSessions(all) {
+  S.hostsSeen = all.hosts;
+  const rev = all.sync?.rev;
+  const v = rev == null ? "" : String(rev);
+  if (S.syncSeen && v !== S.syncSeen) emitEvent("sync");
+  S.syncSeen = v;
+  return all.hosts.flatMap((x) => x.sessions.filter((s) => s.deck).map((s) => ({
+    ...s, name: `${x.name}/${s.name}`, host: x.name, offline: x.online === false,
+  })));
+}
+
+/** @param {HTMLElement} el @param {string} k @param {unknown} v */
+function setAttr(el, k, v) {
+  if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), /** @type {EventListener} */ (v));
+  else if (k === "class" && typeof v === "string") el.className = v;
+  else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") el.setAttribute(k, String(v));
+}
+
+/** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {Record<string, unknown>} [attrs] @param {...unknown} kids @returns {HTMLElementTagNameMap[K]} */
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "class") el.className = v;
-    else if (v != null) el.setAttribute(k, v);
+  for (const [k, v] of Object.entries(attrs)) setAttr(el, k, v);
+  for (const k of kids.flat()) {
+    if (k instanceof Node) el.append(k);
+    else if (typeof k === "string" || typeof k === "number") el.append(String(k));
   }
-  for (const k of kids.flat()) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
   return el;
 }
 
-// Shared modal list & row helpers (#newlist, #movelist, #devlist, #boardbinlist).
+/** @param {{ glyph?: unknown; title: string; sub?: string | null; tag?: string | null; onclick?: EventListener; extra?: unknown[] | null; cls?: string }} cfg */
 function hostRow({ glyph, title, sub, tag, onclick, extra, cls = "" }) {
-  const el = onclick ? h("button", { type: "button", class: `hostrow${cls ? ` ${cls}` : ""}`, onclick })
-    : h("div", { class: `hostrow${cls ? ` ${cls}` : ""}` });
+  const cn = `hostrow${cls ? ` ${cls}` : ""}`;
+  const el = onclick ? h("button", { type: "button", class: cn, onclick }) : h("div", { class: cn });
   if (glyph != null) el.append(h("span", { class: "cicon" }, glyph));
   el.append(h("b", {}, title));
   if (sub != null) el.append(h("span", {}, sub));
   if (tag != null) el.append(h("em", {}, tag));
-  if (extra) el.append(...extra.filter(Boolean));
+  if (extra) el.append(.../** @type {(Node | string)[]} */ (extra.filter(Boolean)));
   return el;
 }
+
+/** @param {HTMLElement} box @param {Node[]} rows @param {string} empty */
 function renderList(box, rows, empty) {
   box.replaceChildren(...(rows.length ? rows : [h("p", { class: "hint" }, empty)]));
 }
 
-// A trash can (outline icon, in the text colour): emoji draw differently on every device.
 function trashIcon() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ticon");
@@ -172,66 +288,116 @@ function trashIcon() {
   return svg;
 }
 
-// The page's own asset version; reloads once nothing active is in progress.
-const ASSETS = document.querySelector('meta[name="deck-assets"]')?.content;
+const ASSETS = /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="deck-assets"]'))?.content;
+/** @type {ReturnType<typeof setInterval> | number} */
 let reloadTimer = 0;
+
+/** @param {string} id */
+function hasInputVal(id) {
+  const el = /** @type {HTMLTextAreaElement | null} */ ($(id));
+  return Boolean(el?.value);
+}
+
+/** @param {string} id */
+function isMicBusy(id) {
+  const el = $(id);
+  return Boolean(el?.classList.contains("on") || el?.classList.contains("busy"));
+}
+
+function isPageBusy() {
+  if (hasInputVal("#msg") || hasInputVal("#chat2msg") || document.querySelector("dialog[open]")) return true;
+  if (S.hasAttachments || isMicBusy("#mic") || isMicBusy("#chat2mic")) return true;
+  return Boolean(S.renaming || document.querySelector("#chips input, #layouts input") || S.docDirty || S.codeDirty);
+}
+
 function reloadWhenIdle() {
   if (reloadTimer) return;
   reloadTimer = setInterval(() => {
-    if (document.visibilityState === "visible" && !$("#msg")?.value && !$("#chat2msg")?.value
-      && !document.querySelector("dialog[open]")
-      && !coreHooks.hasAnyAttachments?.()
-      && !$("#mic")?.classList.contains("on")
-      && !$("#mic")?.classList.contains("busy")
-      && !$("#chat2mic")?.classList.contains("on")
-      && !$("#chat2mic")?.classList.contains("busy")
-      && !coreHooks.isRenaming?.()
-      && !document.querySelector("#chips input, #layouts input")
-      && !coreHooks.docDirty?.()
-      && !coreHooks.codeDirty?.()) location.reload();
+    if (document.visibilityState === "visible" && !isPageBusy()) location.reload();
   }, 2000);
 }
 
-// One Deck on every host: requests to another host go through /peer/<host>.
-const HOME_HOST = document.querySelector('meta[name="deck-host"]')?.content || "";
-const fullName = (n) => !n || n.includes("/") ? n : `${HOME_HOST}/${n}`;
-const hostOf = (n) => n.includes("/") ? n.slice(0, n.indexOf("/")) : HOME_HOST;
-const realName = (n) => n.includes("/") ? n.slice(n.indexOf("/") + 1) : n;
-const hostBase = (host) => !host || host === HOME_HOST ? "" : `/peer/${encodeURIComponent(host)}`;
+// ---- host routing & HTTP API ----
+const HOME_HOST = /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="deck-host"]'))?.content || "";
+/** @param {string | null | undefined} n */
+const fullName = (n) => (!n || n.includes("/") ? (n || "") : `${HOME_HOST}/${n}`);
+/** @param {string} n */
+const hostOf = (n) => (n.includes("/") ? n.slice(0, n.indexOf("/")) : HOME_HOST);
+/** @param {string} n */
+const realName = (n) => (n.includes("/") ? n.slice(n.indexOf("/") + 1) : n);
+/** @param {string | null | undefined} host */
+const hostBase = (host) => (!host || host === HOME_HOST ? "" : `/peer/${encodeURIComponent(host)}`);
+/** @param {string} n */
 const viaHost = (n) => hostBase(hostOf(n));
+
+/** @param {string} path */
 function route(path) {
   const m = path.match(/^\/api\/sessions\/([^/?]+)(.*)$/);
   const n = m && decodeURIComponent(m[1]);
   return n && n.includes("/") ? `${viaHost(n)}/api/sessions/${encodeURIComponent(realName(n))}${m[2]}` : path;
 }
+/** @param {string} n */
 const wsPath = (n) => `${viaHost(n)}/ws/${encodeURIComponent(realName(n))}`;
 const STARTS = /^\/api\/(agent|shell|bug|build|run\/[^/?]+)$/;
-async function api(method, path, body, headers = {}) {
-  const at = method === "POST" && STARTS.test(path) && prefs.hosting === false
-    ? coreHooks.remoteHost?.() || "" : "";
-  const raw = body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof FormData;
-  const hds = raw || body == null ? { ...headers } : { "Content-Type": "application/json", ...headers };
-  const payload = raw || body == null ? body : JSON.stringify(body);
-  const r = await fetch(at ? `${hostBase(at)}${path}` : route(path), { method, headers: hds, body: payload });
-  const v = r.headers.get("X-Deck-Assets");
-  if (ASSETS && v && v !== ASSETS) reloadWhenIdle();
-  const data = await r.json().catch(() => ({}));
-  if (data.unpaired || data.pending) coreHooks.showPairGate?.(data.pending ? "wait" : "help");
-  if (!r.ok) {
-    const err = new Error(data.error || r.statusText);
-    err.status = r.status;
-    if (data.retry) err.retry = true;
-    throw err;
+
+/** @param {unknown} body */
+const isRawBody = (body) => body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof FormData;
+
+/** @param {Response} r @returns {Promise<Record<string, unknown>>} */
+async function readApiJson(r) {
+  try {
+    const val = /** @type {unknown} */ (await r.json());
+    return val && typeof val === "object" ? /** @type {Record<string, unknown>} */ (val) : {};
+  } catch {
+    return {};
   }
+}
+
+/** @param {Response} r @param {Record<string, unknown>} data */
+function makeApiError(r, data) {
+  const err = /** @type {Error & { status?: number; retry?: boolean }} */ (
+    new Error(typeof data.error === "string" ? data.error : r.statusText));
+  err.status = r.status;
+  if (data.retry) err.retry = true;
+  return err;
+}
+
+/** @param {string} method @param {string} path @param {unknown} body @param {Record<string, string>} headers */
+function buildApiReq(method, path, body, headers) {
+  const at = method === "POST" && STARTS.test(path) && S.prefs.hosting === false ? S.remoteHost : "";
+  const isJson = body != null && !isRawBody(body);
+  const hds = isJson ? { "Content-Type": "application/json", ...headers } : { ...headers };
+  const payload = /** @type {BodyInit | null | undefined} */ (isJson ? JSON.stringify(body) : body);
+  return { at, url: at ? `${hostBase(at)}${path}` : route(path), init: { method, headers: hds, body: payload } };
+}
+
+/** @param {string} at @param {Record<string, unknown>} data */
+function qualifySession(at, data) {
   if (at && typeof data.session === "string" && !data.session.includes("/")) data.session = `${at}/${data.session}`;
   return data;
 }
 
+/** @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<Record<string, unknown>>} */
+async function api(method, path, body, headers = {}) {
+  const { at, url, init } = buildApiReq(method, path, body, headers);
+  const r = await fetch(url, init);
+  const v = r.headers.get("X-Deck-Assets");
+  if (ASSETS && v && v !== ASSETS) reloadWhenIdle();
+  const data = await readApiJson(r);
+  if (data.unpaired || data.pending) emitEvent("pair", data.pending ? "wait" : "help");
+  if (!r.ok) throw makeApiError(r, data);
+  return qualifySession(at, data);
+}
+
+/** @param {number} t */
 function clock(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  /** @param {number} n */
   const p = (n) => String(n).padStart(2, "0");
   return s < 3600 ? `${p(Math.floor(s / 60))}:${p(s % 60)}` : `${Math.floor(s / 3600)}:${p(Math.floor((s % 3600) / 60))}:${p(s % 60)}`;
 }
+
+/** @param {number} t */
 function since(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
   if (s < 60) return `${s}s`;
@@ -240,15 +406,35 @@ function since(t) {
   return `${Math.floor(s / 86400)}d`;
 }
 
-// Inline two-tap confirm (no browser dialogs).
+/** @param {HTMLElement} btn @param {string} [label] */
 function confirmTwice(btn, label = "Tap again") {
-  if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; return true; }
-  btn.dataset.label = btn.textContent; btn.dataset.armed = "1"; btn.textContent = label;
-  setTimeout(() => { if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label; } }, 3000);
+  if (btn.dataset.armed) { delete btn.dataset.armed; btn.textContent = btn.dataset.label || ""; return true; }
+  btn.dataset.label = btn.textContent || "";
+  btn.dataset.armed = "1";
+  btn.textContent = label;
+  setTimeout(() => {
+    if (!btn.dataset.armed) return;
+    delete btn.dataset.armed;
+    btn.textContent = btn.dataset.label || "";
+  }, 3000);
   return false;
 }
 
-// Toasts render in a top-layer popover above modal dialogs, with z-index 70 fallback.
+/** @param {HTMLElement} stack @param {boolean} show */
+function syncToastPopover(stack, show) {
+  try {
+    if (show) {
+      if (stack.matches(":popover-open")) stack.hidePopover();
+      stack.showPopover();
+    } else if (!stack.childElementCount) {
+      stack.hidePopover();
+    }
+  } catch {
+    return;
+  }
+}
+
+/** @param {string} text */
 function toast(text) {
   let stack = $("#toasts");
   if (!stack) {
@@ -257,27 +443,33 @@ function toast(text) {
   }
   const el = h("div", { class: "toast" }, text);
   stack.append(el);
-  try { if (stack.matches(":popover-open")) stack.hidePopover(); stack.showPopover(); } catch { /* z-index fallback */ }
-  setTimeout(() => {
-    el.remove();
-    if (!stack.childElementCount) try { stack.hidePopover(); } catch { /* ok */ }
-  }, 4000);
+  syncToastPopover(stack, true);
+  setTimeout(() => { el.remove(); syncToastPopover(stack, false); }, 4000);
 }
-window.toast = toast; // for screen.js
-window.deckPage = { sessions: () => sessions, attached: () => attached, home: HOME_HOST, api, fullName,
-  poll: () => poll(), hostOf, hostBase, uiZoom };
+window.toast = toast;
+window.deckPage = {
+  sessions: () => S.sessions, attached: () => S.attached, home: HOME_HOST, api, fullName,
+  poll: () => poll(), hostOf, hostBase, uiZoom,
+};
 
-// Clipboard fallback on HTTP origins (e.g., iroh 127.0.0.1 tunnels).
+/** @param {string} text */
 async function copyText(text) {
   if (window.isSecureContext && navigator.clipboard) return navigator.clipboard.writeText(text);
-  const t = h("textarea", { style: "position:fixed;opacity:0" }); t.value = text;
-  document.body.append(t); t.select();
-  const ok = document.execCommand("copy"); t.remove();
+  const t = h("textarea", { style: "position:fixed;opacity:0" });
+  t.value = text;
+  document.body.append(t);
+  t.select();
+  const ok = document.execCommand("copy");
+  t.remove();
   if (!ok) throw new Error("copy refused");
 }
 
-// Shared popup menu with listener cleanup, viewport >=8 clamping, and owner toggle.
-let popClose = null, popOwnerClosed = null;
+/** @type {(() => void) | null} */
+let popClose = null;
+/** @type {{ owner: HTMLElement; at: number } | null} */
+let popOwnerClosed = null;
+
+/** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => Node[]} items @param {HTMLElement | null} [owner] */
 function popMenu(x, y, items, owner = null) {
   popClose?.();
   if (owner && popOwnerClosed?.owner === owner && Date.now() - popOwnerClosed.at < 350) {
@@ -285,21 +477,29 @@ function popMenu(x, y, items, owner = null) {
     return null;
   }
   popOwnerClosed = null;
-  const item = (text, run) => h("button", { type: "button", onclick: async (e) => {
-    const btn = e.currentTarget;
-    if (run.length && await run(btn) === false) return;
-    close();
-    if (!run.length) run();
-  } }, text);
+  /** @param {string} text @param {(btn?: HTMLElement) => unknown} run */
+  const item = (text, run) => h("button", {
+    type: "button",
+    onclick: async (/** @type {MouseEvent} */ e) => {
+      const btn = /** @type {HTMLElement} */ (e.currentTarget);
+      if (run.length && await run(btn) === false) return;
+      close();
+      if (!run.length) run();
+    },
+  }, text);
   const menu = h("div", { id: "tabmenu", class: "hpop tabmenu", role: "menu" }, ...items(item));
   const openDlgs = document.querySelectorAll("dialog[open]");
   (openDlgs[openDlgs.length - 1] || document.body).append(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8)) / uiZoom()}px`;
   menu.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8)) / uiZoom()}px`;
+  /** @param {Event} e */
   const away = (e) => {
-    if (e.type === "keydown" ? e.key !== "Escape" : menu.contains(e.target)) return;
-    if (e.type === "pointerdown" && owner && owner.contains(e.target)) popOwnerClosed = { owner, at: Date.now() };
+    const inside = e.type === "keydown"
+      ? /** @type {KeyboardEvent} */ (e).key !== "Escape"
+      : menu.contains(/** @type {Node} */ (e.target));
+    if (inside) return;
+    if (e.type === "pointerdown" && owner && owner.contains(/** @type {Node} */ (e.target))) popOwnerClosed = { owner, at: Date.now() };
     close();
   };
   const close = () => {
@@ -312,11 +512,38 @@ function popMenu(x, y, items, owner = null) {
   return menu;
 }
 
-// Shared pointer-drag / hold-to-drag helper used by Pad, Tabs, Shelf, and Board.
+/** @typedef {{ target: HTMLElement; pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean; [k: string]: unknown }} DragState */
+/** @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown?: (e: PointerEvent) => ({ target: HTMLElement; [k: string]: unknown } | null); immediate?: (st: DragState, e: PointerEvent) => boolean; onHold?: (st: DragState, e: PointerEvent) => void; onStart?: (st: DragState, e: PointerEvent) => void; onMove?: (st: DragState, e: PointerEvent) => void; onEnd?: (st: DragState, e: PointerEvent) => void; onCancel?: (st: DragState) => void; onAbort?: (st: DragState) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
+
+/** @param {HTMLElement} el @param {number} pid */
+function tryCapture(el, pid) {
+  try { el.setPointerCapture?.(pid); } catch { return; }
+}
+
+/** @param {DragState} st @param {PointerEvent} e @param {DragOpts} opts @returns {"cancel" | "abort" | "wait" | "move"} */
+function stepDragMove(st, e, opts) {
+  if (!st.target.isConnected) return "cancel";
+  const far = Math.hypot(e.clientX - st.x, e.clientY - st.y) > (opts.dist ?? 6);
+  if (!st.live) return far ? "abort" : "wait";
+  if (!st.moved) {
+    if (!far && opts.waitMove) return "wait";
+    st.moved = true;
+    opts.onStart?.(st, e);
+  }
+  opts.onMove?.(st, e);
+  return "move";
+}
+
+/** @param {HTMLElement} box @param {DragOpts} opts */
 function startPointerDrag(box, opts) {
-  let st = null, eat = false, eatTimer = 0;
+  /** @type {DragState | null} */
+  let st = null;
+  let eat = false;
+  /** @type {ReturnType<typeof setTimeout> | number} */
+  let eatTimer = 0;
   const clearEat = () => { eat = false; clearTimeout(eatTimer); eatTimer = 0; };
   const armEat = () => { clearEat(); eat = true; eatTimer = setTimeout(clearEat, 0); };
+  /** @param {Event} e */
   const touchStop = (e) => { if (st?.live) e.preventDefault(); };
   const clean = () => {
     if (!st) return;
@@ -326,28 +553,21 @@ function startPointerDrag(box, opts) {
     removeEventListener("pointercancel", end);
     removeEventListener("touchmove", touchStop);
   };
+  /** @param {PointerEvent} e */
   const move = (e) => {
     if (!st || e.pointerId !== st.pid) return;
-    if (!st.target.isConnected) { clean(); opts.onCancel?.(st); st = null; return; }
-    const far = Math.hypot(e.clientX - st.x, e.clientY - st.y) > (opts.dist ?? 6);
-    if (!st.live) {
-      if (far) { clean(); opts.onAbort?.(st); st = null; }
-      return;
-    }
-    if (!st.moved) {
-      if (!far && opts.waitMove) return;
-      st.moved = true;
-      opts.onStart?.(st, e);
-    }
-    opts.onMove?.(st, e);
+    const res = stepDragMove(st, e, opts);
+    if (res === "cancel") { clean(); opts.onCancel?.(st); st = null; }
+    else if (res === "abort") { clean(); opts.onAbort?.(st); st = null; }
   };
+  /** @param {PointerEvent} e */
   const end = (e) => {
-    if (!st || (e && e.pointerId !== undefined && e.pointerId !== st.pid)) return;
+    if (!st || e.pointerId !== st.pid) return;
     const cur = st;
     clean();
     st = null;
-    if (cur.moved || (cur.held && e?.type === "pointerup")) armEat();
-    if (e?.type === "pointercancel") { opts.onCancel?.(cur); return; }
+    if (cur.moved || (cur.held && e.type === "pointerup")) armEat();
+    if (e.type === "pointercancel") { opts.onCancel?.(cur); return; }
     opts.onEnd?.(cur, e);
   };
   box.addEventListener("pointerdown", (e) => {
@@ -358,87 +578,109 @@ function startPointerDrag(box, opts) {
     st = { ...ctx, pid: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, timer: 0, held: false, moved: false, live: false };
     const startHold = () => {
       if (!st || !st.target.isConnected) { clean(); st = null; return; }
-      st.held = true;
-      st.live = true;
-      try { st.target.setPointerCapture?.(st.pid); } catch { /* fine */ }
+      st.held = st.live = true;
+      tryCapture(st.target, st.pid);
       opts.onHold?.(st, e);
     };
-    const imm = opts.immediate?.(st, e);
-    if (imm) {
-      st.live = true;
-      if (!opts.waitMove) { st.moved = true; opts.onStart?.(st, e); }
-    } else if (opts.holdMs) {
-      st.timer = setTimeout(startHold, opts.holdMs);
-    }
+    if (opts.immediate?.(st, e)) { st.live = true; if (!opts.waitMove) { st.moved = true; opts.onStart?.(st, e); } }
+    else if (opts.holdMs) st.timer = setTimeout(startHold, opts.holdMs);
     addEventListener("pointermove", move);
     addEventListener("pointerup", end);
     addEventListener("pointercancel", end);
     addEventListener("touchmove", touchStop, { passive: false });
   });
   box.addEventListener("click", (e) => {
-    if (!eat) return;
-    if (opts.allowClick?.(e.target)) return;
-    clearEat();
-    e.stopPropagation();
-    e.preventDefault();
+    if (!eat || opts.allowClick?.(e.target)) return;
+    clearEat(); e.stopPropagation(); e.preventDefault();
   }, true);
 }
 
-// ---- the column: pushed over one socket (deck/api/sessions.py), polled as a fallback ----
+// ---- optimistic session overlay & live stream ----
+/** @type {Map<string, Session>} */
 const draftSessions = new Map();
+/** @type {Map<string, number>} */
 const pendingDeletes = new Map();
+/** @type {Map<string, { patch: Partial<Session>; until: number }>} */
 const pendingPatches = new Map();
+/** @type {Map<string, { item: Session; until: number }>} */
 const pendingUpserts = new Map();
-let serverSessions = [], draftSeq = 0;
-function isDraft(name) { return Boolean(name && draftSessions.has(fullName(name))); }
-function getDraft(name) { return name ? (draftSessions.get(fullName(name)) || null) : null; }
-function composeSessions(list) {
-  const now = Date.now();
+/** @type {Session[]} */
+let serverSessions = [];
+let draftSeq = 0;
+
+/** @param {string | null | undefined} name */
+const isDraft = (name) => Boolean(name && draftSessions.has(fullName(name)));
+/** @param {string | null | undefined} name */
+const getDraft = (name) => (name ? (draftSessions.get(fullName(name)) || null) : null);
+
+/** @param {number} now */
+function prunePending(now) {
   for (const [k, exp] of pendingDeletes) if (exp <= now) pendingDeletes.delete(k);
-  for (const [k, entry] of pendingPatches) if (entry.until <= now) pendingPatches.delete(k);
-  for (const [k, entry] of pendingUpserts) if (entry.until <= now) pendingUpserts.delete(k);
-  const out = [], seen = new Set();
+  for (const [k, e] of pendingPatches) if (e.until <= now) pendingPatches.delete(k);
+  for (const [k, e] of pendingUpserts) if (e.until <= now) pendingUpserts.delete(k);
+}
+
+/** @param {Session[]} list @returns {Session[]} */
+function composeSessions(list) {
+  prunePending(Date.now());
+  /** @type {Session[]} */
+  const out = [];
+  const seen = new Set();
   for (const s of list) {
     seen.add(s.name);
     if (pendingDeletes.has(s.name)) continue;
     const p = pendingPatches.get(s.name);
     out.push(p ? { ...s, ...p.patch } : s);
   }
-  for (const [k, entry] of pendingUpserts) {
+  for (const [k, e] of pendingUpserts) {
     if (seen.has(k) || pendingDeletes.has(k)) continue;
     const p = pendingPatches.get(k);
-    out.push(p ? { ...entry.item, ...p.patch } : entry.item);
+    out.push(p ? { ...e.item, ...p.patch } : e.item);
   }
   for (const d of draftSessions.values()) out.push(d);
   return out;
 }
+
 function syncLocalSessions() {
-  sessions = composeSessions(serverSessions);
-  coreHooks.onSessions?.(sessions, syncSeen);
+  S.sessions = composeSessions(serverSessions);
+  emitEvent("sessions", { sessions: S.sessions, rev: S.syncSeen });
   render();
 }
-function createDraft({ host = "", type = "claude", computer = false, worktree = false, cwd = "" } = {}) {
-  const targetHost = host || (prefs.hosting === false ? coreHooks.remoteHost?.() : HOME_HOST) || HOME_HOST;
+
+/** @param {string} type @param {boolean} computer */
+function draftLabel(type, computer) {
+  const base = AGENT_NAME[type] || type;
+  if (!computer) return base;
+  return type === "claude" ? "Computer" : `Computer (${base})`;
+}
+
+/** @param {{ host?: string; type?: string; computer?: boolean; worktree?: boolean; cwd?: string }} [opts] */
+function createDraft(opts = {}) {
+  const type = opts.type || "claude";
+  const targetHost = opts.host || (S.prefs.hosting === false ? S.remoteHost : HOME_HOST) || HOME_HOST;
   const name = `${targetHost}/draft-${Date.now().toString(36)}-${++draftSeq}`;
-  const baseLabel = AGENT_NAME[type] || type;
-  const label = computer ? (type === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
+  const nowSec = Math.floor(Date.now() / 1000);
+  /** @type {Session} */
   const draft = {
-    name, host: targetHost, label, title: "New chat", type, model: "", effort: "",
-    computer: !!computer, worktree: !!worktree, cwd: cwd || "",
-    chat: true, deck: true, running: true, created: Math.floor(Date.now() / 1000),
-    activity: Math.floor(Date.now() / 1000), state: "your_turn", preview: "", snippet: "",
-    status: [], options: [], draft: true, customTitle: false, committing: false,
+    name, host: targetHost, label: draftLabel(type, Boolean(opts.computer)), title: "New chat", type, model: "", effort: "",
+    computer: Boolean(opts.computer), worktree: Boolean(opts.worktree), cwd: opts.cwd || "",
+    chat: true, deck: true, running: true, created: nowSec, activity: nowSec,
+    state: "your_turn", preview: "", snippet: "", status: [], options: [],
+    draft: true, customTitle: false, committing: false,
   };
   draftSessions.set(name, draft);
   syncLocalSessions();
   return draft;
 }
+
+/** @param {string} name @param {boolean} [sync] */
 function dropDraft(name, sync = true) {
-  const key = fullName(name);
-  if (!draftSessions.delete(key)) return false;
+  if (!draftSessions.delete(fullName(name))) return false;
   if (sync) syncLocalSessions();
   return true;
 }
+
+/** @param {string} name @param {number} [ttlMs] */
 function markPendingDelete(name, ttlMs = 8000) {
   const key = fullName(name);
   pendingDeletes.set(key, Date.now() + ttlMs);
@@ -446,44 +688,47 @@ function markPendingDelete(name, ttlMs = 8000) {
   serverSessions = serverSessions.filter((s) => s.name !== key);
   syncLocalSessions();
 }
-function clearPendingDelete(name) {
-  pendingDeletes.delete(fullName(name));
-}
+
+/** @param {string} name */
+function clearPendingDelete(name) { pendingDeletes.delete(fullName(name)); }
+
+/** @param {string} name @param {Partial<Session>} patch @param {number} [ttlMs] */
 function patchSession(name, patch, ttlMs = 8000) {
   const key = fullName(name);
   const draft = draftSessions.get(key);
-  if (draft) {
-    Object.assign(draft, patch);
-    syncLocalSessions();
-    return;
-  }
+  if (draft) { Object.assign(draft, patch); syncLocalSessions(); return; }
   const prev = pendingPatches.get(key)?.patch || {};
   pendingPatches.set(key, { patch: { ...prev, ...patch }, until: Date.now() + ttlMs });
   syncLocalSessions();
 }
+
+/** @param {string} name */
 function clearSessionPatch(name) {
-  const key = fullName(name);
-  if (pendingPatches.delete(key)) syncLocalSessions();
+  if (pendingPatches.delete(fullName(name))) syncLocalSessions();
 }
+
+/** @param {Session | null | undefined} row @param {string} [host] @param {number} [ttlMs] */
 function upsertSession(row, host = HOME_HOST, ttlMs = 8000) {
-  if (!row || !row.name) return;
+  if (!row?.name) return;
   const targetHost = row.host || host || HOME_HOST;
   const name = row.name.includes("/") ? row.name : `${targetHost}/${row.name}`;
   const item = { ...row, name, host: targetHost, deck: row.deck !== false, offline: false };
   pendingDeletes.delete(name);
   pendingUpserts.set(name, { item, until: Date.now() + ttlMs });
   const idx = serverSessions.findIndex((s) => s.name === name);
-  if (idx >= 0) serverSessions = [...serverSessions.slice(0, idx), item, ...serverSessions.slice(idx + 1)];
-  else serverSessions = [...serverSessions, item];
+  serverSessions = idx >= 0
+    ? [...serverSessions.slice(0, idx), item, ...serverSessions.slice(idx + 1)]
+    : [...serverSessions, item];
   syncLocalSessions();
 }
+
+/** @param {Session[]} list */
 function shown(list) {
   for (const s of list) pendingUpserts.delete(s.name);
   serverSessions = list;
-  sessions = composeSessions(list);
-  coreHooks.onSessions?.(sessions, syncSeen);
-  render();
+  syncLocalSessions();
 }
+
 async function poll() {
   try {
     shown(await listSessions());
@@ -491,17 +736,27 @@ async function poll() {
     setPulse("NO LINK", "offline");
   }
 }
-let liveSock = null, liveWait = 1000, liveLast = "", liveTimer = 0;
+
+/** @type {WebSocket | null} */
+let liveSock = null;
+let liveWait = 1000;
+let liveLast = "";
+/** @type {ReturnType<typeof setTimeout> | number} */
+let liveTimer = 0;
+
 function connectLive() {
-  clearTimeout(liveTimer); liveTimer = 0;
+  clearTimeout(liveTimer);
+  liveTimer = 0;
   if (liveSock || document.visibilityState !== "visible") return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const sock = liveSock = new WebSocket(`${proto}://${location.host}/api/sessions/stream`);
   sock.onopen = () => { liveWait = 1000; };
   sock.onmessage = (e) => {
-    if (e.data === liveLast) return;
-    liveLast = e.data;
-    try { shown(takeSessions(JSON.parse(e.data))); } catch (err) { console.error(err); }
+    const raw = String(e.data);
+    if (raw === liveLast) return;
+    liveLast = raw;
+    const parsed = /** @type {SessionsAll | undefined} */ (safeParse(raw));
+    if (parsed?.hosts) shown(takeSessions(parsed));
   };
   sock.onclose = () => {
     if (liveSock === sock) liveSock = null;
@@ -511,51 +766,35 @@ function connectLive() {
     liveWait = Math.min(liveWait * 2, 30000);
   };
 }
-function liveOn() { return liveSock?.readyState === WebSocket.OPEN; }
-function dropLive() { clearTimeout(liveTimer); liveTimer = 0; if (liveSock) { const s = liveSock; liveSock = null; s.onclose = null; s.close(); } liveLast = ""; }
 
+const liveOn = () => liveSock?.readyState === WebSocket.OPEN;
+function dropLive() {
+  clearTimeout(liveTimer);
+  liveTimer = 0;
+  liveSock = closeSocket(liveSock);
+  liveLast = "";
+}
+
+/** @param {string} text @param {string} cls */
 function setPulse(text, cls) {
-  $("#pulse").hidden = cls !== "offline";
-  $("#pulse").className = `lcd ${cls}`;
-  $("#pulsetext").textContent = text;
+  const pulse = $("#pulse"), txt = $("#pulsetext");
+  if (pulse) { pulse.hidden = cls !== "offline"; pulse.className = `lcd ${cls}`; }
+  if (txt) txt.textContent = text;
 }
 
 function render() {
   setPulse("", "");
-
-  coreHooks.onRender?.();
+  emitEvent("render");
 }
-
-const setView = (v) => { view = v; };
-const setButtons = (v) => { buttons = v; };
-const setPrefs = (v) => { prefs = v; };
-const setTerm = (v) => { term = v; };
-const setFit = (v) => { fit = v; };
-const setWs = (v) => { ws = v; };
-const setAttached = (v) => { attached = v; };
-const setReconnectTimer = (v) => { reconnectTimer = v; };
-const setReviewOn = (v) => { reviewOn = v; };
-const setCodeOn = (v) => { codeOn = v; };
-const setBoardOn = (v) => { boardOn = v; };
-const setPluginsOn = (v) => { pluginsOn = v; };
-const setChat2On = (v) => { chat2On = v; };
-const setChatNames = (v) => { chatNames = v; };
-const setChatView = (v) => { chatView = v; };
-const setMenuReq = (v) => { menuReq = v; };
-const setMenuSession = (v) => { menuSession = v; };
-const setLed = (v) => { led = v; };
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  view, setView, buttons, setButtons, sessions, hostsSeen, syncSeen,
-  term, setTerm, fit, setFit, ws, setWs, attached, setAttached, reconnectTimer, setReconnectTimer,
-  reviewOn, setReviewOn, codeOn, setCodeOn, boardOn, setBoardOn, pluginsOn, setPluginsOn, chat2On, setChat2On, chatNames, setChatNames, chatView, setChatView,
-  menuReq, setMenuReq, menuSession, setMenuSession, led, setLed, prefs, setPrefs,
+  S, onEvent, emitEvent, readJson, writeJson, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
-  shown, poll, connectLive, liveOn, dropLive, setPulse, render, coreHooks, registerCoreHooks,
+  shown, poll, connectLive, liveOn, dropLive, setPulse, render,
   isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
   patchSession, clearSessionPatch, upsertSession,
 };

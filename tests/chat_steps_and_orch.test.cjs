@@ -61,10 +61,10 @@ function loadStepsEnv() {
 
 test('chatBlock renders steps blocks as checklist widgets', () => {
   const { chatBlock } = loadStepsEnv();
-  const a = chatBlock({ kind: 'steps', items: [{ title: 'One', status: 'done' }, { title: 'Two', status: 'in_progress' }] });
+  const a = chatBlock({ name: 'h/s1', tools: new Map(), outs: new Map() }, { kind: 'steps', items: [{ title: 'One', status: 'done' }, { title: 'Two', status: 'in_progress' }] });
   assert.equal(a.tag, 'details');
   assert.match(a.className, /\bcsteps\b/);
-  const b = chatBlock({ kind: 'steps', items: [] });
+  const b = chatBlock({ name: 'h/s1', tools: new Map(), outs: new Map() }, { kind: 'steps', items: [] });
   assert.equal(b.tag, 'details');
   assert.match(b.className, /\bcsteps\b/);
 });

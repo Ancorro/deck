@@ -48,27 +48,30 @@ function loadHistoryEnv(opts = {}) {
   const msgBox = makeBox(opts.msg || "");
   const chat2Box = makeBox(opts.chat2msg || "");
   const calls = { closePalette: [], fitMsg: 0, sync: 0, keep: 0, sync2: 0, keep2: 0 };
-  let attached = opts.attached ?? "h/s1";
+  const S = {
+    attached: opts.attached ?? "h/s1",
+    chatView: opts.chatView ?? { name: "h/s1", userHistory: [] },
+    menuSession: null,
+  };
   let chat2Name = opts.chat2Name ?? "h/s2";
-  let chatView = opts.chatView ?? { name: "h/s1", userHistory: [] };
   let chat2View = opts.chat2View ?? { name: "h/s2", userHistory: [] };
 
   const ctx = {
     $: (sel) => (sel === "#msg" ? msgBox : sel === "#chat2msg" ? chat2Box : null),
-    get attached() { return attached; },
-    set attached(v) { attached = v; },
+    S,
+    sidePane: { get name() { return chat2Name; }, set name(v) { chat2Name = v; }, get view() { return chat2View; }, set view(v) { chat2View = v; } },
+    get attached() { return S.attached; },
+    set attached(v) { S.attached = v; },
     get chat2Name() { return chat2Name; },
     set chat2Name(v) { chat2Name = v; },
-    get chatView() { return chatView; },
-    set chatView(v) { chatView = v; },
+    get chatView() { return S.chatView; },
+    set chatView(v) { S.chatView = v; },
     get chat2View() { return chat2View; },
     set chat2View(v) { chat2View = v; },
     drafts: {},
     sessionAttaches: new Map(),
     draftFor: null,
     chat2DraftFor: null,
-    menuSession: null,
-    setMenuSession: () => {},
     closePalette: (k) => calls.closePalette.push(k),
     fitMsg: () => { calls.fitMsg++; },
     syncHasText: () => { calls.sync++; },
@@ -226,9 +229,9 @@ test("wiring checks: palette runs before history, peer messages excluded, and bo
   );
   assert.match(
     chatSrc,
-    /\$\("#chat2msg"\)\?\.addEventListener\("keydown", \(e\) => \{\s*if \(handleChat2PaletteKey\(e\)\) return;\s*if \(handleChat2HistoryKey\(e\)\) return;/,
+    /function onChat2Keydown\(e\) \{\s*if \(handleChat2PaletteKey\(e\) \|\| handleChat2HistoryKey\(e\)\) return;/,
   );
-  assert.match(chatSrc, /const peerFrom = AGENT_FROM\.test\(ev\.from \|\| ""\) \? ev\.from : "";\s*if \(!peerFrom\) \{/);
+  assert.match(chatSrc, /const peerFrom = AGENT_FROM\.test\(ev\.from \|\| ""\) \? \(ev\.from \|\| ""\) : "";\s*if \(!peerFrom\) \{/);
   assert.match(chatSrc, /recordSentMessage\(v\.name, rawVal\);/);
   assert.match(composerSrc, /recordSentMessage\(target, rawTyped\);/);
 });

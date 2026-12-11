@@ -1,8 +1,7 @@
 // ---- Deck: pad ----
 import {
-  $, AGENTS, AGENT_NAME, HOME_HOST, ICON, TEXT_LABEL, agentsOn, api, asksArg,
-  buttons, clock, confirmTwice, fullName, h, hostBase, icon, poll, prefs, realName,
-  route, sessions, setButtons, startPointerDrag, toast, wide,
+  $, AGENT_NAME, AGENTS, agentsOn, api, asksArg, clock, confirmTwice, fullName, h, HOME_HOST, hostBase, ICON, icon,
+  poll, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide,
 } from "./01-core.js";
 import { saveState } from "./02-prefs.js";
 import { scriptMenu } from "./05-tabs.js";
@@ -22,20 +21,20 @@ $("#edit .types").replaceChildren(
 const BUTTONS_CACHE_KEY = "deck-buttons-cache";
 try {
   const cachedBtns = JSON.parse(localStorage.getItem(BUTTONS_CACHE_KEY) || "null");
-  if (Array.isArray(cachedBtns) && cachedBtns.length) setButtons(cachedBtns);
+  if (Array.isArray(cachedBtns) && cachedBtns.length) S.buttons = cachedBtns;
 } catch { /* defaults */ }
 
 async function loadButtons() {
-  if (buttons.length) { renderPad(); applyScriptShut(); }
+  if (S.buttons.length) { renderPad(); applyScriptShut(); }
   const fresh = await api("GET", "/api/buttons");
-  setButtons(fresh);
+  S.buttons = fresh;
   try { localStorage.setItem(BUTTONS_CACHE_KEY, JSON.stringify(fresh)); } catch { /* private mode */ }
   renderPad();
   applyScriptShut();
 }
 
 function runFor(b) {
-  const mine = sessions.filter((s) => s.button === b.id);
+  const mine = S.sessions.filter((s) => s.button === b.id);
   return mine.find((s) => s.running) || null;
 }
 
@@ -62,16 +61,16 @@ $("#padadd").onclick = () => {
 };
 function applyScriptShut() {
   const box = $("#padscripts"), btn = $("#scriptsbtn"), cnt = $("#scriptscount"), dlgCnt = $("#scriptsdlgcount"), empty = $("#scriptsempty");
-  const show = Boolean(prefs.scripts || buttons.length);
+  const show = Boolean(S.prefs.scripts || S.buttons.length);
   if (box) box.hidden = !show;
-  if (cnt) { cnt.textContent = String(buttons.length); cnt.hidden = !buttons.length; }
-  if (dlgCnt) dlgCnt.textContent = String(buttons.length);
-  if (empty) empty.hidden = buttons.length > 0;
+  if (cnt) { cnt.textContent = String(S.buttons.length); cnt.hidden = !S.buttons.length; }
+  if (dlgCnt) dlgCnt.textContent = String(S.buttons.length);
+  if (empty) empty.hidden = S.buttons.length > 0;
   if (btn) {
-    const runs = buttons.map(runFor).filter(Boolean);
+    const runs = S.buttons.map(runFor).filter(Boolean);
     btn.classList.toggle("lit", runs.length > 0);
     btn.classList.toggle("needs", runs.some((r) => r.state === "needs_you"));
-    btn.title = buttons.length ? `Scripts (${buttons.length})` : "Scripts";
+    btn.title = S.buttons.length ? `Scripts (${S.buttons.length})` : "Scripts";
   }
 }
 $("#scriptsbtn")?.addEventListener("click", () => {
@@ -89,7 +88,7 @@ $("#scriptsdlg")?.addEventListener("click", (e) => {
 function renderPad() {
   if (padBusy) return;
   const rank = (b, i) => { const p = padOrder.indexOf(b.id); return p < 0 ? i + padOrder.length : p; };
-  const ordered = buttons.map((b, i) => ({ b, i, r: rank(b, i) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.b);
+  const ordered = S.buttons.map((b, i) => ({ b, i, r: rank(b, i) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.b);
   const pad = $("#pad");
   const k = ordered.map((b) => {
     const run = runFor(b);
@@ -130,7 +129,7 @@ startPointerDrag($("#pad"), {
     st.cell.classList.remove("lifted");
     padBusy = false;
     if (st.moved) savePadOrder();
-    else if (st.held) openEdit(buttons.find((b) => b.id === st.cell.dataset.id));
+    else if (st.held) openEdit(S.buttons.find((b) => b.id === st.cell.dataset.id));
   },
 });
 $("#pad").addEventListener("contextmenu", (e) => { if (e.target.closest(".cell")) e.preventDefault(); });
@@ -207,7 +206,7 @@ function showRun(name, label) {
     if (text !== null && text !== box.textContent) { box.textContent = text; if (atEnd) box.scrollTop = box.scrollHeight; }
     await poll().catch(() => {});
     if (runName !== name) return;
-    const s = sessions.find((x) => x.name === name);
+    const s = S.sessions.find((x) => x.name === name);
     seen ||= !!s;
     if (s ? !s.running : seen || ++unseen > 10) {
       $("#runstate").textContent = !s ? "closed" : s.exit === "0" || s.exit === 0 ? "done" : `exited ${s.exit ?? ""}`.trim();
@@ -298,8 +297,8 @@ async function openAsk(target) {
   $("#askyolowrap").hidden = build || arg || target.type === "pi";
   $("#askyolo").checked = !build && (target.yolo ?? true);
   if ($("#askwtwrap")) { $("#askwtwrap").hidden = build || arg; $("#askwt").checked = false; }
-  const builders = agentsOn(prefs).filter((a) => !AGENTS.find((x) => x.id === a)?.noBuild);
-  const builderAgent = builders.includes(prefs.agent) ? prefs.agent : builders[0] || "claude";
+  const builders = agentsOn(S.prefs).filter((a) => !AGENTS.find((x) => x.id === a)?.noBuild);
+  const builderAgent = builders.includes(S.prefs.agent) ? S.prefs.agent : builders[0] || "claude";
   if (build) {
     const rb = $("#askform").querySelector(`input[name=agent][value=${builderAgent}]`);
     if (rb) rb.checked = true;
@@ -387,7 +386,7 @@ function openEdit(b) {
   const names = [...new Set([HOME_HOST, ...hostList.map((x) => x.name), ...(b?.host ? [b.host] : [])])];
   runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n)));
   runOn.value = b?.host && b.host !== HOME_HOST ? b.host : "";
-  form.elements.yolo.checked = b?.yolo ?? prefs.yolo;
+  form.elements.yolo.checked = b?.yolo ?? S.prefs.yolo;
   const tRadio = form.querySelector(`input[name=type][value=${b?.type || "claude"}]`);
   if (tRadio) tRadio.checked = true;
   syncLabel();
@@ -423,7 +422,7 @@ $("#buildwith").onclick = () => { dlg.close(); openAsk("build"); };
 const bug = $("#bug");
 $("#bugbtn").onclick = () => {
   $("#bugtext").value = ""; $("#bugerr").textContent = "";
-  const who = AGENT_NAME[prefs.agent] || "your Default agent";
+  const who = AGENT_NAME[S.prefs.agent] || "your Default agent";
   $("#bughint").textContent = `Starts ${who} (Default agent) in Deck's checkout to fix the bug and commit the fix locally. It pushes and deploys later.`;
   bug.showModal(); $("#bugtext").focus();
 };

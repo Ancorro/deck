@@ -1,12 +1,10 @@
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, HOME_HOST, api, boardOn, chat2On, codeOn, coreHooks, fit, h, hostBase, hostsSeen, pluginsOn, popMenu, reviewOn, setPluginsOn, shownTheme, toast, view, wide,
+  $, api, h, HOME_HOST, hostBase, popMenu, S, shownTheme, toast, wide,
 } from "./01-core.js";
-import { screenOn, setBoard, setScreen, show, syncSplit } from "./02-prefs.js";
+import { setPane, show } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
-import { loadShelf, shelfOpen } from "./10-shelf.js";
-import { openLink, setReviewPane, setWeb, webOn } from "./11-review.js";
-import { setCode } from "./12-code.js";
+import { openLink } from "./11-review.js";
 
 const MCP_APPS_PROTOCOL = "2026-01-26";
 const PROXIED_METHODS = new Set([
@@ -179,19 +177,13 @@ window.addEventListener("message", async (ev) => {
   }
 });
 
-function savePluginState() {
-  try {
-    localStorage.setItem("deck-plugins", JSON.stringify({ on: pluginsOn, id: activePluginId }));
-  } catch { /* fine */ }
-}
-
 function extUiPlugins() {
   return pluginList.filter((p) => p.enabled && p.hasUi && !p.builtin);
 }
 
 function syncPluginTabs() {
   const ext = extUiPlugins();
-  const activeExt = pluginsOn && view === "term" ? ext.find((p) => p.key === activePluginId) : null;
+  const activeExt = S.pane.k === "plugin" && S.view === "term" ? ext.find((p) => p.key === activePluginId) : null;
   const drop = $("#plugindropbtn");
   if (drop) {
     drop.classList.toggle("on", !!activeExt);
@@ -205,7 +197,7 @@ function openPluginsMenu(btn) {
   if (!ext.length) return;
   const r = btn.getBoundingClientRect();
   popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
-    const isOn = pluginsOn && view === "term" && activePluginId === p.key;
+    const isOn = S.pane.k === "plugin" && S.view === "term" && activePluginId === p.key;
     const el = item("", () => {
       setPlugins(true, p.key);
       show("term");
@@ -230,11 +222,13 @@ function renderPluginViewTabs() {
 
   const codeAnchor = $("#codetab") || $("#screentab") || nav.querySelector('button[data-view="board"]');
   for (const p of nativePlugins) {
+    const isOn = S.view === "term" && ((p.key === "shelf" && S.pane.k === "review" && S.pane.shelf)
+      || (S.pane.k === "plugin" && activePluginId === p.key));
     const btn = h("button", {
       type: "button",
       "data-view": `plugin:${p.key}`,
       "data-plugin": p.key,
-      class: `plugintabbtn${pluginsOn && view === "term" && activePluginId === p.key ? " on" : ""}`,
+      class: `plugintabbtn${isOn ? " on" : ""}`,
       title: p.description || p.displayName,
     }, h("span", { class: "tl" }, p.displayName));
     nav.insertBefore(btn, codeAnchor || null);
@@ -255,56 +249,39 @@ function renderPluginViewTabs() {
   syncPluginTabs();
 }
 
-function setPlugins(on, pid = "") {
-  if (on) {
-    const enabledUi = pluginList.filter((p) => p.enabled && p.hasUi);
-    const req = pid ? findPlugin(pid) : null;
-    const cur = activePluginId ? findPlugin(activePluginId) : null;
-    const chosen = (req && req.enabled && req.hasUi) ? req.key
-      : (cur && cur.enabled && cur.hasUi) ? cur.key
-        : (enabledUi[0]?.key || "");
-    if (!chosen) {
-      setPluginsOn(false);
-      setReviewPane(false);
-      $("#app").classList.remove("plugging");
-      $("#pluginpane").hidden = true;
-      $("#shelf").hidden = true;
-      syncSplit();
-      syncPluginTabs();
-      savePluginState();
-      return;
-    }
-    activePluginId = chosen;
+function enterPlugin(pid) {
+  const enabledUi = extUiPlugins();
+  const req = pid ? findPlugin(pid) : null;
+  const cur = activePluginId ? findPlugin(activePluginId) : null;
+  const chosen = (req && req.enabled && req.hasUi && !req.builtin) ? req.key
+    : (cur && cur.enabled && cur.hasUi && !cur.builtin) ? cur.key
+      : (enabledUi[0]?.key || "");
+  if (!chosen) {
+    leavePlugin();
+    S.pane = { k: "none" };
+    return;
   }
-  setPluginsOn(on);
-  if (on && webOn) setWeb(false);
-  if (on && codeOn) setCode(false);
-  if (on && screenOn) { setScreen(false); window.deckScreen?.onShow("term"); }
-  if (on && boardOn) setBoard(false);
-  if (on && chat2On) coreHooks.setChat2?.(false, "", { suspend: true });
-  $("#app").classList.toggle("plugging", on);
-  if (!on) {
-    setReviewPane(false);
-    $("#pluginpane").hidden = true;
-    $("#shelf").hidden = true;
-  } else if (activePluginId === "shelf") {
-    $("#pluginpane").hidden = true;
-    setReviewPane(wide.matches);
-    $("#shelf").hidden = false;
-    $("#shelf").classList.toggle("shut", wide.matches ? !shelfOpen : false);
-    loadShelf();
-  } else {
-    setReviewPane(false);
-    $("#shelf").hidden = true;
-    $("#pluginpane").hidden = false;
-    if (activeIframeFor !== activePluginId || !activeIframe) {
-      mountPluginApp(activePluginId);
-    }
+  activePluginId = chosen;
+  $("#app").classList.add("plugging");
+  $("#pluginpane").hidden = false;
+  if (activeIframeFor !== activePluginId || !activeIframe) {
+    mountPluginApp(activePluginId);
   }
-  syncSplit();
   syncPluginTabs();
-  savePluginState();
-  fit?.fit();
+}
+function leavePlugin() {
+  $("#app").classList.remove("plugging");
+  $("#pluginpane").hidden = true;
+  syncPluginTabs();
+}
+function setPlugins(on, pid = "") {
+  if (!on) {
+    if (S.pane.k === "plugin" || S.pane.k === "review") setPane({ k: "none" });
+    return;
+  }
+  if (pid === "shelf") { setPane({ k: "review", shelf: true }); return; }
+  const id = pid || activePluginId || extUiPlugins()[0]?.key || "";
+  if (id) setPane({ k: "plugin", id });
 }
 
 function pluginBadges(p) {
@@ -332,7 +309,6 @@ async function mountPluginApp(pid, { forceReload = false } = {}) {
   activeToolResult = null;
   activeIframe = null;
   activeIframeFor = "";
-  savePluginState();
   const titleEl = $("#plugintitle");
   if (titleEl) {
     titleEl.replaceChildren(
@@ -385,7 +361,7 @@ async function openPluginApp(pid, { forceReload = false } = {}) {
     show("term");
     return;
   }
-  const already = pluginsOn && activePluginId === p.key;
+  const already = (S.pane.k === "plugin") && activePluginId === p.key;
   if (forceReload && !already) {
     activeIframeFor = "";
     activeIframe = null;
@@ -444,10 +420,10 @@ function renderSettingsPlugins() {
 
 async function loadPlugins(hostNames = null) {
   if (Array.isArray(hostNames)) knownPluginHosts = hostNames.filter(Boolean);
-  const offline = new Set((hostsSeen || []).filter((x) => x.online === false).map((x) => x.name));
+  const offline = new Set((S.hostsSeen || []).filter((x) => x.online === false).map((x) => x.name));
   const peers = [...new Set([
     ...knownPluginHosts,
-    ...(hostsSeen || []).map((x) => x.name),
+    ...(S.hostsSeen || []).map((x) => x.name),
   ])].filter((name) => name && name !== HOME_HOST && !offline.has(name));
   const hosts = [HOME_HOST, ...peers];
   const seq = ++loadSeq;
@@ -496,4 +472,4 @@ $("#pluginstop")?.addEventListener("click", async () => {
   toast("Plugin stopped");
 });
 
-export { activePlugin, loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins, syncPluginTabs };
+export { activePlugin, enterPlugin, leavePlugin, loadPlugins, openPluginApp, pluginList, renderSettingsPlugins, rethemePlugins, setPlugins, syncPluginTabs };

@@ -16,7 +16,7 @@ test("Settings lists no hosts, and the name is the whole Deck's", () => {
 });
 
 test('Build on another host goes through the peer proxy, never to its site', () => {
-  assert.match(part('01-core'), /const hostBase = \(host\) => !host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`;/);
+  assert.match(part('01-core'), /const hostBase = \(host\) => \(!host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`\);/);
   assert.match(source, /api\("POST", `\$\{hostBase\(at\)\}\/api\/build`/);
   assert.doesNotMatch(source, /location\.href = `\$\{target\.dataset\.url\}/);
 });

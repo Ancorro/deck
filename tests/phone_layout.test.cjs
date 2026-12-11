@@ -178,14 +178,14 @@ const fnSrc = (js, head) => js.slice(js.indexOf(head), js.indexOf("\n}\n", js.in
 test("a settings reload keeps the open Model menu; opening another session closes it", () => {
   const vm = require("node:vm");
   const body = fnSrc(app("02-prefs.js"), "function placeHarness");
-  const tail = body.slice(body.lastIndexOf("\n  //", body.indexOf("closeMenu()")));  // the closing rule, on its own
+  const line = body.split("\n").find((l) => l.includes("closeMenu()"));
   let closed = 0;
-  const ctx = { menuReq: { rid: "m1" }, menuSession: "deck-agy-1", attached: "deck-agy-1", closeMenu: () => { closed++; } };
-  vm.runInNewContext(`function rule() {${tail}; this.rule = rule;`, ctx);
+  const ctx = { S: { menuReq: { rid: "m1" }, menuSession: "deck-agy-1", attached: "deck-agy-1" }, closeMenu: () => { closed++; } };
+  vm.runInNewContext(`function rule() { ${line} }; this.rule = rule;`, ctx);
   ctx.rule(); assert.equal(closed, 0, "same session: the menu stays open");
-  ctx.attached = "deck-claude-2"; ctx.rule(); assert.equal(closed, 1, "another session: its menu goes");
-  ctx.menuReq = null; ctx.rule(); assert.equal(closed, 1, "no menu open: nothing to close");
-  assert.match(app("09-composer.js"), /setMenuReq\(\{ rid, btn \}\); setMenuSession\(attached\);/);
+  ctx.S.attached = "deck-claude-2"; ctx.rule(); assert.equal(closed, 1, "another session: its menu goes");
+  ctx.S.menuReq = null; ctx.rule(); assert.equal(closed, 1, "no menu open: nothing to close");
+  assert.match(app("09-composer.js"), /S\.menuReq = \{ rid, btn \}; S\.menuSession = S\.attached;/);
 });
 
 test("a menu on a button far along a phone's key row is pulled back onto the screen", () => {
@@ -196,7 +196,7 @@ test("a menu on a button far along a phone's key row is pulled back onto the scr
   const pop = { style, parentElement: { getBoundingClientRect: () => box },
     getBoundingClientRect: () => rect(parseFloat(style.left) || 0, 220) };
   const btn = { getBoundingClientRect: () => btnRect, closest: () => null };
-  const ctx = { $: () => pop, menuReq: { btn }, wide: { matches: false }, uiZoom: () => 1 };
+  const ctx = { $: () => pop, S: { menuReq: { btn } }, wide: { matches: false }, uiZoom: () => 1 };
   vm.runInNewContext(`${src}; this.placeMenu = placeMenu;`, ctx);
   ctx.placeMenu();
   assert.equal(style.left, "180px", "right edge on the box's right edge (260 + 220 would end at 480 of 400)");

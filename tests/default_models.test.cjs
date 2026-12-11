@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../deck/static/app/13-settings.js'), 'utf8');
 const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
-const agentCfg = core.slice(core.indexOf('const AGENT_NAME'), core.indexOf('const TEXT_LABEL'));
+const agentCfg = core.slice(core.indexOf('const AGENTS ='), core.indexOf('const TEXT_LABEL'));
 
 test('each agent has a data-driven default model menu and keeps an unavailable saved choice', async () => {
   const mkBox = () => ({ children: [], replaceChildren(...c) { this.children = c; } });
@@ -16,7 +16,7 @@ test('each agent has a data-driven default model menu and keeps an unavailable s
     $: (s) => s === '#setmodels' ? setmodels : s === '#setefforts' ? setefforts : s === '#setform' ? { elements: { 'model-pi': select } } : s === '#seterr' ? {} : {},
     HOME_HOST: 'a', document: { activeElement: null },
     hostList: [{ name: 'a' }, { name: 'b' }],
-    prefs: { model: { pi: 'old' } },
+    S: { prefs: { model: { pi: 'old' } } },
     api: async (_, url) => { asked.push(url); return { data: [{ model: 'new', displayName: 'New' }] }; },
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children }),
   };
@@ -47,8 +47,8 @@ test('editing two default models keeps the other choices, including clearing one
   const calls = [];
   const context = {
     $: () => ({ addEventListener: (_, fn) => { handler = fn; } }),
-    prefs: { model: { claude: 'opus', codex: 'old-model' } },
-    saveSetting: async (fields) => { calls.push(fields); Object.assign(context.prefs, fields); },
+    S: { prefs: { model: { claude: 'opus', codex: 'old-model' } } },
+    saveSetting: async (fields) => { calls.push(fields); Object.assign(context.S.prefs, fields); },
   };
   const start = source.indexOf('$("#setform").addEventListener("change"');
   const end = source.indexOf('$("#setform").onsubmit', start);
@@ -69,8 +69,8 @@ test('editing and clearing default effort sends the cleared key for server merge
   const calls = [];
   const context = {
     $: () => ({ addEventListener: (_, fn) => { handler = fn; } }),
-    prefs: { effort: { claude: 'high', codex: 'medium' } },
-    saveSetting: async (fields) => { calls.push(fields); Object.assign(context.prefs, fields); },
+    S: { prefs: { effort: { claude: 'high', codex: 'medium' } } },
+    saveSetting: async (fields) => { calls.push(fields); Object.assign(context.S.prefs, fields); },
   };
   const start = source.indexOf('$("#setform").addEventListener("change"');
   const end = source.indexOf('$("#setform").onsubmit', start);

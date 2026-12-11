@@ -33,31 +33,33 @@ test('Code, Web, and Stream are separate view tabs between Chat and Board, with 
   assert.match(css, /#app\.coding #codetree:not\(\[hidden\]\) \{ display: flex; order: 3; \}/);
 });
 
-test('every view switch knows Code and Web: the tab, show(), Web, Stream, Board, and Plugins clear it', () => {
-  assert.match(prefs, /\["term", "code", "web", "screen", "board"\]\.includes\(v\)/);
-  assert.match(prefs, /setWeb\(v === "web"\); setCode\(v === "code"\)/);
-  assert.match(prefs, /webOn \? "web" : codeOn \? "code" : "term"/);
-  assert.match(prefs, /if \(on && codeOn\) setCode\(false\);/); // Screen & Board
-  const plugins = read('deck/static/app/13-plugins.js');
-  assert.match(plugins, /if \(on && webOn\) setWeb\(false\);\s*if \(on && codeOn\) setCode\(false\);/); // setPlugins
-  assert.match(code, /if \(on && webOn\) setWeb\(false\);\s*if \(on && reviewOn\) setReview\(false\);\s*if \(on && pluginsOn\) setPlugins\(false\);/);
+test('every view switch goes through the unified Pane state machine so Code, Web, Review, Stream, Board, and Plugins never overlap', () => {
+  assert.match(prefs, /const PANES = \{/);
+  for (const k of ['none:', 'review:', 'web:', 'code:', 'board:', 'screen:', 'plugin:', 'chat2:']) {
+    assert.ok(prefs.includes(k), `PANES handles ${k}`);
+  }
+  assert.match(prefs, /PANES\[S\.pane\.k\]\.leave\(\);[\s\S]*?S\.pane = next;[\s\S]*?PANES\[next\.k\]\.enter\(next, opts\);/);
+  assert.match(code, /function setCode\(on\) \{[\s\S]*?setPane\(\{ k: "code" \}\)/);
 });
 
-test('Shelf and Review are one native plugin, external plugins use a dropdown, and models cache in localStorage', () => {
+test('Shelf and Review use the unified review pane, external plugins use a dropdown, and models cache in localStorage', () => {
   const plugins = read('deck/static/app/13-plugins.js');
+  const review = read('deck/static/app/11-review.js');
   const composer = read('deck/static/app/09-composer.js');
   const start = read('deck/static/app/14-start.js');
   assert.match(plugins, /nativePlugins = uiPlugins\.filter\(\(p\) => p\.builtin\)/);
   assert.match(plugins, /extPlugins = uiPlugins\.filter\(\(p\) => !p\.builtin\)/);
   assert.match(plugins, /id: "plugindropbtn"/);
-  assert.match(plugins, /activePluginId === "shelf"[\s\S]*?setReviewPane\(wide\.matches\)[\s\S]*?\$\("#shelf"\)\.hidden = false/);
+  assert.match(review, /function enterReview\(withShelf = true\)[\s\S]*?\$\("#docpane"\)\.hidden = !showDoc;[\s\S]*?\$\("#shelf"\)\.hidden = !withShelf;/);
   assert.match(composer, /MODELS_CACHE_KEY = "deck-models-cache"/);
   assert.match(start, /preloadModels\(\)/);
 });
 
 test('an update never reloads the page over unsaved code', () => {
-  assert.match(core, /reloadTimer = setInterval\(\(\) => \{[\s\S]*?!coreHooks\.codeDirty\?\.\(\)\) location\.reload\(\);/);
+  assert.match(core, /function isPageBusy\(\)[\s\S]*?S\.docDirty \|\| S\.codeDirty/);
+  assert.match(core, /reloadTimer = setInterval\(\(\) => \{\s*if \(document\.visibilityState === "visible" && !isPageBusy\(\)\) location\.reload\(\);/);
   assert.match(code, /const codeDirty = \(\) => codeTabs\.some\(\(t\) => t\.dirty\);/);
+  assert.match(code, /const syncCodeDirty = \(\) => \{ S\.codeDirty = codeDirty\(\); \};/);
 });
 
 test('CodeMirror loads by bare names that the import map pins, every file with a hash', () => {

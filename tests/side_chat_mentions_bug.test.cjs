@@ -55,8 +55,7 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
   const ctx = {
     HOME_HOST: 'cloud',
     AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
-    sessions,
-    prefs: { sessionagents: true },
+    S: { sessions, prefs: { sessionagents: true } },
     isDraft: (n) => n.includes('draft-'),
     realName: (n) => (n.includes('/') ? n.split('/').slice(1).join('/') : n),
     hostOf: (n) => (n.includes('/') ? n.split('/')[0] : 'cloud'),
@@ -93,7 +92,7 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
   assert.equal(withMentions('email foo@bar.com', 'cloud/current'), 'email foo@bar.com');
 
   // Note when sessionagents is off
-  ctx.prefs.sessionagents = false;
+  ctx.S.prefs.sessionagents = false;
   const offOut = withMentions('check @ml-run', 'cloud/current');
   assert.match(offOut, /"Agents can see sessions" is off in Deck Settings/);
 });
@@ -153,5 +152,5 @@ test('Skill shelf items have right-click menu with Disable/Enable support', () =
   assert.match(shelfJs, /saveSetting\(\{ disabled_skills: next \}\)/);
   assert.match(shelfJs, /item\(off \? "Enable" : "Disable"/);
   assert.match(shelfJs, /oncontextmenu: \(e\) => skillContextMenu\(/);
-  assert.match(composerJs, /const disabled = new Set\(prefs\.disabled_skills \|\| \[\]\);/);
+  assert.match(composerJs, /const disabled = new Set\(S\.prefs\.disabled_skills \|\| \[\]\);/);
 });

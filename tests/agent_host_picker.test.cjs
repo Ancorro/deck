@@ -38,6 +38,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
     poll: async () => {}, openSession: (name) => calls.push({ opened: name }),
     openChat2: (name) => calls.push({ openedChat2: name }),
     newShell: () => {}, toast: (message) => calls.push({ error: message }),
+    saveSetting: async (fields) => { calls.push({ saved: fields }); Object.assign(prefs, fields); },
     opened: [],
   };
   vm.createContext(ctx);
@@ -202,4 +203,26 @@ test('openNew with pane=chat2 and choose-each-time off opens default agent direc
   await ctx.openNew('', false, { pane: 'chat2' });
   assert.equal(dialog.shown, 0);
   assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
+});
+
+test('Default agent "Last used": the agent a session starts with becomes the next default', async () => {
+  // user 2026-12-11: "each new session Previous agent used Not the set default"
+  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude', agentlast: true };
+  const { ctx, calls, list } = picker(null, prefs);
+  await ctx.openNew('', true);  // hold +: choose Codex this time
+  await list.children.find((row) => row.children[1].children[0] === 'Codex').onclick();
+  assert.deepEqual({ ...calls.find((c) => c.saved).saved }, { agent: 'codex' });
+  calls.length = 0;
+  await ctx.openNew();  // a plain + now starts Codex
+  assert.equal(calls[0].draft.type, 'codex');
+  assert.ok(!calls.some((c) => c.saved));  // same agent: nothing to save
+});
+
+test('a fixed Default agent never follows the last session', async () => {
+  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude' };
+  const { ctx, calls, list } = picker(null, prefs);
+  await ctx.openNew('', true);
+  await list.children.find((row) => row.children[1].children[0] === 'Codex').onclick();
+  assert.ok(!calls.some((c) => c.saved));
+  assert.equal(prefs.agent, 'claude');
 });

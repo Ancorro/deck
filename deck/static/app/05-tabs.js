@@ -14,7 +14,7 @@ import {
   setOptimisticWorking, showOptimisticSending, swapChats, syncChat2Picker,
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
-import { hostLabel, hostList } from "./13-settings.js";
+import { hostLabel, hostList, saveSetting } from "./13-settings.js";
 
 let tabOrder = prefs.tabs || [], tabDrag = false;
 function renderChips() {
@@ -419,6 +419,8 @@ async function startOn(path, body, host = "") {
 }
 async function startAgent(type, computer = false, host = "", worktree = false, { pane = "" } = {}) {
   const draft = createDraft({ host, type, computer, worktree });
+  // Default agent "Last used" (user 2026-12-11: "each new session Previous agent used Not the set default")
+  if (prefs.agentlast && type !== prefs.agent) saveSetting({ agent: type }).catch(() => {});
   if (pane === "chat2") {
     openChat2(draft.name);
     if (typeof wide !== "undefined" && wide?.matches) $("#chat2msg")?.focus();

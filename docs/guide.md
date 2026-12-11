@@ -71,7 +71,7 @@ The column left of the terminal. Shut, it is a strip of tab icons (on a PC, each
 
 Contents, top to bottom:
 
-1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. Holding `+` (or right-clicking it on a PC) always opens the picker.
+1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. With Default agent set to **Last used** (`agentlast`), every agent session started (from `+` or the picker) saves its agent as `agent`, so the next `+` opens the agent used last. Holding `+` (or right-clicking it on a PC) always opens the picker.
 2. **Session tabs**, oldest first. With more than one host, tabs are grouped under each host's name (this host first, "offline" when unreachable), each group with its own `+`.
 3. **Scripts**: opens the **Scripts** modal (`#scriptsdlg`) with all script keys and **+ New script** (shown when Settings → General → Advanced → Scripts is on or any script exists; see [Scripts](#scripts)).
 4. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
@@ -505,7 +505,7 @@ Sections not marked (tab) are in General, in this order on a PC; on a phone Gene
 | Hosts (tab) | Site order | `order` |
 | Hosts (tab) | Open another host when this one is down (phone app only; stored in the app) | — |
 | Logins | Shared agent and tool sign-ins (Claude Code, Codex, OpenCode, GitHub, Gemini (agy), Hugging Face): **Log in**, or **Switch account** once signed in (see [Logins](#logins)) | — |
-| New sessions | Choose agent each time; Default agent (shown when it is off; every agent, those not set up on this host marked) | `agentpick`, `agent` |
+| New sessions | Choose agent each time; Default agent (shown when it is off; **Last used** first, then every agent, those not set up on this host marked) | `agentpick`, `agent`, `agentlast` |
 | New sessions | Skip permissions (YOLO) by default | `yolo` |
 | New sessions | Default folder (replaces `~/work` for agent sessions) | `folder` |
 | New sessions | Default model (every agent, and Computer sessions) | `model` |
@@ -575,6 +575,7 @@ Settings → General → Logins lists the shared sign-in state across Deck's hos
 | `sampling` | `{plan\|build: {temperature, top_p, top_k}}`; merged; `""` or `null` clears a value | — | Shared |
 | `agentpick` | Boolean: `+` asks which agent; off starts `agent` | `true` | Shared |
 | `agent` | Default agent: `+` with `agentpick` off, and the key builder | `claude` | Shared |
+| `agentlast` | Default agent is **Last used**: each agent session started becomes `agent` | `false` | Shared |
 | `start` | `term`, `deck`, `agents`. Legacy: Deck always opens on Terminal | `term` | Shared |
 
 Page state, written by the page so every browser and the phone app open where the last one left off:

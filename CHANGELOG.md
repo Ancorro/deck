@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Added **Last used** to Settings → General → New sessions → Default agent (`agentlast`): each agent session you start becomes the default, so `+` opens the agent you used last.
 - Added **Switch account** beside each signed-in tool in Settings → General → Logins (`POST /api/logins/{tool}?switch=1`): a tab signs the tool out and runs its login again; machine notes with `bin/switch-login.py` handle the tools whose login comes from a stored token.
 - Embedded a full Chrome browser window (`--new-window`) inside the Deck Chrome window's Web pane (`deck/chrome_pane.py`, `POST /api/chrome/pane`), reparented into the Deck window with Deck's duplicate tab/address bar hidden: Chrome tabs, bookmarks bar, address bar, extensions, passwords, sync, and Google sign-in all work natively inside the pane, and links clicked in chat open as real Chrome tabs. Removed the WebView2 desktop window so there is one PC app (Chrome app mode) and removed the popup Sign in workaround.
 - Added a **Chrome** row to Settings → General → Logins on the PC: **Sign in** opens Chrome's sign-in page in the Deck Chrome window's own profile (`deck/chrome_window.py`, `GET /api/chrome`, `POST /api/chrome/signin`, this PC only), so its extensions, passwords and sync come in.

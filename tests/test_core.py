@@ -250,6 +250,9 @@ def test_agentpick_setting_saves_and_agents_installed_lists_known_types(monkeypa
     assert settings.settings()["agentpick"] is True
     settings.save_settings({"agentpick": False, "agent": "codex"})
     assert settings.settings()["agentpick"] is False and settings.settings()["agent"] == "codex"
+    assert settings.settings()["agentlast"] is False  # Default agent "Last used" is off until chosen
+    settings.save_settings({"agentlast": True})
+    assert settings.settings()["agentlast"] is True and settings.settings()["agent"] == "codex"
 
 
 def test_computer_session_passes_desktop_mcp_to_all_agents(tmp_path, monkeypatch):

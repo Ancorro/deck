@@ -50,7 +50,8 @@ LAYOUT_FLAGS = ("nopad", "nofeed", "nobottom", "msgshut")
 QUICK_KEYS = ("harness", "esc", "tab", "stab", "ctrlc", "up", "down", "left", "right", "enter")
 STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder", "host")
 STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
-DEFAULTS = {"agent": "claude", "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
+DEFAULTS = {"agent": "claude", "agentlast": False, "agentpick": True,
+            "folder": "", "yolo": False, "hosting": True, "debug": False,
             "theme": "system", "palette": "default", "font": 13, "pcfont": 13, "ui": 100,
             "pcui": 100, "uitext": 100, "pcuitext": 100,
             "composer": True,
@@ -307,6 +308,8 @@ def _save_settings_locked(raw: dict) -> dict:
         s["scriptshut"] = bool(raw["scriptshut"])
     if "agentpick" in raw:  # + asks which agent (on), or starts Default agent `agent` straight away (off; user)
         s["agentpick"] = bool(raw["agentpick"])
+    if "agentlast" in raw:  # Default agent "Last used": each agent session started becomes `agent` (05-tabs.js
+        s["agentlast"] = bool(raw["agentlast"])  # startAgent; user 2026-12-11: "each new session Previous agent used")
     if "scripts" in raw:  # the Scripts bar shows when on, or when a script exists (04-pad.js applyScriptShut; user)
         s["scripts"] = bool(raw["scripts"])
     if "hostshut" in raw:  # hosts whose sessions the tab column hides under their header (05-tabs.js toggleHost)

@@ -297,9 +297,10 @@ function openSettings() {
   if (f.statusfmt) f.statusfmt.value = prefs.statusfmt || "";
   f.agentpick.checked = prefs.agentpick !== false;
   const here = agentsOn(prefs), agents = Object.keys(AGENT_NAME);
-  $("#setagent").replaceChildren(...agents.map((a) => h("option", { value: a },
+  const lastName = AGENT_NAME[prefs.agent] ? ` (now ${AGENT_NAME[prefs.agent]})` : "";
+  $("#setagent").replaceChildren(h("option", { value: "last" }, `Last used${lastName}`), ...agents.map((a) => h("option", { value: a },
     here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)));
-  f.agent.value = agents.includes(prefs.agent) ? prefs.agent : here[0] || "claude";
+  f.agent.value = prefs.agentlast ? "last" : agents.includes(prefs.agent) ? prefs.agent : here[0] || "claude";
   $("#setagentwrap").hidden = prefs.agentpick !== false;
   f.hosting.checked = prefs.hosting !== false; f.debug.checked = !!prefs.debug; f.scripts.checked = !!prefs.scripts;
   if (f.git_checkpoints) f.git_checkpoints.checked = !!prefs.git_checkpoints;
@@ -411,6 +412,7 @@ function syncSettingControls(fields) {
     if (!el || typeof v === "object") continue;
     if (el.type === "checkbox") el.checked = !!v;
     else if (k === "stt_model") { el.value = v || "auto"; updateSttHint(); }
+    else if (k === "agent" && prefs.agentlast) el.value = "last";
     else el.value = v ?? "";
   }
   if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
@@ -478,6 +480,8 @@ $("#setform").addEventListener("change", (e) => {
     if (el.value) effort[kind] = el.value; else delete effort[kind];
     return saveSetting({ effort: { ...effort, [kind]: el.value } });
   }
+  // Default agent: "Last used" keeps `agent` and follows each agent session started (05-tabs.js startAgent)
+  if (el.name === "agent") return saveSetting(el.value === "last" ? { agentlast: true } : { agent: el.value, agentlast: false });
   const key = el.name === "font" ? fontKey() : el.name === "ui" ? uiKey() : el.name === "uitext" ? uiTextKey() : el.name;
   const value = el.type === "checkbox" ? el.checked
     : (el.type === "range" || el.name === "ui" || el.name === "uitext") ? +el.value

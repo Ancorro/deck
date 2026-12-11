@@ -1,11 +1,9 @@
 package main
 
-// The Chrome app window (user 2026-12-10: "do Chrome app mode, keep the current one as well for now"): Deck's page in
-// Chrome's app mode (`--app`: no tabs or address bar), a second window choice beside the WebView2 one
-// (window_windows.go). It uses its own Chrome profile, so its logins are kept apart from the user's own Chrome, and it
-// opens a DevTools port so Playwright MCP can attach as it does to the WebView2 window. It has no window.deckHost, so
-// the page treats it as a regular browser (the Web pane uses frames and Deck's proxy). Edge, also Chromium, stands in
-// when Chrome is missing; the default browser when neither is there.
+// The Deck Chrome app window: Deck's page in Chrome's app mode (`--app`: no tabs or address bar), with its own Chrome
+// profile (%LOCALAPPDATA%\deck\chrome) so extensions, passwords, sync, and logins persist apart from the user's main
+// browser, and a loopback DevTools port (default 9224) for Playwright MCP and the embedded Chrome Web pane
+// (deck/chrome_pane.py). Edge, also Chromium, stands in when Chrome is missing; the default browser when neither is.
 
 import (
 	"errors"

@@ -78,7 +78,7 @@ def open_signin() -> None:
     exe = chrome()
     if not exe:
         raise ValueError("Chrome (or Edge) isn't installed on this PC")
-    subprocess.Popen([exe, f"--app=http://127.0.0.1:{config.PORT}/?pc", f"--user-data-dir={profile()}",
+    subprocess.Popen([exe, f"--app=http://127.0.0.1:{config.PORT}/?pc&chrome=1", f"--user-data-dir={profile()}",
                       "--no-first-run", "--no-default-browser-check", "--window-size=1500,950",
                       f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import agents, auth, chrome_window, config, logins, screen, sessions, settings, site, store
+from .. import agents, auth, chrome_pane, chrome_window, config, logins, screen, sessions, settings, site, store
 from . import access, bad_request, read_json_obj, ws_pipe
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -370,6 +370,17 @@ async def chrome_signin(request):
     return web.json_response({"ok": True})
 
 
+async def chrome_pane_cmd(request):
+    """Control the embedded Chrome Web pane inside the Deck Chrome app window (Windows, this PC only)."""
+    if not access.is_local(request):
+        raise web.HTTPForbidden()
+    body = await read_json_obj(request)
+    try:
+        return web.json_response(await chrome_pane.handle(body))
+    except ValueError as e:
+        return bad_request(e)
+
+
 async def get_hosts(_):
     return web.json_response(settings.hosts())
 
@@ -707,6 +718,7 @@ def routes() -> list:
         web.post("/api/logins/{tool}", start_login),
         web.get("/api/chrome", get_chrome),
         web.post("/api/chrome/signin", chrome_signin),
+        web.post("/api/chrome/pane", chrome_pane_cmd),
         web.post("/api/transcribe", transcribe),
         web.get("/api/transcribe/models", transcribe_models),
         web.get("/ws/transcribe", transcribe_ws),

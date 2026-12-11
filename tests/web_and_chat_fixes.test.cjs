@@ -71,12 +71,11 @@ test("Web pane iframes undo the UI-size zoom so Playwright clicks inside them la
   assert.match(css, /#webbody iframe \{ zoom: calc\(1 \/ var\(--uizoom, 1\)\); \}/);
 });
 
-test("Web pane Sign in opens Google's login in its own window and reloads the pane after", () => {
+test("Web pane in Deck Chrome app uses /api/chrome/pane and has no popup sign-in button", () => {
   const html = read("deck/static/index.html");
-  assert.match(html, /id="websignin"/);
+  assert.doesNotMatch(html, /id="websignin"/);
   const reviewJs = read("deck/static/app/11-review.js");
-  assert.match(reviewJs, /window\.open\(SIGNIN_URL, "deck-signin", "popup/);
-  assert.match(reviewJs, /addEventListener\("focus", [\s\S]*?loadWebTab\(cur, cur\.url\)[\s\S]*?\{ once: true \}/);
-  assert.match(reviewJs, /if \(deckHost\) \$\("#websignin"\)\?\.remove\(\);/);
+  assert.match(reviewJs, /\/api\/chrome\/pane/);
+  assert.match(reviewJs, /display-mode: standalone/);
   assert.doesNotMatch(reviewJs, /allow-top-navigation/);
 });

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from deck import chrome_window, server
+from deck import chrome_pane, chrome_window, server
 from deck.api import access
 
 
@@ -83,3 +83,20 @@ async def test_signin_route_reports_a_failure(client, monkeypatch):
     monkeypatch.setattr(chrome_window, "open_signin", fail)
     r = await client.post("/api/chrome/signin")
     assert r.status == 400 and "isn't installed" in (await r.json())["error"]
+
+
+async def test_pane_route_is_local_only_and_validates_url(client, monkeypatch):
+    monkeypatch.setattr(access, "is_local", lambda r: False)
+    assert (await client.post("/api/chrome/pane", json={"t": "hide"})).status in (401, 403)
+    monkeypatch.setattr(access, "is_local", lambda r: True)
+
+    async def fake_handle(msg):
+        if msg.get("url") and not chrome_pane.valid_url(msg["url"]):
+            raise ValueError("only http(s) URLs are allowed")
+        return {"ok": True, "got": msg.get("t")}
+
+    monkeypatch.setattr(chrome_pane, "handle", fake_handle)
+    r = await client.post("/api/chrome/pane", json={"t": "web", "url": "javascript:alert(1)"})
+    assert r.status == 400
+    r = await client.post("/api/chrome/pane", json={"t": "web", "url": "https://www.google.com/"})
+    assert r.status == 200 and await r.json() == {"ok": True, "got": "web"}

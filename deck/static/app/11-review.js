@@ -12,7 +12,16 @@ const WEB_ACTIVE_KEY = "deck-web-active";
 const WEB_WIDE_KEY = "deck-web-wide";
 const GOOGLE_URL = "https://www.google.com/";
 const GOOGLE_EMBED_URL = "https://www.google.com/webhp?igu=1";
-const deckHost = typeof window.deckHost === "function" ? window.deckHost : null;
+const isLocalHost = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+const isChromeApp = isLocalHost && (
+  window.matchMedia?.("(display-mode: standalone)")?.matches
+  || new URLSearchParams(location.search).get("chrome") === "1"
+);
+const deckHost = typeof window.deckHost === "function"
+  ? window.deckHost
+  : isChromeApp
+    ? (raw) => api("POST", "/api/chrome/pane", JSON.parse(raw))
+    : null;
 const googleHomeUrl = () => (deckHost ? GOOGLE_URL : GOOGLE_EMBED_URL);
 
 let webOn = false, webUrl = "", webFrame = null, pendingHostUrl = "";
@@ -130,9 +139,9 @@ function syncWebWide() {
     btn.title = webWide ? "Show chat beside viewer" : "Expand viewer (hide chat)";
   }
 }
-function syncHost(url = "") {
+function syncHost(url = "", { reload = false } = {}) {
   if (!deckHost) return;
-  const r = $("#webbody").getBoundingClientRect(), d = devicePixelRatio;
+  const r = $("#webbody").getBoundingClientRect();
   const covered = !webOn || !webUrl || r.width < 40 || r.height < 40
     || Boolean(document.querySelector("dialog[open], #tabmenu"));
   if (covered) {
@@ -142,8 +151,9 @@ function syncHost(url = "") {
   }
   const sendUrl = url || pendingHostUrl;
   pendingHostUrl = "";
-  deckHost(JSON.stringify({ t: sendUrl ? "web" : "bounds", url: sendUrl,
-    x: r.left * d, y: r.top * d, w: r.width * d, h: r.height * d })).catch(() => {});
+  deckHost(JSON.stringify({ t: sendUrl ? "web" : "bounds", url: sendUrl, reload,
+    x: r.left, y: r.top, w: r.width, h: r.height,
+    iw: window.innerWidth, ih: window.innerHeight, dpr: devicePixelRatio })).catch(() => {});
 }
 if (deckHost) {
   let queued = 0;
@@ -153,6 +163,11 @@ if (deckHost) {
   const dlgObs = new MutationObserver(later);
   for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
   new MutationObserver(later).observe(document.body, { childList: true });
+  if (isChromeApp) {
+    window.addEventListener("pagehide", () => {
+      navigator.sendBeacon?.("/api/chrome/pane", new Blob([JSON.stringify({ t: "hide" })], { type: "application/json" }));
+    });
+  }
 }
 function renderWebTabs() {
   const strip = $("#webtabs");
@@ -190,7 +205,7 @@ function directWebFrame(url) {
     sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
     allow: "clipboard-write; fullscreen" });
 }
-async function loadWebTab(tab, url) {
+async function loadWebTab(tab, url, { reload = false } = {}) {
   tab.url = url;
   tab.title = webTabLabel(url);
   tab.loaded = true;
@@ -205,7 +220,7 @@ async function loadWebTab(tab, url) {
   if (deckHost) {
     webFrame = null;
     body.replaceChildren();
-    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url));
+    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url, { reload }));
     return;
   }
   if (!tab.slot) {
@@ -385,16 +400,7 @@ $("#webwide")?.addEventListener("click", () => {
   syncHost();
 });
 $("#docreload").onclick = () => { if (reviewDoc) openDoc(reviewDoc, true); };
-$("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); };
-// Sign in (browser and Chrome window only): Google's own Sign in link tries to take over the whole Deck page, which the
-// frame sandbox blocks, and Google's login page refuses to load in a frame. So sign in in a small window of the same
-// browser profile, then reload the pane when Deck gets focus back so the frame picks up the login cookies.
-const SIGNIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.google.com%2F";
-if (deckHost) $("#websignin")?.remove();
-$("#websignin")?.addEventListener("click", () => {
-  window.open(SIGNIN_URL, "deck-signin", "popup,width=520,height=700");
-  window.addEventListener("focus", () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url); }, { once: true });
-});
+$("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) loadWebTab(cur, cur.url, { reload: true }); };
 document.addEventListener("click", (e) => {
   const a = webOn && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0 && e.target.closest?.("a[href]");
   if (!a || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return;

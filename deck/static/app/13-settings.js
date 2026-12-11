@@ -155,7 +155,9 @@ async function renderLogins(box, { fresh = false, only = "" } = {}) {
     rows.push(h("div", { class: "setlogin" },
       h("span", { class: "loginname" }, t.name),
       h("span", { class: "loginwhat", title: what }, what),
-      t.signedin ? h("span", { class: "loginok" }, "✓ Signed in")
+      t.signedin ? h("span", { class: "loginok" }, "✓ Signed in",
+        h("button", { type: "button", class: "ghost small", title: `Sign out of ${t.name} and sign in with another account`,
+          onclick: (e) => startLogin(only || HOME_HOST, t, box, only, e.currentTarget, true) }, "Switch account"))
         : h("button", { type: "button", class: "ghost small", onclick: (e) => startLogin(target, t, box, only, e.currentTarget) }, "Log in")));
   }
   const chrome = only ? null : await chromeRow(box);
@@ -189,10 +191,10 @@ async function chromeSignin(box, btn) {
   } catch (e) { toast(e.message); }
   finally { if (btn.isConnected) btn.disabled = false; }
 }
-async function startLogin(host, t, box, only, btn = null) {
+async function startLogin(host, t, box, only, btn = null, switching = false) {
   if (btn) btn.disabled = true;
   try {
-    const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}`);
+    const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}${switching ? "?switch=1" : ""}`);
     const name = host === HOME_HOST ? session : `${host}/${session}`;
     for (let i = 0; i < 20 && !sessions.some((s) => s.name === fullName(name)); i++) {
       await poll(); await new Promise((r) => setTimeout(r, 250));
@@ -201,6 +203,7 @@ async function startLogin(host, t, box, only, btn = null) {
     openSession(name);
     toast(`${t.name}: click the sign-in link in this tab, then approve in the browser`);
     clearInterval(loginWatch);
+    if (switching) return;  // already signed in: the tab itself says when the new account is in
     let n = 0;
     loginWatch = setInterval(async () => {
       const l = await api("GET", `${hostBase(host)}/api/logins?here=1&fresh=1`).catch(() => null);

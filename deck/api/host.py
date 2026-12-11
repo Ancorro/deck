@@ -347,7 +347,8 @@ async def get_logins(request):
 
 async def start_login(request):
     try:
-        key = await asyncio.to_thread(logins.login_key, request.match_info["tool"])
+        key = await asyncio.to_thread(logins.login_key, request.match_info["tool"],
+                                    request.query.get("switch") == "1")
         return web.json_response({"session": await asyncio.to_thread(sessions.start_run, key)})
     except ValueError as e:
         return bad_request(e)

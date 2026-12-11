@@ -49,14 +49,42 @@ def test_login_is_refused_when_already_signed_in_unknown_or_missing(monkeypatch)
     assert key["type"] == "shell" and key["text"].startswith("claude auth login;")
 
 
+
+def test_switch_signs_out_then_in_even_when_signed_in(monkeypatch, tmp_path):
+    # user 2026-12-11: "switch accounts", "all": every tool gets a switch that runs over a working login
+    fake_tools(monkeypatch, {t: 0 for t in logins.TOOLS})
+    monkeypatch.setattr(config, "NOTES", tmp_path)  # no machine notes: each tool's own switch
+    for tool in logins.TOOLS:
+        key = logins.login_key(tool, switch=True)
+        assert key["text"].startswith(logins.TOOLS[tool]["switch"] + ";")
+        assert key["label"].endswith("account switch")
+    assert logins.login_key("codex", switch=True)["text"].startswith("codex logout; codex login")
+
+
+def test_switch_uses_the_notes_script_for_the_tools_it_manages(monkeypatch, tmp_path):
+    fake_tools(monkeypatch, {"claude": 0, "codex": 0})
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "switch-login.py").write_text("")
+    monkeypatch.setattr(config, "NOTES", tmp_path)
+    real_run = logins.subprocess.run
+
+    def run(argv, **kw):
+        if str(argv[1]).endswith("switch-login.py"):
+            return subprocess.CompletedProcess(argv, 0, "claude\ngh\n", "")
+        return real_run(argv, **kw)
+    monkeypatch.setattr(logins.subprocess, "run", run)
+    assert logins.login_key("claude", switch=True)["text"].split(";")[0].endswith("switch-login.py claude")
+    assert logins.login_key("codex", switch=True)["text"].startswith("codex logout;")
+
 @pytest.fixture
 async def client(aiohttp_client, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     return await aiohttp_client(server.make_app())
 
 
-async def test_routes_list_and_start_a_login_tab(client, monkeypatch):
+async def test_routes_list_and_start_a_login_tab(client, monkeypatch, tmp_path):
     fake_tools(monkeypatch, {"claude": 1, "gh": 0})
+    monkeypatch.setattr(config, "NOTES", tmp_path / "notes")
     started = []
     monkeypatch.setattr(sessions, "start_run", lambda key: started.append(key) or "deck-claude-code-login-1")
     r = await client.get("/api/logins?fresh=1")
@@ -65,6 +93,8 @@ async def test_routes_list_and_start_a_login_tab(client, monkeypatch):
     assert r.status == 200 and (await r.json())["session"] == "deck-claude-code-login-1"
     assert started[0]["label"] == "Claude Code login"
     assert (await client.post("/api/logins/gh")).status == 400  # signed in: no tab
+    r = await client.post("/api/logins/gh?switch=1")  # signed in: Switch account still opens a tab
+    assert r.status == 200 and started[-1]["label"] == "GitHub account switch"
 
 
 def test_merge_combines_per_host_logins_in_tools_order():

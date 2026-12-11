@@ -5,7 +5,9 @@ a script"; "also in settings"). Deck never sees or stores the login itself: each
 import concurrent.futures
 import os
 import re
+import shlex
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,17 +21,22 @@ from . import agents, config
 # (user 2026-11-10: add agy to the login list).
 TOOLS = {
     "claude": {"name": "Claude Code", "status": ["claude", "auth", "status"], "login": "claude auth login",
+               "switch": "claude auth logout; claude auth login",
                "what": "Anthropic account: Claude Code sessions"},
     "codex": {"name": "Codex", "status": ["codex", "login", "status"], "login": "codex login --device-auth",
+              "switch": "codex logout; codex login --device-auth",
               "what": "ChatGPT account: Codex sessions"},
     "opencode": {"name": "OpenCode", "status": ["opencode", "auth", "list"], "login": "opencode auth login",
+                 "switch": "opencode auth logout; opencode auth login",
                  "what": "model providers for OpenCode (its free model needs none)", "optional": True},
     "gh": {"name": "GitHub", "status": ["gh", "auth", "status"],
            "login": "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
+           "switch": "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
            "what": "GitHub account: agents push code and open pull requests"},
-    "agy": {"name": "Gemini", "status": ["agy", "models"], "login": "agy",
+    "agy": {"name": "Gemini", "status": ["agy", "models"], "login": "agy", "switch": "agy logout; agy",
             "what": "Google account: Gemini (agy) sessions", "optional": True},
     "hf": {"name": "Hugging Face", "status": ["hf", "auth", "whoami"], "login": "hf auth login",
+           "switch": "hf auth logout; hf auth login",
            "what": "Hugging Face account: models and datasets", "optional": True},
 }
 _cache: dict = {"at": 0.0, "list": []}
@@ -100,16 +107,35 @@ def merge(per_host: list[tuple[str, list[dict]]]) -> list[dict]:
     ]
 
 
-def login_key(tool: str) -> dict:
-    """The script key a login tab runs: the tool's own login, then its status, in the home folder."""
+def fleet_switch(tool: str) -> str:
+    """The machine notes' own account switch for tool, or "". A notes repo whose shims pass a stored token to a
+    tool (bin/switch-login.py) must also store the new account there, or the shim keeps using the old one."""
+    script = config.NOTES / "bin" / "switch-login.py"
+    if not script.is_file():
+        return ""
+    try:
+        r = subprocess.run([sys.executable, str(script), "--tools"], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL, **config.OWN_CONSOLE)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if r.returncode != 0 or tool not in r.stdout.split():
+        return ""
+    return f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(script.as_posix())} {tool}"
+
+
+def login_key(tool: str, switch: bool = False) -> dict:
+    """The script key a login tab runs: the tool's own login (switch: its sign-out, then login, so another account
+    can sign in), then its status, in the home folder (user 2026-12-11: "switch accounts", "all")."""
     if tool not in TOOLS:
         raise ValueError(f"unknown tool: {tool}")
     if not find(tool):
         raise ValueError(f"{TOOLS[tool]['name']} isn't installed on {config.HOST_NAME}")
+    signed = _signed_in(tool, find(tool))
     # Never over a working login: some tools drop the saved one as their login starts (Codex removes auth.json)
-    if _signed_in(tool, find(tool)):
+    if signed and not switch:
         raise ValueError(f"{TOOLS[tool]['name']} is already signed in on {config.HOST_NAME}")
     _cache["at"] = 0.0  # the next check is fresh
+    run = (fleet_switch(tool) or TOOLS[tool]["switch"]) if switch else TOOLS[tool]["login"]
     status_cmd = " ".join(TOOLS[tool]["status"])
     if tool == "opencode":
         check = (f'esc=$(printf "\\033"); {status_cmd} 2>/dev/null | sed "s/${{esc}}\\[[0-9;]*m//g" '
@@ -121,5 +147,6 @@ def login_key(tool: str) -> dict:
         check = f"{status_cmd} >/dev/null 2>&1"
     done = f"echo; {check} && echo 'Signed in. You can close this tab.' " \
            "|| echo 'Not signed in yet: run it again from Settings → General → Logins.'"
-    return {"id": f"login-{tool}", "label": f"{TOOLS[tool]['name']} login", "type": "shell",
-            "cwd": str(Path.home()), "text": f"{TOOLS[tool]['login']}; {done}"}
+    what = "account switch" if switch else "login"
+    return {"id": f"login-{tool}", "label": f"{TOOLS[tool]['name']} {what}", "type": "shell",
+            "cwd": str(Path.home()), "text": f"{run}; {done}"}

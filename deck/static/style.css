@@ -1610,6 +1610,7 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
 .setlogin .loginname { flex: none; width: 104px; font: 500 var(--fs)/1.3 var(--ui); color: var(--frame-text); }
 .setlogin .loginwhat { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-sm)/1.3 var(--ui); color: var(--frame-text-3); }
 .setlogin .loginok { flex: none; font: 500 var(--fs-sm)/1.3 var(--ui); color: var(--ok); }
+.setlogin .loginok button { margin-left: 8px; }
 #loginask { max-width: 520px; }
 .setproject { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .setproject .projname { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs-sm)/1.3 var(--mono); color: var(--frame-text-2); }

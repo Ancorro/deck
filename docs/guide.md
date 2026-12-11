@@ -504,7 +504,7 @@ Sections not marked (tab) are in General, in this order on a PC; on a phone Gene
 | Hosts (tab) | Names and colours: a name and colour per host, set from any host | `hostnames` |
 | Hosts (tab) | Site order | `order` |
 | Hosts (tab) | Open another host when this one is down (phone app only; stored in the app) | — |
-| Logins | Shared agent and tool sign-ins (Claude Code, Codex, OpenCode, GitHub, Gemini (agy), Hugging Face): signed in, or **Log in** (see [Logins](#logins)) | — |
+| Logins | Shared agent and tool sign-ins (Claude Code, Codex, OpenCode, GitHub, Gemini (agy), Hugging Face): **Log in**, or **Switch account** once signed in (see [Logins](#logins)) | — |
 | New sessions | Choose agent each time; Default agent (shown when it is off; every agent, those not set up on this host marked) | `agentpick`, `agent` |
 | New sessions | Skip permissions (YOLO) by default | `yolo` |
 | New sessions | Default folder (replaces `~/work` for agent sessions) | `folder` |
@@ -532,14 +532,14 @@ Advanced is folded on phones and open on a PC.
 
 ### Logins
 
-Settings → General → Logins lists the shared sign-in state across Deck's hosts (`deck/logins.py`), and the second step of a new install's setup (after **Host sessions**) checks that host alone (`?here=1`). Each host checks its installed CLIs with their read-only status commands (`claude auth status`, `codex login status`, `opencode auth list`, `gh auth status`, `agy models`, `hf auth whoami`), in parallel; each host reuses its own result for 20 s. **Log in** opens a terminal tab on the host that still needs sign-in running the tool's own login (`claude auth login`, `codex login --device-auth`, `opencode auth login`, `gh auth login --web`, `hf auth login`); its sign-in link is clickable, and the tab says when the tool is signed in. Deck never sees or keeps the login: each tool stores its own.
+Settings → General → Logins lists the shared sign-in state across Deck's hosts (`deck/logins.py`), and the second step of a new install's setup (after **Host sessions**) checks that host alone (`?here=1`). Each host checks its installed CLIs with their read-only status commands (`claude auth status`, `codex login status`, `opencode auth list`, `gh auth status`, `agy models`, `hf auth whoami`), in parallel; each host reuses its own result for 20 s. **Log in** opens a terminal tab on the host that still needs sign-in running the tool's own login (`claude auth login`, `codex login --device-auth`, `opencode auth login`, `gh auth login --web`, `hf auth login`); its sign-in link is clickable, and the tab says when the tool is signed in. **Switch account** beside a signed-in tool (`POST /api/logins/{tool}?switch=1`) opens the same kind of tab on that host, which signs the tool out and runs its login again so another account can sign in (`claude auth logout; claude auth login`, `codex logout; codex login --device-auth`, `opencode auth logout; opencode auth login`, `gh auth login --web` (the new account becomes the active one), `agy logout; agy`, `hf auth logout; hf auth login`). When the machine notes (`DECK_NOTES`) have `bin/switch-login.py`, the tools it lists (`switch-login.py --tools`) switch through it instead: a notes repo whose shims hand a stored token to a tool must store the new account's token there too, or the shim keeps using the old one. Deck never sees or keeps the login: each tool stores its own.
 
 **Log in** is refused for a tool that is already signed in: some logins drop the saved one as they start (Codex deletes `~/.codex/auth.json`). Gemini (`agy`) has no login command: its **Log in** tab opens `agy`, which asks to sign in. Pi signs in inside its own app (`/login`), so it is not listed. Hosts that don't answer, or run an older Deck, are left out.
 
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/api/logins` | Shared sign-in state across hosts: `[{tool, name, what, optional, signedin, hosts, missing}]`; `?here=1` queries only this host, `?fresh=1` skips the 20 s cache |
-| POST | `/api/logins/{tool}` | Start a login tab: `{session}`; 400 when the tool is unknown, missing or already signed in |
+| POST | `/api/logins/{tool}` | Start a login tab: `{session}`; 400 when the tool is unknown, missing or already signed in; `?switch=1` signs it out and in again (Switch account) |
 
 ### Settings keys
 
@@ -855,7 +855,7 @@ All routes require a paired device, the host's own browser, or the host key, exc
 | GET, PUT | `/api/settings` | Read or update settings |
 | GET | `/api/hosts` | Hosts, colours, palette, key order |
 | GET | `/api/logins` | Shared agent and tool sign-in state across hosts (`?here=1` for this host only; see [Logins](#logins)) |
-| POST | `/api/logins/{tool}` | Open a tab running that tool's login; refused when it is signed in |
+| POST | `/api/logins/{tool}` | Open a tab running that tool's login; refused when it is signed in unless `?switch=1` (Switch account) |
 | GET | `/api/me` | This device's pairing state |
 | POST | `/api/app/link` | A link to `/static/deck.apk` that an unpaired browser may open for 10 minutes (the phone app can't save downloads) |
 | POST | `/api/pair/start` | Make a pairing code |

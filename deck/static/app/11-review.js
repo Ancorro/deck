@@ -139,6 +139,7 @@ function syncWebWide() {
     btn.title = webWide ? "Show chat beside viewer" : "Expand viewer (hide chat)";
   }
 }
+let lastHostKey = "";
 function syncHost(url = "", { open = false } = {}) {
   if (!deckHost) return;
   const r = $("#webbody").getBoundingClientRect();
@@ -146,11 +147,16 @@ function syncHost(url = "", { open = false } = {}) {
     || Boolean(document.querySelector("dialog[open], #tabmenu"));
   if (covered) {
     if (url && open) pendingHostUrl = url;
+    if (lastHostKey === "hide") return;
+    lastHostKey = "hide";
     deckHost(JSON.stringify({ t: "hide" })).catch(() => {});
     return;
   }
   const sendUrl = (open ? url : "") || pendingHostUrl;
   pendingHostUrl = "";
+  const key = `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)},${window.innerWidth},${window.innerHeight},${devicePixelRatio}`;
+  if (!sendUrl && key === lastHostKey) return;
+  lastHostKey = key;
   deckHost(JSON.stringify({ t: sendUrl ? "open" : "bounds", url: sendUrl,
     x: r.left, y: r.top, w: r.width, h: r.height,
     iw: window.innerWidth, ih: window.innerHeight, dpr: devicePixelRatio })).catch(() => {});

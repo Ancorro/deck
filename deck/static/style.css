@@ -1238,6 +1238,7 @@ div.cfile.err { color: var(--danger); }
 #webaddr { flex: 1 1 auto; min-width: 0; height: 24px; padding: 2px 8px; border: none; border-radius: var(--r-s); font: 400 var(--fs-sm)/1.25 var(--mono); background: var(--frame-2); color: var(--frame-text); box-shadow: inset 0 0 0 1px var(--frame-line); }
 #webaddr:focus { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--frame-line)); }
 #webout { text-decoration: none; }
+#webpane.chrome-pane > .webtabbar, #webpane.chrome-pane > #webform { display: none; }
 #webbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .webtabbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .webtabbody[hidden] { display: none; }

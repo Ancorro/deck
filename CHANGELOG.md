@@ -6,7 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
-- Embedded a real Chrome app-mode window inside the Deck Chrome window's Web pane (`deck/chrome_pane.py`, `POST /api/chrome/pane`), reparented into the Deck window and clipped cleanly: Google sign-in, cookies, extensions, and sites that block framing all work natively in the same Chrome profile. Removed the WebView2 desktop window so there is one PC app (Chrome app mode) and removed the popup Sign in workaround.
+- Embedded a full Chrome browser window (`--new-window`) inside the Deck Chrome window's Web pane (`deck/chrome_pane.py`, `POST /api/chrome/pane`), reparented into the Deck window with Deck's duplicate tab/address bar hidden: Chrome tabs, bookmarks bar, address bar, extensions, passwords, sync, and Google sign-in all work natively inside the pane, and links clicked in chat open as real Chrome tabs. Removed the WebView2 desktop window so there is one PC app (Chrome app mode) and removed the popup Sign in workaround.
 - Added a **Chrome** row to Settings → General → Logins on the PC: **Sign in** opens Chrome's sign-in page in the Deck Chrome window's own profile (`deck/chrome_window.py`, `GET /api/chrome`, `POST /api/chrome/signin`, this PC only), so its extensions, passwords and sync come in.
 - Added `deck chrome`: Deck in a Chrome app-mode window, beside the WebView2 app window, with its own profile and a loopback DevTools port (`DECK_CHROME_CDP_PORT`, default 9224) for Playwright MCP.
 - Fixed the Deck app window's Web pane showing a blank gray box: `desktop/window_windows.go` now tells the embedded WebView2 it is visible when the pane is shown (and hidden when it is hidden), instead of only showing its holder window.

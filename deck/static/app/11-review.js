@@ -380,7 +380,7 @@ async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, ta
     activateWebTab(tab.id);
     return;
   }
-  await loadWebTab(tab, url, { open: true });
+  await loadWebTab(tab, url, { open: newTab });
 }
 window.addEventListener("message", (e) => {
   if (!webFrame || e.source !== webFrame.contentWindow) return;

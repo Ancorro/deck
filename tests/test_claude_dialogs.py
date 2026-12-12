@@ -50,6 +50,7 @@ def test_lowercase_dialog_footer():
 def claude(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _: None)
     c = Claude.__new__(Claude)
+    c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "dialog")
     c.open_q, c.asks, c.busy, c.dialog = {}, {}, True, None
     c.hold_lock, c.held, c.aborted = threading.Lock(), [], False

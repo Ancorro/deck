@@ -15,6 +15,7 @@ from deck.chat_bridge import Bridge, Claude
 def test_claude_stop_failure_reports_error_and_clears_working(tmp_path, payload, expected):
     b = Bridge(str(tmp_path), "failure")
     c = Claude.__new__(Claude)
+    c._state_lock = threading.RLock()
     c.b, c.busy, c.path = b, True, None
     c.hold_lock, c.held, c.aborted = threading.Lock(), [], False
     c.hook({"hook_event_name": "StopFailure", **payload})
@@ -29,6 +30,7 @@ def test_claude_stop_failure_reports_error_and_clears_working(tmp_path, payload,
 def test_claude_error_transcript_is_not_an_assistant_reply(tmp_path):
     b = Bridge(str(tmp_path), "failure")
     c = Claude.__new__(Claude)
+    c._state_lock = threading.RLock()
     c.b, c.busy = b, False
     c.record({"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
               "message": {"id": "error-1", "content": [{"type": "text", "text": "429: Rate limited"}]}})

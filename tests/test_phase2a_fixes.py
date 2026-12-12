@@ -116,7 +116,7 @@ def test_claude_fixes_model_asking_quiz_nine_plus_cache_and_stamp(tmp_path, monk
     (tmp_path / ".claude").mkdir()
     settings_file = tmp_path / ".claude" / "settings.json"
     settings_file.write_text('{"model": "opus"}', encoding="utf-8")
-    claude_mod.Claude._settings_cache = {"key": None, "data": {}}
+
     assert claude_mod.Claude.settings()["model"] == "opus"
 
     b = Bridge(str(tmp_path), "cl")

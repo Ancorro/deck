@@ -319,14 +319,6 @@ class Claude(Adapter):
     TOOL_PROMPT = re.compile(r"Claude needs your permission\b|.* needs your (permission|approval) to use ")
     DOWN, UP = "\x1b[B", "\x1b[A"
 
-    # Class defaults so unit tests using __new__ still have sane state without defensive getattr guards.
-    ready: bool = True
-    reading: bool = True
-    pending_until: float = 0.0
-    saved_defaults: Json | None = None
-    _state_lock = threading.RLock()
-    _cache_lock = threading.Lock()
-    _settings_cache: dict[str, Any] = {"key": None, "data": {}}
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
@@ -354,10 +346,9 @@ class Claude(Adapter):
         self.ready = False  # its input box hasn't shown yet (wait_ready)
         self.reading = True
         self.pending_until = 0.0
-        self.saved_defaults = None
-        saved_mode = str(b.prefs.get("mode") or "")
-        if saved_mode in self.VALID_MODES:
-            self.yolo = saved_mode == "bypassPermissions"
+        self.saved_defaults: Json | None = None
+        if str(b.prefs.get("mode") or "") in self.VALID_MODES:
+            self.yolo = b.prefs["mode"] == "bypassPermissions"
         self.effort = str(b.prefs.get("effort") or self.flag("--effort") or "")
         self._hooks_settings = self._make_hooks_settings(b.out_path.parent, session)
         self._bin_name = b.custom_bin or "claude"
@@ -381,8 +372,7 @@ class Claude(Adapter):
             own, self.resume = "", False
         conv = ["--resume", own] if own else ["--continue"] if self.resume else []
         model = str(pr.get("model") or self.default_model)
-        saved_mode = str(pr.get("mode") or "")
-        mode = saved_mode if saved_mode in self.VALID_MODES else ("bypassPermissions" if self.yolo else "default")
+        mode = self.start_mode()
         # Always pass an explicit --permission-mode when not bypassing so a host's ~/.claude/settings.json
         # defaultMode (e.g. bypassPermissions) cannot silently bypass Deck's non-YOLO sessions.
         perm = [self.YOLO] if mode == "bypassPermissions" else ["--permission-mode", mode]
@@ -390,6 +380,11 @@ class Claude(Adapter):
                 *perm, *self.args,
                 *(["--model", model] if model else []),
                 *(["--effort", self.effort] if self.effort else [])]
+
+    def start_mode(self) -> str:
+        """The permission mode it starts in: the session's pick, else YOLO or Ask."""
+        saved = str(self.b.prefs.get("mode") or "")
+        return saved if saved in self.VALID_MODES else ("bypassPermissions" if self.yolo else "default")
 
     # ---- its terminal ----
     def write(self, s: str) -> None:
@@ -413,9 +408,7 @@ class Claude(Adapter):
         if self.cancelled_at is not None:
             # A cancelled retry restores its prompt into Claude's composer. The next Deck message replaces it.
             time.sleep(max(0.0, 0.3 - (time.monotonic() - self.cancelled_at)))
-            for _ in range(2 * self.prompt_lines + 2):
-                self.write("\x15")
-                time.sleep(0.02)
+            self.clear_input(self.prompt_lines)
             self.cancelled_at = None
         self.prompt_lines = text.count("\n") + 1
         if re.match(r"/(model|effort) \S", text) and self.saved_defaults is None:  # what restore_defaults puts back
@@ -480,7 +473,11 @@ class Claude(Adapter):
             return
         self.write("\x1b[A")
         time.sleep(0.6)
-        for _ in range(2 * sum(t.count("\n") + 1 for _, t in waiting) + 2):
+        self.clear_input(sum(t.count("\n") + 1 for _, t in waiting))
+
+    def clear_input(self, lines: int) -> None:
+        """Empty its input box of so many lines: Ctrl+U, twice a line."""
+        for _ in range(2 * lines + 2):
             self.write("\x15")
             time.sleep(0.02)
 
@@ -964,9 +961,7 @@ class Claude(Adapter):
         self.prompt_lines = first.count("\n") + 1
         # The model it starts on: the session's pick, else --model (Deck's Default model), else the host's settings file.
         flag = self.argv[self.argv.index("--model") + 1] if "--model" in self.argv[:-1] else ""
-        saved_mode = str(self.b.prefs.get("mode") or "")
-        self.redraw(str(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude"),
-                    saved_mode if saved_mode in self.VALID_MODES else ("bypassPermissions" if self.yolo else "default"))
+        self.redraw(str(self.b.prefs.get("model") or flag or self.settings().get("model") or "Claude"), self.start_mode())
         env = {k: v for k, v in os.environ.items() if k not in CLAUDE_SESSION_VARS}
         while True:
             needs_stamp = first and not self.b.clean and not first.startswith("/") and not STAMP.match(first)
@@ -1096,20 +1091,7 @@ class Claude(Adapter):
             self.goal = goal
             self.redraw()
 
-    @classmethod
-    def settings(cls) -> Json:
-        p = Path.home() / ".claude" / "settings.json"
-        try:
-            st = p.stat()
-            key = (str(p), st.st_mtime_ns, st.st_size)
-            with cls._cache_lock:
-                if cls._settings_cache.get("key") == key:
-                    return dict(cls._settings_cache["data"])
-            data = util.obj(util.read_json(p))
-            if data:
-                with cls._cache_lock:
-                    cls._settings_cache = {"key": key, "data": data}
-                return dict(data)
-            return {}
-        except OSError:
-            return {}
+    @staticmethod
+    def settings() -> Json:
+        """The host's ~/.claude/settings.json: its default model and effort."""
+        return util.obj(util.read_json(Path.home() / ".claude" / "settings.json"))

@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -103,6 +104,7 @@ def test_claude_model_pick_does_not_change_the_hosts_default(tmp_path, monkeypat
     settings.parent.mkdir()
     settings.write_text(json.dumps({"model": "opus", "effortLevel": "high"}), encoding="utf-8")
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     c.saved_defaults = {"model": "opus", "effortLevel": "high"}  # what type() keeps before typing /model
     settings.write_text(json.dumps({"model": "fable", "effortLevel": "high"}), encoding="utf-8")  # Claude's save
     c.restore_defaults()
@@ -125,6 +127,7 @@ def test_claude_effort_pick_and_2_1_322_replies_leave_the_hosts_defaults(tmp_pat
     host = {"model": "fable", "theme": "dark", "modelSettings": {"claude-opus-5-5": {"effortLevel": "xhigh"}}}
     settings.write_text(json.dumps(host), encoding="utf-8")
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "picks")
     c.saved_defaults, c.goal, c.pending_until = None, "", 0.0
     c.blocks, c.open_q, c.qstep, c.asks = {}, {}, {}, {}
@@ -154,6 +157,7 @@ def test_claude_typing_waits_for_its_input_box(tmp_path, monkeypatch):
     from deck import chat_bridge
     from deck.bridge.claude import Screen, input_box
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "ready")
     c.cancelled_at, c.prompt_lines, c.saved_defaults = None, 1, None
     c.ready, c.reading, c.pending_until = False, True, 0.0
@@ -198,6 +202,7 @@ def test_claude_bar_starts_on_the_model_it_was_given(tmp_path, monkeypatch):
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text(json.dumps({"model": "fable"}), encoding="utf-8")
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "bar")
     c.argv = ["claude", "--settings", "{}", "--model", "opus", "--effort", "medium"]
     c.effort, c.usage, c.goal, c.model, c.mode, c.yolo, c.cwd = "medium", [], "", "", "", True, str(tmp_path)
@@ -224,6 +229,7 @@ def test_queued_message_wrapped_as_a_paste_is_taken_in(tmp_path, monkeypatch):
     <pasted_content>: the chat must get its "user" event, or the message stays shown as Sending."""
     from deck import chat_bridge
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     got = []
     c.b = type("B", (), {"user": lambda self, t: got.append(t), "hidden": lambda self, *a: None})()
     c.blocks, c.open_q, c.qstep, c.asks = {}, {}, {}, {}
@@ -238,6 +244,7 @@ def test_goal_is_taken_in_and_shown_on_the_bar():
     shown as Sending, and the bar shows the goal till goal_status says it is met."""
     from deck import chat_bridge
     c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c._state_lock = threading.RLock()
     got, bars, notes = [], [], []
     c.b = type("B", (), {"user": lambda self, t: got.append(t), "hidden": lambda self, *a: None,
                          "bar": lambda self, *p, mode="": bars.append(p), "note": lambda self, t, err=False: notes.append(t)})()

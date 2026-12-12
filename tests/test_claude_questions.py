@@ -7,6 +7,7 @@ from deck.chat_bridge import Bridge, Claude
 
 def claude_transcript(tmp_path):
     c = Claude.__new__(Claude)
+    c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "question")
     c.path, c.pos = tmp_path / "transcript.jsonl", 0
     c.blocks, c.open_q, c.qstep, c.asks = {}, {}, {}, {}

@@ -238,14 +238,40 @@ def snapshot() -> bytes:
         return out
 
 
-def _read_tar_member(tar: tarfile.TarFile, m: tarfile.TarInfo, budget: int) -> bytes:
-    f = tar.extractfile(m)
-    if f is None:
-        return b""
-    data = f.read(budget + 1)
-    if len(data) > budget:
-        raise ValueError("snapshot exceeds max size")
-    return data
+_CONTROL = ("rev.txt", "seq.txt", "manifest.json", "deletions.json")  # seq.txt: rev.txt's name in older snapshots
+
+
+def _read_tar(body: bytes) -> tuple[dict[str, bytes], list[tuple[str, bytes]]]:
+    """A snapshot or handover tar: its control members by name, and the shared files in it, within MAX_RESTORE_BYTES."""
+    control: dict[str, bytes] = {}
+    staged: list[tuple[str, bytes]] = []
+    remaining = MAX_RESTORE_BYTES
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            rel = m.name.replace("\\", "/")
+            if rel not in _CONTROL and not (m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None
+                                            and not rel.endswith((".tmp", ".sitetmp"))):
+                continue
+            f = tar.extractfile(m)
+            data = f.read(remaining + 1) if f is not None else b""
+            if len(data) > remaining:
+                raise ValueError("snapshot exceeds max size")
+            remaining -= len(data)
+            if rel in _CONTROL:
+                control[rel] = data
+            else:
+                staged.append((rel, data))
+    return control, staged
+
+
+def _json_list(data: bytes | None) -> list[str] | None:
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data else None
+    except ValueError:
+        return None
+    if isinstance(parsed, dict):
+        parsed = cast(dict[str, Any], parsed).get("files")
+    return [str(x).replace("\\", "/") for x in cast(list[Any], parsed)] if isinstance(parsed, list) else None
 
 
 def _sync_disabled_skills() -> None:
@@ -276,43 +302,15 @@ def _apply_staged(staged: list[tuple[str, bytes]]) -> tuple[set[str], bool]:
     return written, settings_updated
 
 
-def _parse_snapshot(body: bytes) -> tuple[int, set[str] | None, list[tuple[str, bytes]]]:
-    n = 0
-    manifest_files: set[str] | None = None
-    staged: list[tuple[str, bytes]] = []
-    remaining = MAX_RESTORE_BYTES
-    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
-        for m in tar.getmembers():
-            rel = m.name.replace("\\", "/")
-            if rel in ("rev.txt", "seq.txt"):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                n = int(data.decode("utf-8").strip() or 0)
-            elif rel == "manifest.json":
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                try:
-                    mf = json.loads(data.decode("utf-8"))
-                    if isinstance(mf, dict) and isinstance(cast(dict[str, Any], mf).get("files"), list):
-                        files_raw = cast(list[Any], cast(dict[str, Any], mf)["files"])
-                        manifest_files = {str(x).replace("\\", "/") for x in files_raw}
-                except ValueError:
-                    pass
-            elif m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None \
-                    and not rel.endswith((".tmp", ".sitetmp")):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                staged.append((rel, data))
-    return n, manifest_files, staged
-
-
 def restore(body: bytes) -> int:
     """Replace shared files on this node from a writer's snapshot, replicating DIRS deletions atomically."""
     global _snap_cache
     with _lock:
-        n, manifest_files, staged = _parse_snapshot(body)
+        control, staged = _read_tar(body)
+        n = int((control.get("rev.txt") or control.get("seq.txt") or b"0").decode("utf-8").strip() or 0)
+        manifest = _json_list(control.get("manifest.json"))
         seen_files, settings_updated = _apply_staged(staged)
-        keep = manifest_files if manifest_files is not None else seen_files
+        keep = set(manifest) if manifest is not None else seen_files
         for d in DIRS:
             base = config.DATA / d
             for p in list(base.rglob("*")) if base.exists() else []:
@@ -460,34 +458,11 @@ async def _handover(http: Any, h: dict[str, Any] | None) -> bool:
         return False
 
 
-def _parse_handover(body: bytes) -> tuple[list[tuple[str, bytes]], list[str]]:
-    remaining = MAX_RESTORE_BYTES
-    deletions: list[str] = []
-    staged: list[tuple[str, bytes]] = []
-    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
-        for m in tar.getmembers():
-            rel = m.name.replace("\\", "/")
-            if rel == "deletions.json":
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                try:
-                    parsed = json.loads(data.decode("utf-8"))
-                    if isinstance(parsed, list):
-                        deletions = [str(x).replace("\\", "/") for x in cast(list[Any], parsed)]
-                except ValueError:
-                    pass
-            elif m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None \
-                    and not rel.endswith((".tmp", ".sitetmp")):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                staged.append((rel, data))
-    return staged, deletions
-
-
 def replay_tar(body: bytes) -> int:
     """Apply a gzipped handover tar (files + deletions.json) onto the returning writer."""
     with _lock:
-        staged, deletions = _parse_handover(body)
+        control, staged = _read_tar(body)
+        deletions = _json_list(control.get("deletions.json")) or []
         written, settings_updated = _apply_staged(staged)
         n = len(written)
         for rel in deletions:

@@ -608,11 +608,10 @@ class Codex(JsonRpcAdapter):
             self.b.tool_end(iid, out)
 
     def _on_meta_notify(self, method: str, params: Json) -> None:
-        if method in ("thread/tokenUsage/updated", "thread/goal/updated", "thread/goal/cleared", "thread/settings/updated"):
-            if params.get("threadId") == self.thread:
-                self._on_thread_notify(method, params)
-            return
         match method:
+            case "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared" | "thread/settings/updated":
+                if params.get("threadId") == self.thread:
+                    self._on_thread_notify(method, params)
             case "turn/plan/updated":
                 labels = {"pending": "Pending", "inProgress": "Working", "completed": "Done"}
                 text = "\n".join(f"- {labels.get(str(s.get('status')), str(s.get('status') or ''))}: {s.get('step', '')}"
@@ -633,17 +632,18 @@ class Codex(JsonRpcAdapter):
                 pass
 
     def _on_thread_notify(self, method: str, params: Json) -> None:
-        if method == "thread/tokenUsage/updated":
-            self.usage = util.obj(params.get("tokenUsage"))
-            self.bar()
-        elif method == "thread/goal/updated":
-            self.set_goal(params.get("goal"))
-        elif method == "thread/goal/cleared":
-            self.set_goal(None)
-        elif method == "thread/settings/updated":
-            st = util.obj(params.get("threadSettings"))
-            self.parts[:2] = [str(st.get("model") or self.parts[0]), str(st.get("effort") or self.parts[1])]
-            self.bar()
+        match method:
+            case "thread/tokenUsage/updated":
+                self.usage = util.obj(params.get("tokenUsage"))
+                self.bar()
+            case "thread/goal/updated":
+                self.set_goal(params.get("goal"))
+            case "thread/goal/cleared":
+                self.set_goal(None)
+            case _:  # thread/settings/updated
+                st = util.obj(params.get("threadSettings"))
+                self.parts[:2] = [str(st.get("model") or self.parts[0]), str(st.get("effort") or self.parts[1])]
+                self.bar()
 
     def _on_resolved(self, key: str) -> None:
         with self._qlock:

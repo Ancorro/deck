@@ -635,22 +635,26 @@ class Claude(Adapter):
                 pass
 
     def _on_notification(self, h: Json) -> None:
-        ntype = h.get("notification_type")
-        if ntype == "idle_prompt":
-            self.read_transcript()
-            self.working(False)
-        elif ntype == "permission_prompt":
-            with self._state_lock:
-                if self.open_q:
-                    return
-            msg = str(h.get("message") or "")
-            if self.TOOL_PROMPT.match(msg):
-                aid = f"perm-{time.monotonic_ns()}"
-                with self._state_lock:
-                    self.asks[aid] = KeyCard({"Allow": ["1"], "Deny": ["\x1b"]})
-                self.b.ask(aid, msg, ["Allow", "Deny"])
-            else:  # "Session paused" and other dialogs whose choices are not Allow or Deny
-                self.dialog_ask(msg or "Claude needs your input")
+        match h.get("notification_type"):
+            case "idle_prompt":
+                self.read_transcript()
+                self.working(False)
+            case "permission_prompt" if not self.asking_q():
+                msg = str(h.get("message") or "")
+                if self.TOOL_PROMPT.match(msg):
+                    aid = f"perm-{time.monotonic_ns()}"
+                    with self._state_lock:
+                        self.asks[aid] = KeyCard({"Allow": ["1"], "Deny": ["\x1b"]})
+                    self.b.ask(aid, msg, ["Allow", "Deny"])
+                else:  # "Session paused" and other dialogs whose choices are not Allow or Deny
+                    self.dialog_ask(msg or "Claude needs your input")
+            case _:
+                pass
+
+    def asking_q(self) -> bool:
+        """An AskUserQuestion is open: its own cards stand for the permission prompt Claude also sends."""
+        with self._state_lock:
+            return bool(self.open_q)
 
     def dialog_ask(self, why: str, wait: float = 3.0) -> None:
         """The dialog on Claude's screen as a card: its own options, each pressing the arrow keys to it, then Enter."""
@@ -781,18 +785,20 @@ class Claude(Adapter):
             self.idle_state()
 
     def _record_attachment(self, a: Json) -> None:
-        atype = a.get("type")
-        if atype == "goal_status":
-            self.set_goal("" if a.get("met") else str(a.get("condition") or ""))
-            if a.get("met"):
-                self.b.note("Goal met")
-        elif atype == "queued_command":
-            # typed while it worked (Send now): Claude takes it in mid-turn as an attachment, wrapped in <pasted_content>
-            text = unpaste(util.text_of(a.get("prompt"))).strip()
-            if text and not text.startswith("<"):
-                self.b.user(text)
-        elif atype is not None:
-            self.b.hidden(f"attachment: {atype}", {k: v for k, v in a.items() if k != "type"})
+        match a.get("type"):
+            case "goal_status":
+                self.set_goal("" if a.get("met") else str(a.get("condition") or ""))
+                if a.get("met"):
+                    self.b.note("Goal met")
+            case "queued_command":
+                # typed while it worked (Send now): Claude takes it in mid-turn as an attachment, wrapped in <pasted_content>
+                text = unpaste(util.text_of(a.get("prompt"))).strip()
+                if text and not text.startswith("<"):
+                    self.b.user(text)
+            case None:
+                pass
+            case atype:
+                self.b.hidden(f"attachment: {atype}", {k: v for k, v in a.items() if k != "type"})
 
     def _record_system(self, ev: Json) -> None:
         match ev.get("subtype"):
@@ -995,20 +1001,18 @@ class Claude(Adapter):
             self._reset_for_restart()
 
     def _btw_parse(self, ev: Json, side: Side) -> str | None:
-        et = ev.get("type")
-        if et == "stream_event":
-            sev = util.obj(ev.get("event"))
-            if sev.get("type") == "content_block_delta":
-                delta = util.obj(sev.get("delta"))
-                if delta.get("type") == "text_delta":
-                    side.add(self.b, str(delta.get("text") or ""))
-        elif et == "assistant" and not side.text:  # fallback if partial stream events didn't arrive
-            side.add(self.b, util.text_of(util.obj(ev.get("message")).get("content")))
-        elif et == "result":
-            if isinstance(ev.get("result"), str) and ev["result"]:
-                side.text = ev["result"]
-            if ev.get("is_error"):
-                return side.text.strip()
+        match ev:
+            case {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta"}}}:
+                side.add(self.b, str(ev["event"]["delta"].get("text") or ""))
+            case {"type": "assistant"} if not side.text:  # partial stream events didn't arrive
+                side.add(self.b, util.text_of(util.obj(ev.get("message")).get("content")))
+            case {"type": "result"}:
+                if isinstance(ev.get("result"), str) and ev["result"]:
+                    side.text = ev["result"]
+                if ev.get("is_error"):
+                    return side.text.strip()
+            case _:
+                pass
         return None
 
     def run_btw(self, bid: str, question: str) -> None:

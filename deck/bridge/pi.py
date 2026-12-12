@@ -219,20 +219,21 @@ class Pi(Adapter):
             self.b.note(str(ev.get("error") or "command failed"), err=True)
 
     def _on_ui_request(self, ev: Json) -> None:
-        method = str(ev.get("method") or "")
         title = "\n".join(str(x) for x in (ev.get("title"), ev.get("message")) if x)
-        if method in ("select", "confirm"):
-            rid: AskId = ev["id"]
-            self.asks[rid] = method
-            opts = [str(o) for o in util.arr(ev.get("options"))] if method == "select" else ["Yes", "No"]
-            self.b.ask(rid, title, opts, skip=True)
-        elif method in ("input", "editor"):  # a text answer: the card's box, or the message box
-            rid_s = str(ev["id"])
-            self.questions(rid_s, [{"question": title, "options": []}], lambda answers: self.send(
-                {"type": "extension_ui_response", "id": ev["id"],
-                 **({"value": answers[0][0]} if answers else {"cancelled": True})}))
-        elif method == "notify":
-            self.b.note(str(ev.get("message") or ""), err=ev.get("notifyType") == "error")
+        match ev.get("method"):
+            case "select" | "confirm" as method:
+                rid: AskId = ev["id"]
+                self.asks[rid] = method
+                opts = [str(o) for o in util.arr(ev.get("options"))] if method == "select" else ["Yes", "No"]
+                self.b.ask(rid, title, opts, skip=True)
+            case "input" | "editor":  # a text answer: the card's box, or the message box
+                self.questions(str(ev["id"]), [{"question": title, "options": []}], lambda answers: self.send(
+                    {"type": "extension_ui_response", "id": ev["id"],
+                     **({"value": answers[0][0]} if answers else {"cancelled": True})}))
+            case "notify":
+                self.b.note(str(ev.get("message") or ""), err=ev.get("notifyType") == "error")
+            case _:
+                pass
 
     def event(self, raw: Any) -> None:
         ev = util.obj(raw)

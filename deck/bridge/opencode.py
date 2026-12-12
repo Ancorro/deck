@@ -276,11 +276,12 @@ class OpenCode(Adapter):
             case "question.asked":
                 with contextlib.suppress(OSError, http.client.HTTPException):
                     self.http("POST", f"/question/{urllib.parse.quote(str(pr.get('id') or ''), safe='')}/reject", {}, timeout=5)
+            case "session.idle":
+                side.done.set()
             case "session.status" if util.obj(pr.get("status")).get("type") == "idle":
                 side.done.set()
-            case "session.idle" | "session.error":
-                if t == "session.error":
-                    side.err = _err_text(util.obj(pr.get("error")))
+            case "session.error":
+                side.err = _err_text(util.obj(pr.get("error")))
                 side.done.set()
             case _:
                 pass

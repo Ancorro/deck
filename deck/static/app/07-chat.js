@@ -553,14 +553,13 @@ const chatStore = (() => {
   };
 })();
 const CHAT_COPY_MAX = 25 * 1024 * 1024;
-/** @param {string} batch */
-const isClear = (batch) => /^\[\{"t":\s*"clear"/.test(batch);
+const CLEAR_BATCH = /^\[\{"t":\s*"clear"/;
 /** @param {string[]} bs */
 const joinBatches = (bs) => `[${bs.map((b) => b.slice(1, -1)).filter((b) => b.trim()).join(",")}]`;
 
 /** @param {ChatView} v @param {string} batch */
 function keepChat(v, batch) {
-  if (isClear(batch)) { v.copy = []; v.copySize = 0; }
+  if (CLEAR_BATCH.test(batch)) { v.copy = []; v.copySize = 0; }
   if (!v.copy) return;
   v.copy.push(batch);
   v.copySize = (v.copySize || 0) + batch.length;
@@ -576,7 +575,7 @@ function keepChat(v, batch) {
 /** @param {ChatView} v */
 async function restoreChat(v) {
   const rec = await chatStore.get(v.name);
-  if (!rec?.batches?.length || v.log || !isClear(rec.batches[0])) return;
+  if (!rec?.batches?.length || v.log || !CLEAR_BATCH.test(rec.batches[0])) return;
   const joined = joinBatches(rec.batches);
   drawChatBatch(v, joined, v === mainPane.view || v === sidePane.view);
   v.copy = [joined];

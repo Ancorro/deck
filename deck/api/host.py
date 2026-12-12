@@ -14,36 +14,33 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import web
 
-from .. import agents, auth, chrome_pane, chrome_window, config, logins, sessions, settings, site, store
+from .. import agents, auth, chrome_pane, chrome_window, config, logins, sessions, settings, site
 from . import access, answer, bad_request, json_route, read_json_obj
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 APP_PARTS = STATIC / "app"
-_ASSETS_CACHE: dict[str, Any] = {"at": 0.0, "v": ""}
-_INDEX_CACHE: store.FileCache[str] = store.FileCache()
+_assets: tuple[float, str] = (0.0, "")  # (when, version): every API answer carries the version (access.revalidate)
 APP_LINK_TTL = 600
 _app_links: dict[str, float] = {}
 _running_commit: str | None = None
 
 
 def assets_version() -> str:
-    now, key = time.time(), str(STATIC)
-    if now - float(_ASSETS_CACHE["at"]) < 2.0 and _ASSETS_CACHE.get("key") == key and _ASSETS_CACHE["v"]:
-        return str(_ASSETS_CACHE["v"])
+    """The newest page file's mtime, rechecked at most every 2 seconds."""
+    global _assets
+    now = time.time()
+    if now - _assets[0] < 2.0 and _assets[1]:
+        return _assets[1]
     files = [f for d in (STATIC, APP_PARTS) if d.is_dir() for f in d.iterdir() if f.is_file()]
-    v = str(max((int(f.stat().st_mtime) for f in files), default=0))
-    _ASSETS_CACHE.update(at=now, v=v, key=key)
-    return v
-
-
-def _read_index() -> str:
-    return _INDEX_CACHE.get(STATIC / "index.html", lambda p: p.read_text(encoding="utf-8"))
+    _assets = (now, str(max((int(f.stat().st_mtime) for f in files), default=0)))
+    return _assets[1]
 
 
 async def index(_request: web.Request) -> web.Response:
     v, hname = assets_version(), html_escape(config.HOST_NAME)
     metas = f'<meta charset="utf-8">\n<meta name="deck-assets" content="{v}">\n<meta name="deck-host" content="{hname}">'
-    html = (await asyncio.to_thread(_read_index)).replace('<meta charset="utf-8">', metas, 1)
+    html = (await asyncio.to_thread((STATIC / "index.html").read_text, encoding="utf-8")).replace(
+        '<meta charset="utf-8">', metas, 1)
     for name in ("style.css", "app/14-start.js", "screen.js", "icon.svg", "manifest.webmanifest"):
         html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={v}"')
     return web.Response(text=html, content_type="text/html")

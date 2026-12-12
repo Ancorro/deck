@@ -341,7 +341,7 @@ function setupDom(opts = {}) {
     addEventListener(t, fn) { (this._ls[t] ||= []).push({ fn, capture: false }); },
     removeEventListener(t, fn) { this._ls[t] = (this._ls[t] || []).filter((l) => l.fn !== fn); },
     dispatchEvent(ev) { return dispatch(doc, ev); },
-    WebSocket: FakeSocket, Event: Ev, CustomEvent: Ev, KeyboardEvent: Ev, MouseEvent: Ev, Node: Element, HTMLElement: Element,
+    WebSocket: FakeSocket, Event: Ev, CustomEvent: Ev, KeyboardEvent: Ev, MouseEvent: Ev, Node: Element, Element, HTMLElement: Element,
     CSS: { escape: (s) => String(s).replace(/["\\]/g, '\\$&') },
     ResizeObserver: class { observe() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },

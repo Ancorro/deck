@@ -45,7 +45,7 @@ test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback and
 
 test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reconnect, confirmTwice label, and chatpulse CSS", () => {
   const startJs = read("deck/static/app/14-start.js");
-  const bootIdx = startJs.indexOf("await prefsReady;");
+  const bootIdx = startJs.indexOf("void prefsReady.then(() => {");
   const paneIdx = startJs.indexOf("loadSavedPane()");
   assert.ok(bootIdx > 0 && paneIdx > bootIdx, "side-pane restore must wait for prefsReady");
   assert.match(startJs, /if \(cv2\) cv2\.socket = closeSocket\(cv2\.socket\);/);

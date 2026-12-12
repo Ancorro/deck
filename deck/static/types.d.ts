@@ -203,3 +203,6 @@ interface Window {
   deckScreen?: { hasVnc(): boolean; follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
   deckPage?: Record<string, unknown>;
 }
+
+// ---- page wire shapes (deck/settings.py hosts()) ----
+type HostsInfo = { current: string; alias: string; led: string; palette: string[]; pad: string[]; hosts: HostInfo[] };

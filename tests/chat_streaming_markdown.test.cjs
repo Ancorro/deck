@@ -320,14 +320,27 @@ test('file:// Markdown links and bare file:// URLs decode into clickable dialog 
   assert.match(xss, /&quot;onclick=&quot;alert\(1\)&lt;img&gt;/);
 });
 
-test('local file links open the confirmation dialog before any download', () => {
+test('local file links open the confirmation dialog before any download', async () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
-  const startSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/14-start.js'), 'utf8');
   assert.match(html, /<dialog id="filedlg">[\s\S]*id="filedlgreveal"[\s\S]*Reveal in Explorer[\s\S]*id="filedlgdl"[\s\S]*Download[\s\S]*<\/dialog>/);
-  assert.match(startSrc, /e\.target\.closest\?\.\("\.cfilelink"\)[\s\S]*openFileDialog\(/);
-  assert.match(startSrc, /function openFileDialog[\s\S]*dlg\.showModal\(\)[\s\S]*\/api\/file\/info\?path=/);
-  assert.match(startSrc, /\/api\/file\/reveal/);
-  assert.match(startSrc, /dlBtn\.onclick\s*=\s*async/);
+  const { setupDom, load, tick } = require('./frontend_dom.cjs');
+  const info = { path: '/w/a.pdf', dir: '/w', name: 'a.pdf', size: 2048, type: 'application/pdf', inline: true, text: false,
+    can_reveal: true, reveal_label: 'Reveal in Explorer' };
+  const { document, window } = setupDom({ fetch: (m, url) => (url.includes('/api/file/info') ? info : undefined) });
+  await load('app/14-start.js');
+  const link = document.createElement('button');
+  link.className = 'cfilelink'; link.dataset.filePath = '/w/a.pdf';
+  document.body.append(link);
+  link.click();
+  await tick(10);
+  const $ = (s) => document.querySelector(s);
+  assert.equal($('#filedlg').open, true);
+  assert.match($('#filedlgmeta').textContent, /^PDF · 2\.0 KB · on .* open or download this file\?$/);
+  assert.equal($('#filedlgreveal').hidden, false);
+  assert.equal($('#filedlgdl').hidden, false);
+  assert.equal($('#filedlgopen').hidden, false);
+  // only the info request: nothing is downloaded until the dialog's button is pressed
+  assert.deepEqual(window.fetches.filter((f) => f.url.includes('/api/file')).map((f) => f.url), ['/api/file/info?path=%2Fw%2Fa.pdf']);
 });
 
 test('plain local file paths in inline code and prose become clickable file dialog buttons', () => {

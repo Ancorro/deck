@@ -288,7 +288,6 @@ class Claude(Adapter):
     hook` appends their input to <session>.hooks.jsonl) tell the bridge the session and when each turn starts and ends;
     the page's messages are typed into its terminal. Nothing streams: text shows a block at a time."""
 
-    MODEL_IN_PROTOCOL = True
     NATIVE_QUEUE = True
     QUEUE_KEYS = ["sendnow", "edit"]
     YOLO = "--dangerously-skip-permissions"
@@ -322,6 +321,7 @@ class Claude(Adapter):
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
+        self.default_model = self.flag("--model")  # Deck's Default model: Claude starts on it unless picked
         session = b.out_path.name.removesuffix(".jsonl")
         self.hooks_path = b.out_path.with_name(f"{session}.hooks.jsonl")
         self.hooks_pos = self.hooks_path.stat().st_size if self.hooks_path.exists() else 0  # this start's hooks only

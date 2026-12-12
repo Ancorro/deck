@@ -136,7 +136,6 @@ class Side:
 
 class Adapter:
     """One agent. handle() takes the page's commands, run() drives the agent until it exits (its exit code)."""
-    MODEL_IN_PROTOCOL = False  # its --model is Deck's default, sent in its protocol, not a flag for its server
     NATIVE_QUEUE = False  # True when the agent queues input itself while busy (Claude PTY); else Adapter holds it
     QUEUE_KEYS: list[str] = []  # what works on a message it queues itself (NATIVE_QUEUE, or one sent now)
     YOLO = ""  # the agent's skip-permissions flag in args: the adapter applies it itself
@@ -148,7 +147,6 @@ class Adapter:
         self.b, self.resume, self.cwd, self.busy = b, resume, cwd, False
         self.yolo = bool(b.prefs.get("yolo", self.YOLO in args)) if self.YOLO else False
         self.args = [a for a in args if not self.YOLO or a != self.YOLO]
-        self.default_model = self.flag("--model") if self.MODEL_IN_PROTOCOL else ""
         self.p: Any = None  # the agent's process
         self.wlock = threading.Lock()
         self.hold_lock = threading.Lock()
@@ -215,27 +213,24 @@ class Adapter:
             case Answer():
                 self._answer(c)
             case Abort():
-                self._abort(c)
-            case SendNow():
-                self._dispatch_held()
-            case Unhold():
-                self._release_held()
+                with self.hold_lock:
+                    self.aborted = True
+                self.unhold()
+                self.command(c)
+            case SendNow() | Unhold():
+                self.held_key(c)
             case _:
                 self.command(c)
 
-    def _abort(self, c: Abort) -> None:
-        with self.hold_lock:
-            self.aborted = True
-        self.unhold()
-        self.command(c)
-
-    def _dispatch_held(self) -> None:
-        if not self.send_held():
-            self.send_now()
-
-    def _release_held(self) -> None:
-        if not self.unhold():
-            self.take_back()
+    def held_key(self, c: SendNow | Unhold) -> None:
+        """A waiting message's key: Send now or Edit, on what Deck holds, else on what the agent queued itself."""
+        match c:
+            case SendNow():
+                if not self.send_held():
+                    self.send_now()
+            case Unhold():
+                if not self.unhold():
+                    self.take_back()
 
     def _answer(self, c: Answer) -> None:
         if self.quiz and c.id == self.quiz.aid:

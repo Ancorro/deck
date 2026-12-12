@@ -96,7 +96,7 @@ class Codex(JsonRpcAdapter):
     commands, file changes, tool calls) start, stream and complete; approvals are requests from the server."""
 
     YOLO = "--dangerously-bypass-approvals-and-sandbox"
-    MODEL_IN_PROTOCOL = True
+
     MODES = (
         ("Read-only (ask)", "read-only"),
         ("Workspace write (ask)", "workspace-write"),
@@ -130,7 +130,8 @@ class Codex(JsonRpcAdapter):
         self._out_at: dict[Any, float] = {}
         self._limits_at = self._limits_ts = 0.0
         self._limits_cache = util.JsonCache(self.b.out_path.parent / ".codex-limits.json")
-        self.model = str(self.b.prefs.get("model") or self.default_model)
+        default_model = self.flag("--model")  # Deck's Default model, sent with each turn, not an app-server flag
+        self.model = str(self.b.prefs.get("model") or default_model)
         self.effort = str(self.b.prefs.get("effort") or "")
         saved_mode = str(self.b.prefs.get("mode") or "")
         self.mode = saved_mode if saved_mode in self.MODE_SPECS else ""

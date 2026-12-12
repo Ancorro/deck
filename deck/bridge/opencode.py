@@ -31,7 +31,7 @@ class OpenCode(Adapter):
     (text, reasoning, tool) that are created, streamed (text deltas) and updated."""
 
     YOLO = "--auto"
-    MODEL_IN_PROTOCOL = True
+
     MODES = (
         ("Ask before tools", "ask"),
         ("Accept edits", "accept-edits"),
@@ -61,7 +61,7 @@ class OpenCode(Adapter):
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._export_dirty = False
         self._archived_cost = 0.0
-        provider, _, model = (self.default_model or "").partition("/")
+        provider, _, model = self.flag("--model").partition("/")
         default: Json | None = {"providerID": provider, "modelID": model} if model else None
         self.model: Json | None = util.obj(self.b.prefs.get("model")) or default
         self.variant: str | None = str(self.b.prefs["effort"]) if self.b.prefs.get("effort") else None

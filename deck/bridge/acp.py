@@ -100,7 +100,7 @@ class Acp(JsonRpcAdapter):
     """Generic ACP (JSON-RPC 2.0 over stdio) agent adapter."""
 
     YOLO = "--yolo"
-    MODEL_IN_PROTOCOL = True
+
     ALLOW_ALL_LABEL = "Allow all for session"
     STRIP_TOOL_HEADERS = False
     REQUIRE_FORK_CAP = True
@@ -109,7 +109,8 @@ class Acp(JsonRpcAdapter):
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
         self.session_id = self.b.prev_resume if self.resume else ""
-        self.model = str(self.b.prefs.get("model") or self.default_model or "")
+        default_model = self.flag("--model")  # Deck's Default model, sent in ACP, never a flag for the agent
+        self.model = str(self.b.prefs.get("model") or default_model)
         self.effort = str(self.b.prefs.get("effort") or self.flag("--effort") or "")
         self.mode = str(self.b.prefs.get("mode") or "")
         self.yolo = True if self.mode == "yolo" else self.yolo

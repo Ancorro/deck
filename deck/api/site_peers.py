@@ -50,9 +50,8 @@ async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
     name = str(h["name"])
     seen = cast(dict[str, dict[str, Any]], app["peerstate"]["seen"])
     try:
-        async with app["peer_http"].get(str(h["url"]).rstrip("/") + "/api/sessions",
-                                        timeout=aiohttp.ClientTimeout(total=4),
-                                        headers={"Authorization": f"Bearer {auth.host_key()}"}) as r:
+        async with app["peer_http"].get(settings.peer_url(h, "/api/sessions"), timeout=aiohttp.ClientTimeout(total=4),
+                                        headers=auth.host_headers()) as r:
             if r.status == 200:
                 got = await r.json()
                 old = seen.get(name, {})
@@ -75,7 +74,7 @@ async def peers_loop(app: web.Application) -> None:
         if time.time() - app["peerstate"]["wanted"] < PEER_WANTED and auth.host_key():
             now = time.time()
             pushed = cast(dict[str, float], app["peerstate"].get("pushed") or {})
-            stale = [h for h in settings.hosts()["hosts"] if not h["current"] and now - pushed.get(h["name"], 0) >= PEER_FRESH]
+            stale = [h for h in settings.peers() if now - pushed.get(h["name"], 0) >= PEER_FRESH]
             if stale:
                 await asyncio.gather(*(refresh_peer(app, h) for h in stale))
         await asyncio.sleep(PEER_POLL)
@@ -89,7 +88,7 @@ def _resolve_peer_target(request: web.Request) -> tuple[dict[str, Any], str]:
     if "\\" in decoded or "\x00" in decoded or "//" in decoded or decoded.startswith("/") or any(s in (".", "..") for s in segs):
         raise web.HTTPNotFound()
     norm = posixpath.normpath(decoded)
-    peer = next((h for h in settings.hosts()["hosts"] if h["name"] == request.match_info["host"] and not h["current"]), None)
+    peer = next((h for h in settings.peers() if h["name"] == request.match_info["host"]), None)
     if not peer or not tail.startswith(("api/", "ws/", "vnc/")) or not norm.startswith(("api/", "ws/", "vnc/")):
         raise web.HTTPNotFound()
     if _PEER_INTERNAL.match(norm):
@@ -117,8 +116,8 @@ async def _proxy_ws(request: web.Request, base: str, tail: str, headers: dict[st
 
 async def peer_proxy(request: web.Request) -> web.StreamResponse:
     peer, tail = _resolve_peer_target(request)
-    base, key = str(peer["url"]).rstrip("/"), auth.host_key()
-    headers = {"Authorization": f"Bearer {key}", "X-Deck-Device": await access.asender(request), "X-Deck-Proxy": "1"}
+    base = settings.peer_url(peer, "")
+    headers = {**auth.host_headers(), "X-Deck-Device": await access.asender(request), "X-Deck-Proxy": "1"}
     if request.headers.get("Upgrade", "").lower() == "websocket":
         return await _proxy_ws(request, base, tail, headers)
     if request.content_type and request.can_read_body:

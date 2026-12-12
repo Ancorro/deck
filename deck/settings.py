@@ -385,6 +385,16 @@ def hosts() -> dict[str, Any]:
             "pad": mine.get("pad", []), "hosts": out}
 
 
+def peers() -> list[dict[str, Any]]:
+    """The other hosts in hosts()."""
+    return [h for h in hosts()["hosts"] if not h["current"]]
+
+
+def peer_url(h: dict[str, Any], path: str) -> str:
+    """path on host h's Deck (path starts with /)."""
+    return str(h["url"]).rstrip("/") + path
+
+
 # ---- folders: the ask sheet's chips ----
 
 def remember_folder(cwd: str) -> None:

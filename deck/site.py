@@ -353,16 +353,12 @@ def become_follower(of: str) -> None:
         print(f"site: {config.HOST_NAME} follows {of}", flush=True)
 
 
-def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {auth.host_key()}"}
-
-
 async def _poll(http: Any, name: str) -> dict[str, Any] | None:
     h = await asyncio.to_thread(host_of, name)
     if not h or not h.get("url"):
         return None
     try:
-        async with http.get(f"{h['url'].rstrip('/')}/api/site/role", headers=_auth(),
+        async with http.get(settings.peer_url(h, "/api/site/role"), headers=auth.host_headers(),
                             timeout=aiohttp.ClientTimeout(total=POLL * 0.9, sock_connect=1.5)) as r:
             if r.status == 200:
                 return cast(dict[str, Any], await r.json())
@@ -377,7 +373,7 @@ async def _pull(http: Any, h: dict[str, Any] | None, got: dict[str, Any]) -> Non
     remote_rev, writer_name = int(got.get("rev", 0)), str(h["name"])
     if _state.get("caught_up") and _state.get("synced_from") == writer_name and rev() == remote_rev:
         return
-    async with http.get(f"{h['url'].rstrip('/')}/api/site/snapshot", headers=_auth(),
+    async with http.get(settings.peer_url(h, "/api/site/snapshot"), headers=auth.host_headers(),
                         timeout=aiohttp.ClientTimeout(total=600, sock_connect=3)) as s:
         if s.status != 200:
             return
@@ -388,7 +384,7 @@ async def _pull(http: Any, h: dict[str, Any] | None, got: dict[str, Any]) -> Non
 
 async def _push(http: Any) -> None:
     cur, now = rev(), time.time()
-    peers = [h for h in settings.hosts()["hosts"] if not h["current"] and _sent.get(h["name"], -1) != cur
+    peers = [h for h in settings.peers() if _sent.get(h["name"], -1) != cur
              and _push_backoff.get(h["name"], (0, 0.0))[1] <= now]
     if not peers:
         return
@@ -397,7 +393,7 @@ async def _push(http: Any) -> None:
     async def one(h: dict[str, Any]) -> None:
         name = str(h["name"])
         try:
-            async with http.post(f"{h['url'].rstrip('/')}/api/site/snapshot", data=body, headers=_auth(),
+            async with http.post(settings.peer_url(h, "/api/site/snapshot"), data=body, headers=auth.host_headers(),
                                  timeout=aiohttp.ClientTimeout(total=60, sock_connect=2)) as r:
                 if r.status == 200:
                     _sent[name] = cur
@@ -451,8 +447,8 @@ async def _handover(http: Any, h: dict[str, Any] | None) -> bool:
     if body is None:
         return True
     try:
-        async with http.post(f"{h['url'].rstrip('/')}/api/site/replay", data=body,
-                             headers={**_auth(), "Content-Type": "application/gzip"},
+        async with http.post(settings.peer_url(h, "/api/site/replay"), data=body,
+                             headers={**auth.host_headers(), "Content-Type": "application/gzip"},
                              timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
             await r.read()
             if r.status == 200:

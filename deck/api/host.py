@@ -15,7 +15,7 @@ import aiohttp
 from aiohttp import web
 
 from .. import agents, auth, chrome_pane, chrome_window, config, logins, sessions, settings, site, store
-from . import access, bad_request, read_json_obj
+from . import access, answer, bad_request, json_route, read_json_obj
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 APP_PARTS = STATIC / "app"
@@ -101,19 +101,6 @@ def _settings_payload() -> dict[str, Any]:
             "computer": bool(agents.computer_config())}
 
 
-async def get_settings(_request: web.Request) -> web.Response:
-    return web.json_response(await asyncio.to_thread(_settings_payload))
-
-
-async def put_settings(request: web.Request) -> web.Response:
-    body = await read_json_obj(request)
-    try:
-        saved = await asyncio.to_thread(settings.save_settings, body)
-    except ValueError as e:
-        return bad_request(e)
-    return web.json_response(saved)
-
-
 async def all_models(request: web.Request) -> web.Response:
     return web.json_response(await agents.all_models_payload(fresh=request.query.get("fresh") == "1"))
 
@@ -139,8 +126,7 @@ async def get_logins(request: web.Request) -> web.Response:
         q = "?here=1&fresh=1" if fresh else "?here=1"
         try:
             async with request.app["peer_http"].get(
-                f"{str(h['url']).rstrip('/')}/api/logins{q}",
-                headers={"Authorization": f"Bearer {auth.host_key()}"},
+                settings.peer_url(h, f"/api/logins{q}"), headers=auth.host_headers(),
                 timeout=aiohttp.ClientTimeout(total=50, sock_connect=3),
             ) as r:
                 data = await r.json() if r.status == 200 else None
@@ -151,14 +137,6 @@ async def get_logins(request: web.Request) -> web.Response:
     names = site.order() or [config.HOST_NAME]
     got = [(name, items) for name, items in await asyncio.gather(*map(ask, names)) if items]
     return web.json_response(logins.merge(got))
-
-
-async def start_login(request: web.Request) -> web.Response:
-    try:
-        key = await asyncio.to_thread(logins.login_key, request.match_info["tool"])
-        return web.json_response({"session": await asyncio.to_thread(sessions.start_run, key)})
-    except ValueError as e:
-        return bad_request(e)
 
 
 def _this_pc(request: web.Request) -> None:
@@ -175,11 +153,7 @@ async def get_chrome(request: web.Request) -> web.Response:
 
 async def chrome_signin(request: web.Request) -> web.Response:
     _this_pc(request)
-    try:
-        await asyncio.to_thread(chrome_window.open_signin)
-    except ValueError as e:
-        return bad_request(e)
-    return web.json_response({"ok": True})
+    return await answer(chrome_window.open_signin)
 
 
 async def chrome_pane_cmd(request: web.Request) -> web.Response:
@@ -189,10 +163,6 @@ async def chrome_pane_cmd(request: web.Request) -> web.Response:
         return web.json_response(await chrome_pane.handle(await read_json_obj(request)))
     except ValueError as e:
         return bad_request(e)
-
-
-async def get_hosts(_request: web.Request) -> web.Response:
-    return web.json_response(settings.hosts())
 
 
 async def update(_request: web.Request) -> web.Response:
@@ -230,13 +200,13 @@ def restart_windows() -> None:
 
 def routes() -> list[web.AbstractRouteDef]:
     return [
-        web.get("/api/settings", get_settings),
-        web.put("/api/settings", put_settings),
+        json_route("GET", "/api/settings", lambda _b: _settings_payload()),
+        json_route("PUT", "/api/settings", settings.save_settings),
         web.get("/api/models", all_models),
         web.get("/api/models/{kind}", agent_models),
-        web.get("/api/hosts", get_hosts),
+        json_route("GET", "/api/hosts", lambda _b: settings.hosts()),
         web.get("/api/logins", get_logins),
-        web.post("/api/logins/{tool}", start_login),
+        json_route("POST", "/api/logins/{tool}", lambda b: {"session": sessions.start_run(logins.login_key(b["tool"]))}),
         web.get("/api/chrome", get_chrome),
         web.post("/api/chrome/signin", chrome_signin),
         web.post("/api/chrome/pane", chrome_pane_cmd),

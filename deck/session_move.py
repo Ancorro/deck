@@ -177,10 +177,9 @@ def import_opencode(f: Path, folder: str) -> None:
     f.unlink(missing_ok=True)
 
 
-async def _post(url: str, body: bytes, key: str, host: str) -> dict[str, Any]:
+async def _post(url: str, body: bytes, host: str) -> dict[str, Any]:
     async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120), cookie_jar=aiohttp.DummyCookieJar()) as s,
-                s.post(url, data=body, headers={"Authorization": f"Bearer {key}",
-                                                "Content-Type": "application/octet-stream"}) as r):
+                s.post(url, data=body, headers={**auth.host_headers(), "Content-Type": "application/octet-stream"}) as r):
         if r.status == 404:
             raise ValueError(f"{host}'s Deck is too old for Move host: update it first")
         try:
@@ -198,11 +197,11 @@ async def send(name: str, host: str) -> dict[str, Any]:
     peer = next((h for h in settings.hosts()["hosts"] if h["name"] == host), None)
     if not peer:
         raise ValueError(f"No Deck host named {host}")
-    if not (key := auth.host_key()):
+    if not auth.host_key():
         raise ValueError("This host has no host key")
     _, body = await asyncio.to_thread(pack, name)
     try:
-        res = await _post(peer["url"].rstrip("/") + "/api/move-in", body, key, host)
+        res = await _post(settings.peer_url(peer, "/api/move-in"), body, host)
     except (TimeoutError, aiohttp.ClientError, OSError) as e:
         raise ValueError(f"Couldn't reach {host} ({e.__class__.__name__}): is it online?") from e
     # It runs there now: this tab closes, and not into the trash: restoring it would run the conversation twice

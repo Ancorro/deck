@@ -74,29 +74,28 @@ async def list_loop(app: web.Application) -> None:
 
 
 async def push_to_peers(app: web.Application, got: list[dict[str, Any]]) -> None:
-    key = auth.host_key()
-    if not key:
+    if not auth.host_key():
         return
     me = next((str(h["name"]) for h in settings.hosts()["hosts"] if h["current"]), "")
     body = {"host": me, "sessions": got}
 
     async def one(h: dict[str, Any]) -> None:
         try:
-            async with app["peer_http"].post(str(h["url"]).rstrip("/") + "/api/sessions/peer", json=body,
-                                             headers={"Authorization": f"Bearer {key}"},
+            async with app["peer_http"].post(settings.peer_url(h, "/api/sessions/peer"), json=body,
+                                             headers=auth.host_headers(),
                                              timeout=aiohttp.ClientTimeout(total=4, sock_connect=2)) as r:
                 await r.read()
         except (TimeoutError, aiohttp.ClientError, OSError):
             pass
 
-    await asyncio.gather(*(one(h) for h in settings.hosts()["hosts"] if not h["current"]))
+    await asyncio.gather(*map(one, settings.peers()))
 
 
 async def peer_push(request: web.Request) -> web.Response:
     host_only(request)
     body = await read_json_obj(request)
     name = str(body.get("host", ""))
-    if not any(h["name"] == name and not h["current"] for h in settings.hosts()["hosts"]):
+    if not any(h["name"] == name for h in settings.peers()):
         raise web.HTTPNotFound(text="not one of this site's hosts")
     request.app["peerstate"]["seen"][name] = {"online": True, "sessions": body.get("sessions") or [], "misses": 0}
     request.app["peerstate"].setdefault("pushed", {})[name] = time.time()
@@ -346,8 +345,8 @@ async def agent_sessions(request: web.Request) -> web.Response:
 
     async def peer(h: dict[str, Any]) -> str:
         try:
-            async with request.app["peer_http"].get(str(h["url"]).rstrip("/") + "/api/agent/sessions?here=1",
-                                                    headers={"Authorization": f"Bearer {auth.host_key()}"},
+            async with request.app["peer_http"].get(settings.peer_url(h, "/api/agent/sessions?here=1"),
+                                                    headers=auth.host_headers(),
                                                     timeout=aiohttp.ClientTimeout(total=5)) as r:
                 if r.status == 200:
                     return str((await r.text()).split("\n", 2)[-1]).strip()
@@ -357,7 +356,7 @@ async def agent_sessions(request: web.Request) -> web.Response:
             pass
         return "(offline)"
 
-    peers = [h for h in settings.hosts()["hosts"] if not h["current"]]
+    peers = settings.peers()
     for h, text in zip(peers, await asyncio.gather(*map(peer, peers))):
         out += ["", f"# {h['name']} (reach its sessions at /peer/{h['name']}/api/agent/sessions/NAME)", "", text]
     return web.Response(text="\n".join(out) + "\n", content_type="text/markdown")

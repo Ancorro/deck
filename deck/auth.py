@@ -173,6 +173,11 @@ def host_key() -> str:
     return _HOST_KEY_CACHE.get(host_key_path(), _read_host_key)
 
 
+def host_headers() -> dict[str, str]:
+    """What one host sends another: the host key as a bearer token."""
+    return {"Authorization": f"Bearer {host_key()}"}
+
+
 def is_host(authorization: str | None) -> bool:
     key = host_key()
     return bool(key and authorization and secrets.compare_digest(authorization, f"Bearer {key}"))

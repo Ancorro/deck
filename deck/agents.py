@@ -381,8 +381,7 @@ async def agent_models_payload(kind: str, peer_http: Any, *, here: bool = False)
         if h.get("current"):
             return await _local_models(kind)
         try:
-            async with peer_http.get(f"{str(h['url']).rstrip('/')}/api/models/{kind}?here=1",
-                                     headers={"Authorization": f"Bearer {auth.host_key()}"},
+            async with peer_http.get(settings.peer_url(h, f"/api/models/{kind}?here=1"), headers=auth.host_headers(),
                                      timeout=aiohttp.ClientTimeout(total=40, sock_connect=3)) as r:
                 return (await r.json()).get("data") or None if r.status == 200 else None
         except (TimeoutError, aiohttp.ClientError, OSError, ValueError):

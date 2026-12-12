@@ -262,18 +262,15 @@ class JsonCache:
         self.mtime = 0.0
         self.data: Json = {}
 
-    def load(self) -> tuple[bool, Json]:
-        """(changed, data): re-reads only when the file's mtime changed."""
+    def load(self) -> Json:
+        """Its data, read again only when the file's mtime changed."""
         try:
             mt = self.path.stat().st_mtime
         except OSError:
-            return False, self.data
-        if mt == self.mtime and self.data:
-            return False, self.data
-        if loaded := obj(read_json(self.path)):
+            return self.data
+        if (mt != self.mtime or not self.data) and (loaded := obj(read_json(self.path))):
             self.mtime, self.data = mt, loaded
-            return True, loaded
-        return False, self.data
+        return self.data
 
     def save(self, data: Json) -> None:
         with contextlib.suppress(OSError):

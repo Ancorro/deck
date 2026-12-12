@@ -226,7 +226,7 @@ class Codex(JsonRpcAdapter):
                 **({"developerInstructions": self.instructions} if self.instructions else {})}
 
     def bar(self) -> None:
-        _, cached = self._limits_cache.load()
+        cached = self._limits_cache.load()
         if (ts := float(cached.get("ts") or 0.0)) > self._limits_ts and (lim := util.obj(cached.get("limits"))):
             self._limits_ts, self._limits_at = ts, max(self._limits_at, ts)
             self.limits.update({k: v for k, v in lim.items() if v is not None})

@@ -351,7 +351,7 @@ class Agy(Acp):
 
     # ---- status bar & shared usage quota cache ----
     def bar(self) -> None:
-        _, cached = self._usage_cache.load()
+        cached = self._usage_cache.load()
         groups = [util.obj(g) for g in util.arr(cached.get("groups"))]
         if (ts := float(cached.get("ts") or 0.0)) > self._usage_ts and groups:
             self._usage_ts, self._usage_groups, self.limits_at = ts, groups, max(self.limits_at, ts)
@@ -367,18 +367,18 @@ class Agy(Acp):
         mode = "yolo" if self.yolo else self.mode or self.current_mode or "ask"
         self.b.bar(*parts, *self.limits, mode="ask" if mode == "default" else mode, orchestrator=self.is_orchestrator())
 
-    def usage(self, *, force: bool = False) -> None:
+    def usage(self) -> None:
         """Plan limits from agy's /usage (5h and weekly), shared across sessions and refreshed at most once a minute."""
         now = time.time()
-        _, data = self._usage_cache.load()
+        data = self._usage_cache.load()
         ts, cached = float(data.get("ts") or 0.0), [util.obj(g) for g in util.arr(data.get("groups"))]
-        if cached and not force and now - ts < USAGE_TTL:
+        if cached and now - ts < USAGE_TTL:
             self._usage_ts, self._usage_groups, self.limits_at = ts, cached, ts
             if (chips := _format_usage_chips(self.model, cached)) != self.limits:
                 self.limits = chips
                 self.bar()
             return
-        if (not force and now - self.limits_at < USAGE_TTL) or self._usage_fetching:
+        if now - self.limits_at < USAGE_TTL or self._usage_fetching:
             return
         self._usage_fetching, self.limits_at = True, now
         threading.Thread(target=self._fetch_usage, daemon=True).start()

@@ -7,7 +7,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from deck import config, plugins, settings
-from deck.api import make_app
+from deck.api.app import make_app
 
 MOCK_MCP_SERVER = r'''
 import json, sys

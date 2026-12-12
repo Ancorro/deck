@@ -44,15 +44,18 @@ async def toggle_plugin(request: web.Request) -> web.Response:
     return web.json_response({"plugin": mod.public_info(updated) if updated else None})
 
 
+def _str(body: dict[str, Any], key: str) -> str | None:
+    v = body.get(key)
+    return v if isinstance(v, str) else None
+
+
 async def open_plugin(request: web.Request) -> web.Response:
-    pid = request.match_info["id"]
     body = await read_json_obj(request, optional=True)
-    server_name = body.get("server") if isinstance(body.get("server"), str) else None
-    tool_name = body.get("tool") if isinstance(body.get("tool"), str) else None
-    arguments = cast(dict[str, Any], body["arguments"]) if isinstance(body.get("arguments"), dict) else None
+    args = body.get("arguments")
     try:
-        data = await mod.open_plugin_ui(pid, server_name=server_name, tool_name=tool_name, arguments=arguments)
-        return web.json_response(data)
+        return web.json_response(await mod.open_plugin_ui(
+            request.match_info["id"], server_name=_str(body, "server"), tool_name=_str(body, "tool"),
+            arguments=cast(dict[str, Any], args) if isinstance(args, dict) else None))
     except ValueError as e:
         return bad_request(e)
     except (mod.McpError, OSError) as e:
@@ -87,9 +90,8 @@ async def plugin_rpc(request: web.Request) -> web.Response:
     params = body.get("params")
     if params is not None and not isinstance(params, dict):
         return bad_request("params must be an object")
-    server_name = body.get("server") if isinstance(body.get("server"), str) else None
     try:
-        res = await mod.rpc_call(pid, method, params=cast(dict[str, Any] | None, params), server_name=server_name)
+        res = await mod.rpc_call(pid, method, params=cast(dict[str, Any] | None, params), server_name=_str(body, "server"))
         return web.json_response({"result": res})
     except ValueError as e:
         return bad_request(e)

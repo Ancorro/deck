@@ -13,6 +13,7 @@ import aiohttp
 from aiohttp import web
 
 from . import auth, config, settings, skills, store
+from .api import host_only
 
 SiteRole = Literal["writer", "follower"]
 POLL = 2  # seconds between polls of nodes above this one
@@ -237,14 +238,40 @@ def snapshot() -> bytes:
         return out
 
 
-def _read_tar_member(tar: tarfile.TarFile, m: tarfile.TarInfo, budget: int) -> bytes:
-    f = tar.extractfile(m)
-    if f is None:
-        return b""
-    data = f.read(budget + 1)
-    if len(data) > budget:
-        raise ValueError("snapshot exceeds max size")
-    return data
+_CONTROL = ("rev.txt", "seq.txt", "manifest.json", "deletions.json")  # seq.txt: rev.txt's name in older snapshots
+
+
+def _read_tar(body: bytes) -> tuple[dict[str, bytes], list[tuple[str, bytes]]]:
+    """A snapshot or handover tar: its control members by name, and the shared files in it, within MAX_RESTORE_BYTES."""
+    control: dict[str, bytes] = {}
+    staged: list[tuple[str, bytes]] = []
+    remaining = MAX_RESTORE_BYTES
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            rel = m.name.replace("\\", "/")
+            if rel not in _CONTROL and not (m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None
+                                            and not rel.endswith((".tmp", ".sitetmp"))):
+                continue
+            f = tar.extractfile(m)
+            data = f.read(remaining + 1) if f is not None else b""
+            if len(data) > remaining:
+                raise ValueError("snapshot exceeds max size")
+            remaining -= len(data)
+            if rel in _CONTROL:
+                control[rel] = data
+            else:
+                staged.append((rel, data))
+    return control, staged
+
+
+def _json_list(data: bytes | None) -> list[str] | None:
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data else None
+    except ValueError:
+        return None
+    if isinstance(parsed, dict):
+        parsed = cast(dict[str, Any], parsed).get("files")
+    return [str(x).replace("\\", "/") for x in cast(list[Any], parsed)] if isinstance(parsed, list) else None
 
 
 def _sync_disabled_skills() -> None:
@@ -275,43 +302,15 @@ def _apply_staged(staged: list[tuple[str, bytes]]) -> tuple[set[str], bool]:
     return written, settings_updated
 
 
-def _parse_snapshot(body: bytes) -> tuple[int, set[str] | None, list[tuple[str, bytes]]]:
-    n = 0
-    manifest_files: set[str] | None = None
-    staged: list[tuple[str, bytes]] = []
-    remaining = MAX_RESTORE_BYTES
-    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
-        for m in tar.getmembers():
-            rel = m.name.replace("\\", "/")
-            if rel in ("rev.txt", "seq.txt"):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                n = int(data.decode("utf-8").strip() or 0)
-            elif rel == "manifest.json":
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                try:
-                    mf = json.loads(data.decode("utf-8"))
-                    if isinstance(mf, dict) and isinstance(cast(dict[str, Any], mf).get("files"), list):
-                        files_raw = cast(list[Any], cast(dict[str, Any], mf)["files"])
-                        manifest_files = {str(x).replace("\\", "/") for x in files_raw}
-                except ValueError:
-                    pass
-            elif m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None \
-                    and not rel.endswith((".tmp", ".sitetmp")):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                staged.append((rel, data))
-    return n, manifest_files, staged
-
-
 def restore(body: bytes) -> int:
     """Replace shared files on this node from a writer's snapshot, replicating DIRS deletions atomically."""
     global _snap_cache
     with _lock:
-        n, manifest_files, staged = _parse_snapshot(body)
+        control, staged = _read_tar(body)
+        n = int((control.get("rev.txt") or control.get("seq.txt") or b"0").decode("utf-8").strip() or 0)
+        manifest = _json_list(control.get("manifest.json"))
         seen_files, settings_updated = _apply_staged(staged)
-        keep = manifest_files if manifest_files is not None else seen_files
+        keep = set(manifest) if manifest is not None else seen_files
         for d in DIRS:
             base = config.DATA / d
             for p in list(base.rglob("*")) if base.exists() else []:
@@ -352,16 +351,12 @@ def become_follower(of: str) -> None:
         print(f"site: {config.HOST_NAME} follows {of}", flush=True)
 
 
-def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {auth.host_key()}"}
-
-
 async def _poll(http: Any, name: str) -> dict[str, Any] | None:
     h = await asyncio.to_thread(host_of, name)
     if not h or not h.get("url"):
         return None
     try:
-        async with http.get(f"{h['url'].rstrip('/')}/api/site/role", headers=_auth(),
+        async with http.get(settings.peer_url(h, "/api/site/role"), headers=auth.host_headers(),
                             timeout=aiohttp.ClientTimeout(total=POLL * 0.9, sock_connect=1.5)) as r:
             if r.status == 200:
                 return cast(dict[str, Any], await r.json())
@@ -376,7 +371,7 @@ async def _pull(http: Any, h: dict[str, Any] | None, got: dict[str, Any]) -> Non
     remote_rev, writer_name = int(got.get("rev", 0)), str(h["name"])
     if _state.get("caught_up") and _state.get("synced_from") == writer_name and rev() == remote_rev:
         return
-    async with http.get(f"{h['url'].rstrip('/')}/api/site/snapshot", headers=_auth(),
+    async with http.get(settings.peer_url(h, "/api/site/snapshot"), headers=auth.host_headers(),
                         timeout=aiohttp.ClientTimeout(total=600, sock_connect=3)) as s:
         if s.status != 200:
             return
@@ -387,7 +382,7 @@ async def _pull(http: Any, h: dict[str, Any] | None, got: dict[str, Any]) -> Non
 
 async def _push(http: Any) -> None:
     cur, now = rev(), time.time()
-    peers = [h for h in settings.hosts()["hosts"] if not h["current"] and _sent.get(h["name"], -1) != cur
+    peers = [h for h in settings.peers() if _sent.get(h["name"], -1) != cur
              and _push_backoff.get(h["name"], (0, 0.0))[1] <= now]
     if not peers:
         return
@@ -396,7 +391,7 @@ async def _push(http: Any) -> None:
     async def one(h: dict[str, Any]) -> None:
         name = str(h["name"])
         try:
-            async with http.post(f"{h['url'].rstrip('/')}/api/site/snapshot", data=body, headers=_auth(),
+            async with http.post(settings.peer_url(h, "/api/site/snapshot"), data=body, headers=auth.host_headers(),
                                  timeout=aiohttp.ClientTimeout(total=60, sock_connect=2)) as r:
                 if r.status == 200:
                     _sent[name] = cur
@@ -450,8 +445,8 @@ async def _handover(http: Any, h: dict[str, Any] | None) -> bool:
     if body is None:
         return True
     try:
-        async with http.post(f"{h['url'].rstrip('/')}/api/site/replay", data=body,
-                             headers={**_auth(), "Content-Type": "application/gzip"},
+        async with http.post(settings.peer_url(h, "/api/site/replay"), data=body,
+                             headers={**auth.host_headers(), "Content-Type": "application/gzip"},
                              timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
             await r.read()
             if r.status == 200:
@@ -463,34 +458,11 @@ async def _handover(http: Any, h: dict[str, Any] | None) -> bool:
         return False
 
 
-def _parse_handover(body: bytes) -> tuple[list[tuple[str, bytes]], list[str]]:
-    remaining = MAX_RESTORE_BYTES
-    deletions: list[str] = []
-    staged: list[tuple[str, bytes]] = []
-    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
-        for m in tar.getmembers():
-            rel = m.name.replace("\\", "/")
-            if rel == "deletions.json":
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                try:
-                    parsed = json.loads(data.decode("utf-8"))
-                    if isinstance(parsed, list):
-                        deletions = [str(x).replace("\\", "/") for x in cast(list[Any], parsed)]
-                except ValueError:
-                    pass
-            elif m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None \
-                    and not rel.endswith((".tmp", ".sitetmp")):
-                data = _read_tar_member(tar, m, remaining)
-                remaining -= len(data)
-                staged.append((rel, data))
-    return staged, deletions
-
-
 def replay_tar(body: bytes) -> int:
     """Apply a gzipped handover tar (files + deletions.json) onto the returning writer."""
     with _lock:
-        staged, deletions = _parse_handover(body)
+        control, staged = _read_tar(body)
+        deletions = _json_list(control.get("deletions.json")) or []
         written, settings_updated = _apply_staged(staged)
         n = len(written)
         for rel in deletions:
@@ -584,13 +556,8 @@ async def loop(app: Any) -> None:
 
 # ---- HTTP routes ----
 
-def _host_only(request: web.Request) -> None:
-    if request.headers.get("X-Deck-Proxy") or not auth.is_host(request.headers.get("Authorization")):
-        raise web.HTTPForbidden()
-
-
 async def site_role(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     return web.json_response(status())
 
 
@@ -600,7 +567,7 @@ async def site_info(_request: web.Request) -> web.Response:
 
 
 async def site_snapshot(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     if request.method == "POST":
         if role() == "writer":
             return web.json_response({"error": "this node is the writer", "rev": rev()}, status=409)
@@ -613,7 +580,7 @@ async def site_snapshot(request: web.Request) -> web.Response:
 
 
 async def site_replay(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     if role() != "writer":
         return web.json_response({"error": "not the writer"}, status=409)
     try:

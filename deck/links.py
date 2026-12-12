@@ -152,7 +152,7 @@ async def check(http: aiohttp.ClientSession, name: str, key: str) -> None:
     url, ok = (_fwd.get(key) or {}).get("url"), False
     if url and auth.host_key():
         try:
-            async with http.get(f"{url}/api/site/role", headers={"Authorization": f"Bearer {auth.host_key()}"},
+            async with http.get(f"{url}/api/site/role", headers=auth.host_headers(),
                                 timeout=aiohttp.ClientTimeout(total=ROUTE_POLL)) as r:
                 ok = r.status == 200
         except (TimeoutError, aiohttp.ClientError, OSError):

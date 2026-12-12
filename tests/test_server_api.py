@@ -6,9 +6,9 @@ import re
 import pytest
 
 from deck import config, server, site
-from deck.api import ROUTE_MODULES
 from deck.api import host as host_api
 from deck.api import terminal as terminal_api
+from deck.api.app import ROUTE_MODULES
 
 
 @pytest.fixture

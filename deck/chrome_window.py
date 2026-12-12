@@ -8,6 +8,7 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+from typing import Any, cast
 
 from . import config
 
@@ -40,13 +41,14 @@ def signed_in_account(prof: Path | None = None) -> str:
         prefs = json.loads(((prof or profile()) / "Default" / "Preferences").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return ""
-    for acct in prefs.get("account_info") or []:
-        if isinstance(acct, dict) and acct.get("email"):
-            return str(acct["email"])
+    accounts = cast(dict[str, Any], prefs).get("account_info") if isinstance(prefs, dict) else None
+    for acct in cast(list[Any], accounts) if isinstance(accounts, list) else []:
+        if isinstance(acct, dict) and (email := cast(dict[str, Any], acct).get("email")):
+            return str(email)
     return ""
 
 
-def status() -> dict:
+def status() -> dict[str, Any]:
     return {"installed": bool(chrome()), "account": signed_in_account()}
 
 

@@ -12,6 +12,7 @@ import aiohttp
 from aiohttp import web
 
 from . import config, store
+from .api import access, bad_request, read_json_obj, ws_pipe
 
 SCHTASKS = "/mnt/c/Windows/System32/schtasks.exe"
 VNC_HOOK_SECONDS = 120  # how long a vnc.json vnc_on/vnc_off command may take (it may start a whole desktop)
@@ -95,7 +96,6 @@ def phone_screen(action: str = "status", w: int = 0, h: int = 0) -> dict[str, An
 # ---- HTTP/WS routes and idle shutdown loops ----
 
 async def get_screen(request: web.Request) -> web.Response:
-    from .api import access  # noqa: PLC0415
     cfg = screen()
     if cfg["enabled"] and access.via_tunnel(request) and not cfg["bridge"]:
         return web.json_response({"enabled": False, "why": 'Screen over iroh needs "bridge" in vnc.json (docs/screen.md)'})
@@ -119,7 +119,6 @@ async def vnc_up(lock: asyncio.Lock | None = None) -> None:
 
 
 async def pipe_vnc(request: web.Request, bridge: str, lock: asyncio.Lock | None = None) -> web.WebSocketResponse:
-    from .api import ws_pipe  # noqa: PLC0415  (api/__init__ imports screen routes)
     await vnc_up(lock)
     try:
         up = await request.app["peer_http"].ws_connect(f"ws://{bridge}/{request.match_info['tail']}", protocols=("binary",),
@@ -165,7 +164,6 @@ async def vnc_idle_loop(app: dict[str, Any] | web.Application) -> None:
 async def phone_screen_route(request: web.Request) -> web.Response:
     if request.method == "GET":
         return web.json_response(await asyncio.to_thread(phone_screen))
-    from .api import bad_request, read_json_obj  # noqa: PLC0415
     body = await read_json_obj(request)
     ps = cast(dict[str, Any], request.app["phonestate"])
     if body.get("keep"):
@@ -211,7 +209,6 @@ async def phone_idle_loop(app: dict[str, Any] | web.Application) -> None:
 async def phone_windows_route(request: web.Request) -> web.Response:
     if request.method == "GET":
         return web.json_response(await asyncio.to_thread(phone_screen, "windows"))
-    from .api import bad_request, read_json_obj  # noqa: PLC0415
     body = await read_json_obj(request)
     try:
         res = await asyncio.to_thread(phone_screen, "move", int(body["hwnd"]), 1 if body.get("phone") else 0)

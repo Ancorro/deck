@@ -11,18 +11,16 @@ from typing import Any
 
 from . import agents, buttons, config, sessions, store
 
-KEEP = store.KEEP_DELETED
-
 
 def path() -> Path:
     return config.DATA / "session-trash-local.json"
 
 
-_store = store.TrashStore(path, keep=KEEP, indent=1, require_deleted=True)
+_store = store.TrashStore(path, all_trash=True)
 
 
 def load() -> list[dict[str, Any]]:
-    """The trash, minus entries older than KEEP."""
+    """The trash, minus entries older than store.KEEP_DELETED."""
     return _store.load()
 
 
@@ -65,7 +63,8 @@ def restore(id_: str) -> str:
 
 
 def delete(id_: str) -> None:
-    _store.delete(id_, forever=True)
+    with _store.lock:
+        _store.save([x for x in _store.load() if x["id"] != id_])
 
 
 def clear() -> None:

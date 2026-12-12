@@ -23,8 +23,9 @@ _ACTIVE_CHAT_STATES: tuple[SessionState, ...] = ("needs_you", "your_turn", "work
 
 
 @dataclass(frozen=True, slots=True)
-class ChatSession:
-    kind: Literal["chat"]
+class Session:
+    """One tab's row: a chat bridge (kind "chat") or a tmux pane (kind "tmux": attached clients, last screen lines)."""
+    kind: Literal["chat", "tmux"]
     name: str
     label: str
     type: str
@@ -39,45 +40,18 @@ class ChatSession:
     folder: str
     state: SessionState
     preview: str
-
-
-@dataclass(frozen=True, slots=True)
-class TmuxSession:
-    kind: Literal["tmux"]
-    name: str
-    label: str
-    type: str
-    button: str
-    created: int
-    activity: int
-    running: bool
-    exit: int | None
-    attached: int
-    computer: bool
-    title: str
-    project: str
-    folder: str
-    state: SessionState
-    preview: str
-    snippet: str
-
-
-Session = ChatSession | TmuxSession
+    attached: int = 0
+    snippet: str = ""
 
 
 def to_row(s: Session) -> dict[str, Any]:
     """Wire JSON representation shared by chat bridges and tmux panes."""
-    match s:
-        case ChatSession():
-            is_chat_row, attached, snippet = True, 0, ""
-        case TmuxSession(attached=attached, snippet=snippet):
-            is_chat_row = False
     return {
         "name": s.name, "label": s.label, "type": s.type, "button": s.button,
         "created": s.created, "activity": s.activity, "running": s.running, "exit": s.exit,
-        "attached": attached, "deck": s.name.startswith(config.PREFIX), "chat": is_chat_row,
+        "attached": s.attached, "deck": s.name.startswith(config.PREFIX), "chat": s.kind == "chat",
         "computer": s.computer, "title": s.title, "project": s.project, "folder": s.folder,
-        "status": [], "state": s.state, "preview": s.preview, "snippet": snippet, "options": [],
+        "status": [], "state": s.state, "preview": s.preview, "snippet": s.snippet, "options": [],
     }
 
 
@@ -284,7 +258,7 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
         raise ValueError("not an agent session")
     if not spec:
         raise ValueError(f"unknown agent: {agent}")
-    if model and not settings.valid_model(agent, model):
+    if model and not agents.valid_model(agent, model):
         raise ValueError(f"invalid model for {agent}: {model}")
     m = bridges.meta(name)
     old_type = str(m.get("type") or "")
@@ -365,7 +339,7 @@ def _parse_int(v: str, default: int = 0) -> int:
         return default
 
 
-def _tmux_session(line: str, now: float) -> TmuxSession | None:
+def _tmux_session(line: str, now: float) -> Session | None:
     parts = (line.split("|~|", 14) + [""] * 15)[:15]
     (name, created, dead, exit_status, attached, activity, label, kind, button, title, path,
      mine, project, computer, folder) = parts
@@ -376,7 +350,7 @@ def _tmux_session(line: str, now: float) -> TmuxSession | None:
     exit_code = _parse_int(exit_status) if exit_status and exit_status.lstrip("-").isdigit() else None
     pane = tmux("capture-pane", "-p", "-t", f"={name}:").stdout.splitlines()
     state, preview, snippet = _tmux_status(pane, now - activity_i, dead == "1", exit_code)
-    return TmuxSession(
+    return Session(
         kind="tmux", name=name, label=label or name, type=kind or "shell", button=button,
         created=created_i, activity=activity_i, running=dead != "1", exit=exit_code,
         attached=_parse_int(attached), computer=bool(computer),
@@ -386,7 +360,7 @@ def _tmux_session(line: str, now: float) -> TmuxSession | None:
     )
 
 
-def _chat_session(name: str) -> ChatSession:
+def _chat_session(name: str) -> Session:
     m, cs = bridges.meta(name), chat_state(name)
     running = bridges.alive(name)
     created = int(m.get("created") or 0)
@@ -406,7 +380,7 @@ def _chat_session(name: str) -> ChatSession:
         code = code if code is not None else (0 if state == "done" else 1)
         preview = str(cs.get("preview") or bridges.log_tail(name, 300).strip())
     path = config.tmux_path(str(m.get("cwd", "")))
-    return ChatSession(
+    return Session(
         kind="chat", name=name, label=str(m.get("label") or name), type=str(m.get("type") or "claude"),
         button=str(m.get("button", "")), created=created, activity=activity, running=running, exit=code,
         computer=bool(m.get("computer")), title=str(m.get("title") or cs.get("name") or pane_subtitle("", path)),

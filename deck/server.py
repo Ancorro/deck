@@ -9,7 +9,7 @@ from typing import Any
 from aiohttp import web
 
 from . import config, sessions, skills
-from .api import make_app
+from .api.app import make_app
 from .api.host import restart_windows
 
 __all__ = ["make_app", "bind", "main"]

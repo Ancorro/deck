@@ -26,18 +26,14 @@ ALLOWED_RPC_METHODS = frozenset({
 
 
 def plugin_roots() -> list[Path]:
-    """Return ordered plugin discovery roots (first match wins on directory-name collision)."""
-    raw = os.environ.get("DECK_PLUGINS", "").strip() or config.PLUGINS_ENV
+    """Plugin folders in search order (DECK_PLUGINS, path-separated); the first plugin of a name wins."""
+    raw = os.environ.get("DECK_PLUGINS", "").strip()
     parts = ([Path(os.path.expanduser(p.strip())) for p in raw.split(os.pathsep) if p.strip()]
              if raw else [config.DATA / "plugins", config.HOME / ".gemini" / "config" / "plugins"])
-    seen: set[str] = set()
-    out: list[Path] = []
+    out: dict[str, Path] = {}
     for p in parts:
-        key = os.path.normcase(os.path.normpath(str(p)))
-        if key not in seen:
-            seen.add(key)
-            out.append(p)
-    return out
+        out.setdefault(os.path.normcase(os.path.normpath(p)), p)
+    return list(out.values())
 
 
 def _read_dict(path: Path) -> dict[str, Any] | None:
@@ -126,13 +122,13 @@ def _load_plugin_dir(pdir: Path, prefs_map: dict[str, Any]) -> dict[str, Any] | 
     }
 
 
-def discover(roots: list[Path] | None = None) -> list[dict[str, Any]]:
+def discover() -> list[dict[str, Any]]:
     """Discover all plugins across roots, applying settings['plugins'] enabled overrides."""
     raw_prefs = settings.settings().get("plugins")
     prefs_map: dict[str, Any] = cast(dict[str, Any], raw_prefs) if isinstance(raw_prefs, dict) else {}
     seen: set[str] = {"shelf"}
     plugins: list[dict[str, Any]] = [_builtin_shelf(prefs_map)]
-    for root in (roots if roots is not None else plugin_roots()):
+    for root in plugin_roots():
         if not root.is_dir():
             continue
         try:
@@ -153,14 +149,14 @@ def public_info(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
 
-def get_plugin(pid: str, roots: list[Path] | None = None) -> dict[str, Any] | None:
+def get_plugin(pid: str) -> dict[str, Any] | None:
     if not VALID_ID.fullmatch(pid):
         return None
-    return next((p for p in discover(roots) if p["id"] == pid), None)
+    return next((p for p in discover() if p["id"] == pid), None)
 
 
-def logo_file(pid: str, roots: list[Path] | None = None) -> tuple[Path, str] | None:
-    p = get_plugin(pid, roots)
+def logo_file(pid: str) -> tuple[Path, str] | None:
+    p = get_plugin(pid)
     if not p or not p.get("_logo"):
         return None
     path = Path(str(p["_logo"]))
@@ -358,9 +354,8 @@ def _lock_for(key: tuple[str, str]) -> asyncio.Lock:
     return _LOCKS.setdefault(key, asyncio.Lock())
 
 
-async def ensure_server(pid: str, server_name: str | None = None,
-                        roots: list[Path] | None = None) -> tuple[McpProcess, dict[str, Any]]:
-    p = get_plugin(pid, roots)
+async def ensure_server(pid: str, server_name: str | None = None) -> tuple[McpProcess, dict[str, Any]]:
+    p = get_plugin(pid)
     if not p:
         raise ValueError(f"plugin not found: {pid}")
     if not p["enabled"]:
@@ -379,7 +374,7 @@ async def ensure_server(pid: str, server_name: str | None = None,
             return proc, p
         proc = McpProcess(pid, sname, Path(str(p["_dir"])), servers[sname])
         await proc.start()
-        latest = get_plugin(pid, roots)
+        latest = get_plugin(pid)
         if latest is not None and not latest["enabled"]:
             await proc.stop()
             raise ValueError(f"plugin is disabled: {pid}")
@@ -415,9 +410,8 @@ def _pick_entrypoint(proc: McpProcess, tool_name: str | None = None) -> tuple[di
     return None, ""
 
 
-async def read_ui_html(pid: str, server_name: str | None = None, uri: str | None = None,
-                       roots: list[Path] | None = None) -> tuple[str, str, str]:
-    proc, _ = await ensure_server(pid, server_name, roots)
+async def read_ui_html(pid: str, server_name: str | None = None, uri: str | None = None) -> tuple[str, str, str]:
+    proc, _ = await ensure_server(pid, server_name)
     if not uri:
         _, uri = _pick_entrypoint(proc)
     if not uri:
@@ -430,8 +424,8 @@ async def read_ui_html(pid: str, server_name: str | None = None, uri: str | None
 
 
 async def open_plugin_ui(pid: str, server_name: str | None = None, tool_name: str | None = None,
-                         arguments: dict[str, Any] | None = None, roots: list[Path] | None = None) -> dict[str, Any]:
-    proc, p = await ensure_server(pid, server_name, roots)
+                         arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    proc, p = await ensure_server(pid, server_name)
     tool, uri = _pick_entrypoint(proc, tool_name)
     if not uri:
         raise ValueError(f"plugin has no UI resource: {pid}")
@@ -446,10 +440,10 @@ async def open_plugin_ui(pid: str, server_name: str | None = None, tool_name: st
 
 
 async def rpc_call(pid: str, method: str, params: dict[str, Any] | None = None,
-                   server_name: str | None = None, roots: list[Path] | None = None) -> Any:
+                   server_name: str | None = None) -> Any:
     if method not in ALLOWED_RPC_METHODS:
         raise ValueError(f"disallowed MCP method: {method}")
-    proc, _ = await ensure_server(pid, server_name, roots)
+    proc, _ = await ensure_server(pid, server_name)
     return await proc.request(method, params if params is not None else {}, timeout=RPC_TIMEOUT)
 
 

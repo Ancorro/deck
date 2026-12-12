@@ -23,15 +23,12 @@ def test_store_read_json_default_copy_and_trash_store(tmp_path):
     assert store.read_json(tmp_path / "missing.json", {}) == {}
 
     p = tmp_path / "items.json"
-    purged = []
-    ts = store.TrashStore(lambda: p, keep=100)
-    ts.save([{"id": "a", "v": 1}, {"id": "b", "v": 2}])
-    ts.delete("a", forever=False)
-    assert any(x["id"] == "a" and "deleted" in x for x in ts.load())
-    ts.restore("a")
-    assert all("deleted" not in x for x in ts.load())
-    ts.delete("a", forever=True, on_purge=lambda kept: purged.append([x["id"] for x in kept]))
-    assert purged == [["b"]] and [x["id"] for x in ts.load()] == ["b"]
+    old = time.time() - store.KEEP_DELETED - 1
+    ts = store.TrashStore(lambda: p)
+    ts.save([{"id": "a"}, {"id": "b", "deleted": time.time()}, {"id": "c", "deleted": old}])
+    assert [x["id"] for x in ts.load()] == ["a", "b"]  # expired trash drops out
+    trash = store.TrashStore(lambda: p, all_trash=True)
+    assert [x["id"] for x in trash.load()] == ["b"]  # unmarked counts as expired in an all-trash store
 
 
 def test_bridge_fresh_restored_chat_reads_command_queue_from_zero(tmp_path):

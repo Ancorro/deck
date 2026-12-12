@@ -177,14 +177,14 @@ async def forward_to_writer(request: web.Request, data: bytes | None,
     w = site.writer()
     if not w or w.get("current"):
         return _no_writer()
-    headers = {"Authorization": f"Bearer {auth.host_key()}", "X-Deck-Device": await asender(request),
+    headers = {**auth.host_headers(), "X-Deck-Device": await asender(request),
                "X-Deck-Client-Host": request.host,
                "X-Forwarded-Proto": request.headers.get("X-Forwarded-Proto") or request.scheme,
                **(extra_headers or {})}
     if request.content_type and request.can_read_body:
         headers["Content-Type"] = request.headers["Content-Type"]
     try:
-        async with request.app["peer_http"].request(request.method, f"{str(w['url']).rstrip('/')}{request.path_qs}",
+        async with request.app["peer_http"].request(request.method, settings.peer_url(w, request.path_qs),
                                                     data=data, headers=headers,
                                                     timeout=aiohttp.ClientTimeout(total=60, sock_connect=4)) as r:
             resp = web.Response(body=await r.read(), status=r.status,

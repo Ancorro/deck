@@ -42,14 +42,11 @@ test('every view switch goes through the unified Pane state machine so Code, Web
   assert.match(code, /function setCode\(on\) \{[\s\S]*?setPane\(\{ k: "code" \}\)/);
 });
 
-test('Shelf and Review use the unified review pane, external plugins use a dropdown, and models cache in localStorage', () => {
-  const plugins = read('deck/static/app/13-plugins.js');
+// The plugin tabs and menu: tests/plugins_page.test.cjs
+test('Shelf and Review use the unified review pane, and models cache in localStorage', () => {
   const review = read('deck/static/app/11-review.js');
   const composer = read('deck/static/app/09-composer.js');
   const start = read('deck/static/app/14-start.js');
-  assert.match(plugins, /nativePlugins = uiPlugins\.filter\(\(p\) => p\.builtin\)/);
-  assert.match(plugins, /extPlugins = uiPlugins\.filter\(\(p\) => !p\.builtin\)/);
-  assert.match(plugins, /id: "plugindropbtn"/);
   assert.match(review, /function enterReview\(withShelf = true\)[\s\S]*?\$\("#docpane"\)\.hidden = !showDoc;[\s\S]*?\$\("#shelf"\)\.hidden = !withShelf;/);
   assert.match(composer, /MODELS_CACHE_KEY = "deck-models-cache"/);
   assert.match(start, /preloadModels\(\)/);

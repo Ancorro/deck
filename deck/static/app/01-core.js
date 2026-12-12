@@ -1,8 +1,10 @@
 // @ts-check
 // Core: shared agent config, consolidated helpers, single state object S, the API, and live session stream.
 
-/** @param {string} s @returns {HTMLElement | null} */
-const $ = (s) => /** @type {HTMLElement | null} */ (document.querySelector(s));
+// An id from index.html (dom.d.ts) gives that element, typed by its tag; any other selector may match nothing.
+/** @template {string} K @typedef {K extends keyof DeckIds ? HTMLElementTagNameMap[DeckIds[K]] : HTMLElement | null} Found */
+/** @template {string} K @param {K} s @returns {Found<K>} */
+const $ = (s) => /** @type {Found<K>} */ (document.querySelector(s));
 
 /** @type {Record<string, string>} */
 const KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", ctrlc: "\x03", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C", enter: "\r" };

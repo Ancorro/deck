@@ -379,7 +379,8 @@ function qualifySession(at, data) {
   return data;
 }
 
-/** @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<Record<string, unknown>>} */
+// T is the route's JSON shape, named by the caller (`/** @type {Foo} */ const x = await api(...)`); unchecked.
+/** @template [T=Record<string, unknown>] @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<T>} */
 async function api(method, path, body, headers = {}) {
   const { at, url, init } = buildApiReq(method, path, body, headers);
   const r = await fetch(url, init);
@@ -388,7 +389,7 @@ async function api(method, path, body, headers = {}) {
   const data = await readApiJson(r);
   if (data.unpaired || data.pending) emitEvent("pair", data.pending ? "wait" : "help");
   if (!r.ok) throw makeApiError(r, data);
-  return qualifySession(at, data);
+  return /** @type {T} */ (qualifySession(at, data));
 }
 
 /** @param {number} t */

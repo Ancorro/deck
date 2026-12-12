@@ -70,7 +70,9 @@ def _elicitation_content(specs: list[Json], answers: list[list[str]]) -> Json:
 
 def unwrap_mcp_call(name: str, args: Json) -> tuple[str, Json]:
     """agy's lazy MCP wrapper `call_mcp_tool` {ServerName, ToolName, Arguments}: the inner server.tool and its arguments."""
-    pick = lambda *ks: next((args[k] for k in ks if args.get(k) is not None), None)
+    def pick(*ks: str) -> Any:
+        return next((args[k] for k in ks if args.get(k) is not None), None)
+
     tool = str(pick("ToolName", "toolName", "tool_name") or "").strip()
     if name != "call_mcp_tool" or not tool:
         return name, args

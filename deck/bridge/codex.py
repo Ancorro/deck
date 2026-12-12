@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from . import util
 from .adapter import Done, JsonRpcAdapter, Side, btw_prompt, fuzzy, read_text
@@ -22,6 +22,7 @@ _TOOL_KINDS = ("commandExecution", "fileChange", "mcpToolCall", "webSearch", "dy
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    @override
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None  # Never forward a login token to a redirected host.
 
@@ -136,7 +137,6 @@ class Codex(JsonRpcAdapter):
         if self.mode:
             self.yolo = self.mode == "yolo"
         self._mode_override = False
-        self.fresh = False  # already fell back to a new thread
         self.instructions = read_text(self.flag("--deck-context"))
         self.start([*util.resolve("codex"), "app-server", *self.args])
 
@@ -397,19 +397,32 @@ class Codex(JsonRpcAdapter):
         if self.resume and self.b.prev_resume:  # this session's own thread (by its file, if it moved here)
             path = self.b.moved.get("path") if self.b.moved.get("id") == self.b.prev_resume else ""
             self.request("thread/resume", {"threadId": self.b.prev_resume, **({"path": path} if path else {}),
-                                           "cwd": self.cwd, **self.policy()}, self.thread_ready)
+                                           "cwd": self.cwd, **self.policy()}, self.thread_ready, self.open_failed)
         elif self.resume:  # no saved thread: the folder's newest
-            self.request("thread/list", {"cwd": self.cwd, "limit": 1, "sortKey": "updated_at"}, self.resume_newest)
+            self.request("thread/list", {"cwd": self.cwd, "limit": 1, "sortKey": "updated_at"}, self.resume_newest,
+                         self.start_failed)
         else:
-            self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready)
+            self.new_thread()
+
+    def new_thread(self) -> None:
+        self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready, self.start_failed)
 
     def resume_newest(self, res: Any) -> None:
         data = util.arr(util.obj(res).get("data"))
         if not data:  # nothing to continue in this folder: a new conversation
-            self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready)
+            self.new_thread()
             return
         self.request("thread/resume", {"threadId": util.obj(data[0])["id"], "cwd": self.cwd, **self.policy()},
-                     self.thread_ready)
+                     self.thread_ready, self.open_failed)
+
+    def open_failed(self, err: Json) -> None:
+        """The thread to continue can't be reopened (deleted, or it never got a message): start a new one."""
+        self.b.note(f"Couldn't continue that conversation ({err.get('message') or 'Codex error'}): a new one")
+        self.new_thread()
+
+    def start_failed(self, err: Json) -> None:
+        self.b.note(str(err.get("message") or "Codex error"), err=True)
+        self.b.state("failed")
 
     @staticmethod
     def threads(res: Any) -> list[tuple[str, str]]:
@@ -656,18 +669,6 @@ class Codex(JsonRpcAdapter):
             self._on_notify(method, params)
         elif "id" in ev:
             self.response(ev)
-
-    def failed(self, err: Json, then: Done | None) -> None:
-        msg = str(err.get("message") or "Codex error")
-        if not self.thread and then == self.thread_ready and self.resume and not self.fresh:
-            # the saved thread can't be reopened (deleted, or it never got a message): start a new one
-            self.fresh = True
-            self.b.note(f"Couldn't continue that conversation ({msg}): a new one")
-            self.request("thread/start", {"cwd": self.cwd, **self.policy()}, self.thread_ready)
-            return
-        self.b.note(msg, err=True)
-        if not self.thread and then in (self.thread_ready, self.resume_newest):
-            self.b.state("failed")
 
     def run(self, first: str) -> int:
         self.parts = [self.model, self.effort, self.mode or ("yolo" if self.yolo else "workspace-write")]

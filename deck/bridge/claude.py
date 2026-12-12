@@ -562,7 +562,7 @@ class Claude(Adapter):
     def fresh(self, ev: Json) -> bool:
         """A record written since it last went idle (not a replayed or already-ended turn's)."""
         try:
-            return datetime.fromisoformat(str(ev["timestamp"]).replace("Z", "+00:00")).timestamp() > self.quiet
+            return datetime.fromisoformat(str(ev["timestamp"])).timestamp() > self.quiet
         except (KeyError, AttributeError, ValueError):
             return False
 

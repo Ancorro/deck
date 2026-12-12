@@ -258,7 +258,10 @@ def test_codex_unreopenable_thread_starts_a_new_one_once(offline, bridge, tmp_pa
     respond(c, {})
     assert sent(c)[-1]["method"] == "thread/resume" and sent(c)[-1]["params"]["threadId"] == "gone"
     c.event({"jsonrpc": "2.0", "id": sent(c)[-1]["id"], "error": {"message": "no rollout"}})
-    assert sent(c)[-1]["method"] == "thread/start" and c.fresh
+    assert sent(c)[-1]["method"] == "thread/start"
+    n = len(sent(c))
+    c.event({"jsonrpc": "2.0", "id": sent(c)[-1]["id"], "error": {"message": "no luck"}})
+    assert len(sent(c)) == n and b.status["state"] == "failed"  # the new one failing too: no third try
     b.out.close()
 
 

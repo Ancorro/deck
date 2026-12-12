@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -433,7 +433,7 @@ class Adapter:
             Side(bid).finish(self.b, f"/btw failed: {e}")
 
     def run_btw(self, bid: str, question: str) -> None:
-        Side(bid).finish(self.b, "/btw is not supported by this agent.")
+        raise NotImplementedError
 
     def btw_side(self, key: str, side: Side) -> None:
         with self.sides_lock:
@@ -547,17 +547,13 @@ class JsonRpcAdapter(Adapter):
         self.pending: dict[Any, tuple[Done | None, Fail | None]] = {}
         self.nlock = threading.Lock()
 
-    def next_id(self, then: Done | None, fail: Fail | None = None) -> int:
+    def request(self, method: str, params: Json, then: Done | None = None, fail: Fail | None = None) -> None:
+        """then(result) when it answers; fail(error) when it refuses (default: a note)."""
         with self.nlock:
             self.n += 1
-            self.pending[self.n] = (then, fail)
-            return self.n
-
-    def request(self, method: str, params: Json, then: Done | None = None, fail: Fail | None = None) -> int:
-        """then(result) when it answers; fail(error) when it refuses (default: failed())."""
-        rid = self.next_id(then, fail)
+            rid = self.n
+            self.pending[rid] = (then, fail)
         self.send({"jsonrpc": "2.0", "method": method, "params": params, "id": rid})
-        return rid
 
     def notify(self, method: str, params: Json) -> None:
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -575,13 +571,7 @@ class JsonRpcAdapter(Adapter):
             if fail:
                 fail(err)
             else:
-                self.failed(err, then)
+                self.b.note(str(err.get("message") or "The agent refused a request"), err=True)
         elif then:
             then(ev.get("result"))
 
-    def failed(self, err: Json, then: Done | None) -> None:
-        """A request refused, with no fail() of its own."""
-        self.b.note(str(err.get("message") or "The agent refused a request"), err=True)
-
-    def messages(self) -> Iterator[Json]:
-        return map(util.obj, util.jsonl(self.p.stdout))

@@ -17,6 +17,8 @@ import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
 import { hostLabel, hostList, loadHosts } from "./13-settings.js";
 
+// The terminal's send: the main socket, else the main chat's outbox (06-terminal.js, untyped there).
+const sayTo = /** @type {(d: string, extra?: { now: boolean } | null) => boolean} */ (say);
 /** @typedef {import("./07-chat.js").ChatPane} ChatPane */
 /** @typedef {import("./07-chat.js").StatusInfo} StatusInfo */
 /** @typedef {{ key: ComposerKey; pane: ChatPane; name: string | null; view: ChatView | null; pop: HTMLElement | null;
@@ -31,6 +33,7 @@ const PANES = {
 };
 /** @type {ComposerKey[]} */
 const COMPOSER_KEYS = ["main", "chat2"];
+const msgBox = /** @type {HTMLTextAreaElement} */ ($("#msg"));
 const harnessEl = /** @type {HTMLElement} */ ($("#harness"));
 
 /** @param {unknown} err */
@@ -52,7 +55,7 @@ const ctxFromBtn = (btn) => paneCtx(btn.closest("#chat2say") ? "chat2" : "main")
 const mainDraft = () => (S.chatView && S.attached && isDraft(S.attached) ? S.attached : null);
 /** @param {ComposerCtx} c @param {string} text */
 function sendToCtx(c, text) {
-  if (c.key === "main") { const d = mainDraft(); return d ? sendDraftCommand(d, text) : say(text); }
+  if (c.key === "main") { const d = mainDraft(); return d ? sendDraftCommand(d, text) : sayTo(text); }
   const target = c.name, v = c.view;
   if (!target || !v) return false;
   if (isDraft(target)) return sendDraftCommand(target, text, { view: v });
@@ -89,7 +92,7 @@ function onCmdKey(k) {
   if (inChat2 || (k.closest(".msgbar") && chatShell)) { toggleCmdMenu(k, paneCtx(inChat2 ? "chat2" : "main")); return; }
   const draft = mainDraft();
   if (draft) { if (!sendDraftCommand(draft, cmd)) toast("Chat not connected yet"); return; }
-  if (!say(cmd)) toast("Terminal not connected yet");
+  if (!sayTo(cmd)) toast("Terminal not connected yet");
 }
 /** @param {HTMLElement} k @param {ComposerCtx} c */
 function toggleCmdMenu(k, c) {
@@ -864,7 +867,7 @@ function showHarness(on) {
   $("#harnessbtn")?.setAttribute("aria-expanded", String(on));
 }
 const harnessBtn = $("#harnessbtn");
-if (harnessBtn) harnessBtn.onclick = () => showHarness(harnessEl.hidden);
+if (harnessBtn) harnessBtn.onclick = () => showHarness(Boolean(harnessEl.hidden));
 
 const sampDlg = /** @type {HTMLDialogElement} */ ($("#sampdlg"));
 const sampForm = /** @type {HTMLFormElement} */ ($("#sampform"));
@@ -880,7 +883,7 @@ async function openSamplingFor(target) {
   const hostEl = $("#samphost");
   if (hostEl) hostEl.textContent = hostOf(target);
   try {
-    /** @type {{ sampling?: Record<string, Record<string, unknown> | undefined> }} */
+    /** @type {{ sampling?: Record<string, Record<string, string | number> | undefined> }} */
     const res = await apiAs("GET", `${at}/api/settings`);
     const sampling = res.sampling || {};
     for (const a of ["plan", "build"]) for (const k of ["temperature", "top_p", "top_k"]) sampField(`${a}-${k}`).value = String(sampling[a]?.[k] ?? "");
@@ -899,7 +902,7 @@ async function saveSampling(input) {
 const samplingBtn = $("#sampling");
 if (samplingBtn) samplingBtn.onclick = () => void openSamplingFor(S.attached);
 sampForm.addEventListener("change", (e) => void saveSampling(/** @type {HTMLInputElement} */ (e.target)));
-sampForm.onsubmit = (e) => { e.preventDefault(); /** @type {HTMLElement | null} */ (document.activeElement)?.blur(); };
+sampForm.onsubmit = (/** @type {SubmitEvent} */ e) => { e.preventDefault(); /** @type {HTMLElement | null} */ (document.activeElement)?.blur(); };
 $("#sampclose")?.addEventListener("click", () => sampDlg.close());
 
 const projDlg = /** @type {HTMLDialogElement} */ ($("#projdlg"));
@@ -910,8 +913,9 @@ const projInput = /** @type {HTMLInputElement} */ (projForm.querySelector('[name
 function openProjectFor(target) {
   showHarness(false);
   if (!target) return;
-  const known = new Set([...S.sessions.map((s) => s.project), ...shelfLive.filter((x) => x.main).map((x) => x.project)]
-    .flatMap((p) => (p ? [p] : [])));
+  /** @type {(string | undefined)[]} */
+  const pinned = shelfLive.filter((x) => x.main).map((x) => x.project);
+  const known = new Set([...S.sessions.map((s) => s.project), ...pinned].flatMap((p) => (p ? [p] : [])));
   $("#projlist")?.replaceChildren(...[...known].sort((a, b) => Number(a > b) - Number(a < b)).map((p) => h("option", { value: p })));
   projInput.value = S.sessions.find((x) => x.name === target)?.project || "";
   projErr.textContent = "";
@@ -935,7 +939,7 @@ async function saveProject(value) {
 }
 const projectBtn = $("#projectbtn");
 if (projectBtn) projectBtn.onclick = () => openProjectFor(S.attached);
-projForm.onsubmit = (e) => { e.preventDefault(); void saveProject(projInput.value); };
+projForm.onsubmit = (/** @type {SubmitEvent} */ e) => { e.preventDefault(); void saveProject(projInput.value); };
 $("#projreset")?.addEventListener("click", () => void saveProject(""));
 $("#projclose")?.addEventListener("click", () => projDlg.close());
 
@@ -1027,6 +1031,7 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeTop
 
 // ---- / slash commands, skills & @ session mentions palette ----
 const SLASH_SKILLS_KEY = "deck-slash-skills";
+/** @type {SlashItem[]} */
 const SLASH_COMMANDS = [
   { name: "btw", desc: "Ask a quick side question without adding to chat history" },
   { name: "model", desc: "Switch model or agent", menu: true },
@@ -1049,679 +1054,752 @@ const SLASH_COMMANDS = [
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
   { name: "orchestrator", desc: "Inspect or toggle Orchestrator mode", agents: ["agy"] },
 ];
-let slashSkills = [], slashLoadedAt = 0, slashInflight = null;
-const paletteState = {
-  main: { mode: "", items: [], idx: 0, range: null },
-  chat2: { mode: "", items: [], idx: 0, range: null },
-};
-try {
-  const cached = JSON.parse(localStorage.getItem(SLASH_SKILLS_KEY) || "null");
-  if (Array.isArray(cached)) slashSkills = cached;
-} catch { /* defaults */ }
+/** @type {SlashItem[]} */
+let slashSkills = readJson(SLASH_SKILLS_KEY, /** @type {SlashItem[]} */ ([]));
+if (!Array.isArray(slashSkills)) slashSkills = [];
+let slashLoadedAt = 0;
+/** @type {Promise<void> | null} */
+let slashInflight = null;
+/** @typedef {{ mode: "" | "slash" | "mention"; items: PaletteItem[]; idx: number; range: MentionRange | null }} PaletteState */
+/** @typedef {{ q: string; start: number; end: number }} MentionRange */
+/** @returns {PaletteState} */
+const emptyPalette = () => ({ mode: "", items: [], idx: 0, range: null });
+/** @type {Record<ComposerKey, PaletteState>} */
+const paletteState = { main: emptyPalette(), chat2: emptyPalette() };
 function invalidateSlashSkills() {
   slashLoadedAt = 0;
-  try { localStorage.removeItem(SLASH_SKILLS_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(SLASH_SKILLS_KEY); } catch { return; } // a private window keeps none
+}
+/** @param {ComposerKey} key */
+function paletteWanted(key) {
+  const box = boxOf(key);
+  return !$(PANES[key].slash)?.hidden || (document.activeElement === box && Boolean(box?.value.startsWith("/")));
+}
+async function loadSlashSkills() {
+  try {
+    /** @type {{ skills?: SlashItem[] }} */
+    const res = await apiAs("GET", "/api/skills?all=1");
+    if (!Array.isArray(res.skills)) return;
+    slashSkills = res.skills;
+    slashLoadedAt = Date.now();
+    writeJson(SLASH_SKILLS_KEY, slashSkills);
+    for (const key of COMPOSER_KEYS) if (paletteWanted(key)) updatePalette(key);
+  } catch { return; } // the cached list stays
 }
 function refreshSlashSkills() {
-  if (slashInflight || Date.now() - slashLoadedAt < 60e3) return slashInflight;
-  slashInflight = api("GET", "/api/skills?all=1").then((res) => {
-    if (Array.isArray(res?.skills)) {
-      slashSkills = res.skills;
-      slashLoadedAt = Date.now();
-      try { localStorage.setItem(SLASH_SKILLS_KEY, JSON.stringify(slashSkills)); } catch { /* private mode */ }
-      if (!$("#slashmenu")?.hidden || (document.activeElement === $("#msg") && $("#msg")?.value.startsWith("/"))) updatePalette("main");
-      if (!$("#chat2slashmenu")?.hidden || (document.activeElement === $("#chat2msg") && $("#chat2msg")?.value.startsWith("/"))) updatePalette("chat2");
-    }
-  }).catch(() => {}).finally(() => { slashInflight = null; });
-  return slashInflight;
+  if (slashInflight || Date.now() - slashLoadedAt < 60e3) return;
+  slashInflight = loadSlashSkills().finally(() => { slashInflight = null; });
 }
-function paletteCtx(key = "main") {
-  return key === "chat2"
-    ? { key: "chat2", box: $("#chat2msg"), pop: $("#chat2slashmenu"), msgbar: $("#chat2say .msgbar"),
-      target: sidePane.name, active: Boolean(sidePane.view), sync: syncChat2HasText }
-    : { key: "main", box: $("#msg"), pop: $("#slashmenu"), msgbar: $("#msgbar"),
-      target: S.attached, active: Boolean(S.chatView), sync: syncHasText };
-}
-function closePalette(key = "main") {
-  const { pop } = paletteCtx(key);
+/** @param {ComposerKey} key */
+const boxOf = (key) => /** @type {HTMLTextAreaElement | null} */ ($(PANES[key].box));
+/** @param {ComposerKey} key */
+const paneOf = (key) => (key === "main" ? mainPane : sidePane);
+/** @param {ComposerKey} key */
+function closePalette(key) {
+  const pop = $(PANES[key].slash);
   if (pop) pop.hidden = true;
-  paletteState[key] = { mode: "", items: [], idx: 0, range: null };
+  paletteState[key] = emptyPalette();
 }
 function closeAllPalettes() { closePalette("main"); closePalette("chat2"); }
-function closeSlash() { closePalette("main"); }
-function closeChat2Palette() { closePalette("chat2"); }
+const closeSlash = () => closePalette("main");
+const closeChat2Palette = () => closePalette("chat2");
+/** @param {string} val @param {number} caret @returns {MentionRange | null} */
 function findMentionQuery(val, caret) {
   const head = val.slice(0, caret);
   const m = /(?:^|[\s(\[])@([^\s@]*)$/.exec(head);
   if (!m) return null;
   return { q: m[1], start: caret - m[1].length - 1, end: caret };
 }
+/** @param {Session} s @param {string} curHost */
 function mentionHandle(s, curHost) {
   const r = realName(s.name);
   return s.host && curHost && s.host !== curHost ? `${s.host}/${r}` : r;
 }
+/** @param {Session} s */
+function liveRank(s) {
+  if (s.offline) return 2;
+  return s.running ? 0 : 1;
+}
+/** @param {Session} s */
+function liveNote(s) {
+  if (s.offline) return "offline";
+  return s.state === "working" ? "working" : "";
+}
+/** @param {Session} s */
+const sessionFolder = (s) => (s.project || s.cwd || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+/** @param {string | null} targetSession */
+const mentionPool = (targetSession) => S.sessions.filter((s) => !s.draft && !isDraft(s.name) && s.name !== targetSession);
+/** @param {string | null} targetSession @param {string} query @returns {MentionItem[]} */
 function mentionCandidates(targetSession, query) {
-  const q = (query || "").toLowerCase();
+  const q = query.toLowerCase();
   const curHost = hostOf(targetSession || "") || HOME_HOST;
-  const list = S.sessions.filter((s) => s && !s.draft && !isDraft(s.name) && s.name !== targetSession);
+  const list = mentionPool(targetSession);
   const multiHost = new Set(list.map((s) => s.host)).size > 1;
-  const rows = [];
-  for (const s of list) {
-    const handle = mentionHandle(s, curHost);
-    const title = s.title || s.label || handle;
-    const folder = (s.project || s.cwd || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
-    const agent = AGENT_NAME[s.type] || s.type || "";
-    const hLabel = s.host ? hostLabel(s.host) : "";
-    const hay = `${handle} ${realName(s.name)} ${s.name} ${title} ${s.label || ""} ${s.type || ""} ${agent} ${s.host || ""} ${hLabel} ${folder}`.toLowerCase();
-    if (q && !hay.includes(q)) continue;
-    const prefix = handle.toLowerCase().startsWith(q) || title.toLowerCase().startsWith(q) ? 0 : 1;
-    const liveRank = s.offline ? 2 : s.running ? 0 : 1;
-    const typeRank = s.type === "terminal" ? 1 : 0;
-    const hostRank = s.host === curHost ? 0 : 1;
-    const desc = folder && !title.toLowerCase().includes(folder.toLowerCase()) ? `${title} · ${folder}` : title;
-    const meta = [agent, multiHost ? hLabel : "", s.offline ? "offline" : s.state === "working" ? "working" : ""].filter(Boolean).join(" · ");
-    rows.push({ kind: "session", session: s, name: handle, handle, desc, source: meta, _r: [liveRank, typeRank, prefix, hostRank, -(s.created || 0)] });
-  }
+  const rows = list.map((s) => mentionRow(s, { curHost, multiHost, q })).filter((r) => r !== null);
   rows.sort((a, b) => {
-    for (let i = 0; i < a._r.length; i++) if (a._r[i] !== b._r[i]) return a._r[i] - b._r[i];
-    return a.handle.localeCompare(b.handle);
+    for (let i = 0; i < a.rank.length; i++) if (a.rank[i] !== b.rank[i]) return a.rank[i] - b.rank[i];
+    return a.item.handle.localeCompare(b.item.handle);
   });
-  return rows.slice(0, 24);
+  return rows.slice(0, 24).map((r) => r.item);
 }
+// What a session is called and shown as in the @ list.
+/** @param {Session} s @param {string} curHost */
+function mentionWords(s, curHost) {
+  const handle = mentionHandle(s, curHost);
+  return { handle, title: s.title || s.label || handle, folder: sessionFolder(s), agent: AGENT_NAME[s.type] || s.type,
+    hostName: s.host ? String(hostLabel(s.host)) : "" };
+}
+/** @param {Session} s @param {{ curHost: string; multiHost: boolean; q: string }} ctx */
+function mentionRow(s, { curHost, multiHost, q }) {
+  const { handle, title, folder, agent, hostName } = mentionWords(s, curHost);
+  const hay = [handle, realName(s.name), s.name, title, s.label, s.type, agent, s.host, hostName, folder].join(" ").toLowerCase();
+  if (q && !hay.includes(q)) return null;
+  const prefix = Number(!handle.toLowerCase().startsWith(q) && !title.toLowerCase().startsWith(q));
+  const desc = folder && !title.toLowerCase().includes(folder.toLowerCase()) ? `${title} · ${folder}` : title;
+  const source = [agent, multiHost ? hostName : "", liveNote(s)].filter(Boolean).join(" · ");
+  /** @type {MentionItem} */
+  const item = { kind: "session", session: s, name: handle, handle, desc, source };
+  return { item, rank: [liveRank(s), Number(s.type === "terminal"), prefix, Number(s.host !== curHost), -(s.created || 0)] };
+}
+const NO_MENTION_CMDS = /^\/(?:btw|model|effort|thinking|mode|compact|resume|new|clear|planner|executor|orchestrator|orch|goal)(?:\s|$)/i;
+/** @param {Session[]} pool @param {string} token @param {string} curHost */
+function findMentioned(pool, token, curHost) {
+  const low = token.toLowerCase();
+  /** @param {Session} s */
+  const local = (s) => s.host === curHost;
+  const hit = pool.find((s) => s.name === token)
+    || pool.find((s) => local(s) && realName(s.name) === token)
+    || pool.find((s) => s.name.toLowerCase() === low)
+    || pool.find((s) => local(s) && realName(s.name).toLowerCase() === low);
+  if (hit) return hit;
+  const any = pool.filter((s) => realName(s.name).toLowerCase() === low);
+  return any.length === 1 ? any[0] : null;
+}
+/** @param {Session} s */
+function sessionState(s) {
+  if (s.offline) return "offline";
+  return s.state || (s.running ? "running" : "idle");
+}
+/** @param {string} token @param {Session} s @param {string} curHost */
+function mentionNote(token, s, curHost) {
+  const rname = realName(s.name);
+  const apiPath = hostOf(s.name) === curHost ? `/api/agent/sessions/${rname}` : `/peer/${s.host}/api/agent/sessions/${rname}`;
+  const title = (s.title || s.label || rname).replace(/[\r\n]+/g, " ").replace(/"/g, "'");
+  const folder = s.project || s.cwd || "";
+  const routes = s.type === "terminal" ? `read GET ${apiPath}` : `read GET ${apiPath}, send POST ${apiPath}/send`;
+  return `@${token} -> "${title}" (${s.type}, ${sessionState(s)}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
+}
+// @session mentions in a message get a note telling the agent which sessions they are and how to reach them.
+/** @param {string} text @param {string | null} targetSession */
 function withMentions(text, targetSession) {
-  if (!text || !text.trim() || !targetSession) return text;
-  if (/^\/(?:btw|model|effort|thinking|mode|compact|resume|new|clear|planner|executor|orchestrator|orch|goal)(?:\s|$)/i.test(text.trim())) return text;
+  if (!text.trim() || !targetSession || NO_MENTION_CMDS.test(text.trim())) return text;
   const curHost = hostOf(targetSession) || HOME_HOST;
-  const pool = S.sessions.filter((s) => s && !s.draft && !isDraft(s.name) && s.name !== targetSession);
-  if (!pool.length) return text;
-  const re = /(?:^|[\s(\[])@([^\s@,;:!?)}\]]+)/g;
-  const found = [];
-  const seen = new Set();
-  for (const m of text.matchAll(re)) {
-    const token = m[1], low = token.toLowerCase();
-    let hit = pool.find((s) => s.name === token)
-      || pool.find((s) => s.host === curHost && realName(s.name) === token)
-      || pool.find((s) => s.name.toLowerCase() === low)
-      || pool.find((s) => s.host === curHost && realName(s.name).toLowerCase() === low);
-    if (!hit) {
-      const any = pool.filter((s) => realName(s.name).toLowerCase() === low);
-      if (any.length === 1) hit = any[0];
-    }
-    if (hit && !seen.has(hit.name)) {
-      seen.add(hit.name);
-      found.push({ token, session: hit });
-    }
+  const pool = mentionPool(targetSession);
+  /** @type {Map<string, string>} */
+  const notes = new Map();
+  for (const m of text.matchAll(/(?:^|[\s(\[])@([^\s@,;:!?)}\]]+)/g)) {
+    const hit = findMentioned(pool, m[1], curHost);
+    if (hit && !notes.has(hit.name)) notes.set(hit.name, mentionNote(m[1], hit, curHost));
   }
-  if (!found.length) return text;
-  const parts = found.map(({ token, session: s }) => {
-    const rname = realName(s.name);
-    const sameHost = hostOf(s.name) === curHost;
-    const apiPath = sameHost ? `/api/agent/sessions/${rname}` : `/peer/${s.host}/api/agent/sessions/${rname}`;
-    const title = (s.title || s.label || rname).replace(/[\r\n]+/g, " ").replace(/"/g, "'");
-    const folder = s.project || s.cwd || "";
-    const state = s.offline ? "offline" : (s.state || (s.running ? "running" : "idle"));
-    const routes = s.type === "terminal"
-      ? `read GET ${apiPath}`
-      : `read GET ${apiPath}, send POST ${apiPath}/send`;
-    return `@${token} -> "${title}" (${s.type}, ${state}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
-  });
+  if (!notes.size) return text;
   const gate = S.prefs.sessionagents ? "" : '; note: "Agents can see sessions" is off in Deck Settings';
-  return `${text.trim()}\n\n[Deck: mentioned sessions: ${parts.join("; ")}${gate}]`;
+  return `${text.trim()}\n\n[Deck: mentioned sessions: ${[...notes.values()].join("; ")}${gate}]`;
 }
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {string} value @param {number} caret */
+function setBoxText(key, box, value, caret) {
+  box.value = value;
+  box.focus();
+  box.setSelectionRange(caret, caret);
+  boxChanged(key, box);
+}
+// After the box's text changes by code: size, Send state, history position and the saved draft.
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box */
+function boxChanged(key, box) {
+  fitMsg(box);
+  syncComposerText(key);
+  resetHistoryNav(key);
+  keepComposerDraft(key);
+}
+/** @param {ComposerKey} key @param {PaletteItem | undefined} item @param {{ openPop?: boolean }} [opts] */
 function applyPaletteItem(key, item, { openPop = false } = {}) {
-  const { box, msgbar, sync } = paletteCtx(key);
-  const st = paletteState[key];
-  const range = st.range;
+  const box = boxOf(key), range = paletteState[key].range;
   closePalette(key);
   if (!item || !box) return;
-  if (item.kind === "session" && range) {
-    const before = box.value.slice(0, range.start);
-    const after = box.value.slice(range.end);
-    const sep = after.startsWith(" ") ? "" : " ";
-    box.value = `${before}@${item.handle}${sep}${after}`;
-    box.focus();
-    const pos = before.length + 1 + item.handle.length + 1;
-    box.setSelectionRange(pos, pos);
-    fitMsg(box);
-    sync();
-    if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
-    return;
-  }
-  if (openPop && item.menu && (key === "chat2" ? sidePane.view : chatShell)) {
-    const btn = msgbar?.querySelector(`button[data-cmd="/${item.name}"]`);
-    if (btn && !btn.hidden) {
-      box.value = "";
-      fitMsg(box);
-      sync();
-      if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
-      btn.click();
-      return;
-    }
-  }
+  if (item.kind === "session") { if (range) insertMention(key, box, item, range); return; }
+  if (openPop && openSlashMenu(key, box, item)) return;
   const rest = box.value.replace(/^\/[^\s]*/, "");
-  box.value = `/${item.name}${rest.startsWith(" ") ? rest : ` ${rest.trimStart()}`}`;
-  box.focus();
-  const pos = item.name.length + 2;
-  box.setSelectionRange(pos, pos);
-  fitMsg(box);
-  sync();
-  if (key === "chat2") { resetHistoryNav("chat2"); keepChat2Draft(); } else { resetHistoryNav("main"); keepDraft(); }
+  setBoxText(key, box, `/${item.name}${rest.startsWith(" ") ? rest : ` ${rest.trimStart()}`}`, item.name.length + 2);
 }
-function applySlashItem(item, opts = {}) { return applyPaletteItem("main", item, opts); }
-function renderPalette(key, groups, { mode, range = null }) {
-  const { pop } = paletteCtx(key);
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {MentionItem} item @param {MentionRange} range */
+function insertMention(key, box, item, range) {
+  const before = box.value.slice(0, range.start), after = box.value.slice(range.end);
+  const sep = after.startsWith(" ") ? "" : " ";
+  setBoxText(key, box, `${before}@${item.handle}${sep}${after}`, before.length + 1 + item.handle.length + 1);
+}
+// A slash command with a menu opens that key's menu instead of being typed, when the key is shown.
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {SlashItem} item */
+function openSlashMenu(key, box, item) {
+  if (!item.menu || (key === "chat2" ? !sidePane.view : !chatShell)) return false;
+  const btn = /** @type {HTMLElement | null} */ ($(PANES[key].msgbar)?.querySelector(`button[data-cmd="/${item.name}"]`));
+  if (!btn || btn.hidden) return false;
+  box.value = "";
+  boxChanged(key, box);
+  btn.click();
+  return true;
+}
+/** @param {PaletteItem} item */
+const itemDesc = (item) => (item.kind === "session" ? item.desc : item.desc || item.description || "");
+/** @typedef {{ label: string; list: PaletteItem[]; prefix: string }} PaletteGroup */
+/** @param {ComposerKey} key @param {PaletteGroup[]} groups @param {PaletteState["mode"]} mode @param {MentionRange | null} range */
+function renderPalette(key, groups, mode, range) {
+  const pop = $(PANES[key].slash);
   if (!pop) return;
   const items = groups.flatMap((g) => g.list);
   if (!items.length) { closePalette(key); return; }
   const st = paletteState[key];
-  st.mode = mode;
-  st.items = items;
-  st.range = range;
-  if (st.idx >= items.length) st.idx = 0;
-  const nodes = [];
+  Object.assign(st, { mode, items, range, idx: st.idx >= items.length ? 0 : st.idx });
   let flatIdx = 0;
-  for (const { label, list, prefix } of groups) {
-    if (!list.length) continue;
-    nodes.push(h("div", { class: "slashsec" }, label));
-    for (const item of list) {
-      const idx = flatIdx++;
-      nodes.push(h("button", {
-        type: "button",
-        role: "option",
-        class: `slashrow${idx === st.idx ? " on" : ""}`,
-        "aria-selected": String(idx === st.idx),
-        onmousedown: (e) => e.preventDefault(),
-        onclick: () => applyPaletteItem(key, item, { openPop: true }),
-      },
-        h("span", { class: "slashcmd" }, `${prefix}${item.name}`),
-        h("span", { class: "slashdesc" }, item.desc || item.description || ""),
-        item.source ? h("span", { class: "slashsrc" }, item.source) : ""));
-    }
-  }
-  pop.replaceChildren(...nodes);
+  pop.replaceChildren(...groups.filter((g) => g.list.length).flatMap(({ label, list, prefix }) => [
+    h("div", { class: "slashsec" }, label),
+    ...list.map((item) => paletteRow(key, item, prefix, flatIdx++ === st.idx)),
+  ]));
   if (key === "main") showHarness(false);
   closeMenu();
   pop.hidden = false;
   pop.querySelector(".slashrow.on")?.scrollIntoView({ block: "nearest" });
 }
-function updatePalette(key = "main") {
-  const { box, target, active } = paletteCtx(key);
-  if (!box || !active) { closePalette(key); return; }
-  const val = box.value;
-  const caret = box.selectionStart ?? val.length;
-  const head = val.slice(0, caret);
-  const sm = /^\/([a-z0-9_-]*)$/i.exec(head);
-  if (sm) {
-    refreshSlashSkills();
-    const q = sm[1].toLowerCase();
-    const curType = S.sessions.find((x) => x.name === target)?.type || "";
-    const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
-    const rank = (it) => (it.name.toLowerCase().startsWith(q) ? 0 : 1);
-    const cmds = SLASH_COMMANDS
-      .filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c))
-      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-    const disabled = new Set(S.prefs.disabled_skills || []);
-    const skills = slashSkills
-      .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && match(s))
-      .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
-      .slice(0, 24);
-    paletteState[key].idx = 0;
-    renderPalette(key, [
-      { label: "Commands", list: cmds, prefix: "/" },
-      { label: "Skills", list: skills, prefix: "/" },
-    ], { mode: "slash" });
-    return;
-  }
-  const mm = findMentionQuery(val, caret);
-  if (mm) {
-    const list = mentionCandidates(target, mm.q);
-    paletteState[key].idx = 0;
-    renderPalette(key, [{ label: "Sessions", list, prefix: "@" }], { mode: "mention", range: mm });
-    return;
-  }
-  closePalette(key);
+/** @param {ComposerKey} key @param {PaletteItem} item @param {string} prefix @param {boolean} on */
+function paletteRow(key, item, prefix, on) {
+  return h("button", {
+    type: "button", role: "option", class: `slashrow${on ? " on" : ""}`, "aria-selected": String(on),
+    onmousedown: (/** @type {Event} */ e) => e.preventDefault(),
+    onclick: () => applyPaletteItem(key, item, { openPop: true }),
+  },
+    h("span", { class: "slashcmd" }, `${prefix}${item.name}`),
+    h("span", { class: "slashdesc" }, itemDesc(item)),
+    item.source ? h("span", { class: "slashsrc" }, item.source) : "");
 }
+/** @param {ComposerKey} key */
+function updatePalette(key) {
+  const box = boxOf(key), pane = paneOf(key);
+  if (!box || !pane.view) { closePalette(key); return; }
+  const val = box.value, caret = box.selectionStart ?? val.length;
+  const sm = /^\/([a-z0-9_-]*)$/i.exec(val.slice(0, caret));
+  const mm = sm ? null : findMentionQuery(val, caret);
+  paletteState[key].idx = 0;
+  if (sm) renderPalette(key, slashGroups(pane.targetName(), sm[1].toLowerCase()), "slash", null);
+  else if (mm) renderPalette(key, [{ label: "Sessions", list: mentionCandidates(pane.targetName(), mm.q), prefix: "@" }], "mention", mm);
+  else closePalette(key);
+}
+/** @param {string | null} target @param {string} q @returns {PaletteGroup[]} */
+function slashGroups(target, q) {
+  refreshSlashSkills();
+  const curType = S.sessions.find((x) => x.name === target)?.type || "";
+  /** @param {SlashItem} it */
+  const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
+  /** @param {SlashItem} a @param {SlashItem} b */
+  const order = (a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name);
+  const cmds = SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c)).sort(order);
+  const disabled = new Set(S.prefs.disabled_skills || []);
+  const skills = slashSkills
+    .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && match(s))
+    .sort(order)
+    .slice(0, 24);
+  return [{ label: "Commands", list: cmds, prefix: "/" }, { label: "Skills", list: skills, prefix: "/" }];
+}
+/** @param {ComposerKey} key @param {KeyboardEvent} ev */
 function handlePaletteKey(key, ev) {
-  const { pop } = paletteCtx(key);
-  const st = paletteState[key];
+  const pop = $(PANES[key].slash), st = paletteState[key];
   if (!pop || pop.hidden || !st.items.length) return false;
-  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-    ev.preventDefault();
-    st.idx = (st.idx + (ev.key === "ArrowDown" ? 1 : st.items.length - 1)) % st.items.length;
-    const rows = [...pop.querySelectorAll(".slashrow")];
-    rows.forEach((r, i) => { r.classList.toggle("on", i === st.idx); r.setAttribute("aria-selected", String(i === st.idx)); });
-    rows[st.idx]?.scrollIntoView({ block: "nearest" });
-    return true;
-  }
-  if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey)) {
-    ev.preventDefault();
-    applyPaletteItem(key, st.items[st.idx], { openPop: ev.key === "Enter" });
-    return true;
-  }
-  if (ev.key === "Escape") {
-    ev.preventDefault();
-    closePalette(key);
-    return true;
-  }
-  return false;
+  const act = paletteAction(ev);
+  if (!act) return false;
+  ev.preventDefault();
+  if (act === "move") movePaletteFocus(pop, st, ev.key === "ArrowDown" ? 1 : st.items.length - 1);
+  else if (act === "close") closePalette(key);
+  else applyPaletteItem(key, st.items[st.idx], { openPop: ev.key === "Enter" });
+  return true;
 }
-function updateSlash() { return updatePalette("main"); }
-function updateChat2Palette() { return updatePalette("chat2"); }
-function handleChat2PaletteKey(ev) { return handlePaletteKey("chat2", ev); }
-function insertSkillIntoChat(skillName, pane = "main") {
-  const isChat2 = pane === "chat2";
-  const box = isChat2 ? $("#chat2msg") : $("#msg");
-  const active = isChat2 ? Boolean(sidePane.view && sidePane.name) : Boolean(S.chatView && S.attached);
-  if (!box || !active) { toast("Open a chat first"); return false; }
-  const token = `/${skillName}`;
-  const val = box.value;
-  const focused = document.activeElement === box;
-  if (!val.trim()) {
-    box.value = `${token} `;
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
-  } else if (focused) {
-    const start = box.selectionStart ?? val.length;
-    const end = box.selectionEnd ?? start;
-    const before = val.slice(0, start), after = val.slice(end);
-    const lead = before && !/\s$/.test(before) ? " " : "";
-    const trail = after.startsWith(" ") ? "" : " ";
-    box.value = `${before}${lead}${token}${trail}${after}`;
-    const pos = before.length + lead.length + token.length + 1;
-    box.focus();
-    box.setSelectionRange(pos, pos);
-  } else {
-    const lead = /\s$/.test(val) ? "" : " ";
-    box.value = `${val}${lead}${token} `;
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
+/** @param {KeyboardEvent} ev @returns {"move" | "pick" | "close" | null} */
+function paletteAction(ev) {
+  switch (ev.key) {
+    case "ArrowDown": case "ArrowUp": return "move";
+    case "Tab": return "pick";
+    case "Enter": return ev.shiftKey || ev.ctrlKey || ev.metaKey ? null : "pick";
+    case "Escape": return "close";
+    default: return null;
   }
-  fitMsg(box);
-  if (isChat2) { closeChat2Palette(); resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); }
-  else { closeSlash(); resetHistoryNav("main"); syncHasText(); keepDraft(); }
+}
+/** @param {HTMLElement} pop @param {PaletteState} st @param {number} step */
+function movePaletteFocus(pop, st, step) {
+  st.idx = (st.idx + step) % st.items.length;
+  const rows = [...pop.querySelectorAll(".slashrow")];
+  rows.forEach((r, i) => { r.classList.toggle("on", i === st.idx); r.setAttribute("aria-selected", String(i === st.idx)); });
+  rows[st.idx]?.scrollIntoView({ block: "nearest" });
+}
+const updateChat2Palette = () => updatePalette("chat2");
+/** @param {KeyboardEvent} ev */
+const handleChat2PaletteKey = (ev) => handlePaletteKey("chat2", ev);
+// A skill dropped or picked from the Skill shelf goes in at the caret, or at the end when the box is not focused.
+/** @param {string} val @param {string} token @param {HTMLTextAreaElement} box */
+function skillInsert(val, token, box) {
+  if (!val.trim()) return { value: `${token} `, caret: token.length + 1 };
+  if (document.activeElement !== box) {
+    const value = `${val}${/\s$/.test(val) ? "" : " "}${token} `;
+    return { value, caret: value.length };
+  }
+  const start = box.selectionStart ?? val.length, end = box.selectionEnd ?? start;
+  const before = val.slice(0, start), after = val.slice(end);
+  const lead = before && !/\s$/.test(before) ? " " : "";
+  const trail = after.startsWith(" ") ? "" : " ";
+  return { value: `${before}${lead}${token}${trail}${after}`, caret: before.length + lead.length + token.length + 1 };
+}
+/** @param {string} skillName @param {ComposerKey} [pane] */
+function insertSkillIntoChat(skillName, pane = "main") {
+  const box = boxOf(pane), p = paneOf(pane);
+  if (!box || !p.view || !p.targetName()) { toast("Open a chat first"); return false; }
+  const token = `/${skillName}`;
+  const { value, caret } = skillInsert(box.value, token, box);
+  setBoxText(pane, box, value, caret);
+  closePalette(pane);
   toast(`Inserted ${token}`);
   return true;
 }
-$("#msg")?.addEventListener("input", updateSlash);
+msgBox.addEventListener("input", () => updatePalette("main"));
 
 // ---- Send ----
 let touchSentAt = 0;
-const sendBtn = $("#say button[type=submit]");
+const sendBtn = /** @type {HTMLButtonElement} */ ($("#say button[type=submit]"));
+const sayForm = /** @type {HTMLFormElement} */ ($("#say"));
+/** @param {PointerEvent} ev */
 const isTouch = (ev) => ev.pointerType === "touch" || ev.pointerType === "pen";
 sendBtn.addEventListener("pointerdown", (ev) => { if (isTouch(ev)) ev.preventDefault(); });
 sendBtn.addEventListener("pointerup", (ev) => {
   if (!isTouch(ev)) return;
   ev.preventDefault();
   touchSentAt = Date.now();
-  $("#msg").blur();
+  msgBox.blur();
   submitMsg();
 });
-$("#say").onsubmit = (ev) => {
+sayForm.onsubmit = (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
   if (ev.submitter && Date.now() - touchSentAt < 800) return;
   submitMsg();
 };
 $("#stopbtn")?.addEventListener("click", () => {
-  if (!S.chatView || S.chatView.socket?.readyState !== 1) return toast("Chat not connected yet");
-  S.chatView.socket.send(JSON.stringify({ t: "abort" }));
+  const sock = S.chatView?.socket;
+  if (sock?.readyState !== 1) { toast("Chat not connected yet"); return; }
+  /** @type {OutMsg} */
+  const abort = { t: "abort" };
+  sock.send(JSON.stringify(abort));
 });
-const syncHasText = () => $("#say")?.classList.toggle("has-text", Boolean($("#msg")?.value.trim() || attachedItems.length));
-$("#msg")?.addEventListener("input", syncHasText);
-let stopDictation = () => {};
-function submitMsg({ forceSendNow = null } = {}) {
-  closeSlash();
-  stopDictation(true);
-  if (S.chatView && attachedItems.some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
-  const msg = $("#msg"), rawTyped = msg.value, typed = withAttached(rawTyped);
-  if (S.chatView && !typed.trim()) return false;
-  const target = S.attached;
-  const btwMatch = S.chatView && /^\/btw(?:\s+([\s\S]*))?$/i.exec(typed.trim());
-  if (btwMatch) {
-    const q = (btwMatch[1] || "").trim();
-    if (!q) {
-      msg.value = ""; fitMsg(msg); syncHasText();
-      resetHistoryNav("main");
-      if (!reopenBtw(S.chatView)) toast("Usage: /btw <question>");
-      return true;
-    }
-    if (isDraft(target)) { toast("Send a first message before using /btw"); return false; }
-    if (!say(typed.trim())) { toast("Chat not connected yet"); return false; }
-    recordSentMessage(target, rawTyped);
-    resetHistoryNav("main");
-    msg.value = ""; fitMsg(msg);
-    attachedItems = [];
-    if (draftFor) sessionAttaches.delete(draftFor);
-    keepDraft();
-    renderAttached();
-    syncHasText();
-    return true;
-  }
-  const text = S.chatView ? withMentions(withReader(typed), target) : withReader(typed);
-  const sendNow = forceSendNow !== null ? forceSendNow : S.prefs.sendmode === "now";
-  if (S.chatView && isDraft(target)) {
-    const rawMsg = msg.value;
-    recordSentMessage(target, rawMsg);
-    resetHistoryNav("main");
-    msg.value = ""; fitMsg(msg);
-    attachedItems = [];
-    if (draftFor) sessionAttaches.delete(draftFor);
-    keepDraft();
-    renderAttached();
-    syncHasText();
-    const restore = () => {
-      if (S.attached === target && !msg.value) {
-        msg.value = rawMsg; fitMsg(msg); syncHasText();
-      }
-    };
-    const d = getDraft(target);
-    if (d?.committing || typed.trim().startsWith("/")) {
-      sendDraftCommand(target, text, { sendNow, onFail: restore });
-    } else {
-      materializeDraft(target, { text }).then((real) => { if (!real) restore(); });
-    }
-    return true;
-  }
-  if (!say(text, S.chatView ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
-  recordSentMessage(target, rawTyped);
+// Send lights up when the box has text or files waiting.
+/** @param {ComposerKey} key */
+function syncComposerText(key) {
+  if (key === "chat2") { syncChat2HasText(); return; }
+  sayForm.classList.toggle("has-text", Boolean(msgBox.value.trim() || attachItemsOf(draftFor.main).length));
+}
+const syncHasText = () => syncComposerText("main");
+msgBox.addEventListener("input", syncHasText);
+// After a send: the box empties, its files go, and its saved draft with them.
+function clearMainBox() {
   resetHistoryNav("main");
-  if (S.chatView && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
-  msg.value = ""; fitMsg(msg);
-  attachedItems = [];
-  if (draftFor) sessionAttaches.delete(draftFor);
-  keepDraft();
-  renderAttached();
+  msgBox.value = ""; fitMsg(msgBox);
+  dropAttaches("main");
+  keepComposerDraft("main");
   syncHasText();
+}
+const BTW_RE = /^\/btw(?:\s+([\s\S]*))?$/i;
+/** @param {{ forceSendNow?: boolean | null }} [opts] */
+function submitMsg({ forceSendNow = null } = {}) {
+  closePalette("main");
+  stopDictation.main(true);
+  const v = S.chatView, target = S.attached;
+  if (v && attachItemsOf(draftFor.main).some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
+  const rawTyped = msgBox.value, typed = withAttached(rawTyped);
+  if (v && !typed.trim()) return false;
+  const btw = v ? BTW_RE.exec(typed.trim()) : null;
+  if (v && btw) return submitMainBtw(v, target, (btw[1] || "").trim(), typed.trim(), rawTyped);
+  const text = v ? withMentions(withReader(typed), target) : withReader(typed);
+  const sendNow = forceSendNow ?? S.prefs.sendmode === "now";
+  if (v && target && isDraft(target)) { submitMainDraft(target, text, typed, sendNow); return true; }
+  if (!sayTo(text, v ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
+  recordSentMessage(target, rawTyped);
+  if (v && target && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
+  clearMainBox();
   return true;
 }
-
-if (window.matchMedia("(pointer: coarse)").matches) {
-  const msg = $("#msg");
-  msg.setAttribute("inputmode", "none");
-  msg.addEventListener("pointerdown", () => msg.removeAttribute("inputmode"));
-  msg.addEventListener("blur", () => msg.setAttribute("inputmode", "none"));
+/** @param {ChatView} v @param {string | null} target @param {string} q @param {string} line @param {string} rawTyped */
+function submitMainBtw(v, target, q, line, rawTyped) {
+  if (!q) {
+    msgBox.value = ""; fitMsg(msgBox); syncHasText();
+    resetHistoryNav("main");
+    if (!reopenBtw(v)) toast("Usage: /btw <question>");
+    return true;
+  }
+  if (isDraft(target)) { toast("Send a first message before using /btw"); return false; }
+  if (!sayTo(line)) { toast("Chat not connected yet"); return false; }
+  recordSentMessage(target, rawTyped);
+  clearMainBox();
+  return true;
 }
+// A draft's first message starts the chat; a slash command or a draft already starting goes through its outbox.
+/** @param {string} target @param {string} text @param {string} typed @param {boolean} sendNow */
+function submitMainDraft(target, text, typed, sendNow) {
+  const rawMsg = msgBox.value;
+  recordSentMessage(target, rawMsg);
+  clearMainBox();
+  const restore = () => {
+    if (S.attached !== target || msgBox.value) return;
+    msgBox.value = rawMsg; fitMsg(msgBox); syncHasText();
+  };
+  if (getDraft(target)?.committing || typed.trim().startsWith("/")) sendDraftCommand(target, text, { sendNow, onFail: restore });
+  else void materializeDraft(target, { text }).then((real) => { if (!real) restore(); });
+}
+
+// Phones: the keyboard opens on a tap in the box, not when code focuses it.
+if (window.matchMedia("(pointer: coarse)").matches) {
+  msgBox.setAttribute("inputmode", "none");
+  msgBox.addEventListener("pointerdown", () => msgBox.removeAttribute("inputmode"));
+  msgBox.addEventListener("blur", () => msgBox.setAttribute("inputmode", "none"));
+}
+/** @param {string} text */
 function editInBox(text) {
   resetHistoryNav("main");
-  const msg = $("#msg");
-  msg.value = text;
-  msg.oninput?.({ target: msg });
-  msg.blur();
-  msg.removeAttribute("inputmode");
-  msg.focus();
-  msg.setSelectionRange(msg.value.length, msg.value.length);
+  msgBox.value = text;
+  msgBox.dispatchEvent(new Event("input"));
+  msgBox.blur();
+  msgBox.removeAttribute("inputmode");
+  msgBox.focus();
+  msgBox.setSelectionRange(msgBox.value.length, msgBox.value.length);
   syncHasText();
-  updateSlash();
+  updatePalette("main");
 }
-const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-$("#mic").title ||= "Dictate";
-const Dictation = window.Capacitor?.Plugins?.Dictation;
-const sepBase = (s) => s ? (/\s$/.test(s) ? s : `${s} `) : "";
-let stopChat2Dictation = (_keep = false) => {};
-const allDictationStoppers = [];
+
+// ---- dictation: phone app plugin, browser speech, or Deck's own speech-to-text (streamed, else recorded) ----
+/** @typedef {(keep?: boolean) => void} Stopper */
+/** @type {Record<ComposerKey, Stopper>} */
+const stopDictation = { main: () => {}, chat2: () => {} };
+const stopChat2Dictation = (/** @type {boolean} */ keep = false) => stopDictation.chat2(keep);
+/** @param {Stopper} except */
 function stopOtherDictations(except) {
-  for (const fn of allDictationStoppers) if (fn !== except) fn(true);
+  for (const key of COMPOSER_KEYS) if (stopDictation[key] !== except) stopDictation[key](true);
 }
-function bindDictation({ mic, msg, form, sendBtn: sBtn, getSession, onText }) {
-  if (!mic || !msg) return () => {};
-  mic.title ||= "Dictate";
-  let stopper = () => {};
-  if (Dictation) {
-    let listening = false, base = "", done = "", targetSession = null;
-    const put = (partial) => {
-      if (getSession() !== targetSession) return;
-      msg.value = base + [done, partial].filter(Boolean).join(" ");
-      fitMsg(msg);
-      onText();
-    };
-    const start = () => {
-      targetSession = getSession();
-      base = sepBase(msg.value); done = "";
-      Dictation.start({ language: navigator.language || "en-US" }).catch((e) => { toast(`Mic: ${e.message}`); stop(); });
-    };
-    const stop = () => {
-      if (!listening) return;
-      listening = false; mic.classList.remove("on");
-      Dictation.stop().catch(() => {});
-    };
-    stopper = stop;
-    Dictation.addListener("partial", ({ text }) => { if (listening) put(text); });
-    Dictation.addListener("segment", ({ text }) => {
-      if (!listening || !text) return;
-      done = [done, text].filter(Boolean).join(" ");
-      put("");
-    });
-    Dictation.addListener("end", () => { if (listening) start(); });
-    Dictation.addListener("error", ({ code, message }) => {
-      if (!listening) return;
-      if (code === 6 || code === 7) { start(); return; }
-      toast(`Mic: ${message}`); stop();
-    });
-    mic.hidden = false;
-    mic.onclick = () => {
-      if (listening) { stop(); return; }
-      stopOtherDictations(stopper);
-      listening = true; mic.classList.add("on"); start();
-    };
-    form?.addEventListener("submit", () => stop());
-    sBtn?.addEventListener("pointerup", () => stop());
-  } else if (Speech || navigator.mediaDevices?.getUserMedia) {
-    let rec = null, listening = false, media = null, keep = true, whisperSeq = 0;
-    let sttWs = null, sttCtx = null, sttProc = null, sttGain = null, sttStream = null, sttFlushTimer = 0;
-    const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
-    const sttModelQs = () => {
-      const m = (S.prefs.stt_model || "").trim();
-      return m && m !== "auto" ? `?model=${encodeURIComponent(m)}` : "";
-    };
-    const setMicBusy = (busy) => {
-      mic.classList.toggle("busy", busy);
-      mic.disabled = busy;
-      mic.title = busy ? "Transcribing…" : "Dictate";
-    };
-    const closeStreamAudio = () => {
-      try { sttProc?.disconnect(); } catch { /* ok */ }
-      sttProc = null;
-      try { sttGain?.disconnect(); } catch { /* ok */ }
-      sttGain = null;
-      try { sttCtx?.close(); } catch { /* ok */ }
-      sttCtx = null;
-      if (sttStream) { sttStream.getTracks().forEach((t) => t.stop()); sttStream = null; }
-    };
-    const downsample16k = (input, fromRate) => {
-      const outRate = 16000;
-      if (fromRate === outRate) {
-        const pcm = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
-        return pcm;
-      }
-      const ratio = fromRate / outRate, len = Math.max(1, Math.floor(input.length / ratio));
-      const pcm = new Int16Array(len);
-      for (let i = 0; i < len; i++) {
-        const pos = i * ratio;
-        const idx = Math.floor(pos);
-        const frac = pos - idx;
-        const s0 = input[idx] || 0;
-        const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
-        const s = s0 + (s1 - s0) * frac;
-        pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
-      }
-      return pcm;
-    };
-    const streamRecord = async () => {
-      const tok = ++whisperSeq, targetSession = getSession();
-      let committed = sepBase(msg.value);
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
-      } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
-      if (!listening || tok !== whisperSeq || getSession() !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
-      sttStream = stream;
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
-      sttWs = sock;
-      let opened = false;
-      sock.onopen = () => {
-        if (!listening || tok !== whisperSeq || getSession() !== targetSession) { sock.close(); closeStreamAudio(); return; }
-        opened = true;
-        const AC = window.AudioContext || window.webkitAudioContext;
-        try { sttCtx = new AC({ sampleRate: 16000 }); } catch { sttCtx = new AC(); }
-        if (sttCtx.state === "suspended") sttCtx.resume().catch(() => {});
-        const src = sttCtx.createMediaStreamSource(stream);
-        sttProc = sttCtx.createScriptProcessor(4096, 1, 1);
-        sttGain = sttCtx.createGain();
-        sttGain.gain.value = 0;
-        sttProc.onaudioprocess = (ev) => {
-          if (!listening || sock.readyState !== 1) return;
-          const pcm = downsample16k(ev.inputBuffer.getChannelData(0), sttCtx.sampleRate);
-          sock.send(pcm.buffer);
-        };
-        src.connect(sttProc);
-        sttProc.connect(sttGain);
-        sttGain.connect(sttCtx.destination);
-      };
-      sock.onmessage = (ev) => {
-        if (tok !== whisperSeq || getSession() !== targetSession) return;
-        let d;
-        try { d = JSON.parse(ev.data); } catch { return; }
-        if (d.error) { setMicBusy(false); toast(`STT: ${d.error}`); stop(); return; }
-        if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
-        const txt = (d.text || "").trim();
-        if (!txt) return;
-        msg.value = committed + txt;
-        fitMsg(msg);
-        onText();
-        if (d.final) committed = sepBase(msg.value);
-      };
-      sock.onerror = () => {
-        if (!opened && listening && tok === whisperSeq && getSession() === targetSession) {
-          // Upstream doesn't support live WebSocket streaming (e.g. POST-only WhisperWriter): fall back cleanly.
-          sttWs = null;
-          closeStreamAudio();
-          record();
-        }
-      };
-      sock.onclose = () => {
-        if (sttWs === sock) sttWs = null;
-        if (tok === whisperSeq) {
-          clearTimeout(sttFlushTimer);
-          sttFlushTimer = 0;
-          setMicBusy(false);
-          if (listening) { listening = false; mic.classList.remove("on"); }
-        }
-        closeStreamAudio();
-      };
-    };
-    const record = async () => {
-      const tok = ++whisperSeq, targetSession = getSession();
-      const base = sepBase(msg.value);
-      let stream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
-      } catch (e) { toast(`Mic: ${e.message}`); stop(); return; }
-      if (!listening || tok !== whisperSeq || getSession() !== targetSession) { stream.getTracks().forEach((t) => t.stop()); return; }
-      const chunks = [];
-      media = new MediaRecorder(stream);
-      media.ondataavailable = (ev) => chunks.push(ev.data);
-      media.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        media = null;
-        if (!keep || tok !== whisperSeq || getSession() !== targetSession) return;
-        setMicBusy(true);
-        try {
-          const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(data.error || r.statusText);
-          const text = (data.text || "").trim();
-          if (text && tok === whisperSeq && getSession() === targetSession) {
-            msg.value = sepBase(msg.value.startsWith(base) ? msg.value : base) + text;
-            fitMsg(msg);
-            onText();
-          }
-        } catch (e) { toast(`Voice: ${e.message}`); }
-        finally { if (tok === whisperSeq) setMicBusy(false); }
-      };
-      media.start();
-    };
-    const stop = (send) => {
-      listening = false; mic.classList.remove("on"); rec?.stop();
-      keep = send !== true;
-      if (!keep) { ++whisperSeq; setMicBusy(false); }
-      if (media?.state === "recording") media.stop();
-      if (sttWs) {
-        const sock = sttWs;
-        sttWs = null;
-        closeStreamAudio();
-        if (keep && sock.readyState === 1) {
-          setMicBusy(true);
-          try { sock.send(JSON.stringify({ t: "end" })); } catch { /* ok */ }
-          clearTimeout(sttFlushTimer);
-          sttFlushTimer = setTimeout(() => {
-            try { sock.close(); } catch { /* ok */ }
-            setMicBusy(false);
-          }, 45000);
-        } else {
-          try { sock.close(); } catch { /* ok */ }
-          setMicBusy(false);
-        }
-      } else {
-        closeStreamAudio();
-      }
-    };
-    stopper = stop;
-    const listen = () => {
-      const targetSession = getSession(), base = sepBase(msg.value);
-      rec = new Speech();
-      rec.lang = navigator.language || "en-US";
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.onresult = (ev) => {
-        if (!listening || getSession() !== targetSession) return;
-        msg.value = base + ev.results[ev.results.length - 1][0].transcript.trim();
-        fitMsg(msg);
-        onText();
-      };
-      rec.onerror = (ev) => {
-        if (ev.error === "no-speech" || ev.error === "aborted") return;
-        toast(`Mic: ${ev.error}`); stop();
-      };
-      rec.onend = () => { rec = null; if (listening) listen(); };
-      try { rec.start(); } catch (e) { toast(e.message); stop(); }
-    };
-    mic.hidden = false;
-    mic.onclick = () => {
-      if (listening) { stop(); return; }
-      if (!S.prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
-      stopOtherDictations(stopper);
-      listening = true; mic.classList.add("on");
-      if (S.prefs.transcribe) streamRecord(); else listen();
-    };
-    form?.addEventListener("submit", () => stop(true));
-    sBtn?.addEventListener("pointerup", () => stop(true));
+/** @param {string} s */
+function sepBase(s) {
+  if (!s) return "";
+  return /\s$/.test(s) ? s : `${s} `;
+}
+/** @typedef {{ key: ComposerKey; mic: HTMLButtonElement; msg: HTMLTextAreaElement; form: HTMLFormElement | null;
+ *   send: HTMLElement | null; getSession: () => string | null }} Mic */
+/** @param {Mic} m @param {string} text */
+function putDictated(m, text) {
+  m.msg.value = text;
+  fitMsg(m.msg);
+  resetHistoryNav(m.key);
+  syncComposerText(m.key);
+  keepComposerDraft(m.key);
+}
+/** @param {Mic} m @param {(send?: boolean) => void} stop @param {boolean} sendFlag */
+function bindMicControls(m, stop, sendFlag) {
+  m.mic.hidden = false;
+  m.form?.addEventListener("submit", () => stop(sendFlag || undefined));
+  m.send?.addEventListener("pointerup", () => stop(sendFlag || undefined));
+}
+/** @param {Mic} m @returns {Stopper} */
+function bindDictation(m) {
+  m.mic.title ||= "Dictate";
+  if (CapDictation) return bindAppDictation(m, CapDictation);
+  if (Speech || "getUserMedia" in (navigator.mediaDevices || {})) return bindWebDictation(m);
+  return () => {};
+}
+/** @typedef {{ start(o: { language: string }): Promise<unknown>; stop(): Promise<unknown>;
+ *   addListener(name: string, fn: (d: { text?: string; code?: number; message?: string }) => void): unknown }} DictationPlugin */
+const CapDictation = /** @type {DictationPlugin | undefined} */ (/** @type {unknown} */ (window.Capacitor?.Plugins.Dictation));
+// The phone app's plugin: partial text while speaking, segments once said; it ends on silence and restarts while on.
+/** @param {Mic} m @param {DictationPlugin} plugin */
+function bindAppDictation(m, plugin) {
+  let listening = false, base = "", done = "";
+  /** @type {string | null} */
+  let targetSession = null;
+  /** @param {string} partial */
+  const put = (partial) => { if (m.getSession() === targetSession) putDictated(m, base + [done, partial].filter(Boolean).join(" ")); };
+  const stop = () => {
+    if (!listening) return;
+    listening = false; m.mic.classList.remove("on");
+    void plugin.stop().catch(() => null);
+  };
+  const start = () => {
+    targetSession = m.getSession();
+    base = sepBase(m.msg.value); done = "";
+    void plugin.start({ language: navigator.language || "en-US" }).catch((e) => { toast(`Mic: ${errText(e)}`); stop(); });
+  };
+  plugin.addListener("partial", ({ text }) => { if (listening) put(text || ""); });
+  plugin.addListener("segment", ({ text }) => {
+    if (!listening || !text) return;
+    done = [done, text].filter(Boolean).join(" ");
+    put("");
+  });
+  plugin.addListener("end", () => { if (listening) start(); });
+  plugin.addListener("error", ({ code, message }) => {
+    if (!listening) return;
+    if (code === 6 || code === 7) { start(); return; } // no match / speech timeout: keep listening
+    toast(`Mic: ${message || ""}`); stop();
+  });
+  m.mic.onclick = () => {
+    if (listening) { stop(); return; }
+    stopOtherDictations(stop);
+    listening = true; m.mic.classList.add("on"); start();
+  };
+  bindMicControls(m, stop, false);
+  return stop;
+}
+const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+function sttModelQs() {
+  const model = (S.prefs.stt_model || "").trim();
+  return model && model !== "auto" ? `?model=${encodeURIComponent(model)}` : "";
+}
+const getMic = () => navigator.mediaDevices.getUserMedia(MIC_AUDIO).catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+/** @param {number} s */
+const toPcm = (s) => Math.max(-32768, Math.min(32767, Math.round(s * 32767)));
+/** @param {Float32Array} input @param {number} fromRate */
+function downsample16k(input, fromRate) {
+  if (fromRate === 16000) return Int16Array.from(input, toPcm);
+  const ratio = fromRate / 16000, len = Math.max(1, Math.floor(input.length / ratio));
+  const pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) {
+    const pos = i * ratio, idx = Math.floor(pos), frac = pos - idx;
+    const s0 = input[idx] || 0, s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
+    pcm[i] = toPcm(s0 + (s1 - s0) * frac);
   }
-  allDictationStoppers.push(stopper);
-  return stopper;
+  return pcm;
 }
-stopDictation = bindDictation({
-  mic: $("#mic"), msg: $("#msg"), form: $("#say"), sendBtn,
-  getSession: () => draftFor, onText: () => { resetHistoryNav("main"); syncHasText(); keepDraft(); },
-});
-stopChat2Dictation = bindDictation({
-  mic: $("#chat2mic"), msg: $("#chat2msg"), form: $("#chat2say"), sendBtn: $("#chat2say button[type=submit]"),
-  getSession: () => sidePane.name, onText: () => { resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); },
-});
-$("#msg").addEventListener("keydown", (ev) => {
-  if (handlePaletteKey("main", ev)) return;
-  if (handleHistoryKey("main", ev)) return;
-  if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
+/** @typedef {{ error?: string; status?: string; model?: string; text?: string; final?: boolean }} SttMsg */
+/** @typedef {{ m: Mic; listening: boolean; keep: boolean; seq: number; rec: Record<string, unknown> | null;
+ *   media: MediaRecorder | null; ws: WebSocket | null; ctx: AudioContext | null; proc: ScriptProcessorNode | null;
+ *   gain: GainNode | null; stream: MediaStream | null; flushTimer: ReturnType<typeof setTimeout> | undefined }} WebMic */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+/** @param {WebMic} w @param {boolean} busy */
+function setMicBusy(w, busy) {
+  w.m.mic.classList.toggle("busy", busy);
+  w.m.mic.disabled = busy;
+  w.m.mic.title = busy ? "Transcribing…" : "Dictate";
+}
+/** @param {() => unknown} fn */
+function quietly(fn) {
+  try { fn(); } catch { return; } // an audio node or socket already closed
+}
+/** @param {WebMic} w */
+function closeStreamAudio(w) {
+  const { proc, gain, ctx } = w;
+  quietly(() => proc?.disconnect());
+  quietly(() => gain?.disconnect());
+  quietly(() => void ctx?.close());
+  w.proc = null; w.gain = null; w.ctx = null;
+  w.stream?.getTracks().forEach((t) => t.stop());
+  w.stream = null;
+}
+// Is this answer still for the take that asked, in the session it started in?
+/** @param {WebMic} w @param {number} tok @param {string | null} target */
+const stillMine = (w, tok, target) => tok === w.seq && w.m.getSession() === target;
+/** @param {WebMic} w @param {number} tok @param {string | null} target */
+const stillListening = (w, tok, target) => w.listening && stillMine(w, tok, target);
+/** @param {WebMic} w */
+async function openMic(w) {
+  try { return await getMic(); } catch (e) { toast(`Mic: ${errText(e)}`); stopWeb(w); return null; }
+}
+// Deck's speech-to-text over a socket: 16 kHz PCM up, text back; a host without the socket falls back to recording.
+/** @param {WebMic} w */
+async function streamRecord(w) {
+  const tok = ++w.seq, target = w.m.getSession();
+  const committed = { text: sepBase(w.m.msg.value) };
+  const stream = await openMic(w);
+  if (!stream) return;
+  if (!stillListening(w, tok, target)) { stream.getTracks().forEach((t) => t.stop()); return; }
+  w.stream = stream;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
+  w.ws = sock;
+  let opened = false;
+  sock.onopen = () => {
+    if (!stillListening(w, tok, target)) { sock.close(); closeStreamAudio(w); return; }
+    opened = true;
+    pipeAudio(w, sock, stream);
+  };
+  sock.onmessage = (ev) => { if (stillMine(w, tok, target)) sttMessage(w, String(ev.data), committed); };
+  sock.onerror = () => {
+    if (opened || !stillListening(w, tok, target)) return;
+    w.ws = null;
+    closeStreamAudio(w);
+    void record(w);
+  };
+  sock.onclose = () => {
+    if (w.ws === sock) w.ws = null;
+    if (tok === w.seq) sttClosed(w);
+    closeStreamAudio(w);
+  };
+}
+/** @param {WebMic} w */
+function sttClosed(w) {
+  clearTimeout(w.flushTimer);
+  w.flushTimer = undefined;
+  setMicBusy(w, false);
+  if (w.listening) { w.listening = false; w.m.mic.classList.remove("on"); }
+}
+/** @param {WebMic} w @param {WebSocket} sock @param {MediaStream} stream */
+function pipeAudio(w, sock, stream) {
+  const AC = window.AudioContext || window.webkitAudioContext || AudioContext;
+  /** @type {AudioContext} */
+  let ctx;
+  try { ctx = new AC({ sampleRate: 16000 }); } catch { ctx = new AC(); }
+  w.ctx = ctx;
+  if (ctx.state === "suspended") void ctx.resume().catch(() => null);
+  const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), gain = ctx.createGain();
+  w.proc = proc; w.gain = gain;
+  gain.gain.value = 0;
+  proc.onaudioprocess = (ev) => {
+    if (!w.listening || sock.readyState !== 1) return;
+    sock.send(downsample16k(ev.inputBuffer.getChannelData(0), ctx.sampleRate).buffer);
+  };
+  src.connect(proc);
+  proc.connect(gain);
+  gain.connect(ctx.destination);
+}
+/** @param {string} raw @returns {SttMsg | null} */
+function parseStt(raw) {
+  try { return /** @type {SttMsg} */ (JSON.parse(raw)); } catch { return null; }
+}
+/** @param {WebMic} w @param {string} raw @param {{ text: string }} committed */
+function sttMessage(w, raw, committed) {
+  const d = parseStt(raw);
+  if (!d) return;
+  if (d.error) { setMicBusy(w, false); toast(`STT: ${d.error}`); stopWeb(w); return; }
+  if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
+  const txt = (d.text || "").trim();
+  if (!txt) return;
+  putDictated(w.m, committed.text + txt);
+  if (d.final) committed.text = sepBase(w.m.msg.value);
+}
+// Record the whole take, then send it to /api/transcribe when the mic stops.
+/** @param {WebMic} w */
+async function record(w) {
+  const tok = ++w.seq, target = w.m.getSession(), base = sepBase(w.m.msg.value);
+  const stream = await openMic(w);
+  if (!stream) return;
+  if (!stillListening(w, tok, target)) { stream.getTracks().forEach((t) => t.stop()); return; }
+  /** @type {Blob[]} */
+  const chunks = [];
+  const media = new MediaRecorder(stream);
+  w.media = media;
+  media.ondataavailable = (ev) => chunks.push(ev.data);
+  media.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    w.media = null;
+    if (w.keep && stillMine(w, tok, target)) void transcribe(w, { tok, target, base, chunks });
+  };
+  media.start();
+}
+/** @param {Blob[]} chunks */
+async function postAudio(chunks) {
+  const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
+  const data = /** @type {{ error?: string; text?: string }} */ (await r.json().catch(() => ({})));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return (data.text || "").trim();
+}
+/** @param {WebMic} w @param {{ tok: number; target: string | null; base: string; chunks: Blob[] }} take */
+async function transcribe(w, { tok, target, base, chunks }) {
+  setMicBusy(w, true);
+  try {
+    const text = await postAudio(chunks), cur = w.m.msg.value;
+    if (text && stillMine(w, tok, target)) putDictated(w.m, sepBase(cur.startsWith(base) ? cur : base) + text);
+  } catch (e) { toast(`Voice: ${errText(e)}`); }
+  finally { if (tok === w.seq) setMicBusy(w, false); }
+}
+// stop(true) drops the take (a send or a switch); stop() keeps it, so a stream finishes its last words.
+/** @param {WebMic} w @param {boolean} [send] */
+function stopWeb(w, send) {
+  w.listening = false; w.m.mic.classList.remove("on");
+  /** @type {{ stop?: () => void } | null} */ (w.rec)?.stop?.();
+  w.keep = send !== true;
+  if (!w.keep) { ++w.seq; setMicBusy(w, false); }
+  if (w.media?.state === "recording") w.media.stop();
+  const sock = w.ws;
+  w.ws = null;
+  closeStreamAudio(w);
+  if (!sock) return;
+  if (!w.keep || sock.readyState !== 1) { quietly(() => sock.close()); setMicBusy(w, false); return; }
+  setMicBusy(w, true);
+  quietly(() => sock.send(JSON.stringify({ t: "end" })));
+  clearTimeout(w.flushTimer);
+  w.flushTimer = setTimeout(() => { quietly(() => sock.close()); setMicBusy(w, false); }, 45000);
+}
+/** @typedef {{ lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void;
+ *   onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+ *   onerror: ((ev: { error: string }) => void) | null; onend: (() => void) | null }} Recognition */
+// The browser's own speech recognition: one utterance at a time, restarted while the mic is on.
+/** @param {WebMic} w */
+function listen(w) {
+  if (!Speech) return;
+  const target = w.m.getSession(), base = sepBase(w.m.msg.value);
+  const rec = /** @type {Recognition} */ (/** @type {unknown} */ (new Speech()));
+  w.rec = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (rec));
+  rec.lang = navigator.language || "en-US";
+  rec.continuous = false;
+  rec.interimResults = true;
+  rec.onresult = (ev) => {
+    if (!w.listening || w.m.getSession() !== target) return;
+    putDictated(w.m, base + ev.results[ev.results.length - 1][0].transcript.trim());
+  };
+  rec.onerror = (ev) => {
+    if (ev.error === "no-speech" || ev.error === "aborted") return;
+    toast(`Mic: ${ev.error}`); stopWeb(w);
+  };
+  rec.onend = () => { w.rec = null; if (w.listening) listen(w); };
+  try { rec.start(); } catch (e) { toast(errText(e)); stopWeb(w); }
+}
+/** @param {Mic} m @returns {Stopper} */
+function bindWebDictation(m) {
+  /** @type {WebMic} */
+  const w = { m, listening: false, keep: true, seq: 0, rec: null, media: null, ws: null, ctx: null, proc: null, gain: null,
+    stream: null, flushTimer: undefined };
+  /** @param {boolean} [send] */
+  const stop = (send) => stopWeb(w, send);
+  m.mic.onclick = () => {
+    if (w.listening) { stop(); return; }
+    if (!S.prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
+    stopOtherDictations(stop);
+    w.listening = true; m.mic.classList.add("on");
+    if (S.prefs.transcribe) void streamRecord(w); else listen(w);
+  };
+  bindMicControls(m, stop, true);
+  return stop;
+}
+const mainMic = /** @type {HTMLButtonElement} */ ($("#mic"));
+mainMic.title ||= "Dictate";
+for (const key of COMPOSER_KEYS) {
+  const mic = /** @type {HTMLButtonElement | null} */ ($(PANES[key].mic)), msg = boxOf(key);
+  if (!mic || !msg) continue;
+  const form = /** @type {HTMLFormElement | null} */ ($(PANES[key].form));
+  stopDictation[key] = bindDictation({ key, mic, msg, form, send: form?.querySelector("button[type=submit]") || null,
+    getSession: () => draftFor[key] });
+}
+// Enter sends on a PC (Shift+Enter is a new line; a phone's Enter is a new line); Ctrl+Enter sends now.
+/** @param {KeyboardEvent} ev */
+function mainEnter(ev) {
   if (S.chatView && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
-    if ($("#msg").value.trim() || attachedItems.length) {
-      submitMsg({ forceSendNow: S.prefs.sendmode !== "now" });
-    } else sendWaitingNow();
-  } else if (window.matchMedia("(pointer: fine)").matches) {
-    ev.preventDefault();
-    submitMsg();
+    if (msgBox.value.trim() || attachItemsOf(draftFor.main).length) submitMsg({ forceSendNow: S.prefs.sendmode !== "now" });
+    else sendWaitingNow();
+    return;
   }
+  if (!window.matchMedia("(pointer: fine)").matches) return;
+  ev.preventDefault();
+  submitMsg();
+}
+msgBox.addEventListener("keydown", (ev) => {
+  if (handlePaletteKey("main", ev) || handleHistoryKey("main", ev)) return;
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) mainEnter(ev);
 });
+/** @param {HTMLElement} m */
 function fitMsg(m) {
   if (!m.offsetHeight) return;
   m.style.height = "auto";
@@ -1730,313 +1808,314 @@ function fitMsg(m) {
   m.style.height = `${Math.min(m.scrollHeight, max)}px`;
   m.style.overflowY = m.scrollHeight > max ? "auto" : "hidden";
 }
+
 // ---- Up/Down arrow message history ----
 const MSG_HISTORY_KEY = "deck-msg-history";
 const MSG_HISTORY_MAX = 50;
 const MSG_HISTORY_SESSIONS = 40;
+const MONTH = 30 * 86400e3;
 const DECK_MENTION_NOTE_RE = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
 const DECK_READER_NOTE_RE = /\n\n\[Deck: the (?:reader|code editor) beside this chat has open: [^\n]+\]$/;
 const ATTACHED_SPLIT = "\n\n---\nAttached:\n\n";
 const ATTACHED_PREFIX = "---\nAttached:\n\n";
-let msgHistory = {};
-try { msgHistory = JSON.parse(localStorage.getItem(MSG_HISTORY_KEY) || "{}") || {}; } catch { /* none */ }
+/** @typedef {{ items: string[]; at: number }} HistoryEntry */
+/** @type {Record<string, HistoryEntry | undefined>} */
+const msgHistory = readJson(MSG_HISTORY_KEY, {});
 for (const [k, d] of Object.entries(msgHistory)) {
-  if (!(d?.at > Date.now() - 30 * 86400e3) || !Array.isArray(d.items) || !d.items.length) delete msgHistory[k];
+  if (!d || !(d.at > Date.now() - MONTH) || !Array.isArray(d.items) || !d.items.length) delete msgHistory[k];
 }
 function saveMsgHistoryStore() {
-  try {
-    const keys = Object.keys(msgHistory);
-    if (keys.length > MSG_HISTORY_SESSIONS) {
-      keys.sort((a, b) => (msgHistory[a]?.at || 0) - (msgHistory[b]?.at || 0));
-      for (const old of keys.slice(0, keys.length - MSG_HISTORY_SESSIONS)) delete msgHistory[old];
-    }
-    localStorage.setItem(MSG_HISTORY_KEY, JSON.stringify(msgHistory));
-  } catch { /* private mode / quota */ }
+  dropOldest(msgHistory, MSG_HISTORY_SESSIONS);
+  writeJson(MSG_HISTORY_KEY, msgHistory);
 }
+// What the user typed, without the notes and attachments Deck added to it.
+/** @param {string | null | undefined} text */
 function cleanHistoryText(text) {
-  let s = String(text || "");
-  s = s.replace(DECK_MENTION_NOTE_RE, "").replace(DECK_READER_NOTE_RE, "");
-  if (s.startsWith(ATTACHED_PREFIX)) s = "";
-  else {
-    const cut = s.indexOf(ATTACHED_SPLIT);
-    if (cut >= 0) s = s.slice(0, cut);
-  }
-  s = s.trim();
-  if (!s || /^\[Request interrupted by user/.test(s)) return "";
-  return s;
+  const s = String(text || "").replace(DECK_MENTION_NOTE_RE, "").replace(DECK_READER_NOTE_RE, "");
+  if (s.startsWith(ATTACHED_PREFIX)) return "";
+  const cut = s.indexOf(ATTACHED_SPLIT);
+  const t = (cut >= 0 ? s.slice(0, cut) : s).trim();
+  return /^\[Request interrupted by user/.test(t) ? "" : t;
 }
+/** @param {string | null} name @param {string} text */
 function recordSentMessage(name, text) {
   const clean = cleanHistoryText(text);
   if (!name || !clean) return;
-  const entry = msgHistory[name] && Array.isArray(msgHistory[name].items)
-    ? msgHistory[name]
-    : (msgHistory[name] = { items: [], at: 0 });
-  if (entry.items[entry.items.length - 1] !== clean) {
-    entry.items.push(clean);
-    if (entry.items.length > MSG_HISTORY_MAX) entry.items = entry.items.slice(-MSG_HISTORY_MAX);
-  }
+  const entry = msgHistory[name] || { items: [], at: 0 };
+  msgHistory[name] = entry;
+  if (entry.items[entry.items.length - 1] !== clean) entry.items = [...entry.items, clean].slice(-MSG_HISTORY_MAX);
   entry.at = Date.now();
   saveMsgHistoryStore();
 }
+// The chat's own history (any device) with this browser's sends (slash commands, /btw, unsent) merged in order.
+/** @param {string[] | undefined} chatList @param {string[] | undefined} localList */
 function mergeMsgHistory(chatList, localList) {
+  /** @type {string[]} */
   const out = [];
-  const push = (s) => {
-    const t = cleanHistoryText(s);
-    if (t && out[out.length - 1] !== t) out.push(t);
-  };
+  /** @param {string} t */
+  const push = (t) => { if (t && out[out.length - 1] !== t) out.push(t); };
   const c = (chatList || []).map(cleanHistoryText).filter(Boolean);
   const l = (localList || []).map(cleanHistoryText).filter(Boolean);
   let li = 0;
-  for (let ci = 0; ci < c.length; ci++) {
-    const msg = c[ci];
+  for (const msg of c) {
     const hit = l.indexOf(msg, li);
-    if (hit >= 0) {
-      for (let j = li; j < hit; j++) push(l[j]);
-      push(msg);
-      li = hit + 1;
-    } else {
-      push(msg);
-    }
+    if (hit >= 0) { l.slice(li, hit).forEach(push); li = hit + 1; }
+    push(msg);
   }
-  for (let j = li; j < l.length; j++) push(l[j]);
+  l.slice(li).forEach(push);
   return out;
 }
-function sessionMsgHistory(name, targetView) {
-  return mergeMsgHistory(targetView?.userHistory, name ? msgHistory[name]?.items : null);
-}
-const historyNav = {
-  main: { idx: -1, draft: "", list: [], pristine: false },
-  chat2: { idx: -1, draft: "", list: [], pristine: false },
-};
-function resetHistoryNav(key = "main") {
-  historyNav[key] = { idx: -1, draft: "", list: [], pristine: false };
-}
-function clearHistoryPristine(key = "main") {
-  if (historyNav[key]) historyNav[key].pristine = false;
-}
+/** @typedef {{ idx: number; draft: string; list: string[]; pristine: boolean }} HistoryNav */
+/** @returns {HistoryNav} */
+const freshNav = () => ({ idx: -1, draft: "", list: [], pristine: false });
+/** @type {Record<ComposerKey, HistoryNav>} */
+const historyNav = { main: freshNav(), chat2: freshNav() };
+/** @param {ComposerKey} key */
+function resetHistoryNav(key) { historyNav[key] = freshNav(); }
+/** @param {HTMLTextAreaElement} box */
 function isSingleVisualLine(box) {
-  const val = box.value || "";
+  const val = box.value;
   if (val.includes("\n")) return false;
-  if (!val) return true;
-  if (typeof getComputedStyle === "function" && box.offsetHeight) {
-    const cs = getComputedStyle(box);
-    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
-    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-    if (box.scrollHeight > lh * 1.6 + pad) return false;
-  }
-  return true;
+  if (!val || !box.offsetHeight) return true;
+  const cs = getComputedStyle(box);
+  const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
+  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  return box.scrollHeight <= lh * 1.6 + pad;
 }
-function applyHistoryValue(key, text) {
-  const isChat2 = key === "chat2";
-  const box = isChat2 ? $("#chat2msg") : $("#msg");
-  if (!box) return;
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {string} text */
+function applyHistoryValue(key, box, text) {
   closePalette(key);
   box.value = text;
   fitMsg(box);
-  const pos = box.value.length;
-  box.setSelectionRange?.(pos, pos);
+  box.setSelectionRange(text.length, text.length);
   box.scrollTop = box.scrollHeight;
-  if (isChat2) { syncChat2HasText(); keepChat2Draft(); }
-  else { syncHasText(); keepDraft(); }
+  syncComposerText(key);
+  keepComposerDraft(key);
 }
+const MODIFIERS = ["Shift", "Control", "Meta", "Alt"];
+// Up/Down recall sent messages when the caret could not move further that way, or right after a recall.
+/** @param {ComposerKey} key @param {KeyboardEvent} ev */
 function handleHistoryKey(key, ev) {
-  const nav = historyNav[key];
-  if (!nav) return false;
-  if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") {
-    if (!["Shift", "Control", "Meta", "Alt"].includes(ev.key)) nav.pristine = false;
-    return false;
-  }
-  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.isComposing) {
-    nav.pristine = false;
-    return false;
-  }
-  const isChat2 = key === "chat2";
-  const box = isChat2 ? $("#chat2msg") : $("#msg");
-  const target = isChat2 ? sidePane.name : S.attached;
-  const targetView = isChat2 ? sidePane.view : S.chatView;
+  const nav = historyNav[key], box = boxOf(key), target = paneOf(key).targetName();
+  if (!isRecallKey(ev)) { if (!MODIFIERS.includes(ev.key)) nav.pristine = false; return false; }
   if (!box || !target) return false;
-  const val = box.value || "";
-  const start = box.selectionStart ?? val.length;
-  const end = box.selectionEnd ?? start;
-  if (start !== end) { nav.pristine = false; return false; }
-  if (ev.key === "ArrowUp") {
-    if (!(nav.pristine || val === "" || start === 0 || isSingleVisualLine(box))) return false;
-    if (nav.idx < 0) {
-      const list = sessionMsgHistory(target, targetView);
-      if (!list.length) return false;
-      nav.draft = val;
-      nav.list = list;
-      nav.idx = list.length - 1;
-    } else if (nav.idx > 0) {
-      nav.idx--;
-    } else {
-      ev.preventDefault();
-      return true;
-    }
-    ev.preventDefault();
-    nav.pristine = true;
-    applyHistoryValue(key, nav.list[nav.idx]);
-    return true;
-  }
+  if (box.selectionStart !== box.selectionEnd) { nav.pristine = false; return false; }
+  const up = ev.key === "ArrowUp";
+  if (!nav.pristine && !caretAtEdge(box, up)) return false;
+  if (up) return historyUp(key, box, ev, target);
   if (nav.idx < 0) return false;
-  if (!(nav.pristine || val === "" || start === val.length || isSingleVisualLine(box))) return false;
   ev.preventDefault();
+  historyDown(key, box);
+  return true;
+}
+/** @param {KeyboardEvent} ev */
+const isRecallKey = (ev) => (ev.key === "ArrowUp" || ev.key === "ArrowDown") && !(ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.isComposing);
+// The caret could not move further up (or down) in the text.
+/** @param {HTMLTextAreaElement} box @param {boolean} up */
+const caretAtEdge = (box, up) => box.value === "" || box.selectionStart === (up ? 0 : box.value.length) || isSingleVisualLine(box);
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {KeyboardEvent} ev @param {string} target */
+function historyUp(key, box, ev, target) {
+  const nav = historyNav[key];
+  if (nav.idx < 0) {
+    const list = mergeMsgHistory(paneOf(key).view?.userHistory, msgHistory[target]?.items);
+    if (!list.length) return false;
+    Object.assign(nav, { draft: box.value, list, idx: list.length });
+  }
+  ev.preventDefault();
+  if (nav.idx === 0) return true;
+  nav.idx--;
+  nav.pristine = true;
+  applyHistoryValue(key, box, nav.list[nav.idx]);
+  return true;
+}
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box */
+function historyDown(key, box) {
+  const nav = historyNav[key];
   if (nav.idx < nav.list.length - 1) {
     nav.idx++;
     nav.pristine = true;
-    applyHistoryValue(key, nav.list[nav.idx]);
-  } else {
-    const draft = nav.draft;
-    resetHistoryNav(key);
-    applyHistoryValue(key, draft);
+    applyHistoryValue(key, box, nav.list[nav.idx]);
+    return;
   }
-  return true;
+  const draft = nav.draft;
+  resetHistoryNav(key);
+  applyHistoryValue(key, box, draft);
 }
-function handleChat2HistoryKey(ev) { return handleHistoryKey("chat2", ev); }
+/** @param {KeyboardEvent} ev */
+const handleChat2HistoryKey = (ev) => handleHistoryKey("chat2", ev);
 
-let drafts = {}, draftFor = null, draftTimer, chat2DraftFor = null, chat2DraftTimer;
-try { drafts = JSON.parse(localStorage.getItem("deck-drafts") || "{}") || {}; } catch { /* none */ }
-for (const [k, d] of Object.entries(drafts)) if (!(d?.at > Date.now() - 30 * 86400e3)) delete drafts[k];
-function saveDraftsStore() {
-  try { localStorage.setItem("deck-drafts", JSON.stringify(drafts)); } catch { /* this visit only */ }
+// ---- drafts: what each session's box held, kept a month in localStorage ----
+const DRAFTS_KEY = "deck-drafts";
+/** @type {Record<string, { text: string; at: number } | undefined>} */
+const drafts = readJson(DRAFTS_KEY, {});
+for (const [k, d] of Object.entries(drafts)) if (!d || !(d.at > Date.now() - MONTH)) delete drafts[k];
+// The session each box's text and files belong to.
+/** @type {Record<ComposerKey, string | null>} */
+const draftFor = { main: null, chat2: null };
+/** @type {Record<ComposerKey, ReturnType<typeof setTimeout> | undefined>} */
+const draftTimer = { main: undefined, chat2: undefined };
+/** @param {ComposerKey} key */
+function keepComposerDraft(key) {
+  clearTimeout(draftTimer[key]);
+  const name = draftFor[key];
+  if (!name) return;
+  const text = boxOf(key)?.value ?? "";
+  if (text.trim()) drafts[name] = { text, at: Date.now() }; else delete drafts[name];
+  writeJson(DRAFTS_KEY, drafts);
 }
-function keepDraft() {
-  clearTimeout(draftTimer);
-  if (!draftFor) return;
-  const v = $("#msg")?.value ?? "";
-  if (v.trim()) drafts[draftFor] = { text: v, at: Date.now() }; else delete drafts[draftFor];
-  saveDraftsStore();
-}
-function keepChat2Draft() {
-  clearTimeout(chat2DraftTimer);
-  if (!chat2DraftFor) return;
-  const v = $("#chat2msg")?.value ?? "";
-  if (v.trim()) drafts[chat2DraftFor] = { text: v, at: Date.now() }; else delete drafts[chat2DraftFor];
-  saveDraftsStore();
-}
-function keepAllDrafts() { keepDraft(); keepChat2Draft(); }
-const sessionAttaches = new Map();
-let attachedItems = [];
-const hasAnyAttachments = () => attachedItems.length > 0 || [...sessionAttaches.values()].some((a) => a.length > 0);
+const keepChat2Draft = () => keepComposerDraft("chat2");
+function keepAllDrafts() { keepComposerDraft("main"); keepComposerDraft("chat2"); }
+/** @param {string} oldName @param {string} newName */
 function migrateComposerKey(oldName, newName) {
   if (!oldName || !newName || oldName === newName) return;
-  if (drafts[oldName]) {
-    drafts[newName] = drafts[oldName];
-    delete drafts[oldName];
-    try { localStorage.setItem("deck-drafts", JSON.stringify(drafts)); } catch { /* this visit only */ }
-  }
-  if (sessionAttaches.has(oldName)) {
-    sessionAttaches.set(newName, sessionAttaches.get(oldName));
-    sessionAttaches.delete(oldName);
-  }
-  if (typeof msgHistory !== "undefined" && msgHistory[oldName]) {
-    msgHistory[newName] = msgHistory[oldName];
-    delete msgHistory[oldName];
-    saveMsgHistoryStore();
-  }
-  if (draftFor === oldName) draftFor = newName;
-  if (typeof chat2DraftFor !== "undefined" && chat2DraftFor === oldName) chat2DraftFor = newName;
+  const moved = drafts[oldName];
+  if (moved) { drafts[newName] = moved; delete drafts[oldName]; writeJson(DRAFTS_KEY, drafts); }
+  const files = sessionAttaches.get(oldName);
+  if (files) { sessionAttaches.set(newName, files); sessionAttaches.delete(oldName); }
+  const hist = msgHistory[oldName];
+  if (hist) { msgHistory[newName] = hist; delete msgHistory[oldName]; saveMsgHistoryStore(); }
+  for (const key of COMPOSER_KEYS) if (draftFor[key] === oldName) draftFor[key] = newName;
   if (S.menuSession === oldName) S.menuSession = newName;
 }
-function useDraft(name) {
-  if (name === draftFor) return;
-  resetHistoryNav("main");
-  stopDictation(true);
-  keepDraft();
-  if (draftFor) {
-    if (attachedItems.length) sessionAttaches.set(draftFor, attachedItems);
-    else sessionAttaches.delete(draftFor);
-  }
-  draftFor = name;
-  attachedItems = (name && sessionAttaches.get(name)) || [];
-  const msg = $("#msg");
-  msg.value = (name && drafts[name]?.text) || "";
-  fitMsg(msg);
-  renderAttached();
-  syncHasText();
+// Point a box at another session: keep what it held, then show that session's text and files.
+/** @param {ComposerKey} key @param {string | null} name */
+function switchDraft(key, name) {
+  if (name === draftFor[key]) return;
+  resetHistoryNav(key);
+  stopDictation[key](true);
+  keepComposerDraft(key);
+  draftFor[key] = name;
+  const box = boxOf(key);
+  if (!box) return;
+  box.value = (name && drafts[name]?.text) || "";
+  fitMsg(box);
+  if (key === "main") renderAttached();
+  syncComposerText(key);
 }
-function useChat2Draft(name) {
-  if (name === chat2DraftFor) return;
-  resetHistoryNav("chat2");
-  stopChat2Dictation(true);
-  keepChat2Draft();
-  chat2DraftFor = name || null;
-  const msg = $("#chat2msg");
-  if (!msg) return;
-  msg.value = (name && drafts[name]?.text) || "";
-  fitMsg(msg);
-  syncChat2HasText();
+/** @param {string | null} name */
+const useDraft = (name) => switchDraft("main", name);
+/** @param {string | null} name */
+const useChat2Draft = (name) => switchDraft("chat2", name || null);
+for (const key of COMPOSER_KEYS) {
+  const box = boxOf(key);
+  box?.addEventListener("input", () => {
+    resetHistoryNav(key);
+    if (key === "main") fitMsg(box);
+    clearTimeout(draftTimer[key]);
+    draftTimer[key] = setTimeout(() => keepComposerDraft(key), 250);
+  });
+  box?.addEventListener("pointerdown", () => { historyNav[key].pristine = false; });
+  box?.addEventListener("blur", () => keepComposerDraft(key));
 }
-$("#msg").oninput = (ev) => { resetHistoryNav("main"); fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
-$("#msg").addEventListener("pointerdown", () => clearHistoryPristine("main"));
-$("#msg").addEventListener("blur", keepDraft);
-$("#chat2msg")?.addEventListener("input", () => { resetHistoryNav("chat2"); clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
-$("#chat2msg")?.addEventListener("pointerdown", () => clearHistoryPristine("chat2"));
-$("#chat2msg")?.addEventListener("blur", keepChat2Draft);
 addEventListener("pagehide", keepAllDrafts);
 addEventListener("beforeunload", keepAllDrafts);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keepAllDrafts(); });
 
+// ---- a note naming the files open beside the chat, sent once each time that set changes ----
+/** @type {Map<string, string>} */
 const readerSent = new Map();
+/** @param {Element} t */
+const docTabLabel = (t) => (t.classList.contains("on") ? `${t.getAttribute("title") || ""} (showing)` : t.getAttribute("title") || "");
+/** @param {{ host: string; root: string; path: string; key: string; dirty: boolean }} t @param {string} host */
+function codeTabLabel(t, host) {
+  const at = t.host !== host ? `${t.host}:` : "";
+  return `${at}${t.root}/${t.path}${t.key === codeShown ? " (showing)" : ""}${t.dirty ? " (unsaved edits)" : ""}`;
+}
+function besideNote() {
+  if (S.prefs.readernote === false) return "";
+  if (S.pane.k === "review") {
+    const tabs = [...document.querySelectorAll("#doctabs .doctab")];
+    if (tabs.length) return `[Deck: the reader beside this chat has open: ${tabs.map(docTabLabel).join(", ")}]`;
+  }
+  if (S.pane.k !== "code" || !codeTabs.length) return "";
+  const host = hostOf(S.attached || "");
+  return `[Deck: the code editor beside this chat has open: ${codeTabs.map((t) => codeTabLabel(t, host)).join(", ")}]`;
+}
+/** @param {string} text */
 function withReader(text) {
   if (!S.chatView || !text.trim() || !S.attached) return text;
-  const tabs = (S.pane.k === "review") && S.prefs.readernote !== false ? [...document.querySelectorAll("#doctabs .doctab")] : [];
-  const code = (S.pane.k === "code") && S.prefs.readernote !== false ? codeTabs.map((t) => `${t.host !== hostOf(S.attached || "") ? `${t.host}:` : ""}${t.root}/${t.path}${t.key === codeShown ? " (showing)" : ""}${t.dirty ? " (unsaved edits)" : ""}`) : [];
-  const note = tabs.length ? `[Deck: the reader beside this chat has open: ${tabs.map((t) =>
-    t.classList.contains("on") ? `${t.title} (showing)` : t.title).join(", ")}]`
-    : code.length ? `[Deck: the code editor beside this chat has open: ${code.join(", ")}]` : "";
+  const note = besideNote();
   if ((readerSent.get(S.attached) ?? "") === note) return text;
   readerSent.set(S.attached, note);
   return note ? `${text.trim()}\n\n${note}` : text;
 }
 
-const attachBox = $("#attach");
-function attachFromShelf(id, targetName = S.attached) {
-  const it = shelfLive.find((x) => x.id === id);
-  if (!it) return;
-  const isMain = !targetName || targetName === S.attached;
-  const list = isMain ? attachedItems : (sessionAttaches.get(targetName) || []);
-  if (!isMain && !sessionAttaches.has(targetName)) sessionAttaches.set(targetName, list);
-  const add = it.kind === "folder" ? shelfLive.filter((x) => x.folder === id) : [it];
-  for (const x of add) if (!list.some((a) => a.id === x.id)) {
-    const a = { ...x, open: false };
-    list.push(a);
-    if (x.cut) fullItem(x).then((f) => { a.text = f.text; delete a.cut; });
-  }
-  if (isMain) { renderAttached(); syncHasText(); }
-  else if (targetName === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
+// ---- files and shelf items attached to the next message, per session ----
+/** @type {Map<string, Attachment[]>} */
+const sessionAttaches = new Map();
+// A session's list to read; listFor gives one to add to.
+/** @param {string | null} name @returns {Attachment[]} */
+const attachItemsOf = (name) => (name && sessionAttaches.get(name)) || [];
+/** @param {string} name */
+function listFor(name) {
+  const list = sessionAttaches.get(name) || [];
+  sessionAttaches.set(name, list);
+  return list;
 }
-async function uploadToChat(files, targetName = S.attached) {
-  const isMain = !targetName || targetName === S.attached;
-  let name = targetName;
-  if (!name || (isMain ? !S.chatView : !sidePane.view)) return toast("Open a chat first");
+const hasAnyAttachments = () => [...sessionAttaches.values()].some((a) => a.length > 0);
+/** @param {ComposerKey} key */
+function dropAttaches(key) {
+  const name = draftFor[key];
+  if (name) sessionAttaches.delete(name);
+  if (key === "main") renderAttached(); else renderChat2Attached();
+}
+// The box showing a session's files, if one does.
+/** @param {string} name @returns {ComposerKey | null} */
+function boxShowing(name) {
+  if (name === draftFor.main) return "main";
+  return name === sidePane.name ? "chat2" : null;
+}
+/** @param {string} name */
+function redrawAttaches(name) {
+  const key = boxShowing(name);
+  if (key === "main") renderAttached(); else if (key === "chat2") renderChat2Attached();
+  if (key) syncComposerText(key);
+}
+/** @param {string} id @param {string | null} [targetName] */
+function attachFromShelf(id, targetName = draftFor.main) {
+  const it = shelfLive.find((x) => x.id === id);
+  if (!it || !targetName) return;
+  const list = listFor(targetName);
+  const add = it.kind === "folder" ? shelfLive.filter((x) => x.folder === id) : [it];
+  for (const x of add.filter((y) => !list.some((a) => a.id === y.id))) {
+    const a = /** @type {Attachment} */ ({ ...x, text: x.text || "", open: false });
+    list.push(a);
+    if (x.cut) void fullItem(x).then((f) => { a.text = f.text; delete a.cut; });
+  }
+  redrawAttaches(targetName);
+}
+/** @param {number} n */
+const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
+/** @param {File[]} files @param {ComposerKey} key */
+async function uploadToChat(files, key = "main") {
+  if (!paneOf(key).view || !draftFor[key]) { toast("Open a chat first"); return; }
+  let name = draftFor[key] || "";
   if (isDraft(name)) {
     const real = await materializeDraft(name, { text: "" });
     if (!real) return;
     name = real;
   }
-  for (const f of files) {
-    if (f.size > 30 * 1024 * 1024) { toast(`${f.name}: too big (30 MB at most)`); continue; }
-    const row = { id: `up-${Date.now()}-${Math.random()}`, kind: "upload", open: false, title: `${f.name} (uploading…)`, text: "", fixed: true };
-    const list = name === S.attached ? attachedItems : (sessionAttaches.get(name) || []);
-    if (name !== S.attached) sessionAttaches.set(name, list);
-    list.push(row);
-    if (name === S.attached) { renderAttached(); syncHasText(); }
-    else if (name === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
-    try {
-      const out = await api("POST", `/api/sessions/${encodeURIComponent(name)}/upload?name=${encodeURIComponent(f.name)}`, f);
-      Object.assign(row, { title: out.name, fixed: false,
-        text: `Uploaded to ${out.host}: ${out.path} (${out.size >= 1048576 ? (out.size / 1048576).toFixed(1) + " MB" : Math.ceil(out.size / 1024) + " KB"})` });
-    } catch (e) {
-      const cur = name === S.attached ? attachedItems : (sessionAttaches.get(name) || []);
-      const idx = cur.indexOf(row);
-      if (idx >= 0) cur.splice(idx, 1);
-      toast(`${f.name}: ${e.message || "upload failed"}`);
-    }
-    if (name === S.attached) { renderAttached(); syncHasText(); }
-    else if (name === sidePane.name) { renderChat2Attached(); syncChat2HasText(); }
-  }
+  for (const f of files) await uploadOne(f, name);
 }
+/** @param {File} f @param {string} name */
+async function uploadOne(f, name) {
+  if (f.size > 30 * 1024 * 1024) { toast(`${f.name}: too big (30 MB at most)`); return; }
+  /** @type {Attachment} */
+  const row = { id: `up-${Date.now()}-${Math.random()}`, kind: "upload", open: false, title: `${f.name} (uploading…)`, text: "", fixed: true };
+  listFor(name).push(row);
+  redrawAttaches(name);
+  try {
+    /** @type {{ name: string; host: string; path: string; size: number }} */
+    const out = await apiAs("POST", `/api/sessions/${encodeURIComponent(name)}/upload?name=${encodeURIComponent(f.name)}`, f);
+    Object.assign(row, { title: out.name, fixed: false, text: `Uploaded to ${out.host}: ${out.path} (${sizeText(out.size)})` });
+  } catch (e) {
+    const cur = attachItemsOf(name), idx = cur.indexOf(row);
+    if (idx >= 0) cur.splice(idx, 1);
+    toast(`${f.name}: ${errText(e) || "upload failed"}`);
+  }
+  redrawAttaches(name);
+}
+/** @param {DataTransfer | null} dt */
 function pastedFiles(dt) {
   const files = [...(dt?.files || [])];
   const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
@@ -2044,40 +2123,46 @@ function pastedFiles(dt) {
     ? new File([f], `pasted-${stamp}${files.length > 1 ? `-${i + 1}` : ""}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type })
     : f);
 }
+/** @param {Element} t */
+const pastedInChat2 = (t) => S.view === "term" && Boolean(t.closest("#chat2pane")) && Boolean(sidePane.view && sidePane.name) && !t.closest("dialog");
 document.addEventListener("paste", (e) => {
-  const files = pastedFiles(e.clipboardData);
-  if (files.length && S.view === "term" && e.target.closest?.("#chat2pane") && sidePane.view && sidePane.name && !e.target.closest?.("dialog")) {
+  const files = pastedFiles(e.clipboardData), t = /** @type {Element} */ (e.target);
+  if (!files.length) return;
+  if (pastedInChat2(t)) { e.preventDefault(); void uploadToChat(files, "chat2"); return; }
+  if (!S.chatView || S.view !== "term" || t.closest("dialog, #shelf, #docpane, #codepane, #webpane")) return;
+  e.preventDefault();
+  void uploadToChat(files);
+});
+for (const key of COMPOSER_KEYS) {
+  const input = /** @type {HTMLInputElement | null} */ ($(PANES[key].upfile));
+  input?.addEventListener("change", () => { const files = [...(input.files || [])]; input.value = ""; void uploadToChat(files, key); });
+}
+// Files dragged onto a chat attach to it.
+/** @param {HTMLElement | null} zone @param {ComposerKey} key @param {() => boolean} ready */
+function bindDrop(zone, key, ready) {
+  if (!zone) return;
+  /** @param {DragEvent} e */
+  const has = (e) => Boolean(e.dataTransfer?.types.includes("Files")) && ready();
+  zone.addEventListener("dragover", (e) => {
+    if (!has(e)) return;
     e.preventDefault();
-    uploadToChat(files, sidePane.name);
-    return;
-  }
-  if (!files.length || !S.chatView || S.view !== "term" || e.target.closest?.("dialog, #shelf, #docpane, #codepane, #webpane")) return;
-  e.preventDefault();
-  uploadToChat(files);
-});
-$("#upbtn").onclick = (e) => openAttachPicker(e.currentTarget, paneCtx(false));
-$("#upfile").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files); };
-$("#chat2upbtn")?.addEventListener("click", (e) => openAttachPicker(e.currentTarget, paneCtx(true)));
-$("#chat2upfile")?.addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; uploadToChat(files, sidePane.name); });
-const hasFiles = (e) => e.dataTransfer?.types.includes("Files") && $("#term").classList.contains("chat");
-$("#term").addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); $("#term").classList.add("dropchat"); } });
-$("#term").addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#term").classList.remove("dropchat"); });
-$("#term").addEventListener("drop", (e) => {
-  if (!hasFiles(e)) return;
-  e.preventDefault();
-  $("#term").classList.remove("dropchat");
-  uploadToChat([...e.dataTransfer.files]);
-});
-const hasChat2Files = (e) => e.dataTransfer?.types.includes("Files") && Boolean(sidePane.view && sidePane.name);
-$("#chat2pane")?.addEventListener("dragover", (e) => { if (hasChat2Files(e)) { e.preventDefault(); $("#chat2pane").classList.add("dropchat"); } });
-$("#chat2pane")?.addEventListener("dragleave", (e) => { if (!e.currentTarget.contains(e.relatedTarget)) $("#chat2pane").classList.remove("dropchat"); });
-$("#chat2pane")?.addEventListener("drop", (e) => {
-  if (!hasChat2Files(e)) return;
-  e.preventDefault();
-  $("#chat2pane").classList.remove("dropchat");
-  uploadToChat([...e.dataTransfer.files], sidePane.name);
-});
+    zone.classList.add("dropchat");
+  });
+  zone.addEventListener("dragleave", (e) => { if (!zone.contains(/** @type {Node | null} */ (e.relatedTarget))) zone.classList.remove("dropchat"); });
+  zone.addEventListener("drop", (e) => {
+    if (!has(e)) return;
+    e.preventDefault();
+    zone.classList.remove("dropchat");
+    void uploadToChat([...(e.dataTransfer?.files || [])], key);
+  });
+}
+const termEl = $("#term");
+bindDrop(termEl, "main", () => Boolean(termEl?.classList.contains("chat")));
+bindDrop($("#chat2pane"), "chat2", () => Boolean(sidePane.view && sidePane.name));
 
+/** @type {Record<AttachKind, string>} */
+const ATTACH_TAG = { nl: "NL", doc: "Doc", quote: "Quote", link: "Link", upload: "File", turn: "Turn" };
+/** @param {HTMLElement | null} box @param {Attachment[]} items @param {() => void} redraw */
 function renderAttachList(box, items, redraw) {
   if (!box) return;
   box.hidden = !items.length;
@@ -2087,51 +2172,57 @@ function renderAttachList(box, items, redraw) {
     return h("div", { class: `att${it.open ? " open" : ""}` },
       h("div", { class: "atthead" },
         h("button", { type: "button", class: "atttoggle", onclick: () => { it.open = !it.open; redraw(); } },
-          h("span", { class: `shelfkind k-${it.kind}` }, { nl: "NL", doc: "Doc", quote: "Quote", link: "Link", upload: "File" }[it.kind] || "Turn"), " ",
+          h("span", { class: `shelfkind k-${it.kind}` }, ATTACH_TAG[it.kind]), " ",
           it.title || it.text.split("\n")[0].slice(0, 120)),
         it.fixed ? null : h("button", { type: "button", class: "attx", "aria-label": "Remove", onclick: () => { items.splice(i, 1); redraw(); } }, "×")),
       it.open ? body : null);
   }));
 }
-const syncHasAttachments = () => { S.hasAttachments = hasAnyAttachments(); };
-function renderAttached() { renderAttachList(attachBox, attachedItems, () => { renderAttached(); syncHasText(); }); syncHasAttachments(); }
-function renderChat2Attached() {
-  const items = sidePane.name ? (sessionAttaches.get(sidePane.name) || []) : [];
-  renderAttachList($("#chat2attach"), items, () => { renderChat2Attached(); syncChat2HasText(); });
-  syncHasAttachments();
+/** @param {ComposerKey} key */
+function renderAttachedOf(key) {
+  const name = key === "main" ? draftFor.main : sidePane.name;
+  renderAttachList($(PANES[key].attach), attachItemsOf(name), () => { renderAttachedOf(key); syncComposerText(key); });
+  S.hasAttachments = hasAnyAttachments();
 }
+const renderAttached = () => renderAttachedOf("main");
+const renderChat2Attached = () => renderAttachedOf("chat2");
+// How each kind of attachment is written into the message, numbered from 1.
+/** @type {Record<AttachKind, (it: Attachment, n: number, target: string | null) => string>} */
+const ATTACH_PART = {
+  doc: (it, n, target) => docPart(it, n, target),
+  link: (it, n) => `## ${n}. Pinned page: ${it.title || ""}\n\n${it.url || ""}${it.text ? `\n\n${it.text}` : ""}`,
+  upload: (it, n) => `## ${n}. File: ${it.title || ""}\n\n${it.text}`,
+  quote: (it, n) => `## ${n}. Highlighted in ${it.from || ""}\n\n${it.text.split("\n").map((l) => `> ${l}`).join("\n")}`,
+  nl: (it, n) => `## ${n}. ${it.title || "Saved reply"}\n\n${it.text}`,
+  turn: (it, n) => `## ${n}. ${it.title || "Saved turn"}\n\n${it.text}`,
+};
+/** @param {Attachment} it @param {number} i @param {string | null} target */
+const attachPart = (it, i, target) => ATTACH_PART[it.kind](it, i + 1, target);
+/** @param {string} text @param {Attachment[]} items @param {string | null} target */
 function withAttachedItems(text, items, target) {
   if (!items.length) return text;
-  const parts = items.map((it, i) => it.kind === "doc" ? docPart(it, i, target)
-    : it.kind === "link" ? `## ${i + 1}. Pinned page: ${it.title}\n\n${it.url}${it.text ? `\n\n${it.text}` : ""}`
-    : it.kind === "upload" ? `## ${i + 1}. File: ${it.title}\n\n${it.text}`
-    : it.kind === "quote" ? `## ${i + 1}. Highlighted in ${it.from}\n\n${it.text.split("\n").map((l) => `> ${l}`).join("\n")}`
-    : `## ${i + 1}. ${it.title || "Saved " + (it.kind === "nl" ? "reply" : "turn")}\n\n${it.text}`);
-  return `${text.trim()}\n\n---\nAttached:\n\n${parts.join("\n\n")}`.trim();
+  return `${text.trim()}${ATTACHED_SPLIT}${items.map((it, i) => attachPart(it, i, target)).join("\n\n")}`.trim();
 }
-function withAttached(text) {
-  if (!S.chatView) return text;
-  return withAttachedItems(text, attachedItems, S.attached);
-}
-/** @param {string | null} name */
-const attachItemsOf = (name) => (!name || name === S.attached ? attachedItems : (sessionAttaches.get(name) || []));
-function withAttachedFor(name, text) {
-  const items = attachItemsOf(name);
-  return withAttachedItems(text, items, name);
-}
-function docPart(it, i, target = S.attached) {
-  const head = `## ${i + 1}. Document: ${it.title || it.file?.name || "untitled"}`;
+/** @param {string} text */
+const withAttached = (text) => (S.chatView ? withAttachedItems(text, attachItemsOf(draftFor.main), S.attached) : text);
+/** @param {string} name @param {string} text */
+const withAttachedFor = (name, text) => withAttachedItems(text, attachItemsOf(name), name);
+// A document on the session's own host is sent as its path; elsewhere as its text, cut at 100,000 characters.
+/** @param {Attachment} it @param {number} n @param {string | null} target */
+function docPart(it, n, target) {
+  const head = `## ${n}. Document: ${it.title || it.file?.name || "untitled"}`;
   if (it.file && target && hostOf(target) === it.file.host) {
-    return it.file.linked
-      ? `${head}\n\nThe file: ${it.file.path}`
-      : `${head}\n\nThe file: ${it.file.path}\nIts text: ${it.file.path}.txt`;
+    return it.file.linked ? `${head}\n\nThe file: ${it.file.path}` : `${head}\n\nThe file: ${it.file.path}\nIts text: ${it.file.path}.txt`;
   }
   const cut = 100000;
   return `${head}\n\n${it.text.slice(0, cut)}${it.text.length > cut ? "\n\n(cut here: the rest is on the shelf)" : ""}`;
 }
+// A highlight from the reader or code view: one at a time, attached to the main chat.
+/** @param {Attachment} item */
 function attachQuote(item) {
-  attachedItems = attachedItems.filter((a) => a.kind !== "quote");
-  attachedItems.push(item);
+  const name = draftFor.main;
+  if (!name) return;
+  sessionAttaches.set(name, [...attachItemsOf(name).filter((a) => a.kind !== "quote"), item]);
   renderAttached();
   syncHasText();
 }

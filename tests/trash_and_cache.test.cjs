@@ -40,9 +40,7 @@ test("consecutive thinking blocks collapse repeated Thinking tags", () => {
 test("Chat composer provides / slash command and skill autocomplete palette", () => {
   assert.match(html, /id="slashmenu"/);
   assert.match(composerJs, /const SLASH_COMMANDS = \[/);
-  assert.match(composerJs, /api\("GET", "\/api\/skills\?all=1"\)/);
-  assert.match(composerJs, /function updateSlash\(\)/);
-  assert.match(composerJs, /function applySlashItem\(/);
+  // Listing, filling in and closing the palette is driven on the page in composer_send.test.cjs.
 });
 
 test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Source toggle", () => {

@@ -22,9 +22,7 @@ test('a pasted screenshot gets a timestamped name; a copied file keeps its own',
   assert.match(ctx.pastedFiles({ files: [new FakeFile([], 'image.jpeg', { type: 'image/jpeg' })] })[0].name, /^pasted-[\d-]+\.jpg$/);
 });
 
-test('plain text pastes are left to the browser; files in a chat upload', () => {
+test('no files pasted, nothing renamed', () => {
   assert.equal(ctx.pastedFiles({ files: [] }).length, 0);
-  const handler = src.slice(end, src.indexOf('});', end));
-  assert.match(handler, /!files\.length \|\| !S\.chatView/);
-  assert.match(handler, /e\.preventDefault\(\);\s*uploadToChat\(files\)/);
 });
+// Uploading what is pasted into a chat, and leaving plain text alone, is driven on the page in composer_send.test.cjs.

@@ -135,8 +135,8 @@ test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click
 test('chat drafts save and restore in both main chat and side chat (#chat2msg)', () => {
   const composerJs = read('deck/static/app/09-composer.js');
   const chatJs = read('deck/static/app/07-chat.js');
-  assert.match(composerJs, /function keepChat2Draft\(\)/);
-  assert.match(composerJs, /function useChat2Draft\(name\)/);
+  assert.match(composerJs, /const keepChat2Draft = \(\) => keepComposerDraft\("chat2"\)/);
+  assert.match(composerJs, /const useChat2Draft = \(name\) => switchDraft\("chat2", name \|\| null\)/);
   assert.match(composerJs, /addEventListener\("beforeunload", keepAllDrafts\)/);
   assert.match(composerJs, /document\.addEventListener\("visibilitychange", \(\) => \{ if \(document\.visibilityState === "hidden"\) keepAllDrafts\(\); \}\)/);
   assert.match(chatJs, /useChat2Draft\(name\)/);

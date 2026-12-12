@@ -30,7 +30,6 @@ IMAGE_EXTS: dict[str, str] = {
     ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif",
 }
 DOC_TYPES = ("application/pdf", "text/", "application/json", DOCX, *IMAGE_TYPES)
-KEEP_DELETED = store.KEEP_DELETED
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
@@ -38,11 +37,11 @@ def path() -> Path:
     return config.DATA / "shelf.json"
 
 
-_store = store.TrashStore(path, keep=KEEP_DELETED, indent=1)
+_store = store.TrashStore(path)
 
 
 def load() -> list[dict[str, Any]]:
-    """Every item, the trash's too (with "deleted": when); trash older than KEEP_DELETED is dropped."""
+    """Every item, the trash's too (with "deleted": when); trash older than store.KEEP_DELETED is dropped."""
     return _store.load()
 
 

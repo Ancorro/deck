@@ -14,7 +14,6 @@ CardKind = Literal["note", "link", "list", "status", "alert"]
 KINDS: tuple[CardKind, ...] = get_args(CardKind)
 MAX_TEXT = 20_000
 MIN_SIZE, MAX_SIZE = 0.3, 3.0  # a card's size, pinched
-KEEP_DELETED = store.KEEP_DELETED
 PROJECT_KEY = "status-"  # a project's card: "status-<repo>"
 _HTTP_URL = re.compile(r"https?://[^\s/]+\S*")
 
@@ -42,7 +41,7 @@ def path() -> Path:
     return config.DATA / "board.json"
 
 
-_store = store.TrashStore(path, keep=KEEP_DELETED, indent=1)
+_store = store.TrashStore(path)
 
 
 def load() -> list[dict[str, Any]]:
@@ -125,13 +124,17 @@ def move(card_id: str, raw: dict[str, Any]) -> None:
 
 
 def delete(card_id: str, forever: bool = False) -> None:
-    """To the trash can (restorable for KEEP_DELETED), or gone."""
+    """To the trash can (restorable for store.KEEP_DELETED), or gone."""
     with _store.lock:
-        _store.delete(card_id, forever=forever)
-        site.note_write("board.json")
+        cards, now = load(), time.time()
+        _save([c for c in cards if c.get("id") != card_id] if forever
+              else [{**c, "deleted": now} if c.get("id") == card_id else c for c in cards])
 
 
 def restore(card_id: str) -> None:
     with _store.lock:
-        _store.restore(card_id)
-        site.note_write("board.json")
+        cards = load()
+        for c in cards:
+            if c.get("id") == card_id:
+                c.pop("deleted", None)
+        _save(cards)

@@ -177,51 +177,23 @@ def write_json(path: Path, data: Any, *, indent: int | None = 2, ensure_ascii: b
 
 
 class TrashStore:
-    """List-backed JSON store with 30-day soft deletion and restoration."""
+    """A JSON list of {"id", ...} items under a lock; items marked "deleted" (a time) drop out after KEEP_DELETED. An
+    all-trash store (every item marked) passes all_trash=True: an item missing the mark then counts as expired."""
 
-    def __init__(self, path_fn: Callable[[], Path], *, keep: int = KEEP_DELETED,
-                 indent: int | None = 1, require_deleted: bool = False) -> None:
+    def __init__(self, path_fn: Callable[[], Path], *, all_trash: bool = False) -> None:
         self.path_fn = path_fn
-        self.keep = keep
-        self.indent = indent
-        self.require_deleted = require_deleted
+        self.all_trash = all_trash
         self.lock = threading.RLock()
 
     def load(self) -> list[dict[str, Any]]:
         with self.lock:
             items = read_json(self.path_fn(), [])
-            if not isinstance(items, list):
-                return []
             now = time.time()
-            fallback = 0.0 if self.require_deleted else now
-            raw_items = cast(list[Any], items)
-            return [cast(dict[str, Any], x) for x in raw_items
-                    if isinstance(x, dict) and now - float(cast(dict[str, Any], x).get("deleted", fallback)) < self.keep]
+            unmarked = 0.0 if self.all_trash else now
+            return [d for x in cast(list[Any], items) if isinstance(x, dict)
+                    and now - float((d := cast(dict[str, Any], x)).get("deleted", unmarked)) < KEEP_DELETED] \
+                if isinstance(items, list) else []
 
     def save(self, items: list[dict[str, Any]]) -> None:
         with self.lock:
-            write_json(self.path_fn(), items, indent=self.indent)
-
-    def delete(self, item_id: str, forever: bool = False, *,
-               on_purge: Callable[[list[dict[str, Any]]], None] | None = None) -> None:
-        with self.lock:
-            items = self.load()
-            if forever:
-                kept = [x for x in items if x.get("id") != item_id]
-            else:
-                kept = items
-                now = time.time()
-                for x in kept:
-                    if x.get("id") == item_id:
-                        x["deleted"] = now
-            if on_purge is not None:
-                on_purge(kept)
-            self.save(kept)
-
-    def restore(self, item_id: str) -> None:
-        with self.lock:
-            items = self.load()
-            for x in items:
-                if x.get("id") == item_id:
-                    x.pop("deleted", None)
-            self.save(items)
+            write_json(self.path_fn(), items, indent=1)

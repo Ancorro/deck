@@ -81,7 +81,7 @@ def test_resume_and_codex_events(tmp_path, monkeypatch):
     event("item/completed", item={"type": "commandExecution", "id": "cmd", "command": "printf marker", "aggregatedOutput": "authoritative", "exitCode": 0})
     assert "cmd" not in c.outputs
     event("item/completed", item={"type": "collabAgentToolCall", "id": "agent", "tool": "spawnAgent", "status": "completed", "agentsStates": {"child": {"status": "completed"}}})
-    c.asks["codex-42"] = 42
+    c.asks["codex-42"] = lambda _v: None
     event("serverRequest/resolved", requestId=42)
     assert not c.asks
     b2.out.close()

@@ -9,6 +9,7 @@ import time
 import tomllib
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
@@ -119,7 +120,7 @@ class Codex(JsonRpcAdapter):
         self.thread: str | None = None
         self.turn: str | None = None
         self.queue: list[str] = []
-        self.asks: dict[AskId, AskId | tuple[AskId, Json]] = {}
+        self.asks: dict[AskId, Callable[[str], None]] = {}  # an approval card: reply(choice) answers its request
         self._qlock = threading.RLock()
         self.stop_pending = False  # Stop can arrive before turn/started supplies its id.
         self.parts: list[str] = ["", "", ""]  # the bar: model, effort, mode
@@ -300,16 +301,10 @@ class Codex(JsonRpcAdapter):
 
     def _answer_codex(self, aid: AskId, v: Any) -> None:
         with self._qlock:
-            rid = self.asks.pop(aid, None)
-        if rid is None:
+            reply = self.asks.pop(aid, None)
+        if reply is None:
             return
-        if isinstance(rid, tuple):  # extra permissions: granted for this turn or the session, or none
-            req_id, asked = rid
-            grant: Json = {"permissions": asked, "scope": "session" if v == "Allow for session" else "turn"}
-            self.reply(req_id, grant if v in ("Allow", "Allow for session") else {"permissions": {}})
-        else:
-            decision = {"Allow": "accept", "Allow for session": "acceptForSession"}.get(str(v), "decline")
-            self.reply(rid, {"decision": decision})
+        reply(str(v))
         self.b.answered(aid)
         self.b.state("working")
 
@@ -537,14 +532,17 @@ class Codex(JsonRpcAdapter):
         key = f"codex-{rid}"
         if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
             with self._qlock:
-                self.asks[key] = rid
+                self.asks[key] = lambda v: self.reply(rid, {"decision": {
+                    "Allow": "accept", "Allow for session": "acceptForSession"}.get(v, "decline")})
             what = shell_command(str(params.get("command") or "")) if "command" in method else "Apply file changes?"
             title = "\n".join(str(x) for x in ("Allow?" if "command" in method else "", what, params.get("reason")) if x)
             self.b.ask(key, title, ["Allow", "Allow for session", "Deny"])
         elif method == "item/permissions/requestApproval":
             perms = util.obj(params.get("permissions"))
-            with self._qlock:
-                self.asks[key] = (rid, perms)
+            with self._qlock:  # extra permissions: granted for this turn or the session, or none
+                self.asks[key] = lambda v: self.reply(rid, {
+                    "permissions": perms, "scope": "session" if v == "Allow for session" else "turn"}
+                    if v in ("Allow", "Allow for session") else {"permissions": {}})
             entries = util.arr(util.obj(perms.get("fileSystem")).get("entries"))
             what = ", ".join(x for x in (
                 "network access" if util.obj(perms.get("network")).get("enabled") else "",

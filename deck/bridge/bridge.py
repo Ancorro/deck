@@ -9,10 +9,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from .. import git as deck_git
 from . import util
@@ -213,11 +213,10 @@ class Bridge:
         root = self.repo or os.getcwd()
         if not repo_root(root, os.getcwd()):
             return
-        maybe_checkpoint: Callable[[str, str, int | None], Any] = cast(Any, deck_git).maybe_checkpoint_cwd
 
         def snap() -> None:
             with contextlib.suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                res = util.obj(maybe_checkpoint(root, self.session, None))
+                res = util.obj(deck_git.maybe_checkpoint_cwd(root, self.session))
                 if res:
                     self.emit(Checkpoint(res["ref"], res["turn"]))
         threading.Thread(target=snap, daemon=True).start()

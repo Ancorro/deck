@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import threading
@@ -21,6 +22,11 @@ from .adapter import Adapter, Side, btw_prompt, scan_conversations, stamp_text
 from .bridge import GOAL_SET, STAMP, Bridge, normalize_steps, unpaste
 from .protocol import Abort, Answer, AskId, Block, Clear, Command, Json, Say, text_block, tool_block
 from .util import WINDOWS
+
+if sys.platform != "win32":  # Term's pseudo-terminal; Windows has ConPTY through pywinpty
+    import fcntl
+    import pty
+    import termios
 
 
 def claude_blocks(content: Any) -> list[Block]:
@@ -96,10 +102,6 @@ class Term:
             self.p = pty_cls.spawn(argv, cwd=cwd, env=env, dimensions=(self.ROWS, self.COLS))
             self.pid = int(self.p.pid)
         else:
-            import fcntl  # noqa: PLC0415
-            import pty  # noqa: PLC0415
-            import struct  # noqa: PLC0415
-            import termios  # noqa: PLC0415
             self.fd, slave_fd = pty.openpty()
             try:
                 self.proc = subprocess.Popen(

@@ -126,10 +126,10 @@ def test_claude_fixes_model_asking_quiz_nine_plus_cache_and_stamp(tmp_path, monk
     assert c.argv.count("--model") == 1 and c.argv[c.argv.index("--model") + 1] == "sonnet"
 
     # asking() detects perm- and dlg- keys as well as open_q
-    c.asks["perm-1"] = {"Allow": "1"}
+    c.asks["perm-1"] = claude_mod.KeyCard({"Allow": ["1"]})
     assert c.asking()
     c.asks.clear()
-    c.asks["dlg-1"] = {"Yes": "\r"}
+    c.asks["dlg-1"] = claude_mod.KeyCard({"Yes": ["\r"]})
     assert c.asking()
     c.asks.clear()
 

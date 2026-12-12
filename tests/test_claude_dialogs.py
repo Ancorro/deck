@@ -90,11 +90,11 @@ def test_dialog_card_greys_once_the_dialog_is_gone(tmp_path, monkeypatch):
     c = claude(tmp_path, monkeypatch)
     c.grid.feed(CREDITS)
     c.dialog_ask("Session paused")
-    aid = c.dialog[0]
+    aid = c.dialog.aid
     c.grid.feed("\x1b[2J")
     c.dialog_gone()
     assert c.dialog and aid in c.asks  # one blank frame of a redraw is not an answer
-    c.dialog = (c.dialog[0], c.dialog[1], 0)
+    c.dialog.gone_at = 0
     c.dialog_gone()
     assert c.dialog is None and aid not in c.asks
     assert any(e["t"] == "answered" and e["id"] == aid for e in events(c))

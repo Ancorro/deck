@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -40,6 +41,37 @@ def claude_blocks(content: Any) -> list[Block]:
             case _:
                 pass
     return out
+
+
+def content_texts(content: Any) -> list[str]:
+    """A transcript message's text: the string, or its text blocks."""
+    if isinstance(content, str):
+        return [content]
+    return [str(c.get("text") or "") for c in map(util.obj, util.arr(content)) if c.get("type") == "text"]
+
+
+@dataclass(frozen=True, slots=True)
+class KeyCard:
+    """A card whose options are keys pressed in the terminal: a tool approval, or a dialog read off the screen."""
+    keys: dict[str, list[str]]
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionCard:
+    """One question of an AskUserQuestion call (q: its tool_use id); its answer goes into Claude's dialog."""
+    q: str
+    multi: bool
+
+
+type Card = KeyCard | QuestionCard
+
+
+@dataclass(slots=True)
+class Dialog:
+    """The screen dialog a KeyCard shows, and since when it has been off the screen."""
+    aid: str
+    labels: list[str]
+    gone_at: float | None = None
 
 
 def via_cmd(argv: list[str]) -> bool:
@@ -305,13 +337,13 @@ class Claude(Adapter):
         self.pos = 0
         self.blocks: dict[Any, list[Block]] = {}
         self.open_q: dict[str, Json] = {}
-        self.asks: dict[AskId, dict[str, Any]] = {}
+        self.asks: dict[AskId, Card] = {}
         self.qstep: dict[str, int] = {}
         self.model, self.mode, self.screen, self.trust_asked = "", "", "", False
         self.grid = Screen(Term.ROWS, Term.COLS)  # the terminal as drawn: a choice dialog's options (dialog_ask)
         self.grid_lock = threading.Lock()
         self._state_lock = threading.RLock()
-        self.dialog: tuple[str, list[str]] | tuple[str, list[str], float] | None = None
+        self.dialog: Dialog | None = None
         self.goal = ""
         self.usage: list[str] = []
         self.quiet = time.time()  # when it last went idle: transcript records older than this don't start a turn
@@ -440,7 +472,7 @@ class Claude(Adapter):
 
     def asking(self) -> bool:
         with self._state_lock:
-            return bool(self.open_q) or any(str(k).startswith(("perm-", "dlg-")) for k in self.asks)
+            return bool(self.open_q) or any(isinstance(x, KeyCard) for x in self.asks.values())
 
     def take_back(self) -> None:
         """Up pulls every queued message into its input; Ctrl+U, twice a line, empties it."""
@@ -457,8 +489,8 @@ class Claude(Adapter):
         match c:
             case Say(text=text) if text.strip() and (aid := self.open_ask()):
                 with self._state_lock:
-                    multi = bool(util.obj(self.asks.get(aid)).get("multi"))
-                if multi:
+                    card = self.asks.get(aid)
+                if isinstance(card, QuestionCard) and card.multi:
                     self.b.note("Pick the options above and Submit, or Skip")
                 else:
                     self.answer_q(aid, {"other": text})
@@ -477,17 +509,18 @@ class Claude(Adapter):
 
     def _answer_claude(self, aid: AskId, val: Any) -> None:
         with self._state_lock:
-            entry = self.asks.get(aid)
-            if isinstance(entry, dict) and "q" in entry:
-                self.answer_q(str(aid), val)
-                return
-            ask = self.asks.pop(aid, None)
-        if ask is not None:
-            self.b.answered(aid)
-            raw_keys = ask.get(val)
-            seq = [str(k) for k in util.arr(raw_keys)] if isinstance(raw_keys, list) else ([str(raw_keys)] if raw_keys else [])
-            self.keys(seq)
-            self.working(True)
+            card = self.asks.get(aid)
+            match card:
+                case QuestionCard():
+                    self.answer_q(str(aid), val)
+                    return
+                case KeyCard():
+                    del self.asks[aid]
+                case None:
+                    return
+        self.b.answered(aid)
+        self.keys(card.keys.get(val, []) if isinstance(val, str) else [])
+        self.working(True)
 
     def switch(self, resume_id: str) -> None:
         self.type(f"/resume {resume_id}" if resume_id else "/clear")
@@ -617,7 +650,7 @@ class Claude(Adapter):
             if self.TOOL_PROMPT.match(msg):
                 aid = f"perm-{time.monotonic_ns()}"
                 with self._state_lock:
-                    self.asks[aid] = {"Allow": "1", "Deny": "\x1b"}
+                    self.asks[aid] = KeyCard({"Allow": ["1"], "Deny": ["\x1b"]})
                 self.b.ask(aid, msg, ["Allow", "Deny"])
             else:  # "Session paused" and other dialogs whose choices are not Allow or Deny
                 self.dialog_ask(msg or "Claude needs your input")
@@ -638,8 +671,9 @@ class Claude(Adapter):
         text, labels, at = d
         aid = f"dlg-{time.monotonic_ns()}"
         with self._state_lock:
-            self.asks[aid] = {x: [self.DOWN if i > at else self.UP] * abs(i - at) + ["\r"] for i, x in enumerate(labels)}
-            self.dialog = (aid, labels)
+            self.asks[aid] = KeyCard({x: [self.DOWN if i > at else self.UP] * abs(i - at) + ["\r"]
+                                      for i, x in enumerate(labels)})
+            self.dialog = Dialog(aid, labels)
         self.b.ask(aid, f"**{why}**\n\n{text}" if text else why, labels)
 
     def dialog_gone(self) -> None:
@@ -650,16 +684,16 @@ class Claude(Adapter):
         with self.grid_lock:
             d = screen_dialog(self.grid.lines())
         with self._state_lock:
-            if not self.dialog:
+            if not (dlg := self.dialog):
                 return
-            if d is not None and d[1] == self.dialog[1]:
-                self.dialog = (self.dialog[0], self.dialog[1])
-            elif len(self.dialog) == 2:
-                self.dialog = (self.dialog[0], self.dialog[1], time.monotonic())  # gone a full second, not one frame
-            elif time.monotonic() - self.dialog[2] > 1:
-                aid, self.dialog = self.dialog[0], None
-                if self.asks.pop(aid, None) is not None:
-                    self.b.answered(aid)
+            if d is not None and d[1] == dlg.labels:
+                dlg.gone_at = None
+            elif dlg.gone_at is None:
+                dlg.gone_at = time.monotonic()  # gone a full second, not one frame
+            elif time.monotonic() - dlg.gone_at > 1:
+                self.dialog = None
+                if self.asks.pop(dlg.aid, None) is not None:
+                    self.b.answered(dlg.aid)
         if not self.asking() and self.b.status.get("state") == "needs_you":
             self.idle_state()
 
@@ -691,10 +725,7 @@ class Claude(Adapter):
                 pass
 
     def _record_meta(self, ev: Json) -> None:
-        content = util.obj(ev.get("message")).get("content")
-        texts = ([content] if isinstance(content, str) else
-                 [str(c.get("text") or "") for c in map(util.obj, util.arr(content)) if c.get("type") == "text"])
-        for x in texts:
+        for x in content_texts(util.obj(ev.get("message")).get("content")):
             self.b.hidden("compaction summary" if ev.get("isCompactSummary") else "added for the agent", x)
             if (g := GOAL_SET.search(x)) and not ev.get("isCompactSummary"):  # /goal: shown as typed + bar chip
                 self.b.user(f"/goal {g[1]}")
@@ -727,9 +758,8 @@ class Claude(Adapter):
         for c in map(util.obj, util.arr(content)):
             if c.get("type") == "tool_result":
                 self._record_tool_result(c)
-        texts = ([content] if isinstance(content, str) else
-                 [str(c.get("text") or "") for c in map(util.obj, util.arr(content)) if c.get("type") == "text"])
-        for x in map(unpaste, texts):  # wrappers (system reminders, slash commands, hook output) the chat leaves out
+        # wrappers (system reminders, slash commands, hook output) the chat leaves out
+        for x in map(unpaste, content_texts(content)):
             if x.strip().startswith("<local-command-"):  # Claude Code 2.1.322 writes a slash command's reply here
                 self.local_reply(x.strip(), fresh=self.fresh(ev))
             elif x.strip().startswith("<"):
@@ -746,7 +776,7 @@ class Claude(Adapter):
         with self._state_lock:
             self.open_q.pop(tid, None)
             self.qstep.pop(tid, None)
-            for aid in [a for a, x in self.asks.items() if x.get("q") == tid]:
+            for aid in [a for a, x in self.asks.items() if isinstance(x, QuestionCard) and x.q == tid]:
                 del self.asks[aid]  # answered in the terminal, not with its buttons
                 self.b.answered(aid)
                 answered_in_term = True
@@ -815,7 +845,7 @@ class Claude(Adapter):
             i = self.qstep[qid]
             q, aid = qs[i], f"{qid}#{i}"
             multi = bool(q.get("multiSelect"))
-            self.asks[aid] = {"q": qid, "multi": multi}
+            self.asks[aid] = QuestionCard(qid, multi)
         title = str(q.get("question") or "") + (f" ({i + 1} of {len(qs)})" if len(qs) > 1 else "")
         # typing into a multi-select's own "Type something" row doesn't take (tried), so it gets no box; a question with
         # previews has no such row, so its typed answer goes by "Chat about this" (answer_q)
@@ -830,7 +860,7 @@ class Claude(Adapter):
     def open_ask(self) -> str | None:
         """The card of the question its dialog is on, if one is open."""
         with self._state_lock:
-            return next((str(a) for a, x in self.asks.items() if x.get("q") in self.open_q), None)
+            return next((str(a) for a, x in self.asks.items() if isinstance(x, QuestionCard) and x.q in self.open_q), None)
 
     def _q_keys(self, q: Json, labels: list[str], v: Any, preview: bool) -> list[str] | None:
         if isinstance(v, dict) and (other := str(util.obj(v).get("other") or "").strip()):
@@ -873,7 +903,9 @@ class Claude(Adapter):
     def answer_q(self, aid: str, v: Any) -> None:
         """One question's answer, as keys into Claude's dialog."""
         with self._state_lock:
-            qid = str(self.asks.pop(aid)["q"])
+            card = self.asks.pop(aid)
+            assert isinstance(card, QuestionCard)
+            qid = card.q
             self.b.answered(aid, value=v)
             if qid not in self.open_q:
                 return
@@ -1045,10 +1077,8 @@ class Claude(Adapter):
         summary a compaction leaves, or a subagent's prompt."""
         if ev.get("isSidechain") or ev.get("isMeta") or ev.get("isCompactSummary") or ev.get("parent_tool_use_id"):
             return []
-        content = util.obj(ev.get("message")).get("content")
-        texts = ([content] if isinstance(content, str) else
-                 [str(c.get("text") or "") for c in map(util.obj, util.arr(content)) if c.get("type") == "text"])
-        return [u for u in map(unpaste, texts) if u.strip() and not u.startswith("<")]
+        return [u for u in map(unpaste, content_texts(util.obj(ev.get("message")).get("content")))
+                if u.strip() and not u.startswith("<")]
 
     # ---- the bar ----
     def redraw(self, model: str = "", mode: str = "") -> None:

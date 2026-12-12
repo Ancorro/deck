@@ -269,7 +269,7 @@ def test_answering_permission_and_question_syncs_busy(tmp_path, monkeypatch):
     b, c, transcript = transcript_turn(tmp_path, monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _: None)
     c.busy = False
-    c.asks["perm-1"] = {"Allow": "1", "Deny": "\x1b"}
+    c.asks["perm-1"] = claude_adapter.KeyCard({"Allow": ["1"], "Deny": ["\x1b"]})
     c.command(Answer("perm-1", "Allow"))
     assert c.busy and b.status["state"] == "working"
     add(transcript, REPLY, DONE)

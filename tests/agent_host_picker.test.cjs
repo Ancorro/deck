@@ -18,11 +18,15 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
   const dialog = { open: false, shown: 0, querySelector: () => heading,
     showModal() { this.open = true; this.shown++; }, close() { this.open = false; } };
   const store = new Map();
+  const worktreeBox = { checked: false };
   let seq = 0;
   const ctx = {
     HOME_HOST: 'cloud', S: { prefs }, ICON: { computer: '▭' },
-    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
-    $: (selector) => selector === '#newsess' ? dialog : (selector === '#newlist' ? list : null),
+    readJson: (k, fallback) => store.has(k) ? JSON.parse(store.get(k)) : fallback,
+    writeJson: (k, v) => store.set(k, JSON.stringify(v)),
+    errText: (e) => e instanceof Error ? e.message : String(e),
+    wide: { matches: false },
+    $: (selector) => ({ '#newsess': dialog, '#newlist': list, '#newwt': worktreeBox })[selector] ?? null,
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children }), icon: (type) => type,
     hostRow: ({ glyph, title, onclick }) => ({ children: [{ children: [glyph] }, { children: [title] }], onclick }),
     createDraft: (opts) => {

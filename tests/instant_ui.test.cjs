@@ -122,6 +122,7 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
     migrateDraftChat: (from, to, row) => migrated.push({ from, to, row }),
     api: async () => ({}),
     toast: (m) => toasts.push(m),
+    errText: (e) => e.message,
     Date, Math, String, encodeURIComponent,
   };
   vm.createContext(ctx);
@@ -404,5 +405,6 @@ test('chat menus are mutually exclusive, right-aligned menus clamp left overflow
   assert.match(composerSrc, /function showHarness\(on\) \{\s*if \(on\) \{ closeMenu\(\); closeSlash\(\); \}/);
   assert.match(composerSrc, /function openMenu\(btn\) \{\s*showHarness\(false\);\s*closeSlash\(\);\s*closeMenu\(\);/);
   assert.match(composerSrc, /const overL = \(o\.left - pop\.getBoundingClientRect\(\)\.left\) \/ uiZoom\(\);/);
-  assert.match(tabsSrc, /s\.chat && !s\.draft && AGENT_TYPES\.includes\(s\.type\) \? item\("Restart"/);
+  assert.match(tabsSrc, /const agentChat = s\.chat && !s\.draft && AGENT_TYPES\.includes\(s\.type\);/);
+  assert.match(tabsSrc, /agentChat \? item\("Restart"/);
 });

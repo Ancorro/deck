@@ -374,7 +374,7 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(chat, /drawChatBatch\(v, raw, Boolean\(paneOfView\(v\)\)\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
   assert.doesNotMatch(tabs, /focusChatPane|chat2Focus|attachChat2/);
-  assert.match(tabs, /hit\?\.closest\("#chat2pane"\)/);
+  assert.match(tabs, /\["#chat2pane", \$\("#chat2pane"\), "right"\]/);
 });
 
 test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {

@@ -29,8 +29,8 @@ const AGENT_TYPES = AGENTS.map((a) => a.id);
 
 /** @param {ButtonItem | null | undefined} b */
 const asksArg = (b) => b?.type === "shell" && (!!b.fields?.length || /\$(\d|\{\d\}|@)/.test(b.text || ""));
-/** @param {Prefs} s @returns {string[]} */
-const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents : []);
+/** @param {{ agents?: unknown }} s @returns {string[]} */
+const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents.filter((a) => typeof a === "string") : []);
 
 /** @param {string} type @returns {string | SVGSVGElement} */
 function icon(type) {
@@ -402,6 +402,22 @@ async function api(method, path, body, headers = {}) {
   return /** @type {T} */ (qualifySession(at, data));
 }
 
+// At most 6 requests to other hosts at once (a browser's per-origin limit), the rest wait their turn.
+let limitRunning = 0;
+/** @type {(() => void)[]} */
+const limitQueue = [];
+/** @template T @param {() => Promise<T>} fn @returns {Promise<T>} */
+async function limit(fn) {
+  if (limitRunning >= 6) await new Promise((/** @type {(v?: unknown) => void} */ go) => limitQueue.push(go));
+  limitRunning++;
+  try {
+    return await fn();
+  } finally {
+    limitRunning--;
+    limitQueue.shift()?.();
+  }
+}
+
 /** @param {number} t */
 function clock(t) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - t));
@@ -482,7 +498,9 @@ let popClose = null;
 /** @type {{ owner: HTMLElement; at: number } | null} */
 let popOwnerClosed = null;
 
-/** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => Node[]} items @param {HTMLElement | null} [owner] */
+// items: the menu's buttons (null for one left out). A run that takes the button decides itself whether the menu
+// closes (false keeps it open, as for a second-tap confirm); one that takes nothing runs after the menu closes.
+/** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => (Node | null)[]} items @param {HTMLElement | null} [owner] */
 function popMenu(x, y, items, owner = null) {
   popClose?.();
   if (owner && popOwnerClosed?.owner === owner && Date.now() - popOwnerClosed.at < 350) {
@@ -525,15 +543,16 @@ function popMenu(x, y, items, owner = null) {
   return menu;
 }
 
-/** @typedef {{ target: HTMLElement; pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean; [k: string]: unknown }} DragState */
-/** @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown?: (e: PointerEvent) => ({ target: HTMLElement; [k: string]: unknown } | null); immediate?: (st: DragState, e: PointerEvent) => boolean; onHold?: (st: DragState, e: PointerEvent) => void; onStart?: (st: DragState, e: PointerEvent) => void; onMove?: (st: DragState, e: PointerEvent) => void; onEnd?: (st: DragState, e: PointerEvent) => void; onCancel?: (st: DragState) => void; onAbort?: (st: DragState) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
+// A drag's state: the caller's own fields (C, from onDown) plus the pointer's.
+/** @template {{ target: HTMLElement }} C @typedef {C & { pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean }} DragState */
+/** @template {{ target: HTMLElement }} C @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown: (e: PointerEvent) => C | null; immediate?: (st: DragState<C>, e: PointerEvent) => boolean; onHold?: (st: DragState<C>, e: PointerEvent) => void; onStart?: (st: DragState<C>, e: PointerEvent) => void; onMove?: (st: DragState<C>, e: PointerEvent) => void; onEnd?: (st: DragState<C>, e: PointerEvent) => void; onCancel?: (st: DragState<C>) => void; onAbort?: (st: DragState<C>) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
 
 /** @param {HTMLElement} el @param {number} pid */
 function tryCapture(el, pid) {
   try { el.setPointerCapture?.(pid); } catch { return; }
 }
 
-/** @param {DragState} st @param {PointerEvent} e @param {DragOpts} opts @returns {"cancel" | "abort" | "wait" | "move"} */
+/** @template {{ target: HTMLElement }} C @param {DragState<C>} st @param {PointerEvent} e @param {DragOpts<C>} opts @returns {"cancel" | "abort" | "wait" | "move"} */
 function stepDragMove(st, e, opts) {
   if (!st.target.isConnected) return "cancel";
   const far = Math.hypot(e.clientX - st.x, e.clientY - st.y) > (opts.dist ?? 6);
@@ -547,9 +566,9 @@ function stepDragMove(st, e, opts) {
   return "move";
 }
 
-/** @param {HTMLElement} box @param {DragOpts} opts */
+/** @template {{ target: HTMLElement }} C @param {HTMLElement} box @param {DragOpts<C>} opts */
 function startPointerDrag(box, opts) {
-  /** @type {DragState | null} */
+  /** @type {DragState<C> | null} */
   let st = null;
   let eat = false;
   /** @type {ReturnType<typeof setTimeout> | number} */
@@ -586,7 +605,7 @@ function startPointerDrag(box, opts) {
   box.addEventListener("pointerdown", (e) => {
     clearEat();
     if (e.button > 0) return;
-    const ctx = opts.onDown?.(e);
+    const ctx = opts.onDown(e);
     if (!ctx) return;
     st = { ...ctx, pid: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, timer: 0, held: false, moved: false, live: false };
     const startHold = () => {
@@ -805,7 +824,7 @@ export {
   S, onEvent, emitEvent, errText, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
-  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
+  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, limit,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render,
   isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,

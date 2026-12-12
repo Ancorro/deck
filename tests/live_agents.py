@@ -67,7 +67,7 @@ class Chat:
             ev = self.events()
             if done(ev):
                 return ev
-            if any(e.get("t") == "state" and e.get("s") == "failed" for e in ev):
+            if any(e.get("t") == "state" and e.get("s") == "failed" for e in ev) or ended_in_error(ev):
                 break
             time.sleep(0.5)
         ev = self.events()
@@ -80,6 +80,12 @@ class Chat:
 
     def close(self) -> None:
         sessions.kill_session(self.name)
+
+
+def ended_in_error(ev: list[dict]) -> bool:
+    """A turn that ended (your_turn) after an error note: no reply is coming, so stop waiting."""
+    errs = [i for i, e in enumerate(ev) if e.get("t") == "note" and e.get("err")]
+    return bool(errs) and any(e.get("t") == "state" and e.get("s") == "your_turn" for e in ev[errs[0]:])
 
 
 def replied(ev: list[dict]) -> bool:

@@ -338,6 +338,7 @@ The `+` picker, the key editor and the key builder offer only the agents set up 
 - Never asks permission, so no YOLO setting.
 - Deck's note goes in `--append-system-prompt`; Restart uses `--continue`.
 - Model: pick in Pi (`/model`, or `defaultProvider`/`defaultModel` in `~/.pi/agent/settings.json`).
+- Update pi with `pi update --all` so its extensions keep up with it: `pi update` alone leaves them behind, and an old extension can break on a new pi (pi 1.10.0 with pi-claude-bridge before 0.13 shows a `prompt-capture` error note and no reply).
 
 ### agy
 

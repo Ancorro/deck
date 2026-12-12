@@ -8,7 +8,7 @@ import aiohttp
 from aiohttp import WSMsgType, web
 
 from .. import agents, auth, buttons, config, git, session_move, session_trash, sessions, settings, site
-from . import bad_request, host_only, read_json_obj, site_peers
+from . import Fields, answer, bad_request, host_only, json_route, read_json_obj, site_peers
 
 LIST_EVERY = 1.0
 LIST_IDLE = 5.0
@@ -153,30 +153,8 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
-async def get_buttons(_request: web.Request) -> web.Response:
-    return web.json_response(await asyncio.to_thread(buttons.load_buttons))
-
-
-async def put_button(request: web.Request) -> web.Response:
-    body = await read_json_obj(request)
-    try:
-        return web.json_response(await asyncio.to_thread(buttons.upsert_button, body))
-    except ValueError as e:
-        return bad_request(e)
-
-
-async def del_button(request: web.Request) -> web.Response:
-    await asyncio.to_thread(buttons.delete_button, request.match_info["id"])
-    return web.json_response({"ok": True})
-
-
-async def run_key(request: web.Request) -> web.Response:
-    body = await read_json_obj(request)
-    try:
-        b = {**buttons.clean_button(body), "host": "", **buttons.run_arg(body)}
-        return web.json_response({"session": await asyncio.to_thread(sessions.start_run, b)})
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
+def run_key(body: Fields) -> dict[str, str]:
+    return {"session": sessions.start_run({**buttons.clean_button(body), "host": "", **buttons.run_arg(body)})}
 
 
 async def run_button(request: web.Request) -> web.Response:
@@ -235,26 +213,14 @@ async def new_agent(request: web.Request) -> web.Response:
         return bad_request(e)
 
 
-async def build_key(request: web.Request) -> web.Response:
-    body = await read_json_obj(request)
-    try:
-        b = buttons.builder_button(str(body.get("request", "")), str(body.get("agent", "claude")))
-        return web.json_response({"session": await asyncio.to_thread(sessions.start_run, b)})
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
+def build_key(body: Fields) -> dict[str, str]:
+    b = buttons.builder_button(str(body.get("request", "")), str(body.get("agent", "claude")))
+    return {"session": sessions.start_run(b)}
 
 
-async def report_bug(request: web.Request) -> web.Response:
-    body = await read_json_obj(request)
-    try:
-        b = buttons.bug_button(str(body.get("report", "")), str(body.get("agent", "")).strip() or None)
-        return web.json_response({"session": await asyncio.to_thread(sessions.start_run, b)})
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
-
-
-async def get_folders(_request: web.Request) -> web.Response:
-    return web.json_response(await asyncio.to_thread(settings.folders))
+def report_bug(body: Fields) -> dict[str, str]:
+    b = buttons.bug_button(str(body.get("report", "")), str(body.get("agent", "")).strip() or None)
+    return {"session": sessions.start_run(b)}
 
 
 async def get_sessions(request: web.Request) -> web.Response:
@@ -273,34 +239,23 @@ async def del_session(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-async def get_session_trash(_request: web.Request) -> web.Response:
-    return web.json_response(await asyncio.to_thread(session_trash.load))
-
-
-async def restore_session(request: web.Request) -> web.Response:
+def restore_session(body: Fields) -> dict[str, str]:
     try:
-        name = await asyncio.to_thread(session_trash.restore, request.match_info["id"])
+        return {"session": session_trash.restore(body["id"])}
     except (StopIteration, KeyError):
-        raise web.HTTPNotFound() from None
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
-    return web.json_response({"session": name})
+        raise FileNotFoundError("no such closed session") from None
 
 
-async def forget_session(request: web.Request) -> web.Response:
-    await asyncio.to_thread(session_trash.delete, request.match_info["id"])
-    return web.json_response({"ok": True})
-
-
-async def clear_session_trash(_request: web.Request) -> web.Response:
-    await asyncio.to_thread(session_trash.clear)
-    return web.json_response({"ok": True})
-
-
-async def session_text(request: web.Request) -> web.Response:
+async def _existing(request: web.Request) -> str:
+    """The {name} session in the path; 404 when there is no such session."""
     name = request.match_info["name"]
     if not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound()
+    return name
+
+
+async def session_text(request: web.Request) -> web.Response:
+    name = await _existing(request)
     text = await asyncio.to_thread(sessions.session_output, name)
     files = await asyncio.to_thread(sessions.run_files, name)
     return web.json_response({"text": text, **({"files": files} if files else {})})
@@ -320,20 +275,11 @@ async def session_file_saved(request: web.Request) -> web.Response:
 
 
 async def restart_session(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound()
-    try:
-        await asyncio.to_thread(sessions.restart_agent, name)
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
-    return web.json_response({"ok": True})
+    return await answer(sessions.restart_agent, await _existing(request))
 
 
 async def swap_session_agent(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound()
+    name = await _existing(request)
     body = await read_json_obj(request)
     agent, model = str(body.get("agent") or "").strip(), str(body.get("model") or "").strip()
     if not agent:
@@ -351,18 +297,8 @@ async def swap_session_agent(request: web.Request) -> web.Response:
     return web.json_response({**res, **({"row": row} if row else {})})
 
 
-async def shell_session(request: web.Request) -> web.Response:
-    body = await read_json_obj(request, optional=True)
-    try:
-        return web.json_response({"session": await asyncio.to_thread(sessions.ensure_shell, new=bool(body.get("new")))})
-    except RuntimeError as e:
-        return bad_request(e)
-
-
 async def move_session(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound()
+    name = await _existing(request)
     body = await read_json_obj(request)
     try:
         return web.json_response(await session_move.send(name, str(body.get("host", ""))))
@@ -372,37 +308,22 @@ async def move_session(request: web.Request) -> web.Response:
 
 async def move_in(request: web.Request) -> web.Response:
     host_only(request)
-    try:
-        return web.json_response(await asyncio.to_thread(session_move.receive, await request.read()))
-    except (ValueError, RuntimeError) as e:
-        return bad_request(e)
+    return await answer(session_move.receive, await request.read())
 
 
 async def project_session(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound()
+    name = await _existing(request)
     body = await read_json_obj(request)
-    try:
-        project = await asyncio.to_thread(sessions.set_session_project, name, str(body.get("folder") or ""),
-                                          str(body.get("project") or ""))
-    except ValueError as e:
-        return bad_request(e)
-    return web.json_response({"project": project})
+    return await answer(lambda: {"project": sessions.set_session_project(name, str(body.get("folder") or ""),
+                                                                         str(body.get("project") or ""))})
 
 
 async def rename_session(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound()
+    name = await _existing(request)
     body = await read_json_obj(request)
     await asyncio.to_thread(sessions.rename_session, name, str(body.get("title", "")))
     poke(request.app)
     return web.json_response({"ok": True})
-
-
-async def get_deck_context(_request: web.Request) -> web.Response:
-    return web.json_response({"text": agents.deck_context()})
 
 
 def agent_sessions_gate() -> None:
@@ -500,23 +421,23 @@ async def agent_session_send(request: web.Request) -> web.Response:
 
 def routes() -> list[web.RouteDef]:
     return [
-        web.get("/api/buttons", get_buttons),
-        web.post("/api/buttons", put_button),
-        web.delete("/api/buttons/{id}", del_button),
+        json_route("GET", "/api/buttons", lambda _b: buttons.load_buttons()),
+        json_route("POST", "/api/buttons", buttons.upsert_button),
+        json_route("DELETE", "/api/buttons/{id}", lambda b: buttons.delete_button(b["id"])),
         web.post("/api/run/{id}", run_button),
-        web.post("/api/run", run_key),
+        json_route("POST", "/api/run", run_key),
         web.post("/api/agent", new_agent),
-        web.post("/api/build", build_key),
-        web.post("/api/bug", report_bug),
-        web.get("/api/folders", get_folders),
+        json_route("POST", "/api/build", build_key),
+        json_route("POST", "/api/bug", report_bug),
+        json_route("GET", "/api/folders", lambda _b: settings.folders()),
         web.get("/api/sessions/stream", stream),
         web.post("/api/sessions/peer", peer_push),
         web.get("/api/sessions", get_sessions),
         web.delete("/api/sessions/{name}", del_session),
-        web.get("/api/session-trash", get_session_trash),
-        web.delete("/api/session-trash", clear_session_trash),
-        web.post("/api/session-trash/{id}/restore", restore_session),
-        web.delete("/api/session-trash/{id}", forget_session),
+        json_route("GET", "/api/session-trash", lambda _b: session_trash.load()),
+        json_route("DELETE", "/api/session-trash", lambda _b: session_trash.clear()),
+        json_route("POST", "/api/session-trash/{id}/restore", restore_session),
+        json_route("DELETE", "/api/session-trash/{id}", lambda b: session_trash.delete(b["id"])),
         web.post("/api/sessions/{name}/restart", restart_session),
         web.post("/api/sessions/{name}/swap", swap_session_agent),
         web.post("/api/sessions/{name}/move", move_session),
@@ -526,8 +447,8 @@ def routes() -> list[web.RouteDef]:
         web.get("/api/sessions/{name}/text", session_text),
         web.get("/api/sessions/{name}/files/{file}", session_file),
         web.post("/api/sessions/{name}/files/{file}/saved", session_file_saved),
-        web.post("/api/shell", shell_session),
-        web.get("/api/deck-context", get_deck_context),
+        json_route("POST", "/api/shell", lambda b: {"session": sessions.ensure_shell(new=bool(b.get("new")))}),
+        json_route("GET", "/api/deck-context", lambda _b: {"text": agents.deck_context()}),
         web.get("/api/agent/sessions", agent_sessions),
         web.get("/api/agent/sessions/{name}", agent_session_read),
         web.post("/api/agent/sessions/{name}/send", agent_session_send),

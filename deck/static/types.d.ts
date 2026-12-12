@@ -196,8 +196,6 @@ interface Window {
   katex?: typeof katex;
   mermaid?: { initialize(o: Record<string, unknown>): void; render(id: string, src: string): Promise<{ svg: string }> };
   hljs?: unknown;
-  chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: string, fn: (e: MessageEvent) => void): void } };
-  deckHost?: (msg: string) => Promise<unknown>;
   showSaveFilePicker?: (opts: { suggestedName?: string; [k: string]: unknown }) => Promise<SavePickerFile>;
   deckScreen?: { follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
 }

@@ -13,6 +13,7 @@ import aiohttp
 from aiohttp import web
 
 from . import auth, config, settings, skills, store
+from .api import host_only
 
 SiteRole = Literal["writer", "follower"]
 POLL = 2  # seconds between polls of nodes above this one
@@ -584,13 +585,8 @@ async def loop(app: Any) -> None:
 
 # ---- HTTP routes ----
 
-def _host_only(request: web.Request) -> None:
-    if request.headers.get("X-Deck-Proxy") or not auth.is_host(request.headers.get("Authorization")):
-        raise web.HTTPForbidden()
-
-
 async def site_role(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     return web.json_response(status())
 
 
@@ -600,7 +596,7 @@ async def site_info(_request: web.Request) -> web.Response:
 
 
 async def site_snapshot(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     if request.method == "POST":
         if role() == "writer":
             return web.json_response({"error": "this node is the writer", "rev": rev()}, status=409)
@@ -613,7 +609,7 @@ async def site_snapshot(request: web.Request) -> web.Response:
 
 
 async def site_replay(request: web.Request) -> web.Response:
-    _host_only(request)
+    host_only(request)
     if role() != "writer":
         return web.json_response({"error": "not the writer"}, status=409)
     try:

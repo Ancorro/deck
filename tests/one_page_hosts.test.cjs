@@ -60,7 +60,7 @@ test('a page shows the saved theme and Deck name before the server answers (no l
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   const head = html.slice(0, html.indexOf('</head>'));
   assert.match(head, /document\.documentElement\.dataset\.theme = /);
-  assert.match(source, /localStorage\.getItem\("deck-name"\)/);
+  // the remembered Deck name: tests/settings_page.test.cjs
 });
 
 test("on a PC, a click on the tab column's empty space does not shut it", () => {

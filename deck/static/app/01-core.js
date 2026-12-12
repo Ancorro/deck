@@ -185,6 +185,9 @@ function emitEvent(name, detail) {
   for (const fn of bus[name]) fn(detail);
 }
 
+/** @param {unknown} v @returns {v is Record<string, unknown>} */
+const isRecord = (v) => typeof v === "object" && v !== null;
+
 /** @param {unknown} err */
 const errText = (err) => (err instanceof Error ? err.message : String(err));
 
@@ -400,6 +403,16 @@ async function api(method, path, body, headers = {}) {
   if (data.unpaired || data.pending) emitEvent("pair", data.pending ? "wait" : "help");
   if (!r.ok) throw makeApiError(r, data);
   return /** @type {T} */ (qualifySession(at, data));
+}
+
+// A GET whose failure (no answer, an error status) gives the fallback instead.
+/** @template T @param {string} path @param {NoInfer<T>} fallback @returns {Promise<T>} */
+async function tryGet(path, fallback) {
+  try {
+    return await api("GET", path);
+  } catch {
+    return fallback;
+  }
 }
 
 // At most 6 requests to other hosts at once (a browser's per-origin limit), the rest wait their turn.
@@ -821,11 +834,11 @@ function render() {
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  S, onEvent, emitEvent, errText, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
+  S, onEvent, emitEvent, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
-  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, limit,
-  toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
+  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, tryGet, limit,
+  toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag, tryCapture,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render,
   isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
   patchSession, clearSessionPatch, upsertSession,

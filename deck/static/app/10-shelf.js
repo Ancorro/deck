@@ -47,7 +47,9 @@ async function saveTurn(n, kind, btn, v = S.chatView) {
 }
 let shelfOpen = !matchMedia("(max-width: 700px)").matches;
 try { const s = localStorage.getItem("deck-shelf"); if (s) shelfOpen = s === "open"; } catch { /* default */ }
-let shelfLive = [], shelfTrashOpen = false, shelfSeq = 0, shelfDeferred = false, shelfDragging = false;
+/** @type {ShelfItem[]} */
+let shelfLive = [];
+let shelfTrashOpen = false, shelfSeq = 0, shelfDeferred = false, shelfDragging = false;
 const shelfOpenIds = new Set();
 async function fullItem(it) {
   if (!it?.cut) return it;

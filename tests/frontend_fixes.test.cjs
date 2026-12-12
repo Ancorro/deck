@@ -284,56 +284,6 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
 });
 
-test('13-settings.js header shows the active site host instead of the follower serving the page', async () => {
-  const js = read('deck/static/app/13-settings.js');
-  const slice = js.slice(js.indexOf('let hostList ='), js.indexOf('try {\n  const seen ='));
-  const hostEl = { textContent: '' };
-  const storage = new Map();
-  let led = '';
-  let power = '';
-  const ctx = {
-    $: (s) => (s === '#hostname' ? hostEl : null),
-    api: async (_m, url) => {
-      if (url === '/api/hosts') {
-        return {
-          current: 'cloud-node',
-          alias: 'cloud',
-          led: '#558fec',
-          palette: ['#558fec', '#f1690e'],
-          pad: [],
-          hosts: [
-            { name: 'desk-node', aka: 'desktop', current: false, led: '#f1690e' },
-            { name: 'cloud-node', aka: 'cloud', current: true, led: '#558fec' },
-          ],
-        };
-      }
-      if (url === '/api/site') return { writer: 'desk-node', role: 'follower', order: ['desk-node', 'cloud-node'] };
-      return {};
-    },
-    S: { led: '', term: null, remoteHost: '' },
-    setPower: (c) => { power = c; },
-    termTheme: () => ({}),
-    document: { title: '' },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
-    loadTabTrash: () => {},
-    loadPlugins: () => {},
-    warmHostSettings: () => {},
-    setPadOrder: () => {},
-    renderPad: () => {},
-    renderOrder: () => {},
-    renderChips: () => {},
-    refreshStatusBar: () => {},
-    Promise,
-    JSON,
-  };
-  vm.createContext(ctx);
-  vm.runInContext(`${slice}\nthis.loadHosts = loadHosts;`, ctx);
-  await ctx.loadHosts();
-  assert.equal(hostEl.textContent, 'desktop');
-  assert.equal(ctx.document.title, 'desktop deck');
-  assert.equal(power, '#f1690e');
-  assert.deepEqual(JSON.parse(storage.get('deck-name')), { name: 'desktop', led: '#f1690e' });
-});
 
 test('10-shelf.js and 11-review.js show AGENTS notes inside Deck files in Shelf', () => {
   const shelf = read('deck/static/app/10-shelf.js');

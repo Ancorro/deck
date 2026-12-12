@@ -1,7 +1,7 @@
 // @ts-check
 // ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, api, errText, h, HOME_HOST, hostBase, limit, popMenu, S, shownTheme, toast, wide,
+  $, api, errText, h, HOME_HOST, hostBase, isRecord, limit, popMenu, S, shownTheme, toast, wide,
 } from "./01-core.js";
 import { setPane, show } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
@@ -37,8 +37,6 @@ let activeToolResult = null;
 let frame = null;
 let activeOpenSeq = 0;
 
-/** @param {unknown} v @returns {v is Record<string, unknown>} */
-const isRecord = (v) => typeof v === "object" && v !== null;
 /** @param {Plugin} p @param {string} what */
 const pluginUrl = (p, what) => `${hostBase(p.host)}/api/plugins/${encodeURIComponent(p.id)}/${what}`;
 /** @param {string} key */

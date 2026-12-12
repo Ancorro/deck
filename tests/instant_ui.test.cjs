@@ -122,6 +122,8 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
     },
     migrateDraftChat: (from, to, row) => migrated.push({ from, to, row }),
     api: async () => ({}),
+    prefs: {},
+    saveSetting: async () => true,
     toast: (m) => toasts.push(m),
     Date, Math, String, encodeURIComponent,
   };

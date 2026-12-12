@@ -15,7 +15,7 @@ import {
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
-import { hostLabel, hostList, loadHosts } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts, saveSetting } from "./13-settings.js";
 
 function paneCtx(isChat2 = false) {
   return isChat2
@@ -271,6 +271,7 @@ async function openModelPicker(btn, ctx = null) {
       const baseLabel = AGENT_NAME[prov.id] || prov.name;
       const label = d?.computer ? (prov.id === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
       patchSession(curTarget, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
+      if (prefs.agentlast && prov.id !== prefs.agent) saveSetting({ agent: prov.id }).catch(() => {});
       renderDraftStatus(curTarget);
       return;
     }
@@ -295,6 +296,7 @@ async function openModelPicker(btn, ctx = null) {
       .then((res) => {
         clearSessionPatch(curTarget);
         if (res?.row) upsertSession(res.row, hostOf(curTarget));
+        if (prefs.agentlast && prov.id !== prefs.agent) saveSetting({ agent: prov.id }).catch(() => {});
       })
       .catch((err) => {
         clearSessionPatch(curTarget);

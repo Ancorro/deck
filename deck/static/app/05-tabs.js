@@ -539,6 +539,7 @@ async function materializeDraft(draftName, { text = "" } = {}) {
   const promise = (async () => {
     try {
       const { session: rawSession, row } = await startOn("/api/agent", body, draft.host);
+      if (prefs.agentlast && draft.type && draft.type !== prefs.agent) saveSetting({ agent: draft.type }).catch(() => {});
       const realFull = fullName(rawSession);
       const fallback = {
         name: realFull, host: draft.host, label: draft.label, title: draft.title, type: draft.type,

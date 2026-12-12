@@ -77,3 +77,37 @@ test('Default agent offers every agent, Gemini included, even where it is not in
   assert.equal(select.options.find((o) => o.value === 'claude').text, 'Claude');
   assert.equal(select.value, 'agy');
 });
+
+test('syncSettingControls keeps Default agent select and Last used label in sync with agent/agentlast', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const core = read('deck/static/app/01-core.js');
+  const vm = require('node:vm');
+  const names = core.slice(core.indexOf('const AGENT_NAME'), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
+  const fn = js.slice(js.indexOf('function syncSettingControls('), js.indexOf('\n}\n', js.indexOf('function syncSettingControls(')) + 2);
+  const lastOpt = { value: 'last', textContent: 'Last used (now Gemini)' };
+  const agentSel = { value: 'last', querySelector: (s) => (s === 'option[value="last"]' ? lastOpt : null) };
+  const ctx = {
+    prefs: { agent: 'codex', agentlast: true },
+    $: (s) => (s === '#setform' ? { elements: { agent: agentSel } } : null),
+    document: { querySelectorAll: () => [] },
+    font: () => 13, uiZoom: () => 1, uiText: () => 1,
+    renderStatusChips: () => {}, updateSttHint: () => {}, thinkBlock: () => {},
+  };
+  vm.runInNewContext(`${names.replace('const ', 'var ')}\n${fn}\nthis.syncSettingControls = syncSettingControls;`, ctx);
+  ctx.syncSettingControls({ agent: 'codex' });
+  assert.equal(agentSel.value, 'last');
+  assert.equal(lastOpt.textContent, 'Last used (now Codex)');
+  ctx.prefs.agentlast = false;
+  ctx.syncSettingControls({ agentlast: false });
+  assert.equal(agentSel.value, 'codex');
+});
+
+test('Default agent "Last used" follows draft agent switches, materializeDraft, and session swap', () => {
+  const composer = read('deck/static/app/09-composer.js');
+  const tabs = read('deck/static/app/05-tabs.js');
+  const pickFn = composer.slice(composer.indexOf('const pickModel ='), composer.indexOf('const isCurrentEntry ='));
+  assert.match(pickFn, /if \(isDraft\(curTarget\)\)[\s\S]*if \(prefs\.agentlast && prov\.id !== prefs\.agent\) saveSetting\(\{ agent: prov\.id \}\)/);
+  assert.match(pickFn, /\/swap`[\s\S]*\.then\(\(res\) => \{[\s\S]*if \(prefs\.agentlast && prov\.id !== prefs\.agent\) saveSetting\(\{ agent: prov\.id \}\)/);
+  const matFn = tabs.slice(tabs.indexOf('async function materializeDraft('), tabs.indexOf('async function newShell('));
+  assert.match(matFn, /if \(prefs\.agentlast && draft\.type && draft\.type !== prefs\.agent\) saveSetting\(\{ agent: draft\.type \}\)/);
+});

@@ -412,8 +412,13 @@ function syncSettingControls(fields) {
     if (!el || typeof v === "object") continue;
     if (el.type === "checkbox") el.checked = !!v;
     else if (k === "stt_model") { el.value = v || "auto"; updateSttHint(); }
-    else if (k === "agent" && prefs.agentlast) el.value = "last";
+    else if (k === "agent") continue;
     else el.value = v ?? "";
+  }
+  if (("agent" in fields || "agentlast" in fields) && f.agent) {
+    const lastOpt = f.agent.querySelector?.('option[value="last"]');
+    if (lastOpt) lastOpt.textContent = `Last used${AGENT_NAME[prefs.agent] ? ` (now ${AGENT_NAME[prefs.agent]})` : ""}`;
+    f.agent.value = prefs.agentlast ? "last" : (prefs.agent || "claude");
   }
   if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
     d.replaceWith(thinkBlock(d.lastChild.textContent));

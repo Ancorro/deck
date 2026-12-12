@@ -207,3 +207,13 @@ interface Window {
 // ---- page wire shapes (deck/settings.py hosts()) ----
 type HostsInfo = { current: string; alias: string; led: string; palette: string[]; pad: string[]; hosts: HostInfo[] };
 type SavePickerFile = { name: string; createWritable(): Promise<WritableStream<Uint8Array>> };
+
+// ---- service worker (sw.js): the parts it uses; the DOM lib has no worker types ----
+type SwEvent = Event & { waitUntil(p: Promise<unknown>): void };
+type SwFetchEvent = SwEvent & { request: Request; respondWith(r: Promise<Response>): void };
+interface SwScope {
+  skipWaiting(): Promise<void>;
+  clients: { claim(): Promise<void> };
+  addEventListener(type: "install" | "activate", fn: (e: SwEvent) => void): void;
+  addEventListener(type: "fetch", fn: (e: SwFetchEvent) => void): void;
+}

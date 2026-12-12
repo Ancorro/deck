@@ -86,8 +86,8 @@ def statusline_main(folder: str, session: str) -> int:
         d = util.obj(json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace") or "{}"))
     except ValueError:
         return 0
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]  # Windows pipes default to cp1252
+    if reconfigure := getattr(sys.stdout, "reconfigure", None):
+        reconfigure(encoding="utf-8")  # Windows pipes default to cp1252
     parts = [c] if (c := _context_chip(d)) else []
     merged_limits = _merge_claude_limits(Path(folder), util.obj(d.get("rate_limits")))
     for key, name, _max_age in _LIMIT_WINDOWS:

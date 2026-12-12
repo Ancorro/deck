@@ -22,6 +22,11 @@ from .opencode import OpenCode
 from .pi import Pi
 from .protocol import Clear, Quit
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 LOCK_ENV = "DECK_BRIDGE_LOCK"  # deck/bridges.py: set when Deck runs the bridge detached
 
 ADAPTERS: dict[str, type[Adapter]] = {
@@ -53,17 +58,12 @@ def _convert_wsl_args(extra: list[str]) -> list[str]:
 
 def wsl_main(argv: list[str]) -> int:
     """Windows-side proxy for a WSL chat bridge: holds the Windows bridge lock and runs chat_bridge.py inside WSL."""
-    lock_path = os.environ.get(LOCK_ENV)
-    _lock = hold_lock() if lock_path else None
-    if "--" not in argv:
-        write_exit(2, lock_path)
-        return 2
-    sep = argv.index("--")
-    chat_dir, session, wsl_cwd = argv[:3]
-    rest = argv[sep + 1:]
+    _lock = hold_lock() if LOCK_ENV in os.environ else None
+    rest = argv[argv.index("--") + 1:] if "--" in argv else []
     if len(rest) < 3:
-        write_exit(2, lock_path)
+        write_exit(2)
         return 2
+    chat_dir, session, wsl_cwd = argv[:3]
     agent, resume, first = rest[:3]
     extra = _convert_wsl_args(rest[rest.index("--") + 1:] if "--" in rest[3:] else [])
     wsl_bridge = _win_to_wsl(str(Path(__file__).resolve().parent.parent / "chat_bridge.py"))
@@ -85,7 +85,7 @@ def wsl_main(argv: list[str]) -> int:
          session, resume, first, *extra],
         env=env,
     )
-    write_exit(r.returncode, lock_path)
+    write_exit(r.returncode)
     return r.returncode
 
 
@@ -105,14 +105,6 @@ def _parse_bridge_flags(args: list[str]) -> tuple[bool, str, list[str]]:
     return clean, custom_bin, filtered
 
 
-def _start_adapter(agent: str, b: Bridge, args: list[str], resume: bool) -> Adapter | None:
-    try:
-        return ADAPTERS[agent](b, args, resume, os.getcwd())
-    except SystemExit as e:  # the agent isn't installed
-        b.note(str(e), err=True)
-        b.state("failed")
-        return None
-
 
 def main(argv: list[str]) -> int:
     match argv[:1]:
@@ -124,10 +116,9 @@ def main(argv: list[str]) -> int:
             return wsl_main(argv[1:])
         case _:
             pass
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    lock_path = os.environ.get(LOCK_ENV)
-    _lock = hold_lock() if lock_path else None  # held till this process ends
+    if reconfigure := getattr(sys.stdout, "reconfigure", None):
+        reconfigure(encoding="utf-8", errors="replace")
+    _lock = hold_lock() if LOCK_ENV in os.environ else None  # held till this process ends
     util.windows_env()
     # Importing deck.config (claude.py, pi.py) sets the server's MSYS=noglob in this process again, after
     # bridges.spawn removed it; the agent's Git Bash then splits quoted arguments wrong and Bash tool calls fail
@@ -145,59 +136,50 @@ def main(argv: list[str]) -> int:
     b.emit(Clear(time.time_ns()))  # this log's id: a page reconnecting to it carries on (api/terminal.py)
     # Restart continues this chat's own conversation; the folder's newest only for a chat with no state yet
     # (one /new left empty has none to continue, and "newest" could be another live session's)
-    first_adapter = _start_adapter(agent, b, args, resume == "1" and (bool(b.prev_resume) or not b.started_before))
-    if first_adapter is None:
-        write_exit(1, lock_path)
-        return 1
-    code = _run_loop(agent, b, args, first_adapter, first, lock_path)
-    write_exit(code, lock_path)
+    code = _run_loop(agent, b, args, resume == "1" and (bool(b.prev_resume) or not b.started_before), first)
+    write_exit(code)
     return code
 
 
-def _pump_commands(b: Bridge, cur: list[Adapter], cur_lock: threading.RLock, lock_path: str | None) -> None:
+def _pump_commands(b: Bridge, cur: list[Adapter]) -> None:
+    """The page's commands, to the running adapter (cur[0])."""
     for c in b.commands():
         if isinstance(c, Quit):  # deck/bridges.py stop: Kill, Restart, Move host
             if c.pid is None or c.pid == os.getpid():
                 with b.lock:
                     b.closed = True
-                with cur_lock:
-                    a = cur[-1]
-                a.kill()
-                write_exit(0, lock_path)
+                cur[0].kill()
+                write_exit(0)
                 os._exit(0)
             continue
         try:
-            with cur_lock:
-                a = cur[-1]
-            a.handle(c)
+            cur[0].handle(c)
         except (OSError, ValueError) as e:
             b.note(f"Couldn't send that: {e}", err=True)
 
 
-def _run_loop(agent: str, b: Bridge, args: list[str], adapter: Adapter, first: str, lock_path: str | None) -> int:
-    cur = [adapter]  # the running adapter (replaced by /resume and /new)
-    cur_lock = threading.RLock()
-    threading.Thread(target=_pump_commands, args=(b, cur, cur_lock, lock_path), daemon=True).start()
+def _run_loop(agent: str, b: Bridge, args: list[str], resume: bool, first: str) -> int:
+    cur: list[Adapter] = []  # the running adapter (replaced by /resume and /new)
     while True:
-        with cur_lock:
-            a = cur[-1]
         try:
+            a = ADAPTERS[agent](b, args, resume, os.getcwd())
+            if not cur:
+                cur.append(a)
+                threading.Thread(target=_pump_commands, args=(b, cur), daemon=True).start()
+            cur[0] = a
             code = a.run(first)
-        except SystemExit as e:
+        except SystemExit as e:  # the agent isn't installed
             b.note(str(e), err=True)
             b.state("failed")
             return 1
-        target = b.switch_to
-        if target is None:
+        if b.switch_to is None:
             break
         # /resume or /new: the same agent again, on the chosen conversation (the page starts over at "clear")
         a.kill()
-        b.prev_resume, b.switch_to, first = target, None, ""
+        b.prev_resume, b.switch_to, first = b.switch_to, None, ""
+        resume = bool(b.prev_resume)
         b.save(resume=b.prev_resume, preview="", name="")
         b.new_log()
-        nxt = ADAPTERS[agent](b, args, bool(b.prev_resume), os.getcwd())
-        with cur_lock:
-            cur[0] = nxt
     b.note(f"{agent} exited ({code})", err=bool(code))
     b.state("done" if code == 0 else "failed")
     return code
@@ -208,18 +190,16 @@ def hold_lock() -> IO[bytes]:
     alive), and the OS frees it when this process ends, however it ends. The open file is kept for that."""
     f = open(os.environ[LOCK_ENV], "a+b")
     if sys.platform == "win32":
-        import msvcrt  # noqa: PLC0415
         f.seek(0)
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)  # raises if another bridge holds it: two would share the log
     else:
-        import fcntl  # noqa: PLC0415
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     return f
 
 
-def write_exit(code: int, lock_path: str | None = None) -> None:
+def write_exit(code: int) -> None:
     """A detached bridge's exit code, beside its lock (deck/bridges.py exit_code): done or failed in the tab."""
-    if path := (lock_path or os.environ.get(LOCK_ENV)):
+    if path := os.environ.get(LOCK_ENV):
         try:
             Path(path).with_suffix(".exit").write_text(str(code))
         except OSError:

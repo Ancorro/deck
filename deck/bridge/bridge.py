@@ -130,7 +130,7 @@ class Bridge:
         pos = prev.get("command_pos")
         self.command_pos = 0 if first else max(0, min(pos, in_size)) if isinstance(pos, int) else in_size
         self.command_seen = self.command_pos  # how far commands() has read (stop_asked)
-        self.media = d / f"{session}.media"  # made when a reply first carries a file; kept across starts (a cache)
+
         self.out = open(self.out_path, "w", encoding="utf-8")  # a new log each start; the page sees "clear" first
         self.lock = threading.Lock()
         self.prev_resume = str(prev.get("resume") or "")

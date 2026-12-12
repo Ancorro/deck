@@ -258,7 +258,7 @@ def swap_agent(name: str, agent: str, model: str = "", *, background: bool = Fal
         raise ValueError("not an agent session")
     if not spec:
         raise ValueError(f"unknown agent: {agent}")
-    if model and not settings.valid_model(agent, model):
+    if model and not agents.valid_model(agent, model):
         raise ValueError(f"invalid model for {agent}: {model}")
     m = bridges.meta(name)
     old_type = str(m.get("type") or "")

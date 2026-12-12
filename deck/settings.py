@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, cast
 
 from . import agents, config, links, site, skills, store
-from .config import settings_path as settings_path  # re-exported for callers
 
 _lock = threading.RLock()
 _SETTINGS_CACHE: store.FileCache[dict[str, Any]] = store.FileCache()
@@ -44,10 +43,6 @@ DEFAULTS: dict[str, Any] = {
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 _STT_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}")
-
-
-def valid_model(kind: object, model: object) -> bool:
-    return agents.valid_model(kind, model)
 
 
 def _known_layout(lay: Any) -> dict[str, Any]:
@@ -236,7 +231,7 @@ def _merge_model(cur: dict[str, Any], v: Any) -> dict[str, str]:
         raise ValueError("model must be an object of agent: model")
     models: dict[str, str] = dict(cur.get("model") or {})
     for kind, model in cast(dict[str, Any], v).items():
-        if kind not in agents.MODEL_ROWS or (model != "" and not valid_model(kind, model)):
+        if kind not in agents.MODEL_ROWS or (model != "" and not agents.valid_model(kind, model)):
             raise ValueError(f"{kind} model must be a model ID or blank for the agent default")
         if model and kind == "opencode" and ("/" not in str(model) or not all(str(model).split("/", 1))):
             raise ValueError("OpenCode model must use provider/model")

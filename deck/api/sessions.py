@@ -195,7 +195,7 @@ async def new_agent(request: web.Request) -> web.Response:
         if body.get("label"):
             b["label"] = str(body["label"]).strip()[:60] or b["label"]
         if model := str(body.get("model") or "").strip():
-            if not settings.valid_model(agent, model):
+            if not agents.valid_model(agent, model):
                 return bad_request(f"invalid model for {agent}: {model}")
             b["model"] = model
         if (effort := str(body.get("effort") or "").strip()) and (s := agents.spec(agent)) and effort in s.efforts:

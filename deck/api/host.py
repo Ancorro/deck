@@ -92,7 +92,7 @@ def running_commit() -> str:
 
 def _settings_payload() -> dict[str, Any]:
     s = settings.settings()
-    return {**s, "fresh": not settings.settings_path().exists(),
+    return {**s, "fresh": not config.settings_path().exists(),
             "agents": agents.agents_installed(), "agent_specs": agents.client_specs(),
             "notesname": config.NOTES.name, "transcribe": bool(config.TRANSCRIBE_URL),
             "computer": bool(agents.computer_config())}

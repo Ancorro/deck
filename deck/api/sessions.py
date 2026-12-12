@@ -26,8 +26,14 @@ def local(app: web.Application) -> list[dict[str, Any]]:
 
 
 def poke(app: web.Application) -> None:
-    if "livestate" in app:
-        app["livestate"]["poke"].set()
+    """List this host's sessions again now."""
+    state(app)["poke"].set()
+
+
+def notify(app: web.Application) -> None:
+    """Something on the page's list changed (a peer's sessions): send it to the open streams."""
+    app["peerstate"]["changed"] = time.time()
+    state(app)["notify"].set()
 
 
 def _schedule_push(app: web.Application) -> None:
@@ -61,12 +67,11 @@ async def list_loop(app: web.Application) -> None:
             if key != st["key"]:
                 st["key"], st["version"] = key, int(st["version"]) + 1
                 st["ready"].set()
-                if "notify" in st:
-                    st["notify"].set()
+                st["notify"].set()
                 _schedule_push(app)
         except (OSError, ValueError, RuntimeError) as e:
             print(f"live: {e!r}", flush=True)
-        active = int(st.get("clients", 0)) > 0 or (time.time() - float(st.get("wanted", 0.0)) < 20)
+        active = st["clients"] > 0 or time.time() - st["wanted"] < 20
         try:
             await asyncio.wait_for(st["poke"].wait(), LIST_EVERY if active else LIST_IDLE)
         except TimeoutError:
@@ -98,10 +103,8 @@ async def peer_push(request: web.Request) -> web.Response:
     if not any(h["name"] == name for h in settings.peers()):
         raise web.HTTPNotFound(text="not one of this site's hosts")
     request.app["peerstate"]["seen"][name] = {"online": True, "sessions": body.get("sessions") or [], "misses": 0}
-    request.app["peerstate"].setdefault("pushed", {})[name] = time.time()
-    request.app["peerstate"]["changed"] = time.time()
-    if "livestate" in request.app and "notify" in request.app["livestate"]:
-        request.app["livestate"]["notify"].set()
+    request.app["peerstate"]["pushed"][name] = time.time()
+    notify(request.app)
     return web.json_response({"ok": True})
 
 
@@ -117,8 +120,8 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     await ws.prepare(request)
     app = request.app
     st = state(app)
-    notify = cast(asyncio.Event, st.setdefault("notify", asyncio.Event()))
-    st["clients"] = int(st.get("clients", 0)) + 1
+    changed = cast(asyncio.Event, st["notify"])
+    st["clients"] += 1
     if st["clients"] == 1:
         poke(app)
     sent: tuple[int, float, str, int] | None = None
@@ -130,10 +133,10 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
             if now != sent:
                 sent = now
                 await ws.send_str(json.dumps(await site_peers.all_sessions(app, local(app))))
-            notify.clear()
+            changed.clear()
             if stamp(app) != sent:
                 continue
-            waiter = asyncio.ensure_future(notify.wait())
+            waiter = asyncio.ensure_future(changed.wait())
             done, _ = await asyncio.wait([reader, waiter], timeout=PAGE_EVERY, return_when=asyncio.FIRST_COMPLETED)
             if not waiter.done():
                 waiter.cancel()
@@ -146,7 +149,7 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     except (ConnectionResetError, RuntimeError):
         pass
     finally:
-        st["clients"] = max(0, int(st.get("clients", 1)) - 1)
+        st["clients"] -= 1
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
     return ws

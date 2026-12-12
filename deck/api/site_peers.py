@@ -40,12 +40,6 @@ async def get_all_sessions(request: web.Request) -> web.Response:
     return web.json_response(await all_sessions(request.app, sessions.local(request.app)))
 
 
-def _notify_live(app: web.Application) -> None:
-    app["peerstate"]["changed"] = time.time()
-    if "livestate" in app and "notify" in app["livestate"]:
-        app["livestate"]["notify"].set()
-
-
 async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
     name = str(h["name"])
     seen = cast(dict[str, dict[str, Any]], app["peerstate"]["seen"])
@@ -56,7 +50,7 @@ async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
                 got = await r.json()
                 old = seen.get(name, {})
                 if old.get("sessions") != got or old.get("online") is not True:
-                    _notify_live(app)
+                    sessions.notify(app)
                 seen[name] = {"online": True, "sessions": got, "misses": 0}
                 return
     except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
@@ -64,7 +58,7 @@ async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
     old = seen.get(name, {})
     misses = int(old.get("misses", 0)) + 1
     if misses == PEER_MISSES:
-        _notify_live(app)
+        sessions.notify(app)
     seen[name] = {"online": False if misses >= PEER_MISSES else old.get("online"),
                   "sessions": old.get("sessions", []), "misses": misses}
 
@@ -73,7 +67,7 @@ async def peers_loop(app: web.Application) -> None:
     while True:
         if time.time() - app["peerstate"]["wanted"] < PEER_WANTED and auth.host_key():
             now = time.time()
-            pushed = cast(dict[str, float], app["peerstate"].get("pushed") or {})
+            pushed = cast(dict[str, float], app["peerstate"]["pushed"])
             stale = [h for h in settings.peers() if now - pushed.get(h["name"], 0) >= PEER_FRESH]
             if stale:
                 await asyncio.gather(*(refresh_peer(app, h) for h in stale))

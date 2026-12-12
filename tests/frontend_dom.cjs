@@ -132,6 +132,7 @@ class Element {
   showPopover() { this._pop = true; }
   hidePopover() { this._pop = false; }
   requestSubmit() { this.dispatchEvent(new Ev('submit')); }
+  reset() { for (const e of this.querySelectorAll('input, select, textarea')) { e._dirty = false; e._value = ''; } }
   get elements() {
     const list = this.querySelectorAll('input, select, textarea, button');
     // a radio group is a RadioNodeList, whose value checks the matching button

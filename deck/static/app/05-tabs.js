@@ -2,7 +2,7 @@
 // ---- the tab column: every host's sessions as tabs (folders, drag to arrange, rename, menus), + for a new
 // session, the trash of closed chats ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, agentsOn, api, clearPendingDelete, clearSessionPatch, confirmTwice, createDraft,
+  $, AGENT_NAME, AGENT_TYPES, agentsOn, api, clearPendingDelete, clearSessionPatch, closestEl, confirmTwice, createDraft,
   dropDraft, errText, fullName, getDraft, h, HOME_HOST, hostBase, hostOf, hostRow, ICON, icon, isDraft, markPendingDelete,
   limit, patchSession, poll, popMenu, readJson, S, startPointerDrag, tint, toast, trashIcon, upsertSession, wide, writeJson,
 } from "./01-core.js";
@@ -236,11 +236,6 @@ function renameFolder(head) {
     saveFolders((S.prefs.tabfolders || []).map((x) => x.id === f.id && save ? { ...x, title: input.value.trim() || "Folder" } : x));
   });
 }
-/** @param {EventTarget | null} t @param {string} sel */
-const closestEl = (t, sel) => {
-  const el = t instanceof Element ? t.closest(sel) : null;
-  return el instanceof HTMLElement ? el : null;
-};
 $("#chips").addEventListener("contextmenu", (e) => {
   const head = closestEl(e.target, ".tabfolder");
   if (!head) return;

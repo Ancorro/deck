@@ -165,11 +165,6 @@ test("text on the host colour turns dark when the colour is light", () => {
   assert.doesNotMatch(css, /background: var\(--accent\);[^}]*color: #fff(6f0)?\b/);
 });
 
-test("a shelf card with cut text fetches the item whole before showing it (the list cuts every long text)", () => {
-  const js = fs.readFileSync(path.join(__dirname, "..", "deck", "static", "app", "10-shelf.js"), "utf8");
-  assert.match(js, /const fill = async \(\) => \{[\s\S]*?const f = await fullItem\(it\);[\s\S]*?chatMarkdown\(f\.text\)/);
-});
-
 // "can't change model in mobile": agy lists its models in a few seconds, and any synced change meanwhile (a Board card,
 // a shelf pin, a setting on any host) reloads the settings, whose placeHarness closed the open Model menu.
 const app = (f) => fs.readFileSync(path.join(__dirname, "..", "deck", "static", "app", f), "utf8");

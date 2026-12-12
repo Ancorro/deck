@@ -188,6 +188,13 @@ function emitEvent(name, detail) {
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isRecord = (v) => typeof v === "object" && v !== null;
 
+// The nearest element at or above an event's target that matches sel.
+/** @param {EventTarget | null} t @param {string} sel */
+const closestEl = (t, sel) => {
+  const el = t instanceof Element ? t.closest(sel) : null;
+  return el instanceof HTMLElement ? el : null;
+};
+
 /** @param {unknown} err */
 const errText = (err) => (err instanceof Error ? err.message : String(err));
 
@@ -829,7 +836,7 @@ function render() {
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  S, onEvent, emitEvent, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
+  S, onEvent, emitEvent, closestEl, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, tryGet, limit,

@@ -143,17 +143,22 @@ type State = {
 };
 
 // ---- board and shelf (deck/board.py, deck/shelf.py) ----
+// Who saved a shelf item or posted a card (deck/sessions.py session_meta; a shelf turn adds its model).
+type SessionMeta = {
+  host?: string; session?: string; agent?: string; label?: string; title?: string; folder?: string; started?: number;
+  conversation?: string; project?: string; computer?: boolean; model?: string;
+};
 type BoardKind = "note" | "link" | "list" | "status" | "alert";
 type BoardCard = {
   id: string; key?: string; kind: BoardKind; title?: string; text?: string; url?: string; session?: string;
-  x?: number; y?: number; z?: number; s?: number; at: number; deleted?: number; meta?: Record<string, unknown>;
+  x?: number; y?: number; z?: number; s?: number; at: number; deleted?: number; meta?: SessionMeta;
 };
 type ShelfKind = "turn" | "nl" | "doc" | "link" | "folder";
 type ShelfFile = { name: string; type?: string; size?: number; host: string; path: string; linked?: boolean };
 type ShelfItem = {
-  id: string; kind: ShelfKind; text?: string; title?: string; session?: string; at?: number; deleted?: number;
-  folder?: string; url?: string; project?: string; main?: number; cut?: boolean; file?: ShelfFile;
-  skill?: string; meta?: Record<string, unknown>;
+  id: string; kind: ShelfKind; text: string; title?: string; session?: string; at?: number; deleted?: number;
+  folder?: string; url?: string; project?: string; main?: number; cut?: number; file?: ShelfFile;
+  skill?: string; meta?: SessionMeta;
 };
 // Shelf items and files attached to the next message.
 type AttachKind = "doc" | "link" | "upload" | "quote" | "nl" | "turn";

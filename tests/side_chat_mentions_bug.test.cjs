@@ -118,7 +118,6 @@ test('07-chat.js strips trailing [Deck: mentioned sessions: ...] from displayed 
 test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click view & edit in #docpane', () => {
   const html = read('deck/static/index.html');
   const css = read('deck/static/style.css');
-  const shelfJs = read('deck/static/app/10-shelf.js');
   const reviewJs = read('deck/static/app/11-review.js');
   const composerJs = read('deck/static/app/09-composer.js');
   const prefsJs = read('deck/static/app/02-prefs.js');
@@ -132,9 +131,7 @@ test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click
   assert.match(css, /#skillshelf:not\(\[hidden\]\)/);
   assert.match(css, /\.doceditor\s*\{/);
   assert.match(prefsJs, /const sk = \$\("#skillshelf"\);/);
-  assert.match(shelfJs, /function renderSkillShelf\(\)/);
-  assert.match(shelfJs, /openSkillReview\(mainPath\)/);
-  assert.match(shelfJs, /insertSkillIntoChat\(st\.skill, st\.drop\.chat\)/);
+  // the shelf's drag and double-click: shelf_page.test.cjs
   assert.match(reviewJs, /function openSkillReview\(path\)/);
   assert.match(reviewJs, /api\("PUT", "\/api\/skills\/file"/);
   assert.match(composerJs, /function insertSkillIntoChat\(skillName, pane = "main"\)/);
@@ -153,12 +150,7 @@ test('chat drafts save and restore in both main chat and side chat (#chat2msg)',
 });
 
 test('Skill shelf items have right-click menu with Disable/Enable support', () => {
-  const shelfJs = read('deck/static/app/10-shelf.js');
   const composerJs = read('deck/static/app/09-composer.js');
-  assert.match(shelfJs, /function skillContextMenu\(/);
-  assert.match(shelfJs, /function toggleSkillDisabled\(/);
-  assert.match(shelfJs, /saveSetting\(\{ disabled_skills: next \}\)/);
-  assert.match(shelfJs, /item\(off \? "Enable" : "Disable"/);
-  assert.match(shelfJs, /oncontextmenu: \(e\) => skillContextMenu\(/);
+  // the menu itself: shelf_page.test.cjs
   assert.match(composerJs, /const disabled = new Set\(S\.prefs\.disabled_skills \|\| \[\]\);/);
 });

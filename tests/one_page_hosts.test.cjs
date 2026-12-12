@@ -38,11 +38,6 @@ test('Settings groups: Deck, Hosts, Logins, New sessions, Chat, Appearance, Proj
     ['Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Projects', 'Plugins', 'More', 'Advanced']);
 });
 
-test('an opened shelf item has its Copy row at the top, above the text', () => {
-  const shelf = part('10-shelf');
-  assert.match(shelf, /h\("div", \{ class: "shelfacts" \}, \.\.\.acts\), body, metaBox\(it\)\)/);
-});
-
 test("in the phone app, Back on a host's page closes a dialog, else leaves the app; the host list is in Settings", () => {
   // Native, from the URL: WebView history skips entries a page adds without a tap (emulator test 2026-10-22)
   const main = fs.readFileSync(path.join(__dirname, '../app/native/MainActivity.java'), 'utf8');
@@ -79,21 +74,8 @@ test('App in the phone app asks for a browser link instead of downloading in the
   assert.match(java, /CATEGORY_APP_BROWSER/);
 });
 
-test("Download on a document gives its file from the host that has it, linked or uploaded, not its text", () => {
-  const shelf = part('10-shelf');
-  const fn = shelf.slice(shelf.indexOf('async function downloadItem'), shelf.indexOf('\n}\n', shelf.indexOf('async function downloadItem')));
-  assert.match(fn, /fetch\(docFileUrl\(it\)\)/); // /peer/<host> when the file is on another host
-  assert.doesNotMatch(fn, /!it\.file\.linked/); // a linked PDF downloads as the PDF too
-  assert.match(fn, /saveFile\(file \|\| new Blob/); // the file's bytes when there is one, else the text
-});
-
-test('PDFs download on a PC too: the shelf card and the reader have Download (user: "I need to be able to download the PDFs from the shelf")', () => {
-  const shelf = part('10-shelf');
-  const acts = shelf.slice(shelf.indexOf('const docActs'), shelf.indexOf('const fileName'));
-  const pc = acts.slice(acts.indexOf('wide.matches ?'), acts.indexOf('\n  : ['));
-  assert.match(pc, /"Review"\)[\s\S]*downloadBtn\(it\)/); // a PC card: Review and Download
-  assert.match(shelf, /const downloadBtn = \(it\) => h\("button", [^\n]*downloadItem\(it, e\.target\)/);
+test('the reader has a Download button (user: "I need to be able to download the PDFs from the shelf")', () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   assert.match(html, /id="docdl" class="ghost small" hidden/);
-  // the reader's Download: review_page.test.cjs
+  // the shelf card's Download: shelf_page.test.cjs; the reader's: review_page.test.cjs
 });

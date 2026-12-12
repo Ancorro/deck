@@ -19,7 +19,11 @@ function setPower(c) {
   const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
   root.setProperty("--on-accent", 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? "#121311" : "#fff6f0");
 }
-let hostList = [], hostCurrent = "", deckName = "", palette = [];
+/** @type {HostInfo[]} */
+let hostList = [];
+/** @type {string[]} */
+let palette = [];
+let hostCurrent = "", deckName = "";
 let siteWriter = "";
 function applyHeaderHost() {
   const active = (siteWriter && hostList.find((x) => x.name === siteWriter))

@@ -128,7 +128,8 @@ class Element {
   requestSubmit() { this.dispatchEvent(new Ev('submit')); }
   get elements() {
     const list = this.querySelectorAll('input, select, textarea, button');
-    return new Proxy(list, { get: (t, k) => (typeof k === 'string' && !(k in t) ? list.find((e) => e.name === k || e.id === k) : t[k]) });
+    const named = (k) => list.find((e) => e.name === k || e.id === k) ?? null;
+    return new Proxy(list, { get: (t, k) => (k === 'namedItem' ? named : typeof k === 'string' && !(k in t) ? named(k) : t[k]) });
   }
 }
 for (const k of BOOL) {
@@ -351,6 +352,10 @@ function setupDom(opts = {}) {
   };
   win.window = win; win.self = win; win.globalThis = globalThis;
   doc.defaultView = win;
+  // instanceof HTMLInputElement and the like, by tag
+  const tags = { HTMLInputElement: 'input', HTMLSelectElement: 'select', HTMLTextAreaElement: 'textarea', HTMLButtonElement: 'button',
+    HTMLFormElement: 'form', HTMLDialogElement: 'dialog', HTMLAnchorElement: 'a', HTMLImageElement: 'img', HTMLIFrameElement: 'iframe' };
+  for (const [cls, tag] of Object.entries(tags)) win[cls] = { [Symbol.hasInstance]: (x) => x instanceof Element && x.localName === tag };
   for (const [k, v] of Object.entries(storage)) win.localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
   win.fetch = async (url, init = {}) => {
     const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : init.body;

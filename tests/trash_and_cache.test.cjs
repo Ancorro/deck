@@ -28,7 +28,8 @@ test("Chat composer menus and Scripts pad buttons cache in localStorage", () => 
   assert.match(composerJs, /pendingMenuPicks\.set\(/);
   assert.match(chatJs, /menu\(_v, ev\) \{ fillMenu\(ev\); \}/);
   assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);
-  assert.match(padJs, /localStorage\.setItem\(BUTTONS_CACHE_KEY/);
+  assert.match(padJs, /S\.buttons = readJson\(BUTTONS_CACHE_KEY,/);
+  assert.match(padJs, /writeJson\(BUTTONS_CACHE_KEY, fresh\)/);
 });
 
 test("consecutive thinking blocks collapse repeated Thinking tags", () => {

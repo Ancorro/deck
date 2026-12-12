@@ -116,7 +116,7 @@ test("small PC browser windows keep PC layout via pointer: fine and html.pc, whi
   const coreCtx = {
     URLSearchParams,
     location: { search: "" },
-    localStorage: { getItem: () => null },
+    readKey: () => "",
     document: { documentElement: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } } },
     window: {
       matchMedia: () => ({

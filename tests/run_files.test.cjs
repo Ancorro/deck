@@ -10,19 +10,20 @@ const pad = fs.readFileSync(path.join(__dirname, '../deck/static/app/04-pad.js')
 const shelf = fs.readFileSync(path.join(__dirname, '../deck/static/app/10-shelf.js'), 'utf8');
 
 test("the key's window downloads once and keeps a local save button after acknowledgement", async () => {
-  assert.match(pad, /let \{ text, files \} = await api\("GET", `\/api\/sessions\/\$\{encodeURIComponent\(name\)\}\/text`\)/);
-  assert.match(pad, /if \(files\) saveRunFiles\(name, files\);/);
+  assert.match(pad, /const \{ text, files \} = await api\("GET", `\/api\/sessions\/\$\{encodeURIComponent\(name\)\}\/text`\)/);
+  assert.match(pad, /if \(files\) void saveRunFiles\(name, files\);/);
   const name = 'other-pc/deck-test';
   const files = [{ file: 'clip 1.mp4' }];
   const requests = [], downloads = [], rows = [], written = [];
   const blob = new Blob(['video']);
-  const source = pad.slice(pad.indexOf('async function saveRunFiles'), pad.indexOf('$("#runclose").onclick'));
+  const source = pad.slice(pad.indexOf('async function pickSaveTarget'), pad.indexOf('$("#runclose").onclick'));
   const saveRunFiles = vm.runInNewContext(source + '\nsaveRunFiles', {
     runName: name,
     runSaving: new Set(),
     $: (id) => id === '#runout' ? { open: true } : { append: (row) => rows.push(row) },
     h: (tag, attrs, ...children) => ({ tag, ...attrs, children, isConnected: true }),
     route: (url) => url,
+    errText: (e) => e.message,
     fetch: async (url) => {
       requests.push(['GET', url]);
       return { ok: true, blob: async () => blob };

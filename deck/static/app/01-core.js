@@ -97,27 +97,32 @@ function safeParse(raw) {
   }
 }
 
+// localStorage, which a private window or a blocked site may refuse: reads give "", writes last this visit only.
+/** @param {string} key */
+function readKey(key) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+/** @param {string} key @param {string} val */
+function writeKey(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    return; // kept for this visit only
+  }
+}
+// The stored JSON is the page's own, so it is trusted to have the fallback's shape.
 /** @template T @param {string} key @param {T} fallback @returns {T} */
 function readJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const val = /** @type {T | undefined} */ (safeParse(raw));
-    return val ?? fallback;
-  } catch {
-    return fallback;
-  }
+  const raw = readKey(key);
+  const val = raw ? /** @type {T | undefined} */ (safeParse(raw)) : undefined;
+  return val ?? fallback;
 }
-
-/** @param {string} key @param {unknown} val @returns {boolean} */
-function writeJson(key, val) {
-  try {
-    localStorage.setItem(key, JSON.stringify(val));
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** @param {string} key @param {unknown} val */
+const writeJson = (key, val) => writeKey(key, JSON.stringify(val));
 
 /** @param {WebSocket | null | undefined} sock @returns {null} */
 function closeSocket(sock) {
@@ -186,16 +191,10 @@ const errText = (err) => (err instanceof Error ? err.message : String(err));
 // ---- layout & theme media queries ----
 const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
 function isPcLayout() {
-  try {
-    const q = new URLSearchParams(location.search);
-    if (q.has("pc")) return q.get("pc") !== "0";
-    const saved = localStorage.getItem("deck-pc");
-    if (saved === "1") return true;
-    if (saved === "0") return false;
-  } catch {
-    return wideMq.matches;
-  }
-  return wideMq.matches;
+  const q = new URLSearchParams(location.search);
+  if (q.has("pc")) return q.get("pc") !== "0";
+  const saved = readKey("deck-pc");
+  return saved === "1" || saved === "0" ? saved === "1" : wideMq.matches;
 }
 function syncPcClass() {
   const on = isPcLayout();
@@ -277,6 +276,14 @@ function hostRow({ glyph, title, sub, tag, onclick, extra, cls = "" }) {
   if (tag != null) el.append(h("em", {}, tag));
   if (extra) el.append(.../** @type {(Node | string)[]} */ (extra.filter(Boolean)));
   return el;
+}
+
+// A form's named control from index.html; a missing one is a bug in the page, not a state to handle.
+/** @param {HTMLFormElement} form @param {string} name */
+function field(form, name) {
+  const el = form.elements.namedItem(name);
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return el;
+  throw new Error(`no field ${name} in #${form.id}`);
 }
 
 /** @param {HTMLElement} box @param {Node[]} rows @param {string} empty */
@@ -795,9 +802,9 @@ function render() {
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  S, onEvent, emitEvent, errText, readJson, writeJson, closeSocket, fmtSize,
+  S, onEvent, emitEvent, errText, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
-  listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,
+  listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render,

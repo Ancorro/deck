@@ -198,7 +198,7 @@ interface Window {
   hljs?: unknown;
   chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: string, fn: (e: MessageEvent) => void): void } };
   deckHost?: (msg: string) => Promise<unknown>;
-  showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<unknown>;
+  showSaveFilePicker?: (opts: { suggestedName?: string; [k: string]: unknown }) => Promise<SavePickerFile>;
   toast?: (text: string) => void;
   deckScreen?: { hasVnc(): boolean; follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
   deckPage?: Record<string, unknown>;
@@ -206,3 +206,4 @@ interface Window {
 
 // ---- page wire shapes (deck/settings.py hosts()) ----
 type HostsInfo = { current: string; alias: string; led: string; palette: string[]; pad: string[]; hosts: HostInfo[] };
+type SavePickerFile = { name: string; createWritable(): Promise<WritableStream<Uint8Array>> };

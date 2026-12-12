@@ -7,15 +7,23 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
-test('bug report submission keeps current main view instead of calling openSession', () => {
-  const padJs = read('deck/static/app/04-pad.js');
-  const start = padJs.indexOf('$("#bugform").onsubmit = async (ev) => {');
-  const end = padJs.indexOf('};', start) + 2;
-  const block = padJs.slice(start, end);
-  assert.doesNotMatch(block, /openSession\(/, 'submitting a bug must not hijack the main view');
-  assert.match(block, /bug\.close\(\);/);
-  assert.match(block, /toast\(/);
-  assert.match(block, /poll\(\);/);
+test('bug report submission keeps current main view instead of calling openSession', async () => {
+  const { setupDom, load, tick } = require('./frontend_dom.cjs');
+  const { document, window } = setupDom();
+  const { S } = await load('app/01-core.js');
+  await load('app/14-start.js');
+  await tick(10);
+  const view = S.view, attached = S.attached;
+  document.querySelector('#bugbtn').click();
+  assert.equal(document.querySelector('#bug').open, true);
+  document.querySelector('#bugtext').value = 'the send button sticks';
+  document.querySelector('#bugform').requestSubmit();
+  await tick(10);
+  assert.deepEqual(window.fetches.find((f) => f.url === '/api/bug')?.body, { report: 'the send button sticks' });
+  assert.equal(document.querySelector('#bug').open, false);
+  assert.match(document.querySelector('#toasts').textContent, /Bug fixer started/);
+  assert.equal(S.view, view, 'submitting a bug must not hijack the main view');
+  assert.equal(S.attached, attached);
 });
 
 test('side chat (#chat2say) has slash/skills menu, msgmenu, attach, voice mic, harness, model/effort/mode, and status ring', () => {

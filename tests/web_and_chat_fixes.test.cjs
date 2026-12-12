@@ -35,11 +35,7 @@ test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback and
   const reviewJs = read("deck/static/app/11-review.js");
   assert.match(reviewJs, /function syncHost\(/);
   assert.match(reviewJs, /!webUrl \|\| r\.width < 40 \|\| r\.height < 40[\s\S]*?dialog\[open\], #tabmenu/);
-  assert.match(reviewJs, /api\("GET", `\/api\/web\/probe\?url=\$\{encodeURIComponent\(url\)\}`\)/);
-  assert.match(reviewJs, /src: `\/api\/web\/proxy\?url=\$\{encodeURIComponent\(finalUrl\)\}`/);
-  assert.match(reviewJs, /sandbox: "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"/);
-  assert.doesNotMatch(reviewJs, /src: `\/api\/web\/proxy[\s\S]{0,200}allow-same-origin/);
-  assert.match(reviewJs, /e\.data\?\.type !== "deck-web-nav"/);
+  // probe, opaque proxy and its link messages: review_page.test.cjs
   assert.match(reviewJs, /a\.closest\("#webpane, dialog"\)/);
 });
 

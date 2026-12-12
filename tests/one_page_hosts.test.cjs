@@ -95,8 +95,5 @@ test('PDFs download on a PC too: the shelf card and the reader have Download (us
   assert.match(shelf, /const downloadBtn = \(it\) => h\("button", [^\n]*downloadItem\(it, e\.target\)/);
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   assert.match(html, /id="docdl" class="ghost small" hidden/);
-  const review = part('11-review');
-  assert.match(review, /\$\("#docdl"\)\.onclick = \(e\) => downloadItem\(it, e\.currentTarget\)/);
-  assert.match(review, /\$\("#docdl"\)\.hidden = it\.kind !== "doc" \|\| !!it\.skill/);
-  assert.match(review, /if \(!reviewDoc\) \{[\s\S]{0,120}\$\("#docdl"\)\.hidden = true/);
+  // the reader's Download: review_page.test.cjs
 });

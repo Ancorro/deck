@@ -414,6 +414,7 @@ document.addEventListener("click", (e) => {
   e.preventDefault(); e.stopPropagation();
   openWeb(a.href, { newTab: true });
 }, true);
+/** @param {string} url */
 const openLink = (url) => isWebOn() ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener");
 
 // ---- Review (PC): document view beside the chat ----

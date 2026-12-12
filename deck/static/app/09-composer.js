@@ -1,116 +1,144 @@
+// @ts-check
 // ---- the message box and its tools: slash keys and menus, Harness, Move host, Send, dictation,
 // drafts, and the shelf items attached to the next message ----
 import {
   $, AGENT_NAME, AGENT_TYPES, AGENTS, api, clearSessionPatch, copyText, getDraft, h, HOME_HOST, hostBase, hostOf,
-  hostRow, isDraft, patchSession, poll, realName, renderList, S, toast, uiZoom, upsertSession, wide,
+  hostRow, isDraft, patchSession, poll, readJson, realName, renderList, S, toast, uiZoom, upsertSession, wide, writeJson,
 } from "./01-core.js";
+import { syncToolbarVisibility } from "./02-prefs.js";
 import { loadTabTrash, materializeDraft } from "./05-tabs.js";
 import { VIA, say } from "./06-terminal.js";
 import {
-  chatShell, dismissOpenBtw, hasOpenBtw, parseContextPct, queueChatPayload, renderChat2Status,
-  renderDraftStatus, renderStatusBar, reopenBtw, sendWaitingNow, setOptimisticWorking, setSendNowNext, sidePane, statusInfo,
-  syncChat2HasText,
+  chatShell, dismissOpenBtw, hasOpenBtw, mainPane, parseContextPct, queueChatPayload, renderDraftStatus, reopenBtw,
+  sendWaitingNow, setOptimisticWorking, setSendNowNext, sidePane, statusInfo, syncChat2HasText,
 } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
 import { hostLabel, hostList, loadHosts } from "./13-settings.js";
 
-function paneCtx(isChat2 = false) {
-  return isChat2
-    ? { isChat2: true, name: sidePane.name, view: sidePane.view, pop: $("#chat2msgmenu"), msgbar: $("#chat2say .msgbar"),
-      bar: $("#chat2bar"), box: $("#chat2msg"), slashPop: $("#chat2slashmenu"), upfile: $("#chat2upfile") }
-    : { isChat2: false, name: S.attached, view: S.chatView, pop: $("#msgmenu"), msgbar: $("#msgbar"),
-      bar: $("#agentbar"), box: $("#msg"), slashPop: $("#slashmenu"), upfile: $("#upfile") };
-}
-const ctxFromBtn = (btn) => paneCtx(Boolean(btn?.closest?.("#chat2say")));
+/** @typedef {import("./07-chat.js").ChatPane} ChatPane */
+/** @typedef {import("./07-chat.js").StatusInfo} StatusInfo */
+/** @typedef {{ key: ComposerKey; pane: ChatPane; name: string | null; view: ChatView | null; pop: HTMLElement | null;
+ *   msgbar: HTMLElement | null; bar: HTMLElement | null; upfile: HTMLInputElement | null }} ComposerCtx */
 
-function sendToCtx(ctx, text) {
-  if (!ctx?.isChat2) {
-    if (S.chatView && isDraft(S.attached)) return sendDraftCommand(S.attached, text);
-    return say(text);
-  }
-  const target = ctx.name, v = ctx.view;
+// The two message boxes: main Chat and split chat. Everything that differs between them is here.
+const PANES = {
+  main: { pop: "#msgmenu", msgbar: "#msgbar", bar: "#agentbar", upfile: "#upfile", ring: "#statusring", upbtn: "#upbtn",
+    box: "#msg", slash: "#slashmenu", form: "#say", mic: "#mic", attach: "#attach" },
+  chat2: { pop: "#chat2msgmenu", msgbar: "#chat2say .msgbar", bar: "#chat2bar", upfile: "#chat2upfile", ring: "#chat2statusring",
+    upbtn: "#chat2upbtn", box: "#chat2msg", slash: "#chat2slashmenu", form: "#chat2say", mic: "#chat2mic", attach: "#chat2attach" },
+};
+/** @type {ComposerKey[]} */
+const COMPOSER_KEYS = ["main", "chat2"];
+const harnessEl = /** @type {HTMLElement} */ ($("#harness"));
+
+/** @param {unknown} err */
+const errText = (err) => (err instanceof Error ? err.message : String(err));
+// A Deck route's JSON answer, in the shape that route sends (deck/api); not checked field by field.
+/** @template T @param {string} method @param {string} path @param {unknown} [body] @returns {Promise<T>} */
+const apiAs = (method, path, body) => /** @type {Promise<T>} */ (api(method, path, body));
+
+/** @param {ComposerKey} key @returns {ComposerCtx} */
+function paneCtx(key) {
+  const ids = PANES[key], pane = key === "main" ? mainPane : sidePane;
+  return { key, pane, name: pane.targetName() || null, view: pane.view, pop: $(ids.pop), msgbar: $(ids.msgbar),
+    bar: $(ids.bar), upfile: /** @type {HTMLInputElement | null} */ ($(ids.upfile)) };
+}
+/** @param {HTMLElement} btn */
+const ctxFromBtn = (btn) => paneCtx(btn.closest("#chat2say") ? "chat2" : "main");
+
+// The main chat's session when it is a draft not yet started.
+const mainDraft = () => (S.chatView && S.attached && isDraft(S.attached) ? S.attached : null);
+/** @param {ComposerCtx} c @param {string} text */
+function sendToCtx(c, text) {
+  if (c.key === "main") { const d = mainDraft(); return d ? sendDraftCommand(d, text) : say(text); }
+  const target = c.name, v = c.view;
   if (!target || !v) return false;
   if (isDraft(target)) return sendDraftCommand(target, text, { view: v });
   return queueChatPayload(v, { t: "say", d: text, via: VIA });
 }
+/** @param {ComposerCtx} c @param {string} text */
+function sendOrToast(c, text) { if (!sendToCtx(c, text)) toast("Chat not connected yet"); }
 
-function sendDraftCommand(target, text, { sendNow = false, onFail = null, view: targetView = null } = {}) {
-  const v = targetView || S.chatView;
-  if (!v || v.name !== target) return false;
+/** @param {ChatView} v @param {OutMsg} payload */
+function unqueue(v, payload) {
+  const i = v.outbox.indexOf(payload);
+  if (i >= 0) v.outbox.splice(i, 1);
+}
+
+/** @param {string} target @param {string} text @param {{ sendNow?: boolean; onFail?: () => void; view?: ChatView | null }} [opts] */
+function sendDraftCommand(target, text, { sendNow = false, onFail = () => {}, view = S.chatView } = {}) {
+  if (!view || view.name !== target) return false;
+  /** @type {OutMsg} */
   const payload = { t: "say", d: text, via: VIA, now: sendNow };
-  if (!queueChatPayload(v, payload)) return false;
-  const d = getDraft(target);
-  if (!d?.committing) {
-    materializeDraft(target, { text: "" }).then((real) => {
-      if (!real) {
-        const i = v.outbox?.indexOf(payload) ?? -1;
-        if (i >= 0) v.outbox.splice(i, 1);
-        onFail?.();
-      }
-    });
-  }
+  if (!queueChatPayload(view, payload)) return false;
+  if (getDraft(target)?.committing) return true;
+  void materializeDraft(target, { text: "" }).then((real) => {
+    if (real) return;
+    unqueue(view, payload);
+    onFail();
+  });
   return true;
 }
 
-for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar button[data-cmd]")) k.onclick = () => {
+/** @param {HTMLElement} k */
+function onCmdKey(k) {
   showHarness(false);
-  const inChat2 = Boolean(k.closest("#chat2say"));
-  if (inChat2) {
-    const ctx = paneCtx(true);
-    if (S.menuReq?.btn === k) { closeMenu(); return; }
-    if (k.dataset.cmd === "/model") { openModelPicker(k, ctx); return; }
-    openMenu(k);
-    return;
-  }
-  if (k.closest(".msgbar") && chatShell) {
-    if (S.menuReq?.btn === k) { closeMenu(); return; }
-    if (k.dataset.cmd === "/model") { openModelPicker(k); return; }
-    openMenu(k);
-    return;
-  }
-  if (S.chatView && isDraft(S.attached)) {
-    if (!sendDraftCommand(S.attached, k.dataset.cmd)) toast("Chat not connected yet");
-    return;
-  }
-  if (!say(k.dataset.cmd)) toast("Terminal not connected yet");
-};
+  const cmd = k.dataset.cmd || "", inChat2 = Boolean(k.closest("#chat2say"));
+  if (inChat2 || (k.closest(".msgbar") && chatShell)) { toggleCmdMenu(k, paneCtx(inChat2 ? "chat2" : "main")); return; }
+  const draft = mainDraft();
+  if (draft) { if (!sendDraftCommand(draft, cmd)) toast("Chat not connected yet"); return; }
+  if (!say(cmd)) toast("Terminal not connected yet");
+}
+/** @param {HTMLElement} k @param {ComposerCtx} c */
+function toggleCmdMenu(k, c) {
+  if (S.menuReq?.btn === k) { closeMenu(); return; }
+  if (k.dataset.cmd === "/model") { void openModelPicker(k, c); return; }
+  openMenu(k, c);
+}
+for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar button[data-cmd]")) {
+  const key = /** @type {HTMLElement} */ (k);
+  key.onclick = () => onCmdKey(key);
+}
+
+// ---- model catalog: /api/models per host, kept in memory and localStorage ----
+/** @typedef {{ at: number; providers: Provider[] }} ProviderEntry */
+/** @type {Map<string, ProviderEntry>} */
 const providerCache = new Map();
+/** @type {Map<string, Promise<Provider[] | null>>} */
 const providerInflight = new Map();
 const MODELS_CACHE_KEY = "deck-models-cache";
 const MODELS_CLIENT_TTL = 30 * 60e3;
-function readStoredModels() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MODELS_CACHE_KEY) || "{}");
-    return raw && typeof raw === "object" ? raw : {};
-  } catch { return {}; }
-}
+/** @returns {Record<string, Partial<ProviderEntry> | undefined>} */
+const readStoredModels = () => readJson(MODELS_CACHE_KEY, {});
+/** @param {string} at */
 function getCachedProviders(at) {
-  let hit = providerCache.get(at);
+  const hit = providerCache.get(at);
   if (hit) return hit;
   const stored = readStoredModels()[at];
-  if (stored && Array.isArray(stored.providers) && stored.providers.length) {
-    hit = { at: Number(stored.at) || 0, providers: stored.providers };
-    providerCache.set(at, hit);
-    return hit;
-  }
-  return null;
+  if (!Array.isArray(stored?.providers) || !stored.providers.length) return null;
+  const entry = { at: Number(stored.at) || 0, providers: stored.providers };
+  providerCache.set(at, entry);
+  return entry;
 }
+/** @param {string} at @param {Provider[]} providers */
 function saveCachedProviders(at, providers) {
   const entry = { at: Date.now(), providers };
   providerCache.set(at, entry);
-  try {
-    const all = readStoredModels();
-    all[at] = entry;
-    localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(all));
-  } catch { /* private mode / quota */ }
+  const all = readStoredModels();
+  all[at] = entry;
+  writeJson(MODELS_CACHE_KEY, all);
 }
+/** @param {string} at @param {{ fresh?: boolean }} [opts] */
 function fetchProviders(at, { fresh = false } = {}) {
   const key = `${at}|${fresh ? "1" : "0"}`;
-  if (providerInflight.has(key)) return providerInflight.get(key);
-  const p = api("GET", `${at}/api/models${fresh ? "?fresh=1" : ""}`).then((res) => {
-    const providers = Array.isArray(res?.providers) ? res.providers : [];
+  const inflight = providerInflight.get(key);
+  if (inflight) return inflight;
+  /** @type {Promise<{ providers?: Provider[] }>} */
+  const answer = apiAs("GET", `${at}/api/models${fresh ? "?fresh=1" : ""}`);
+  const p = answer.then((res) => {
+    const providers = Array.isArray(res.providers) ? res.providers : [];
     if (providers.length) saveCachedProviders(at, providers);
     return providers;
   }).catch(() => null).finally(() => {
@@ -122,18 +150,18 @@ function fetchProviders(at, { fresh = false } = {}) {
 function preloadModels(at = "") {
   const cached = getCachedProviders(at);
   if (cached && Date.now() - cached.at < MODELS_CLIENT_TTL) return;
-  fetchProviders(at);
+  void fetchProviders(at);
 }
 const FAV_MODELS_KEY = "deck-fav-models";
 function loadFavModels() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(FAV_MODELS_KEY) || "[]");
-    return new Set(Array.isArray(raw) ? raw : []);
-  } catch { return new Set(); }
+  const raw = readJson(FAV_MODELS_KEY, /** @type {unknown} */ ([]));
+  return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []);
 }
-function saveFavModels(set) {
-  try { localStorage.setItem(FAV_MODELS_KEY, JSON.stringify([...set])); } catch { /* private mode */ }
-}
+/** @param {Set<string>} set */
+const saveFavModels = (set) => writeJson(FAV_MODELS_KEY, [...set]);
+/** @param {Set<string>} set @param {string} key */
+function toggleSet(set, key) { if (set.has(key)) set.delete(key); else set.add(key); }
+/** @param {string} markup */
 function svgEl(markup) {
   const wrap = document.createElement("span");
   wrap.className = "mpicon";
@@ -141,731 +169,677 @@ function svgEl(markup) {
   wrap.innerHTML = markup;
   return wrap;
 }
-function providerSvg(id) {
-  const icons = {
-    all: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1.1"/></svg>',
-    claude: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/></svg>',
-    codex: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 2.2l5 2.9v5.8L8 13.8l-5-2.9V5.1L8 2.2z"/><circle cx="8" cy="8" r="2.1"/></svg>',
-    agy: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2.2l1.6 4.2L13.8 8l-4.2 1.6L8 13.8l-1.6-4.2L2.2 8l4.2-1.6L8 2.2z"/></svg>',
-    opencode: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/><rect x="5.7" y="5.7" width="4.6" height="4.6" rx="0.8"/></svg>',
-    pi: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"><path d="M3 4.5h10M5.8 4.5v7.5M10.4 4.5v5.8c0 1 .6 1.7 1.5 1.7"/></svg>',
-  };
-  return svgEl(icons[id] || '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.2"/></svg>');
-}
+/** @type {Record<string, string>} */
+const PROVIDER_ICONS = {
+  all: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1.1"/></svg>',
+  claude: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/></svg>',
+  codex: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 2.2l5 2.9v5.8L8 13.8l-5-2.9V5.1L8 2.2z"/><circle cx="8" cy="8" r="2.1"/></svg>',
+  agy: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2.2l1.6 4.2L13.8 8l-4.2 1.6L8 13.8l-1.6-4.2L2.2 8l4.2-1.6L8 2.2z"/></svg>',
+  opencode: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2.4"/><rect x="5.7" y="5.7" width="4.6" height="4.6" rx="0.8"/></svg>',
+  pi: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"><path d="M3 4.5h10M5.8 4.5v7.5M10.4 4.5v5.8c0 1 .6 1.7 1.5 1.7"/></svg>',
+};
+/** @param {string} id */
+const providerSvg = (id) => svgEl(PROVIDER_ICONS[id] || '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.2"/></svg>');
+/** @type {Record<string, string>} */
 const EFFORT_SHORT = { low: "L", medium: "M", high: "H", xhigh: "XH", max: "Max", ultra: "U" };
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const EFFORT_RE = /\s*\((low|medium|high|xhigh|max|ultra)\)\s*$/i;
+/** @param {ModelInfo[] | undefined} models @returns {ModelGroup[]} */
 function groupProviderModels(models) {
-  const list = (models && models.length) ? models : [{ model: "", displayName: "Default" }];
+  /** @type {ModelGroup[]} */
   const grouped = [];
+  /** @type {Map<string, ModelVariant[]>} */
   const byBase = new Map();
-  for (const m of list) {
-    const rawLabel = m.displayName || m.model || "Default";
-    const match = rawLabel.match(EFFORT_RE);
-    if (match) {
-      const baseName = rawLabel.replace(EFFORT_RE, "").trim();
-      const eff = match[1].toLowerCase();
-      let entry = byBase.get(baseName);
-      if (!entry) {
-        entry = { baseName, model: m.model || "", variants: [] };
-        byBase.set(baseName, entry);
-        grouped.push(entry);
-      }
-      entry.variants.push({ effort: eff, model: m.model || "", displayName: rawLabel });
-    } else {
-      grouped.push({ baseName: rawLabel, model: m.model || "", variants: null });
+  const list = (models?.length ? models : [{}]).map((m) => ({ label: m.displayName || m.model || "Default", model: m.model || "" }));
+  for (const { label, model } of list) {
+    const effort = EFFORT_RE.exec(label)?.[1].toLowerCase();
+    if (!effort) { grouped.push({ baseName: label, model, variants: null }); continue; }
+    const baseName = label.replace(EFFORT_RE, "").trim();
+    let variants = byBase.get(baseName);
+    if (!variants) {
+      variants = [];
+      byBase.set(baseName, variants);
+      grouped.push({ baseName, model, variants });
     }
+    variants.push({ effort, model, displayName: label });
   }
-  const order = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultra: 5 };
-  for (const g of grouped) {
-    if (g.variants) g.variants.sort((a, b) => (order[a.effort] ?? 9) - (order[b.effort] ?? 9));
-  }
+  for (const v of byBase.values()) v.sort((a, b) => EFFORT_ORDER.indexOf(a.effort) - EFFORT_ORDER.indexOf(b.effort));
   return grouped;
 }
+/** @type {Record<string, string>} */
+const VENDORS = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", meta: "Meta", qwen: "Qwen", deepseek: "DeepSeek", xai: "xAI", opencode: "OpenCode", mistral: "Mistral", moonshot: "Moonshot", zhipu: "Zhipu", stepfun: "StepFun", minimax: "MiniMax" };
+/** @param {ModelGroup} m */
 function vendorOf(m) {
-  const id = m.model || "";
-  if (id.includes("/")) {
-    const v = id.split("/")[0].toLowerCase();
-    const map = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", meta: "Meta", qwen: "Qwen", deepseek: "DeepSeek", xai: "xAI", opencode: "OpenCode", mistral: "Mistral", moonshot: "Moonshot", zhipu: "Zhipu", stepfun: "StepFun", minimax: "MiniMax" };
-    return map[v] || (v[0].toUpperCase() + v.slice(1));
-  }
-  return "Models";
+  if (!m.model.includes("/")) return "Models";
+  const v = m.model.split("/")[0].toLowerCase();
+  return VENDORS[v] || (v[0].toUpperCase() + v.slice(1));
 }
+/** @param {string} name */
 function cleanModelTitle(name) {
   if (!name) return "Default";
   return name.includes("/") ? name.split("/").slice(1).join("/") : name;
 }
-async function openModelPicker(btn, ctx = null) {
+
+// ---- the model picker: providers down the side, grouped models with effort variants, favorites, search ----
+/** @typedef {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; curType: string; curModel: string; curEffort: string;
+ *   providers: Provider[]; ordered: Provider[]; favs: Set<string>; tab: string; query: string; focus: number;
+ *   expanded: Set<string>; rows: { el: HTMLElement; pick: () => void }[]; hidden: number;
+ *   rail: HTMLElement; list: HTMLElement; foot: HTMLElement }} Picker */
+/** @param {HTMLElement | null} msgbar @param {string} cmd */
+const keyRaw = (msgbar, cmd) => /** @type {HTMLElement | null} */ (msgbar?.querySelector(`button[data-cmd="${cmd}"]`))?.dataset.raw || "";
+const SEARCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></svg>';
+
+/** @param {HTMLElement} btn @param {ComposerCtx} c */
+async function openModelPicker(btn, c) {
   showHarness(false);
   closeAllPalettes();
   closeMenu();
-  const c = ctx || ctxFromBtn(btn);
-  const target = c.name, v = c.view, pop = c.pop;
+  const target = c.name, pop = c.pop;
   if (!target || !pop) { toast("No session open"); return; }
-  const rid = `mp${Date.now()}`;
-  const cur = S.sessions.find((x) => x.name === target);
-  const curType = cur?.type || "";
-  const curModelRaw = (c.msgbar?.querySelector('button[data-cmd="/model"]')?.dataset.raw || c.bar?.dataset.model || "").toLowerCase();
-  const curEffortRaw = (c.msgbar?.querySelector('button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
-  const at = hostBase(hostOf(target));
-  if (c.isChat2) { S.menuReq = { rid, btn, pop, view: v, target, isChat2: true }; S.menuSession = target; }
-  else { S.menuReq = { rid, btn }; S.menuSession = S.attached; }
-  btn.setAttribute("aria-expanded", "true");
+  const rid = `mp${Date.now()}`, at = hostBase(hostOf(target));
+  claimMenu(btn, c, pop, { rid });
   pop.classList.add("mmpicker");
   const cached = getCachedProviders(at);
-  let providers = cached?.providers || null;
-  if (!providers || !providers.length) {
-    pop.replaceChildren(h("div", { class: "mmnote" }, "Loading models…"));
-    pop.hidden = false;
-    placeMenu();
-    providers = await fetchProviders(at);
-  } else {
-    pop.hidden = false;
-  }
+  pop.hidden = false;
+  const providers = cached ? cached.providers : await loadProviders(at, pop);
   if (S.menuReq?.rid !== rid) return;
-  if (!providers || !providers.length) {
-    pop.classList.remove("mmpicker");
-    return openMenu(btn);
-  }
-  const orderProviders = (list) => [...list].sort((a, b) => (a.id === curType ? -1 : b.id === curType ? 1 : 0));
-  let ordered = orderProviders(providers);
-  const favs = loadFavModels();
-  let activeProv = "all", query = "", focusIdx = -1;
-  const expanded = new Set();
-  const seedExpanded = () => {
-    for (const p of ordered) {
-      const g = groupProviderModels(p.models);
-      if (p.id === curType || g.length <= 12) expanded.add(`p:${p.id}`);
-    }
-  };
-  seedExpanded();
+  if (!providers?.length) { pop.classList.remove("mmpicker"); openMenu(btn); return; }
+  const pk = newPicker({ rid, c, btn, at, target, providers });
+  showPicker(pk, pop);
+  if (cached && Date.now() - cached.at >= MODELS_CLIENT_TTL) void refreshStalePicker(pk);
+}
+/** @param {string} at @param {HTMLElement} pop */
+function loadProviders(at, pop) {
+  pop.replaceChildren(h("div", { class: "mmnote" }, "Loading models…"));
+  placeMenu();
+  return fetchProviders(at);
+}
+/** @param {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; target: string; providers: Provider[] }} from @returns {Picker} */
+function newPicker({ rid, c, btn, at, target, providers }) {
+  /** @type {Picker} */
+  const pk = { rid, c, btn, at, curType: S.sessions.find((x) => x.name === target)?.type || "",
+    curModel: (keyRaw(c.msgbar, "/model") || c.bar?.dataset.model || "").toLowerCase(),
+    curEffort: keyRaw(c.msgbar, "/effort").toLowerCase(), providers, ordered: [], favs: loadFavModels(), tab: "all",
+    query: "", focus: -1, expanded: new Set(), rows: [], hidden: 0,
+    rail: h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" }), list: h("div", { class: "mplist" }),
+    foot: h("div", { class: "mpfoot", hidden: "" }) };
+  setPickerProviders(pk, providers);
+  return pk;
+}
+/** @param {Picker} pk @param {HTMLElement} pop */
+function showPicker(pk, pop) {
   const search = h("input", { class: "mpsearch", type: "search", placeholder: "Search models…", autocomplete: "off" });
-  const refreshBtn = h("button", {
-    type: "button",
-    class: "mprefresh",
-    title: "Refresh models",
-    "aria-label": "Refresh models",
-    onclick: async () => {
-      refreshBtn.disabled = true;
-      const fresh = await fetchProviders(at, { fresh: true });
-      refreshBtn.disabled = false;
-      if (S.menuReq?.rid !== rid || !fresh || !fresh.length) return;
-      ordered = orderProviders(fresh);
-      seedExpanded();
-      render();
-    },
-  }, "↻");
-  const head = h("div", { class: "mphead" },
-    svgEl('<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></svg>'),
-    search, refreshBtn);
-  const rail = h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" });
-  const list = h("div", { class: "mplist" });
-  const foot = h("div", { class: "mpfoot", hidden: "" });
-  const pickModel = (prov, modelId) => {
-    closeMenu();
-    const curTarget = c.isChat2 ? sidePane.name : S.attached;
-    const curView = c.isChat2 ? sidePane.view : S.chatView;
-    const renderStatus = c.isChat2 ? renderChat2Status : renderStatusBar;
-    if (isDraft(curTarget)) {
-      const d = getDraft(curTarget);
-      const baseLabel = AGENT_NAME[prov.id] || prov.name;
-      const label = d?.computer ? (prov.id === "claude" ? "Computer" : `Computer (${baseLabel})`) : baseLabel;
-      patchSession(curTarget, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
-      renderDraftStatus(curTarget);
-      return;
-    }
-    if (prov.id === curType) {
-      if (modelId) {
-        if (!sendToCtx({ ...c, name: curTarget, view: curView }, `/model ${modelId}`)) toast("Chat not connected yet");
-      } else {
-        openMenu(btn);
-      }
-      return;
-    }
-    const prevStatus = curView?.lastStatus || null;
-    const newLabel = AGENT_NAME[prov.id] || prov.name;
-    patchSession(curTarget, { type: prov.id, label: newLabel, state: "your_turn" });
-    if (curView && curView.name === curTarget) {
-      setOptimisticWorking(curView, false);
-      const optStatus = { t: "status", parts: [modelId || newLabel] };
-      curView.lastStatus = optStatus;
-      renderStatus(optStatus);
-    }
-    api("POST", `${at}/api/sessions/${encodeURIComponent(realName(curTarget))}/swap`, { agent: prov.id, model: modelId || "" })
-      .then((res) => {
-        clearSessionPatch(curTarget);
-        if (res?.row) upsertSession(res.row, hostOf(curTarget));
-      })
-      .catch((err) => {
-        clearSessionPatch(curTarget);
-        const liveView = c.isChat2 ? sidePane.view : S.chatView;
-        if (liveView && liveView.name === curTarget && prevStatus) {
-          liveView.lastStatus = prevStatus;
-          renderStatus(prevStatus);
-        }
-        toast(err.message || "Could not switch agent");
-        poll();
-      });
-  };
-  const isCurrentEntry = (prov, entry) => {
-    if (prov.id !== curType || !curModelRaw) return false;
-    const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-    const target = norm(curModelRaw);
-    if (entry.variants) {
-      return entry.variants.some((v) => norm(v.model) === target || norm(v.model).startsWith(target)) || norm(entry.baseName) === target;
-    }
-    return norm(entry.model) === target || norm(entry.baseName) === target;
-  };
-  const defaultVariant = (entry) => {
-    if (!entry.variants) return entry.model;
-    const byCur = curEffortRaw && entry.variants.find((v) => v.effort === curEffortRaw);
-    const byMed = entry.variants.find((v) => v.effort === "medium") || entry.variants.find((v) => v.effort === "high");
-    return (byCur || byMed || entry.variants[0]).model;
-  };
-  const makeRow = (prov, entry, { showProvTag = false } = {}) => {
-    const pickId = defaultVariant(entry);
-    const favKey = `${prov.id}:${pickId || entry.baseName}`;
-    const isFav = favs.has(favKey);
-    const active = isCurrentEntry(prov, entry);
-    const row = h("div", { class: `mprow${active ? " active" : ""}`, "data-pick": "1" },
-      h("button", { type: "button", class: "mprowmain", onclick: () => pickModel(prov, pickId) },
-        providerSvg(prov.id),
-        h("span", { class: "mpname" }, cleanModelTitle(entry.baseName)),
-        showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
-        active ? h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓") : ""),
-      entry.variants ? h("span", { class: "mpefforts" }, ...entry.variants.map((v) => {
-        const vActive = active && (curEffortRaw === v.effort || curModelRaw === v.model.toLowerCase());
-        return h("button", {
-          type: "button",
-          class: `mpeff${vActive ? " on" : ""}`,
-          title: `${entry.baseName} (${v.effort})`,
-          onclick: (e) => { e.stopPropagation(); pickModel(prov, v.model); },
-        }, EFFORT_SHORT[v.effort] || v.effort[0].toUpperCase());
-      })) : "",
-      h("button", {
-        type: "button",
-        class: `mpstar${isFav ? " on" : ""}`,
-        title: isFav ? "Remove favorite" : "Pin to favorites",
-        "aria-label": isFav ? "Remove favorite" : "Pin to favorites",
-        onclick: (e) => {
-          e.stopPropagation();
-          if (favs.has(favKey)) favs.delete(favKey); else favs.add(favKey);
-          saveFavModels(favs);
-          render();
-        },
-      }, isFav ? "★" : "☆"));
-    row._pick = () => pickModel(prov, pickId);
-    return row;
-  };
-  const makeGroupHead = (key, title, count, isOpen, extra = null) => h("button", {
-    type: "button",
-    class: `mpgroup${isOpen ? " open" : ""}`,
-    "aria-expanded": String(isOpen),
-    onclick: () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); render(); },
-  },
-    h("span", { class: "mpgtitle" }, title),
-    extra || "",
-    h("span", { class: "mpgmeta" },
-      count != null ? h("span", { class: "mpgcount" }, String(count)) : "",
-      h("span", { class: "mpgchev", "aria-hidden": "true" })));
-  let visibleRows = [];
-  const syncFocus = () => {
-    visibleRows.forEach((r, i) => r.classList.toggle("kbd", i === focusIdx));
-    if (focusIdx >= 0 && visibleRows[focusIdx]) visibleRows[focusIdx].scrollIntoView({ block: "nearest" });
-  };
-  const render = () => {
-    const q = query.trim().toLowerCase();
-    rail.replaceChildren(
-      h("button", {
-        type: "button",
-        class: `mprailbtn${activeProv === "all" ? " on" : ""}`,
-        title: "All providers",
-        "aria-label": "All providers",
-        onclick: () => { activeProv = "all"; focusIdx = -1; render(); },
-      }, providerSvg("all")),
-      ...ordered.map((p) => h("button", {
-        type: "button",
-        class: `mprailbtn${activeProv === p.id ? " on" : ""}${p.id === curType ? " cur" : ""}`,
-        title: `${p.name}${p.id === curType ? " (current)" : ""}`,
-        "aria-label": p.name,
-        onclick: () => { activeProv = p.id; focusIdx = -1; render(); },
-      }, providerSvg(p.id))));
-    const nodes = [];
-    let hiddenCount = 0;
-    if (q) {
-      let shown = 0;
-      const MAX_SEARCH = 60;
-      for (const p of ordered) {
-        if (activeProv !== "all" && activeProv !== p.id) continue;
-        const grouped = groupProviderModels(p.models);
-        const matched = grouped.filter((entry) => {
-          const hay = `${p.name} ${p.id} ${entry.baseName} ${entry.model} ${(entry.variants || []).map((v) => v.model).join(" ")}`.toLowerCase();
-          return hay.includes(q);
-        });
-        if (!matched.length) continue;
-        nodes.push(h("div", { class: "mpgroup static" },
-          h("span", { class: "mpgtitle" }, p.name),
-          h("span", { class: "mpgcount" }, String(matched.length))));
-        for (const entry of matched) {
-          if (shown >= MAX_SEARCH) { hiddenCount++; continue; }
-          nodes.push(makeRow(p, entry));
-          shown++;
-        }
-      }
-    } else if (activeProv === "all") {
-      // Favorites first
-      const favEntries = [];
-      for (const p of ordered) {
-        for (const entry of groupProviderModels(p.models)) {
-          const fk = `${p.id}:${defaultVariant(entry) || entry.baseName}`;
-          if (favs.has(fk)) favEntries.push([p, entry]);
-        }
-      }
-      if (favEntries.length) {
-        nodes.push(h("div", { class: "mpgroup static" }, h("span", { class: "mpgtitle" }, "Favorites")));
-        for (const [p, entry] of favEntries) nodes.push(makeRow(p, entry, { showProvTag: true }));
-      }
-      for (const p of ordered) {
-        const grouped = groupProviderModels(p.models);
-        const key = `p:${p.id}`;
-        const isOpen = expanded.has(key);
-        const isLarge = grouped.length > 20;
-        nodes.push(makeGroupHead(key, p.name, grouped.length, isOpen, p.id === curType ? h("span", { class: "mmbadge" }, "current") : null));
-        if (isOpen) {
-          const cap = isLarge ? 12 : grouped.length;
-          for (const entry of grouped.slice(0, cap)) nodes.push(makeRow(p, entry));
-          if (grouped.length > cap) {
-            hiddenCount += grouped.length - cap;
-            nodes.push(h("button", {
-              type: "button",
-              class: "mpmore",
-              onclick: () => { activeProv = p.id; render(); },
-            }, `Browse all ${grouped.length} ${p.name} models ›`));
-          }
-        } else {
-          hiddenCount += grouped.length;
-        }
-      }
-    } else {
-      const p = ordered.find((x) => x.id === activeProv);
-      if (p) {
-        const grouped = groupProviderModels(p.models);
-        if (grouped.length > 20) {
-          const byVendor = new Map();
-          for (const entry of grouped) {
-            const v = vendorOf(entry);
-            if (!byVendor.has(v)) byVendor.set(v, []);
-            byVendor.get(v).push(entry);
-          }
-          const vendors = [...byVendor.entries()].sort((a, b) => b[1].length - a[1].length);
-          vendors.forEach(([vName, vItems], idx) => {
-            const vKey = `v:${p.id}:${vName}`;
-            if (idx < 2 && !expanded.has(`!${vKey}`)) expanded.add(vKey);
-            const isOpen = expanded.has(vKey);
-            nodes.push(h("button", {
-              type: "button",
-              class: `mpgroup${isOpen ? " open" : ""}`,
-              "aria-expanded": String(isOpen),
-              onclick: () => {
-                if (expanded.has(vKey)) { expanded.delete(vKey); expanded.add(`!${vKey}`); }
-                else { expanded.add(vKey); expanded.delete(`!${vKey}`); }
-                render();
-              },
-            },
-              h("span", { class: "mpgtitle" }, vName),
-              h("span", { class: "mpgmeta" },
-                h("span", { class: "mpgcount" }, String(vItems.length)),
-                h("span", { class: "mpgchev", "aria-hidden": "true" }))));
-            if (isOpen) {
-              for (const entry of vItems) nodes.push(makeRow(p, entry));
-            } else {
-              hiddenCount += vItems.length;
-            }
-          });
-        } else {
-          nodes.push(h("div", { class: "mpgroup static" },
-            h("span", { class: "mpgtitle" }, p.name),
-            p.id === curType ? h("span", { class: "mmbadge" }, "current") : ""));
-          for (const entry of grouped) nodes.push(makeRow(p, entry));
-        }
-      }
-    }
-    list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching models")]));
-    visibleRows = [...list.querySelectorAll('.mprow[data-pick="1"]')];
-    if (focusIdx >= visibleRows.length) focusIdx = visibleRows.length - 1;
-    syncFocus();
-    if (hiddenCount > 0) {
-      foot.hidden = false;
-      foot.textContent = `${hiddenCount} more — search to find`;
-    } else {
-      foot.hidden = true;
-    }
-    placeMenu();
-  };
-  search.oninput = () => { query = search.value; focusIdx = query.trim() ? 0 : -1; render(); };
-  search.onkeydown = (e) => {
-    if (e.key === "ArrowDown" && visibleRows.length) {
-      e.preventDefault();
-      focusIdx = (focusIdx + 1) % visibleRows.length;
-      syncFocus();
-    } else if (e.key === "ArrowUp" && visibleRows.length) {
-      e.preventDefault();
-      focusIdx = focusIdx <= 0 ? visibleRows.length - 1 : focusIdx - 1;
-      syncFocus();
-    } else if (e.key === "Enter" && focusIdx >= 0 && visibleRows[focusIdx]) {
-      e.preventDefault();
-      visibleRows[focusIdx]._pick?.();
-    }
-  };
-  const body = h("div", { class: "mpbody" }, rail, h("div", { class: "mpright" }, list, foot));
-  pop.replaceChildren(head, body);
-  render();
+  search.oninput = () => { pk.query = search.value; pk.focus = pk.query.trim() ? 0 : -1; renderPicker(pk); };
+  search.onkeydown = (e) => pickerKey(pk, e);
+  const refresh = h("button", { type: "button", class: "mprefresh", title: "Refresh models", "aria-label": "Refresh models",
+    onclick: () => void refreshPicker(pk, refresh) }, "↻");
+  pop.replaceChildren(h("div", { class: "mphead" }, svgEl(SEARCH_SVG), search, refresh),
+    h("div", { class: "mpbody" }, pk.rail, h("div", { class: "mpright" }, pk.list, pk.foot)));
+  renderPicker(pk);
   search.focus();
-  if (cached && Date.now() - cached.at >= MODELS_CLIENT_TTL) {
-    fetchProviders(at).then((fresh) => {
-      if (S.menuReq?.rid !== rid || !fresh || !fresh.length) return;
-      if (JSON.stringify(fresh) === JSON.stringify(providers)) return;
-      providers = fresh;
-      ordered = orderProviders(fresh);
-      seedExpanded();
-      render();
-    });
+}
+/** @param {Picker} pk @param {Provider[]} list */
+function setPickerProviders(pk, list) {
+  pk.ordered = [...list].sort((a, b) => Number(b.id === pk.curType) - Number(a.id === pk.curType));
+  for (const p of pk.ordered) if (p.id === pk.curType || groupProviderModels(p.models).length <= 12) pk.expanded.add(`p:${p.id}`);
+}
+/** @param {Picker} pk @param {HTMLButtonElement} btn */
+async function refreshPicker(pk, btn) {
+  btn.disabled = true;
+  const fresh = await fetchProviders(pk.at, { fresh: true });
+  btn.disabled = false;
+  if (S.menuReq?.rid !== pk.rid || !fresh?.length) return;
+  setPickerProviders(pk, fresh);
+  renderPicker(pk);
+}
+/** @param {Picker} pk */
+async function refreshStalePicker(pk) {
+  const fresh = await fetchProviders(pk.at);
+  if (S.menuReq?.rid !== pk.rid || !fresh?.length || JSON.stringify(fresh) === JSON.stringify(pk.providers)) return;
+  pk.providers = fresh;
+  setPickerProviders(pk, fresh);
+  renderPicker(pk);
+}
+/** @param {Picker} pk @param {KeyboardEvent} e */
+function pickerKey(pk, e) {
+  const n = pk.rows.length;
+  if (e.key === "ArrowDown" && n) { e.preventDefault(); pk.focus = (pk.focus + 1) % n; syncPickerFocus(pk); return; }
+  if (e.key === "ArrowUp" && n) { e.preventDefault(); pk.focus = pk.focus <= 0 ? n - 1 : pk.focus - 1; syncPickerFocus(pk); return; }
+  const row = pk.rows[pk.focus];
+  if (e.key === "Enter" && pk.focus >= 0 && row) { e.preventDefault(); row.pick(); }
+}
+/** @param {Picker} pk */
+function syncPickerFocus(pk) {
+  pk.rows.forEach((r, i) => r.el.classList.toggle("kbd", i === pk.focus));
+  if (pk.focus >= 0) pk.rows[pk.focus]?.el.scrollIntoView({ block: "nearest" });
+}
+/** @param {Picker} pk */
+function renderPicker(pk) {
+  pk.rows = [];
+  pk.hidden = 0;
+  renderRail(pk);
+  const nodes = pickerNodes(pk, pk.query.trim().toLowerCase());
+  pk.list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching models")]));
+  if (pk.focus >= pk.rows.length) pk.focus = pk.rows.length - 1;
+  syncPickerFocus(pk);
+  pk.foot.hidden = pk.hidden <= 0;
+  if (pk.hidden > 0) pk.foot.textContent = `${pk.hidden} more — search to find`;
+  placeMenu();
+}
+/** @param {Picker} pk */
+function renderRail(pk) {
+  /** @param {string} id @param {string} cls @param {string} title @param {string} label */
+  const tab = (id, cls, title, label) => h("button", { type: "button", class: `mprailbtn${cls}`, title, "aria-label": label,
+    onclick: () => { pk.tab = id; pk.focus = -1; renderPicker(pk); } }, providerSvg(id));
+  pk.rail.replaceChildren(tab("all", pk.tab === "all" ? " on" : "", "All providers", "All providers"), ...pk.ordered.map((p) => {
+    const cur = p.id === pk.curType;
+    return tab(p.id, `${pk.tab === p.id ? " on" : ""}${cur ? " cur" : ""}`, `${p.name}${cur ? " (current)" : ""}`, p.name);
+  }));
+}
+/** @param {Picker} pk @param {string} q @returns {HTMLElement[]} */
+function pickerNodes(pk, q) {
+  if (q) return searchNodes(pk, q);
+  if (pk.tab === "all") return [...favoriteNodes(pk), ...pk.ordered.flatMap((p) => providerGroup(pk, p))];
+  const p = pk.ordered.find((x) => x.id === pk.tab);
+  return p ? providerNodes(pk, p) : [];
+}
+/** @param {string} title @param {...(Node | string)} extra */
+const staticHead = (title, ...extra) => h("div", { class: "mpgroup static" }, h("span", { class: "mpgtitle" }, title), ...extra);
+/** @param {{ title: string; count: number; isOpen: boolean; extra?: Node | string; toggle: () => void }} g */
+function groupHead({ title, count, isOpen, extra = "", toggle }) {
+  return h("button", { type: "button", class: `mpgroup${isOpen ? " open" : ""}`, "aria-expanded": String(isOpen), onclick: toggle },
+    h("span", { class: "mpgtitle" }, title), extra,
+    h("span", { class: "mpgmeta" }, h("span", { class: "mpgcount" }, String(count)), h("span", { class: "mpgchev", "aria-hidden": "true" })));
+}
+const MAX_SEARCH = 60;
+/** @param {Provider} p @param {ModelGroup} e */
+const searchText = (p, e) => `${p.name} ${p.id} ${e.baseName} ${e.model} ${(e.variants || []).map((v) => v.model).join(" ")}`.toLowerCase();
+/** @param {Picker} pk @param {string} q */
+function searchNodes(pk, q) {
+  const nodes = [];
+  let shown = 0;
+  for (const p of pk.ordered.filter((x) => pk.tab === "all" || pk.tab === x.id)) {
+    const matched = groupProviderModels(p.models).filter((e) => searchText(p, e).includes(q));
+    if (!matched.length) continue;
+    nodes.push(staticHead(p.name, h("span", { class: "mpgcount" }, String(matched.length))));
+    const fit = matched.slice(0, Math.max(0, MAX_SEARCH - shown));
+    pk.hidden += matched.length - fit.length;
+    shown += fit.length;
+    nodes.push(...fit.map((e) => makeRow(pk, p, e)));
+  }
+  return nodes;
+}
+/** @param {Picker} pk */
+function favoriteNodes(pk) {
+  const favs = pk.ordered.flatMap((p) => groupProviderModels(p.models).filter((e) => pk.favs.has(favKey(pk, p, e))).map((e) => ({ p, e })));
+  if (!favs.length) return [];
+  return [staticHead("Favorites"), ...favs.map(({ p, e }) => makeRow(pk, p, e, true))];
+}
+/** @param {Picker} pk @param {Provider} p */
+const currentBadge = (pk, p) => (p.id === pk.curType ? h("span", { class: "mmbadge" }, "current") : "");
+/** @param {Picker} pk @param {Provider} p */
+function providerGroup(pk, p) {
+  const grouped = groupProviderModels(p.models), key = `p:${p.id}`, isOpen = pk.expanded.has(key);
+  const head = groupHead({ title: p.name, count: grouped.length, isOpen, extra: currentBadge(pk, p),
+    toggle: () => { toggleSet(pk.expanded, key); renderPicker(pk); } });
+  if (!isOpen) { pk.hidden += grouped.length; return [head]; }
+  const cap = grouped.length > 20 ? 12 : grouped.length;
+  const nodes = [head, ...grouped.slice(0, cap).map((e) => makeRow(pk, p, e))];
+  if (grouped.length <= cap) return nodes;
+  pk.hidden += grouped.length - cap;
+  nodes.push(h("button", { type: "button", class: "mpmore", onclick: () => { pk.tab = p.id; renderPicker(pk); } },
+    `Browse all ${grouped.length} ${p.name} models ›`));
+  return nodes;
+}
+/** @param {Picker} pk @param {Provider} p */
+function providerNodes(pk, p) {
+  const grouped = groupProviderModels(p.models);
+  if (grouped.length > 20) return vendorNodes(pk, p, grouped);
+  return [staticHead(p.name, currentBadge(pk, p)), ...grouped.map((e) => makeRow(pk, p, e))];
+}
+// A long single-provider list (OpenCode) splits by vendor; the two biggest start open until the user shuts them ("!").
+/** @param {Picker} pk @param {Provider} p @param {ModelGroup[]} grouped */
+function vendorNodes(pk, p, grouped) {
+  /** @type {Map<string, ModelGroup[]>} */
+  const byVendor = new Map();
+  for (const e of grouped) {
+    const list = byVendor.get(vendorOf(e));
+    if (list) list.push(e); else byVendor.set(vendorOf(e), [e]);
+  }
+  return [...byVendor.entries()].sort((a, b) => b[1].length - a[1].length).flatMap(([name, items], idx) => {
+    const key = `v:${p.id}:${name}`;
+    if (idx < 2 && !pk.expanded.has(`!${key}`)) pk.expanded.add(key);
+    const isOpen = pk.expanded.has(key);
+    const head = groupHead({ title: name, count: items.length, isOpen, toggle: () => {
+      const [on, off] = isOpen ? [`!${key}`, key] : [key, `!${key}`];
+      pk.expanded.add(on);
+      pk.expanded.delete(off);
+      renderPicker(pk);
+    } });
+    if (!isOpen) { pk.hidden += items.length; return [head]; }
+    return [head, ...items.map((e) => makeRow(pk, p, e))];
+  });
+}
+/** @param {string | undefined} s */
+const normModel = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry */
+function isCurrentEntry(pk, prov, entry) {
+  if (prov.id !== pk.curType || !pk.curModel) return false;
+  const target = normModel(pk.curModel);
+  if (normModel(entry.baseName) === target) return true;
+  if (!entry.variants) return normModel(entry.model) === target;
+  return entry.variants.some((v) => normModel(v.model).startsWith(target));
+}
+/** @param {Picker} pk @param {ModelGroup} entry */
+function defaultVariant(pk, entry) {
+  const vs = entry.variants;
+  if (!vs) return entry.model;
+  const byCur = pk.curEffort ? vs.find((v) => v.effort === pk.curEffort) : undefined;
+  return (byCur || vs.find((v) => v.effort === "medium") || vs.find((v) => v.effort === "high") || vs[0]).model;
+}
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry */
+const favKey = (pk, prov, entry) => `${prov.id}:${defaultVariant(pk, entry) || entry.baseName}`;
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {boolean} [showProvTag] */
+function makeRow(pk, prov, entry, showProvTag = false) {
+  const pickId = defaultVariant(pk, entry), key = favKey(pk, prov, entry), isFav = pk.favs.has(key);
+  const active = isCurrentEntry(pk, prov, entry), favLabel = isFav ? "Remove favorite" : "Pin to favorites";
+  const pick = () => pickModel(pk, prov, pickId);
+  const row = h("div", { class: `mprow${active ? " active" : ""}`, "data-pick": "1" },
+    h("button", { type: "button", class: "mprowmain", onclick: pick },
+      providerSvg(prov.id),
+      h("span", { class: "mpname" }, cleanModelTitle(entry.baseName)),
+      showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
+      active ? h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓") : ""),
+    entry.variants ? effortButtons(pk, prov, entry, active) : "",
+    h("button", { type: "button", class: `mpstar${isFav ? " on" : ""}`, title: favLabel, "aria-label": favLabel,
+      onclick: (/** @type {Event} */ e) => { e.stopPropagation(); toggleSet(pk.favs, key); saveFavModels(pk.favs); renderPicker(pk); },
+    }, isFav ? "★" : "☆"));
+  pk.rows.push({ el: row, pick });
+  return row;
+}
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {boolean} active */
+function effortButtons(pk, prov, { baseName, variants }, active) {
+  return h("span", { class: "mpefforts" }, ...(variants || []).map((v) => {
+    const on = active && (pk.curEffort === v.effort || pk.curModel === v.model.toLowerCase());
+    return h("button", { type: "button", class: `mpeff${on ? " on" : ""}`, title: `${baseName} (${v.effort})`,
+      onclick: (/** @type {Event} */ e) => { e.stopPropagation(); pickModel(pk, prov, v.model); },
+    }, EFFORT_SHORT[v.effort] || v.effort[0].toUpperCase());
+  }));
+}
+/** @param {Picker} pk @param {Provider} prov @param {string} modelId */
+function pickModel(pk, prov, modelId) {
+  closeMenu();
+  const c = paneCtx(pk.c.key), target = c.name;
+  if (target && isDraft(target)) { pickDraftModel(target, prov, modelId, pk.curType); return; }
+  if (prov.id !== pk.curType) { if (target) void swapAgent(c, target, prov, modelId); return; }
+  if (modelId) sendOrToast(c, `/model ${modelId}`);
+  else openMenu(pk.btn);
+}
+/** @param {Provider} prov */
+const agentLabel = (prov) => AGENT_NAME[prov.id] || prov.name;
+/** @param {Session | null} d @param {Provider} prov */
+function draftLabel(d, prov) {
+  const base = agentLabel(prov);
+  if (!d?.computer) return base;
+  return prov.id === "claude" ? "Computer" : `Computer (${base})`;
+}
+/** @param {string} target @param {Provider} prov @param {string} modelId @param {string} curType */
+function pickDraftModel(target, prov, modelId, curType) {
+  const label = draftLabel(getDraft(target), prov);
+  patchSession(target, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
+  renderDraftStatus(target);
+}
+/** @param {ComposerCtx} c @param {string} target @param {Provider} prov @param {string} modelId */
+async function swapAgent(c, target, prov, modelId) {
+  const prevStatus = c.view?.lastStatus, label = agentLabel(prov);
+  patchSession(target, { type: prov.id, label, state: "your_turn" });
+  if (c.view?.name === target) setOptimisticWorking(c.view, false);
+  showPaneStatus(c.pane, target, { t: "status", parts: [modelId || label] });
+  const host = hostOf(target);
+  try {
+    /** @type {{ row?: Session }} */
+    const res = await apiAs("POST", `${hostBase(host)}/api/sessions/${encodeURIComponent(realName(target))}/swap`, { agent: prov.id, model: modelId });
+    clearSessionPatch(target);
+    if (res.row) upsertSession(res.row, host);
+  } catch (err) {
+    clearSessionPatch(target);
+    if (prevStatus) showPaneStatus(c.pane, target, prevStatus);
+    toast(errText(err) || "Could not switch agent");
+    void poll();
   }
 }
-function openStatusPopover(btn, ctx = null) {
+/** @param {ChatPane} pane @param {string} target @param {EventOf<"status">} ev */
+function showPaneStatus(pane, target, ev) {
+  if (pane.view?.name !== target) return;
+  pane.view.lastStatus = ev;
+  pane.renderStatus(ev);
+}
+
+// ---- popovers under the message box: context ring, attach, split chat's ⋯ ----
+/** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop @param {{ rid: string } & Partial<MenuReq>} fields */
+function claimMenu(btn, c, pop, fields) {
+  /** @type {MenuReq} */
+  const req = { btn, pop, view: c.view, target: c.name, isChat2: c.key === "chat2", ...fields };
+  S.menuReq = req;
+  S.menuSession = c.name;
+  btn.setAttribute("aria-expanded", "true");
+  return req;
+}
+/** @param {number} pct */
+function fillClass(pct) {
+  if (pct >= 90) return " danger";
+  return pct >= 70 ? " warn" : "";
+}
+/** @param {StatusInfo} info */
+function contextRows(info) {
+  const pct = parseContextPct(info.context);
+  if (!info.context.length && pct == null) return [];
+  const label = info.context.map((x) => x.replace(/^(?:ctx|context)\s*/i, "")).join(" · ") || `${String(pct)}% used`;
+  const head = h("div", { class: "sthead" }, h("span", { class: "stlabel" }, "Context"), h("span", { class: "stval" }, label));
+  if (pct == null) return [head];
+  return [head, h("div", { class: "sttrack" },
+    h("div", { class: `stfill${fillClass(pct)}`, style: `width: ${Math.min(100, Math.max(2, pct))}%` }))];
+}
+/** @param {StatusInfo} info @param {string} effortRaw */
+function statusRows(info, effortRaw) {
+  const rows = contextRows(info);
+  const extra = [...info.limits, ...info.cost];
+  if (extra.length) rows.push(h("div", { class: "stmeta" }, ...extra.map((t) => h("span", { class: "stchip" }, t))));
+  const rest = [info.folder, info.host, ...info.other.filter((v) => v.toLowerCase() !== effortRaw)].filter(Boolean);
+  if (rest.length) rows.push(h("div", { class: "stsub" }, rest.join(" · ")));
+  return rows;
+}
+/** @param {HTMLElement} btn @param {ComposerCtx} c */
+function openStatusPopover(btn, c) {
   if (S.menuReq?.btn === btn) { closeMenu(); return; }
   showHarness(false);
   closeAllPalettes();
   closeMenu();
-  const c = ctx || ctxFromBtn(btn);
-  const info = statusInfo(c.view);
-  if (!info || !c.pop) return;
-  const rid = `st${Date.now()}`, pop = c.pop;
-  if (c.isChat2) { S.menuReq = { rid, btn, pop, view: c.view, target: c.name, isChat2: true }; S.menuSession = c.name; }
-  else { S.menuReq = { rid, btn }; S.menuSession = S.attached; }
-  btn.setAttribute("aria-expanded", "true");
+  const info = statusInfo(c.view), pop = c.pop;
+  if (!info || !pop) return;
+  claimMenu(btn, c, pop, { rid: `st${Date.now()}` });
   pop.classList.add("mmstatus");
-  const pct = parseContextPct(info.context);
-  const rows = [];
-  if (info.context.length || pct != null) {
-    const label = info.context.map((x) => x.replace(/^(?:ctx|context)\s*/i, "")).join(" · ") || `${pct}% used`;
-    rows.push(h("div", { class: "sthead" },
-      h("span", { class: "stlabel" }, "Context"),
-      h("span", { class: "stval" }, label)));
-    if (pct != null) {
-      rows.push(h("div", { class: "sttrack" },
-        h("div", {
-          class: `stfill${pct >= 90 ? " danger" : pct >= 70 ? " warn" : ""}`,
-          style: `width: ${Math.min(100, Math.max(2, pct))}%`,
-        })));
-    }
-  }
-  const extra = [...(info.limits || []), ...(info.cost || [])];
-  if (extra.length) {
-    rows.push(h("div", { class: "stmeta" }, ...extra.map((t) => h("span", { class: "stchip" }, t))));
-  }
-  const effortRaw = (c.msgbar?.querySelector('button[data-cmd="/effort"]')?.dataset.raw || "").toLowerCase();
-  const rest = [
-    ...(info.folder ? [info.folder] : []),
-    ...(info.host ? [info.host] : []),
-    ...(info.other || []).filter((v) => v && v.toLowerCase() !== effortRaw),
-  ];
-  if (rest.length) {
-    rows.push(h("div", { class: "stsub" }, rest.join(" · ")));
-  }
-  rows.push(h("div", { class: "stacts" },
-    h("button", {
-      type: "button",
-      class: "stbtn",
-      onclick: () => {
-        closeMenu();
-        if (!sendToCtx(c, "/compact")) toast("Chat not connected yet");
-      },
-    }, "Compact")));
-  pop.replaceChildren(...rows);
+  const compact = h("button", { type: "button", class: "stbtn", onclick: () => { closeMenu(); sendOrToast(c, "/compact"); } }, "Compact");
+  pop.replaceChildren(...statusRows(info, keyRaw(c.msgbar, "/effort").toLowerCase()), h("div", { class: "stacts" }, compact));
   pop.hidden = false;
   placeMenu();
 }
-$("#statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget, paneCtx(false)));
-$("#chat2statusring")?.addEventListener("click", (e) => openStatusPopover(e.currentTarget, paneCtx(true)));
-async function openAttachPicker(btn, ctx = null) {
+
+/** @typedef {{ c: ComposerCtx; target: string; rid: string; pop: HTMLElement; open: boolean; loading: boolean; query: string;
+ *   wrap: HTMLElement; search: HTMLInputElement; list: HTMLElement; badge: HTMLElement }} ShelfPick */
+/** @param {HTMLElement} btn @param {ComposerCtx} c */
+function openAttachPicker(btn, c) {
   if (S.menuReq?.btn === btn) { closeMenu(); return; }
   showHarness(false);
   closeAllPalettes();
   closeMenu();
-  const c = ctx || ctxFromBtn(btn);
   const target = c.name, pop = c.pop;
   if (!target || !pop) return;
   const rid = `ap${Date.now()}`;
-  if (c.isChat2) { S.menuReq = { rid, btn, pop, view: c.view, target, isChat2: true }; S.menuSession = target; }
-  else { S.menuReq = { rid, btn }; S.menuSession = S.attached; }
-  btn.setAttribute("aria-expanded", "true");
-  let shelfExpanded = false, query = "", shelfLoading = false;
-  const shelfWrap = h("div", { class: "mmlist", hidden: "" });
-  const uploadBtn = h("button", {
-    type: "button",
-    class: "mmitem mmaction",
-    onclick: () => { closeMenu(); c.upfile?.click(); },
-  }, h("span", { class: "mmitemname" }, "Upload files from device…"));
-  const shelfBtn = h("button", {
-    type: "button",
-    class: "mmitem",
-    onclick: async () => {
-      shelfExpanded = !shelfExpanded;
-      shelfBtn.querySelector(".mmbadge").textContent = shelfExpanded ? "▾" : "▸";
-      shelfWrap.hidden = !shelfExpanded;
-      if (shelfExpanded) {
-        pop.classList.add("mmwide");
-        if (!shelfLive.length && !shelfLoading) {
-          shelfLoading = true;
-          shelfWrap.replaceChildren(h("div", { class: "mmnote" }, "Loading Shelf…"));
-          placeMenu();
-          await loadShelf();
-          shelfLoading = false;
-          if (S.menuReq?.rid !== rid) return;
-        }
-        renderShelf();
-      } else {
-        pop.classList.remove("mmwide");
-        placeMenu();
-      }
-    },
-  }, h("span", { class: "mmitemname" }, "Attach from Shelf"), h("span", { class: "mmbadge" }, "▸"));
-  const search = h("input", { class: "mmsearch", type: "search", placeholder: "Filter shelf items…", autocomplete: "off" });
-  const list = h("div", { class: "mmlist" });
-  const kindIcon = (it) => it.kind === "doc" ? "📄" : it.kind === "link" ? "🔗" : "💬";
-  const renderShelf = () => {
-    const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
-    const q = query.trim().toLowerCase();
-    const matched = q ? items.filter((it) => `${it.title || ""} ${it.file?.name || ""} ${it.url || ""}`.toLowerCase().includes(q)) : items;
-    const curAttaches = c.isChat2 ? (sessionAttaches.get(target) || []) : attachedItems;
-    const rows = [];
-    if (!matched.length) {
-      rows.push(h("div", { class: "mmnote" }, items.length ? "No matching shelf items" : "Shelf is empty"));
-    } else {
-      for (const it of matched.slice(0, 40)) {
-        const added = curAttaches.some((a) => a.id === it.id);
-        const title = it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
-        rows.push(h("button", {
-          type: "button",
-          class: `mmitem${added ? " added" : ""}`,
-          onclick: () => { attachFromShelf(it.id, target); renderShelf(); toast(`Attached: ${title}`); },
-        }, h("span", { class: "mmitemname" }, `${kindIcon(it)} ${title}`), added ? h("span", { class: "mmbadge" }, "added") : ""));
-      }
-    }
-    list.replaceChildren(...rows);
-    shelfWrap.replaceChildren(...(items.length > 4 ? [search] : []), list);
-    placeMenu();
-    if (items.length > 4 && document.activeElement !== search) search.focus();
-  };
-  search.oninput = () => { query = search.value; renderShelf(); };
-  pop.replaceChildren(uploadBtn, shelfBtn, shelfWrap);
+  claimMenu(btn, c, pop, { rid });
+  /** @type {ShelfPick} */
+  const sp = { c, target, rid, pop, open: false, loading: false, query: "", wrap: h("div", { class: "mmlist", hidden: "" }),
+    search: h("input", { class: "mmsearch", type: "search", placeholder: "Filter shelf items…", autocomplete: "off" }),
+    list: h("div", { class: "mmlist" }), badge: h("span", { class: "mmbadge" }, "▸") };
+  sp.search.oninput = () => { sp.query = sp.search.value; renderShelfPick(sp); };
+  const upload = h("button", { type: "button", class: "mmitem mmaction", onclick: () => { closeMenu(); c.upfile?.click(); } },
+    h("span", { class: "mmitemname" }, "Upload files from device…"));
+  const shelf = h("button", { type: "button", class: "mmitem", onclick: () => void toggleShelfPick(sp) },
+    h("span", { class: "mmitemname" }, "Attach from Shelf"), sp.badge);
+  pop.replaceChildren(upload, shelf, sp.wrap);
   pop.hidden = false;
   placeMenu();
 }
+/** @param {ShelfPick} sp */
+async function toggleShelfPick(sp) {
+  sp.open = !sp.open;
+  sp.badge.textContent = sp.open ? "▾" : "▸";
+  sp.wrap.hidden = !sp.open;
+  if (!sp.open) { sp.pop.classList.remove("mmwide"); placeMenu(); return; }
+  sp.pop.classList.add("mmwide");
+  if (!shelfLive.length && !sp.loading) {
+    sp.loading = true;
+    sp.wrap.replaceChildren(h("div", { class: "mmnote" }, "Loading Shelf…"));
+    placeMenu();
+    await loadShelf();
+    sp.loading = false;
+    if (S.menuReq?.rid !== sp.rid) return;
+  }
+  renderShelfPick(sp);
+}
+/** @type {Partial<Record<ShelfKind, string>>} */
+const KIND_ICON = { doc: "📄", link: "🔗" };
+/** @param {ShelfItem} it */
+const shelfTitle = (it) => it.title || it.file?.name || (it.text || "").split("\n")[0].slice(0, 60) || "untitled";
+/** @param {ShelfPick} sp */
+function renderShelfPick(sp) {
+  const items = shelfLive.filter((x) => !x.deleted && x.kind !== "folder");
+  const q = sp.query.trim().toLowerCase();
+  const matched = q ? items.filter((it) => `${it.title || ""} ${it.file?.name || ""} ${it.url || ""}`.toLowerCase().includes(q)) : items;
+  const cur = attachItemsOf(sp.target);
+  sp.list.replaceChildren(...(matched.length ? matched.slice(0, 40).map((it) => {
+    const added = cur.some((a) => a.id === it.id), title = shelfTitle(it);
+    return h("button", { type: "button", class: `mmitem${added ? " added" : ""}`,
+      onclick: () => { attachFromShelf(it.id, sp.target); renderShelfPick(sp); toast(`Attached: ${title}`); },
+    }, h("span", { class: "mmitemname" }, `${KIND_ICON[it.kind] || "💬"} ${title}`), added ? h("span", { class: "mmbadge" }, "added") : "");
+  }) : [h("div", { class: "mmnote" }, items.length ? "No matching shelf items" : "Shelf is empty")]));
+  sp.wrap.replaceChildren(...(items.length > 4 ? [sp.search] : []), sp.list);
+  placeMenu();
+  if (items.length > 4 && document.activeElement !== sp.search) sp.search.focus();
+}
+/** @param {Session | undefined} s */
+const canMoveHost = (s) => Boolean(s?.chat && AGENT_TYPES.includes(s.type) && s.type !== "agy");
+/** @param {HTMLElement} btn */
 function openChat2Harness(btn) {
   if (S.menuReq?.btn === btn) { closeMenu(); return; }
   showHarness(false);
   closeAllPalettes();
   closeMenu();
-  const c = paneCtx(true);
-  const target = c.name, pop = c.pop;
+  const c = paneCtx("chat2"), target = c.name, pop = c.pop;
   if (!target || !pop) return;
+  claimMenu(btn, c, pop, { rid: `h2${Date.now()}` });
   const cur = S.sessions.find((x) => x.name === target);
-  const rid = `h2${Date.now()}`;
-  S.menuReq = { rid, btn, pop, view: c.view, target, isChat2: true }; S.menuSession = target;
-  btn.setAttribute("aria-expanded", "true");
+  /** @param {string} label @param {() => void} fn */
   const item = (label, fn) => h("button", { type: "button", onclick: () => { closeMenu(); fn(); } }, label);
-  const rows = [
-    item("Compact", () => { if (!sendToCtx(c, "/compact")) toast("Chat not connected yet"); }),
-    item("Resume", () => {
-      const b = document.createElement("button");
-      b.dataset.cmd = "/resume";
-      Object.assign(b, { _menuCtx: c, getBoundingClientRect: () => btn.getBoundingClientRect(), closest: () => null });
-      openMenu(b);
-    }),
-    item("New", () => { if (!sendToCtx(c, "/new")) toast("Chat not connected yet"); }),
-  ];
-  if (cur?.type === "opencode") rows.push(item("Sampling", () => openSamplingFor(target)));
-  rows.push(
+  pop.replaceChildren(
+    item("Compact", () => sendOrToast(c, "/compact")),
+    item("Resume", () => openMenu(resumeAnchor(btn), c)),
+    item("New", () => sendOrToast(c, "/new")),
+    ...(cur?.type === "opencode" ? [item("Sampling", () => void openSamplingFor(target))] : []),
     item("Project", () => openProjectFor(target)),
-    item("Restart", () => restartSession(target)),
-    item("Copy text", () => copySessionText(target)),
+    item("Restart", () => void restartSession(target)),
+    item("Copy text", () => void copySessionText(target)),
+    ...(canMoveHost(cur) ? [item("Move host", () => void openMoveHostFor(target))] : []),
   );
-  if (cur && cur.chat && AGENT_TYPES.includes(cur.type) && cur.type !== "agy") {
-    rows.push(item("Move host", () => openMoveHostFor(target)));
-  }
-  pop.replaceChildren(...rows);
   pop.hidden = false;
   placeMenu();
 }
-$("#chat2harnessbtn")?.addEventListener("click", (e) => openChat2Harness(e.currentTarget));
+// Resume's list opens under the ⋯ button, as if it came from a Resume key there.
+/** @param {HTMLElement} btn */
+function resumeAnchor(btn) {
+  const b = h("button", { type: "button" });
+  b.dataset.cmd = "/resume";
+  b.getBoundingClientRect = () => btn.getBoundingClientRect();
+  return b;
+}
+for (const key of COMPOSER_KEYS) {
+  const ring = $(PANES[key].ring), up = $(PANES[key].upbtn);
+  ring?.addEventListener("click", () => openStatusPopover(ring, paneCtx(key)));
+  up?.addEventListener("click", () => openAttachPicker(up, paneCtx(key)));
+}
+const chat2Harness = $("#chat2harnessbtn");
+chat2Harness?.addEventListener("click", () => openChat2Harness(chat2Harness));
+
+// ---- option menus the agent answers (/model, /effort, /mode, /resume...), cached per host, agent and key ----
+/** @typedef {{ title: string; options: string[]; at: number }} MenuEntry */
+/** @type {Map<string, MenuEntry>} */
 const menuCache = new Map();
+/** @type {Map<string, { value: string; cacheKey?: string; view: ChatView | null; at: number }>} */
 const pendingMenuPicks = new Map();
 const MENU_CACHE_KEY = "deck-menu-cache";
-function readStoredMenus() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MENU_CACHE_KEY) || "{}");
-    return raw && typeof raw === "object" ? raw : {};
-  } catch { return {}; }
-}
-function menuCacheKey(btn, target = S.attached) {
-  const cmd = btn?.dataset?.cmd || "";
+/** @returns {Record<string, Partial<MenuEntry> | undefined>} */
+const readStoredMenus = () => readJson(MENU_CACHE_KEY, {});
+/** @param {string} cmd @param {string | null} target */
+function menuCacheKey(cmd, target) {
   if (cmd === "/resume") return `resume|${target || ""}`;
   const cur = S.sessions.find((x) => x.name === target);
-  return `${hostOf(target) || "local"}|${cur?.type || ""}|${cmd}`;
+  return `${hostOf(target || "") || "local"}|${cur?.type || ""}|${cmd}`;
 }
+/** @param {string} key */
 function getCachedMenu(key) {
-  let hit = menuCache.get(key);
+  const hit = menuCache.get(key);
   if (hit) return hit;
   const stored = readStoredMenus()[key];
-  if (stored && Array.isArray(stored.options) && stored.options.length) {
-    hit = { title: stored.title || "", options: stored.options, at: Number(stored.at) || 0 };
-    menuCache.set(key, hit);
-    return hit;
-  }
-  return null;
+  if (!Array.isArray(stored?.options) || !stored.options.length) return null;
+  const entry = { title: stored.title || "", options: stored.options, at: Number(stored.at) || 0 };
+  menuCache.set(key, entry);
+  return entry;
 }
+/** @param {Record<string, { at?: number } | undefined>} all @param {number} max */
+function dropOldest(all, max) {
+  const keys = Object.keys(all);
+  if (keys.length <= max) return;
+  keys.sort((a, b) => (all[a]?.at || 0) - (all[b]?.at || 0));
+  for (const old of keys.slice(0, keys.length - max)) delete all[old];
+}
+/** @param {string} key @param {string} title @param {string[]} options */
 function saveCachedMenu(key, title, options) {
   const entry = { title: title || "", options: [...options], at: Date.now() };
   menuCache.set(key, entry);
-  try {
-    const all = readStoredMenus();
-    all[key] = entry;
-    // Cap stored keys so localStorage stays compact across many sessions.
-    const keys = Object.keys(all);
-    if (keys.length > 48) {
-      keys.sort((a, b) => (all[a]?.at || 0) - (all[b]?.at || 0));
-      for (const old of keys.slice(0, keys.length - 48)) delete all[old];
-    }
-    localStorage.setItem(MENU_CACHE_KEY, JSON.stringify(all));
-  } catch { /* private mode / quota */ }
+  const all = readStoredMenus();
+  all[key] = entry;
+  dropOldest(all, 48); // keeps localStorage small across many sessions
+  writeJson(MENU_CACHE_KEY, all);
 }
+/** @param {string} key @param {EventOf<"menu">} ev @param {string[]} options */
+function cacheMenu(key, ev, options) { if (options.length) saveCachedMenu(key, ev.title || "", options); }
+/** @param {MenuReq} req @param {string} o */
+function pickMenuOption(req, o) {
+  const v = req.view || S.chatView;
+  if (!req.liveId) pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, view: v, at: Date.now() });
+  else if (!queueChatPayload(v, { t: "answer", id: req.liveId, value: o })) { toast("Chat not connected yet"); return; }
+  closeMenu();
+}
+/** @param {HTMLElement} pop @param {MenuReq} req @param {string} title @param {string[]} options */
 function renderMenuOptions(pop, req, title, options) {
   const sig = `${title || ""}\0${options.join("\0")}`;
   if (pop.dataset.sig === sig && pop.querySelector("button")) return;
   pop.dataset.sig = sig;
   pop.replaceChildren(
     ...(title ? [h("div", { class: "mmtitle" }, title)] : []),
-    ...options.map((o) => h("button", { type: "button", onclick: () => {
-      const targetView = req.view || S.chatView;
-      if (req.liveId) {
-        if (!queueChatPayload(targetView, { t: "answer", id: req.liveId, value: o })) return toast("Chat not connected yet");
-      } else {
-        pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, view: targetView, at: Date.now() });
-      }
-      closeMenu();
-    } }, o.trim())),
+    ...options.map((o) => h("button", { type: "button", onclick: () => pickMenuOption(req, o) }, o.trim())),
   );
   placeMenu();
 }
-function openMenu(btn) {
+/** @param {HTMLElement} btn @param {ComposerCtx} [c] */
+function openMenu(btn, c = ctxFromBtn(btn)) {
+  const cmd = btn.dataset.cmd || "";
   showHarness(false);
   closeSlash();
   closeMenu();
-  const ctx = btn?._menuCtx || (btn?.closest?.("#chat2say") ? paneCtx(true) : null);
-  const cmd = btn?.dataset?.cmd || "";
-  const target = ctx?.name ?? S.attached;
-  const v = ctx?.view ?? S.chatView;
-  const pop = ctx?.pop ?? $("#msgmenu");
-  const isChat2 = Boolean(ctx?.isChat2);
-  if (isDraft(target)) {
-    if (cmd === "/model") { openModelPicker(btn, ctx); return; }
-    if (cmd === "/effort" || cmd === "/thinking") {
-      const d = getDraft(target);
-      const req = { rid: `dm${Date.now()}`, btn, pop, view: v, target, isChat2, cacheKey: "", liveId: null, answered: true };
-      S.menuReq = req; S.menuSession = target;
-      btn.setAttribute("aria-expanded", "true");
-      pop.dataset.sig = "";
-      const levels = AGENTS.find((a) => a.id === d?.type)?.effort || [];
-      if (levels.length) {
-        pop.replaceChildren(
-          h("div", { class: "mmtitle" }, "Effort"),
-          ...levels.map((lvl) => h("button", { type: "button", onclick: () => {
-            patchSession(target, { effort: lvl });
-            renderDraftStatus(target);
-            closeMenu();
-          } }, lvl)),
-        );
-      } else {
-        pop.replaceChildren(h("div", { class: "mmnote" }, "No effort options for this agent"));
-      }
-      pop.hidden = false;
-      placeMenu();
-      return;
-    }
-  }
-  const rid = `m${Date.now()}`;
+  const pop = c.pop;
+  if (!pop) return;
+  const draft = Boolean(c.name && isDraft(c.name));
+  if (draft && cmd === "/model") { void openModelPicker(btn, c); return; }
+  if (draft && (cmd === "/effort" || cmd === "/thinking")) { openDraftEffort(btn, c, pop); return; }
+  openAgentMenu(btn, c, pop, cmd);
+}
+// A draft has no agent yet, so its effort levels come from the agent spec.
+/** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop */
+function openDraftEffort(btn, c, pop) {
+  const target = c.name || "";
+  claimMenu(btn, c, pop, { rid: `dm${Date.now()}`, cacheKey: "", liveId: null, answered: true });
+  pop.dataset.sig = "";
+  const levels = AGENTS.find((a) => a.id === getDraft(target)?.type)?.effort || [];
+  const pick = (/** @type {string} */ lvl) => { patchSession(target, { effort: lvl }); renderDraftStatus(target); closeMenu(); };
+  pop.replaceChildren(...(levels.length
+    ? [h("div", { class: "mmtitle" }, "Effort"), ...levels.map((lvl) => h("button", { type: "button", onclick: () => pick(lvl) }, lvl))]
+    : [h("div", { class: "mmnote" }, "No effort options for this agent")]));
+  pop.hidden = false;
+  placeMenu();
+}
+/** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop @param {string} cmd */
+function openAgentMenu(btn, c, pop, cmd) {
+  const rid = `m${Date.now()}`, target = c.name, v = c.view;
+  /** @type {OutMsg} */
   const payload = { t: "menu", text: cmd, rid };
   if (!queueChatPayload(v, payload)) { toast("Chat not connected yet"); return; }
-  const cacheKey = menuCacheKey(btn, target);
-  const req = { rid, btn, pop, view: v, target, isChat2, cacheKey, liveId: null, answered: false };
-  S.menuReq = req; S.menuSession = target;
-  btn.setAttribute("aria-expanded", "true");
+  const cacheKey = menuCacheKey(cmd, target);
+  const req = claimMenu(btn, c, pop, { rid, cacheKey, liveId: null, answered: false });
   pop.dataset.sig = "";
   const cached = getCachedMenu(cacheKey);
-  if (cached?.options?.length) {
-    pop.hidden = false;
-    renderMenuOptions(pop, req, cached.title, cached.options);
-  } else {
-    pop.replaceChildren(h("div", { class: "mmnote" }, "…"));
-    pop.hidden = false;
-    placeMenu();
-  }
-  if (isDraft(target)) {
-    materializeDraft(target, { text: "" }).then((real) => {
-      if (!real) {
-        const i = v?.outbox?.indexOf(payload) ?? -1;
-        if (i >= 0) v.outbox.splice(i, 1);
-        if (S.menuReq?.rid === rid) closeMenu();
-      }
+  pop.hidden = false;
+  if (cached) renderMenuOptions(pop, req, cached.title, cached.options);
+  else { pop.replaceChildren(h("div", { class: "mmnote" }, "…")); placeMenu(); }
+  if (target && v && isDraft(target)) {
+    void materializeDraft(target, { text: "" }).then((real) => {
+      if (real) return;
+      unqueue(v, payload);
+      if (S.menuReq?.rid === rid) closeMenu();
     });
   }
-  setTimeout(() => {
-    if (pendingMenuPicks.has(rid)) pendingMenuPicks.delete(rid);
-    if (S.menuReq?.rid === rid && !S.menuReq.answered && !pop.querySelector("button")) {
-      pop.replaceChildren(h("div", { class: "mmnote" }, "No answer: Harness → Restart gives this chat the menus"));
-      placeMenu();
-    }
-  }, 30000);
+  setTimeout(() => menuTimedOut(rid, pop), 30000);
 }
-function fillMenu(ev) {
+/** @param {string} rid @param {HTMLElement} pop */
+function menuTimedOut(rid, pop) {
+  pendingMenuPicks.delete(rid);
+  if (S.menuReq?.rid !== rid || S.menuReq.answered || pop.querySelector("button")) return;
+  pop.replaceChildren(h("div", { class: "mmnote" }, "No answer: Harness → Restart gives this chat the menus"));
+  placeMenu();
+}
+/** @param {string[]} options @param {string} want */
+const matchOption = (options, want) => options.find((o) => o === want) || options.find((o) => o.trim() === want.trim());
+// A pick made from the cached list before the agent's menu came: answer it now with the matching option.
+/** @param {EventOf<"menu">} ev @param {string[]} options */
+function answerPendingPick(ev, options) {
   const pending = pendingMenuPicks.get(ev.rid);
-  if (pending) {
-    pendingMenuPicks.delete(ev.rid);
-    if (pending.cacheKey && ev.options?.length) saveCachedMenu(pending.cacheKey, ev.title || "", ev.options);
-    const sock = pending.view?.socket || S.ws;
-    if (ev.id && ev.options?.length && sock?.readyState === 1) {
-      const exact = ev.options.find((o) => o === pending.value) || ev.options.find((o) => o.trim() === pending.value.trim());
-      if (exact) sock.send(JSON.stringify({ t: "answer", id: ev.id, value: exact }));
-    }
-  }
-  if (!S.menuReq || S.menuReq.rid !== ev.rid) return;
-  S.menuReq.answered = true;
-  S.menuReq.liveId = ev.id || null;
-  const pop = S.menuReq.pop || $("#msgmenu");
-  if (ev.options?.length) {
-    if (S.menuReq.cacheKey) saveCachedMenu(S.menuReq.cacheKey, ev.title || "", ev.options);
-    renderMenuOptions(pop, S.menuReq, ev.title || "", ev.options);
-  } else {
-    pop.dataset.sig = "";
-    pop.replaceChildren(h("div", { class: "mmnote" }, ev.message || "Nothing to choose from"));
-    placeMenu();
-  }
+  if (!pending) return;
+  pendingMenuPicks.delete(ev.rid);
+  if (pending.cacheKey) cacheMenu(pending.cacheKey, ev, options);
+  const sock = pending.view?.socket || S.ws, exact = matchOption(options, pending.value);
+  if (!ev.id || !exact || sock?.readyState !== 1) return;
+  /** @type {OutMsg} */
+  const answer = { t: "answer", id: ev.id, value: exact };
+  sock.send(JSON.stringify(answer));
 }
-function placeMenu() {
-  const { btn, pop: reqPop } = S.menuReq || {}, pop = reqPop || $("#msgmenu"), box = pop?.parentElement;
-  if (!btn || !pop || !box) return;
-  const b = btn.getBoundingClientRect(), o = box.getBoundingClientRect();
-  const right = !!btn.closest?.(".mbr") && wide.matches, l = (b.left - o.left) / uiZoom(), r = (o.right - b.right) / uiZoom();
-  pop.style.left = right ? "auto" : `${Math.max(0, l)}px`;
-  pop.style.right = right ? `${Math.max(0, r)}px` : "auto";
-  if (right) {
-    const overL = (o.left - pop.getBoundingClientRect().left) / uiZoom();
-    if (overL > 0) pop.style.right = `${Math.max(0, r - overL)}px`;
-  } else {
-    const over = (pop.getBoundingClientRect().right - o.right) / uiZoom();
-    if (over > 0) pop.style.left = `${Math.max(0, l - over)}px`;
+/** @param {EventOf<"menu">} ev */
+function fillMenu(ev) {
+  const options = ev.options || [];
+  answerPendingPick(ev, options);
+  const req = S.menuReq;
+  if (req?.rid !== ev.rid) return;
+  req.answered = true;
+  req.liveId = ev.id || null;
+  if (options.length) {
+    if (req.cacheKey) cacheMenu(req.cacheKey, ev, options);
+    renderMenuOptions(req.pop, req, ev.title || "", options);
+    return;
   }
+  req.pop.dataset.sig = "";
+  req.pop.replaceChildren(h("div", { class: "mmnote" }, ev.message || "Nothing to choose from"));
+  placeMenu();
+}
+// Keys on the right of a wide key row open their menu leftwards; either way the menu stays inside the composer.
+function placeMenu() {
+  const req = S.menuReq, pop = req?.pop, box = pop?.parentElement;
+  if (!req || !pop || !box) return;
+  const b = req.btn.getBoundingClientRect(), o = box.getBoundingClientRect();
+  if (req.btn.closest(".mbr") && wide.matches) alignMenuRight(pop, (o.right - b.right) / uiZoom(), o);
+  else alignMenuLeft(pop, (b.left - o.left) / uiZoom(), o);
+}
+/** @param {HTMLElement} pop @param {number} l @param {DOMRect} o */
+function alignMenuLeft(pop, l, o) {
+  pop.style.left = `${Math.max(0, l)}px`;
+  pop.style.right = "auto";
+  const over = (pop.getBoundingClientRect().right - o.right) / uiZoom();
+  if (over > 0) pop.style.left = `${Math.max(0, l - over)}px`;
+}
+/** @param {HTMLElement} pop @param {number} r @param {DOMRect} o */
+function alignMenuRight(pop, r, o) {
+  pop.style.left = "auto";
+  pop.style.right = `${Math.max(0, r)}px`;
+  const overL = (o.left - pop.getBoundingClientRect().left) / uiZoom();
+  if (overL > 0) pop.style.right = `${Math.max(0, r - overL)}px`;
 }
 function closeMenu() {
   for (const pop of [S.menuReq?.pop, $("#msgmenu"), $("#chat2msgmenu")]) {
@@ -873,151 +847,183 @@ function closeMenu() {
     pop.hidden = true;
     pop.classList.remove("mmwide", "mmpicker", "mmstatus");
   }
-  S.menuReq?.btn?.setAttribute?.("aria-expanded", "false");
+  S.menuReq?.btn.setAttribute("aria-expanded", "false");
   S.menuReq = null;
 }
+
+// ---- Harness (main Chat's ⋯) and its dialogs ----
+/** @param {boolean} on */
 function showHarness(on) {
   if (on) { closeMenu(); closeSlash(); }
-  const cur = S.sessions.find((x) => x.name === S.attached);
-  const isAgy = cur?.type === "agy";
-  const hasMode = Boolean(cur?.type && cur.type !== "pi");
-  const isOrch = isAgy && !!S.chatView?.orchestrator;
-  for (const b of document.querySelectorAll("#harness .chatonly")) {
-    b.hidden = !S.chatView
-      || (b.classList.contains("agyonly") && !isAgy)
-      || (b.classList.contains("modeonly") && !hasMode)
-      || (b.classList.contains("orchonly") && !isOrch)
-      || (b.classList.contains("noorch") && isOrch);
-  }
-  $("#sampling").hidden = cur?.type !== "opencode";
-  $("#harness").hidden = !on;
-  $("#harnessbtn").setAttribute("aria-expanded", on);
+  const curType = S.sessions.find((x) => x.name === S.attached)?.type || "";
+  const isOrch = curType === "agy" && Boolean(S.chatView?.orchestrator);
+  syncToolbarVisibility(document.querySelectorAll("#harness .chatonly"), Boolean(S.chatView), curType, isOrch);
+  const sampling = $("#sampling");
+  if (sampling) sampling.hidden = curType !== "opencode";
+  harnessEl.hidden = !on;
+  $("#harnessbtn")?.setAttribute("aria-expanded", String(on));
 }
-$("#harnessbtn").onclick = () => showHarness($("#harness").hidden);
+const harnessBtn = $("#harnessbtn");
+if (harnessBtn) harnessBtn.onclick = () => showHarness(harnessEl.hidden);
+
+const sampDlg = /** @type {HTMLDialogElement} */ ($("#sampdlg"));
+const sampForm = /** @type {HTMLFormElement} */ ($("#sampform"));
+const sampErr = /** @type {HTMLElement} */ ($("#samperr"));
+/** @param {string} name */
+const sampField = (name) => /** @type {HTMLInputElement} */ (sampForm.querySelector(`[name="${name}"]`));
+/** @param {string | null} target */
 async function openSamplingFor(target) {
   showHarness(false);
   if (!target) return;
-  const at = hostBase(hostOf(target)), f = $("#sampform").elements;
-  $("#samperr").textContent = "";
-  $("#samphost").textContent = hostOf(target);
+  const at = hostBase(hostOf(target));
+  sampErr.textContent = "";
+  const hostEl = $("#samphost");
+  if (hostEl) hostEl.textContent = hostOf(target);
   try {
-    const { sampling = {} } = await api("GET", `${at}/api/settings`);
-    for (const a of ["plan", "build"]) for (const k of ["temperature", "top_p", "top_k"]) f[`${a}-${k}`].value = sampling[a]?.[k] ?? "";
-  } catch (err) { toast(err.message); return; }
-  $("#sampdlg").dataset.at = at;
-  $("#sampdlg").showModal();
+    /** @type {{ sampling?: Record<string, Record<string, unknown> | undefined> }} */
+    const res = await apiAs("GET", `${at}/api/settings`);
+    const sampling = res.sampling || {};
+    for (const a of ["plan", "build"]) for (const k of ["temperature", "top_p", "top_k"]) sampField(`${a}-${k}`).value = String(sampling[a]?.[k] ?? "");
+  } catch (err) { toast(errText(err)); return; }
+  sampDlg.dataset.at = at;
+  sampDlg.showModal();
 }
-$("#sampling").onclick = () => openSamplingFor(S.attached);
-$("#sampform").addEventListener("change", async (e) => {
-  const [agent, k] = e.target.name.split("-");
-  $("#samperr").textContent = "";
+/** @param {HTMLInputElement} input */
+async function saveSampling(input) {
+  const [agent, k] = input.name.split("-");
+  sampErr.textContent = "";
   try {
-    await api("PUT", `${$("#sampdlg").dataset.at}/api/settings`, { sampling: { [agent]: { [k]: e.target.value.trim() } } });
-  } catch (err) { $("#samperr").textContent = err.message; }
-});
-$("#sampform").onsubmit = (e) => { e.preventDefault(); document.activeElement?.blur(); };
-$("#sampclose").onclick = () => $("#sampdlg").close();
+    await api("PUT", `${sampDlg.dataset.at || ""}/api/settings`, { sampling: { [agent]: { [k]: input.value.trim() } } });
+  } catch (err) { sampErr.textContent = errText(err); }
+}
+const samplingBtn = $("#sampling");
+if (samplingBtn) samplingBtn.onclick = () => void openSamplingFor(S.attached);
+sampForm.addEventListener("change", (e) => void saveSampling(/** @type {HTMLInputElement} */ (e.target)));
+sampForm.onsubmit = (e) => { e.preventDefault(); /** @type {HTMLElement | null} */ (document.activeElement)?.blur(); };
+$("#sampclose")?.addEventListener("click", () => sampDlg.close());
+
+const projDlg = /** @type {HTMLDialogElement} */ ($("#projdlg"));
+const projForm = /** @type {HTMLFormElement} */ ($("#projform"));
+const projErr = /** @type {HTMLElement} */ ($("#projerr"));
+const projInput = /** @type {HTMLInputElement} */ (projForm.querySelector('[name="project"]'));
+/** @param {string | null} target */
 function openProjectFor(target) {
   showHarness(false);
   if (!target) return;
-  const known = new Set([...S.sessions.map((s) => s.project), ...shelfLive.filter((x) => x.main).map((x) => x.project)].filter(Boolean));
-  $("#projlist").replaceChildren(...[...known].sort().map((p) => h("option", { value: p })));
-  $("#projform").elements.project.value = S.sessions.find((x) => x.name === target)?.project || "";
-  $("#projerr").textContent = "";
-  $("#projdlg").dataset.name = target;
-  $("#projdlg").showModal();
+  const known = new Set([...S.sessions.map((s) => s.project), ...shelfLive.filter((x) => x.main).map((x) => x.project)]
+    .flatMap((p) => (p ? [p] : [])));
+  $("#projlist")?.replaceChildren(...[...known].sort((a, b) => Number(a > b) - Number(a < b)).map((p) => h("option", { value: p })));
+  projInput.value = S.sessions.find((x) => x.name === target)?.project || "";
+  projErr.textContent = "";
+  projDlg.dataset.name = target;
+  projDlg.showModal();
 }
-$("#projectbtn").onclick = () => openProjectFor(S.attached);
+/** @param {string} value */
 async function saveProject(value) {
-  const target = $("#projdlg").dataset.name;
-  const v = value.trim(), body = /^([~/]|[A-Za-z]:[\\/])/.test(v) ? { folder: v } : { project: v };
+  const target = projDlg.dataset.name || "";
+  const v = value.trim(), isFolder = /^([~/]|[A-Za-z]:[\\/])/.test(v);
   if (isDraft(target)) {
-    patchSession(target, body.folder ? { cwd: body.folder, folder: body.folder } : { project: body.project });
-    $("#projdlg").close();
+    patchSession(target, isFolder ? { cwd: v, folder: v } : { project: v });
+    projDlg.close();
     return;
   }
   try {
-    await api("PUT", `/api/sessions/${encodeURIComponent(target)}/project`, body);
-  } catch (err) { $("#projerr").textContent = err.message; return; }
-  $("#projdlg").close();
-  poll();
+    await api("PUT", `/api/sessions/${encodeURIComponent(target)}/project`, isFolder ? { folder: v } : { project: v });
+  } catch (err) { projErr.textContent = errText(err); return; }
+  projDlg.close();
+  void poll();
 }
-$("#projform").onsubmit = (e) => { e.preventDefault(); saveProject(e.target.elements.project.value); };
-$("#projreset").onclick = () => saveProject("");
-$("#projclose").onclick = () => $("#projdlg").close();
+const projectBtn = $("#projectbtn");
+if (projectBtn) projectBtn.onclick = () => openProjectFor(S.attached);
+projForm.onsubmit = (e) => { e.preventDefault(); void saveProject(projInput.value); };
+$("#projreset")?.addEventListener("click", () => void saveProject(""));
+$("#projclose")?.addEventListener("click", () => projDlg.close());
 
-// ---- Harness actions ----
+/** @param {string | null} target */
 async function restartSession(target) {
   showHarness(false);
-  if (!target) return toast("No session open");
-  if (isDraft(target)) return toast("Send a message first to start this chat");
+  if (!target) { toast("No session open"); return; }
+  if (isDraft(target)) { toast("Send a message first to start this chat"); return; }
   try { await api("POST", `/api/sessions/${encodeURIComponent(target)}/restart`); toast("Restarting…"); }
-  catch (e) { toast(e.message); }
+  catch (e) { toast(errText(e)); }
 }
+const copyDlg = /** @type {HTMLDialogElement} */ ($("#copy"));
+const copyBody = /** @type {HTMLTextAreaElement} */ ($("#copybody"));
+/** @param {string | null} target */
 async function copySessionText(target) {
   showHarness(false);
-  if (!target) return toast("No session open");
-  if (isDraft(target)) return toast("Nothing in this chat yet");
+  if (!target) { toast("No session open"); return; }
+  if (isDraft(target)) { toast("Nothing in this chat yet"); return; }
   try {
-    const { text } = await api("GET", `/api/sessions/${encodeURIComponent(target)}/text`);
-    const body = $("#copybody");
-    body.value = text;
-    $("#copy").showModal();
-    body.scrollTop = body.scrollHeight;
-  } catch (e) { toast(e.message); }
+    /** @type {{ text: string }} */
+    const { text } = await apiAs("GET", `/api/sessions/${encodeURIComponent(target)}/text`);
+    copyBody.value = text;
+    copyDlg.showModal();
+    copyBody.scrollTop = copyBody.scrollHeight;
+  } catch (e) { toast(errText(e)); }
 }
+const moveDlg = /** @type {HTMLDialogElement} */ ($("#movehost"));
+const moveList = /** @type {HTMLElement} */ ($("#movelist"));
+/** @param {string | null} target */
 async function openMoveHostFor(target) {
   showHarness(false);
   const s = S.sessions.find((x) => x.name === target);
-  if (s?.draft) return toast("Send a first message before moving hosts");
-  if (!s || !s.chat || !AGENT_TYPES.includes(s.type) || s.type === "agy") return toast("Move host works in agent chats (except Gemini)");
+  if (s?.draft) { toast("Send a first message before moving hosts"); return; }
+  if (!s || !canMoveHost(s)) { toast("Move host works in agent chats (except Gemini)"); return; }
   await loadHosts();
   const others = hostList.filter((x) => x.name !== s.host);
-  $("#movehost").dataset.name = target;
-  renderList($("#movelist"), others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => moveTo(x.name, target) })), "No other hosts.");
-  $("#movehost").showModal();
+  moveDlg.dataset.name = s.name;
+  renderList(moveList, others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => void moveTo(x.name, s.name) })), "No other hosts.");
+  moveDlg.showModal();
 }
-$("#restartagent").onclick = () => restartSession(S.attached);
-$("#copytext").onclick = () => copySessionText(S.attached);
-$("#movesess").onclick = () => openMoveHostFor(S.attached);
-async function moveTo(host, target = $("#movehost").dataset.name || S.attached) {
-  const name = target;
-  $("#movelist").replaceChildren(h("p", { class: "hint" }, `Moving to ${host}…`));
+for (const [id, run] of /** @type {const} */ ([["#restartagent", restartSession], ["#copytext", copySessionText], ["#movesess", openMoveHostFor]])) {
+  const btn = $(id);
+  if (btn) btn.onclick = () => void run(S.attached);
+}
+/** @param {string} host @param {string} name */
+async function moveTo(host, name) {
+  moveList.replaceChildren(h("p", { class: "hint" }, `Moving to ${host}…`));
   try {
-    const r = await api("POST", `/api/sessions/${encodeURIComponent(name)}/move`, { host });
-    $("#movehost").close();
+    /** @type {{ warning?: string }} */
+    const r = await apiAs("POST", `/api/sessions/${encodeURIComponent(name)}/move`, { host });
+    moveDlg.close();
     toast(`Moved to ${host}: open it there${r.warning ? `. ${r.warning}` : ""}`);
-    await poll(); loadTabTrash();
-  } catch (e) { $("#movehost").close(); toast(e.message); }
+    await poll(); void loadTabTrash();
+  } catch (e) { moveDlg.close(); toast(errText(e)); }
 }
-$("#moveclose").onclick = () => $("#movehost").close();
+$("#moveclose")?.addEventListener("click", () => moveDlg.close());
+const copyAllBtn = $("#copyall");
 document.addEventListener("selectionchange", () => {
-  const body = $("#copybody");
-  if ($("#copy").open) $("#copyall").textContent = body.selectionEnd > body.selectionStart ? "Copy selection" : "Copy all";
+  if (copyDlg.open && copyAllBtn) copyAllBtn.textContent = copyBody.selectionEnd > copyBody.selectionStart ? "Copy selection" : "Copy all";
 });
-$("#copyall").onclick = async () => {
-  const body = $("#copybody");
-  const part = body.selectionEnd > body.selectionStart ? body.value.slice(body.selectionStart, body.selectionEnd) : body.value;
+async function copyAll() {
+  const b = copyBody;
+  const part = b.selectionEnd > b.selectionStart ? b.value.slice(b.selectionStart, b.selectionEnd) : b.value;
   try {
     await copyText(part);
-    toast(part === body.value ? "Copied all" : "Copied selection");
+    toast(part === b.value ? "Copied all" : "Copied selection");
   } catch { toast("Can't copy"); }
-};
+}
+if (copyAllBtn) copyAllBtn.onclick = () => void copyAll();
+
+const MENU_KEEPERS = "#msgmenu, #chat2msgmenu, .msgbar button[data-cmd], #upbtn, #chat2upbtn, #statusring, #chat2statusring, #chat2harnessbtn";
 document.addEventListener("pointerdown", (ev) => {
-  if (!$("#harness").hidden && !ev.target.closest("#harness, #harnessbtn")) showHarness(false);
-  if (S.menuReq && !ev.target.closest("#msgmenu, #chat2msgmenu, .msgbar button[data-cmd], #upbtn, #chat2upbtn, #statusring, #chat2statusring, #chat2harnessbtn")) closeMenu();
-  if (!$("#slashmenu")?.hidden && !ev.target.closest("#slashmenu, #msg")) closePalette("main");
-  if (!$("#chat2slashmenu")?.hidden && !ev.target.closest("#chat2slashmenu, #chat2msg")) closePalette("chat2");
-});
-document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") {
-    if (!$("#slashmenu")?.hidden || !$("#chat2slashmenu")?.hidden) { closeAllPalettes(); return; }
-    if (S.menuReq) { closeMenu(); return; }
-    if (!$("#harness").hidden) { showHarness(false); return; }
-    if (document.querySelector("dialog[open]")) return;
-    if (hasOpenBtw()) { dismissOpenBtw(); }
+  const t = /** @type {Element} */ (ev.target);
+  if (!harnessEl.hidden && !t.closest("#harness, #harnessbtn")) showHarness(false);
+  if (S.menuReq && !t.closest(MENU_KEEPERS)) closeMenu();
+  for (const key of COMPOSER_KEYS) {
+    const { slash, box } = PANES[key];
+    if (!$(slash)?.hidden && !t.closest(`${slash}, ${box}`)) closePalette(key);
   }
 });
+function closeTopLayer() {
+  if (COMPOSER_KEYS.some((key) => !$(PANES[key].slash)?.hidden)) { closeAllPalettes(); return; }
+  if (S.menuReq) { closeMenu(); return; }
+  if (!harnessEl.hidden) { showHarness(false); return; }
+  if (document.querySelector("dialog[open]")) return;
+  if (hasOpenBtw()) { dismissOpenBtw(); }
+}
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeTopLayer(); });
 
 // ---- / slash commands, skills & @ session mentions palette ----
 const SLASH_SKILLS_KEY = "deck-slash-skills";
@@ -2107,8 +2113,10 @@ function withAttached(text) {
   if (!S.chatView) return text;
   return withAttachedItems(text, attachedItems, S.attached);
 }
+/** @param {string | null} name */
+const attachItemsOf = (name) => (!name || name === S.attached ? attachedItems : (sessionAttaches.get(name) || []));
 function withAttachedFor(name, text) {
-  const items = name === S.attached ? attachedItems : (sessionAttaches.get(name) || []);
+  const items = attachItemsOf(name);
   return withAttachedItems(text, items, name);
 }
 function docPart(it, i, target = S.attached) {

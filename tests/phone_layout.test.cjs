@@ -185,21 +185,8 @@ test("a settings reload keeps the open Model menu; opening another session close
   ctx.rule(); assert.equal(closed, 0, "same session: the menu stays open");
   ctx.S.attached = "deck-claude-2"; ctx.rule(); assert.equal(closed, 1, "another session: its menu goes");
   ctx.S.menuReq = null; ctx.rule(); assert.equal(closed, 1, "no menu open: nothing to close");
-  assert.match(app("09-composer.js"), /S\.menuReq = \{ rid, btn \}; S\.menuSession = S\.attached;/);
+  // That a main-chat menu records its session in S.menuSession is checked on the page in composer_menus.test.cjs.
 });
 
-test("a menu on a button far along a phone's key row is pulled back onto the screen", () => {
-  const vm = require("node:vm");
-  const src = fnSrc(app("09-composer.js"), "function placeMenu");
-  const rect = (left, width) => ({ left, right: left + width, width });
-  const box = rect(0, 400), btnRect = rect(260, 50), style = {};
-  const pop = { style, parentElement: { getBoundingClientRect: () => box },
-    getBoundingClientRect: () => rect(parseFloat(style.left) || 0, 220) };
-  const btn = { getBoundingClientRect: () => btnRect, closest: () => null };
-  const ctx = { $: () => pop, S: { menuReq: { btn } }, wide: { matches: false }, uiZoom: () => 1 };
-  vm.runInNewContext(`${src}; this.placeMenu = placeMenu;`, ctx);
-  ctx.placeMenu();
-  assert.equal(style.left, "180px", "right edge on the box's right edge (260 + 220 would end at 480 of 400)");
-  btnRect.left = 20; ctx.placeMenu();
-  assert.equal(style.left, "20px", "a button near the start keeps the menu lined up with it");
-});
+// Pulling a menu back onto a narrow key row is driven on the page in composer_menus.test.cjs.
+

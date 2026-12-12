@@ -66,28 +66,6 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.match(core, /stack\.hidePopover\(\);[\s\S]*?stack\.showPopover\(\)/);
 });
 
-test('09-composer.js saveProject encodes session names in /project PUT URL', async () => {
-  const js = read('deck/static/app/09-composer.js');
-  const fn = js.slice(js.indexOf('async function saveProject('), js.indexOf('$("#projform").onsubmit'));
-  const calls = [];
-  const dlg = { dataset: { name: 'desk/repo name#1' }, close() { dlg.closed = true; } };
-  const ctx = {
-    $: (s) => s === '#projdlg' ? dlg : {},
-    isDraft: () => false,
-    patchSession: () => {},
-    api: async (m, u, b) => { calls.push({ m, u, b }); },
-    poll: () => {},
-  };
-  vm.createContext(ctx);
-  vm.runInContext(`${fn}\nthis.saveProject = saveProject;`, ctx);
-  await ctx.saveProject('~/code/proj');
-  assert.deepEqual(plain(calls), [{
-    m: 'PUT',
-    u: '/api/sessions/desk%2Frepo%20name%231/project',
-    b: { folder: '~/code/proj' },
-  }]);
-});
-
 test('07-chat.js splitAttached handles empty user text and sentTo safely decodes malformed URIs', () => {
   const js = read('deck/static/app/07-chat.js');
   const splitSrc = js.slice(js.indexOf('const ATTACHED ='), js.indexOf('function attachedFold('));
@@ -424,7 +402,7 @@ test('Mode button and /mode slash command are enabled for all permission-capable
   assert.doesNotMatch(html, /data-cmd="\/mode"[^>]*agyonly/);
   assert.match(prefs, /hasMode: Boolean\(curType && curType !== "pi"\)/);
   assert.match(prefs, /cl\.contains\("modeonly"\) && !flags\.hasMode/);
-  assert.match(composer, /const hasMode = Boolean\(cur\?\.type && cur\.type !== "pi"\);/);
+  assert.match(composer, /syncToolbarVisibility\(document\.querySelectorAll\("#harness \.chatonly"\)/);
   assert.match(composer, /name: "mode", desc: "Switch permission or interaction mode", agents: \["agy", "claude", "codex", "opencode", "acp"\], menu: true/);
   assert.match(chat, /"accept-edits": "Accept edits"/);
   assert.match(chat, /"workspace-write": "Workspace write"/);

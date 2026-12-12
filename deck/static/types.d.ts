@@ -111,9 +111,23 @@ type ChatView = {
   restored?: boolean; restoring?: boolean; reconnectTimer?: ReturnType<typeof setTimeout>;
 };
 type MenuReq = {
-  rid: string; btn: HTMLElement; pop?: HTMLElement | null; view?: ChatView | null;
-  target?: string | null; isChat2?: boolean; cacheKey?: string; liveId?: string | null; answered?: boolean;
+  rid: string; btn: HTMLElement; pop: HTMLElement; view: ChatView | null; target: string | null; isChat2: boolean;
+  cacheKey?: string; liveId?: string | null; answered?: boolean;
 };
+
+// ---- composer: the two message boxes (main Chat and split chat), their menus, catalogs and palettes ----
+type ComposerKey = "main" | "chat2";
+type ComposerCtx = {
+  isChat2: boolean; name: string | null; view: ChatView | null; pop: HTMLElement | null; msgbar: HTMLElement | null;
+  bar: HTMLElement | null; upfile: HTMLInputElement | null;
+};
+type ModelInfo = { model?: string; displayName?: string };
+type Provider = { id: string; name: string; glyph?: string; models?: ModelInfo[] };
+type ModelVariant = { effort: string; model: string; displayName: string };
+type ModelGroup = { baseName: string; model: string; variants: ModelVariant[] | null };
+type SlashItem = { kind?: undefined; name: string; desc?: string; description?: string; source?: string; agents?: string[]; menu?: boolean };
+type MentionItem = { kind: "session"; session: Session; name: string; handle: string; desc: string; source: string };
+type PaletteItem = SlashItem | MentionItem;
 
 // ---- single page state object (01-core.js S) ----
 type State = {

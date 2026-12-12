@@ -4,94 +4,87 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../deck/static/screen.js'), 'utf8');
-const body = source.slice(source.indexOf('let via ='), source.indexOf('// ---- phone screen'));
+const NodeEvent = Event; // setupDom puts the stand-in DOM's Event in its place
+const { setupDom, load, tick } = require('./frontend_dom.cjs');
 
-function page(screens, kept = null) {
-  const els = {};
-  const el = (id) => (els[id] ||= { id, hidden: false, disabled: false, children: [], checked: false, clicked: 0,
-    classes: new Set(), classList: { add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); } },
-    click() { this.clicked++; },
-    replaceChildren(...c) { this.children = c; } });
-  const getEl = (id) => { const e = el(id); e.classList._s = e.classes; return e; };
-  const fetches = [];
-  const ctx = {
-    cfg: null, phone: null, wantPhone: false,
-    window: { deckPage: { hostBase: (host) => (!host ? '' : `/peer/${encodeURIComponent(host)}`) } },
-    $: (s) => getEl(s),
-    Option: function (text, value, _d, selected) { Object.assign(this, { text, value, selected }); },
-    localStorage: { getItem: () => kept, setItem() {} },
-    fetch: async (url) => {
-      fetches.push(url);
-      if (url === '/api/hosts') return { json: async () => ({ hosts: [
-        { name: 'home', current: true }, { name: 'desk' }, { name: 'laptop' }, { name: 'down' }] }) };
-      if (url === '/api/screen') return { json: async () => screens.home || { enabled: false } };
-      const host = decodeURIComponent((url.match(/^\/peer\/([^/]+)\/api\/screen$/) || [])[1] || '');
-      if (host === 'down') throw new Error('502');
-      if (host) return { json: async () => screens[host] || { enabled: false } };
-      throw new Error('unexpected ' + url);
-    },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(body.replace('let via = "", screens = [];', 'var via = "", screens = [];') +
-    '\nthis.init = init; this.at = at; this.get = () => ({ via, cfg });', ctx);
-  return { ctx, els, fetches };
+// The Stream tab's host picker (screen.js), on the page. Each case loads screen.js afresh (a new ?case= address) over
+// one shared page; `screens` is what each host's /api/screen says, `kept` the host chosen last time.
+let screens = {};
+const { document, window } = setupDom({
+  fetch: (m, url) => {
+    if (url === '/api/hosts') return { hosts: [{ name: 'home', current: true }, { name: 'desk' }, { name: 'laptop' }, { name: 'down' }] };
+    if (url === '/api/screen') return screens.home || { enabled: false };
+    const host = decodeURIComponent((url.match(/^\/peer\/([^/]+)\/api\/screen$/) || [])[1] || '');
+    if (host === 'down') return { __status: 502 };
+    if (host) return screens[host] || { enabled: false };
+    return undefined;
+  },
+});
+let n = 0;
+async function page(found, kept = null) {
+  screens = found;
+  if (kept) window.localStorage.setItem('deck.screenhost', kept); else window.localStorage.removeItem('deck.screenhost');
+  for (const id of ['#screenhost', '#screentab']) document.querySelector(id).hidden = true;
+  await load(`screen.js?case=${++n}`);
+  await tick(10);
+  const sel = document.querySelector('#screenhost');
+  return { sel, tab: document.querySelector('#screentab'), options: sel.children.map((o) => [o.textContent, o.value]) };
 }
 
 const on = (path = '/vnc/websockify') => ({ enabled: true, path, password: 'x' });
 
 test('the picker lists every host with a screen, this one first, and skips a peer that fails', async () => {
-  const { ctx, els } = page({ home: on(), desk: on() });
-  await ctx.init();
-  assert.deepEqual(els['#screenhost'].children.map((o) => [o.text, o.value]), [['home', ''], ['desk', 'desk']]);
-  assert.equal(els['#screenhost'].hidden, false);
-  assert.equal(els['#screenhost'].disabled, false);
-  assert.equal(ctx.get().via, '');
-  assert.equal(ctx.at('/vnc/websockify'), '/vnc/websockify');
+  const { sel, options } = await page({ home: on(), desk: on() });
+  assert.deepEqual(options, [['home', ''], ['desk', 'desk']]);
+  assert.equal(sel.hidden, false);
+  assert.equal(sel.disabled, false);
+  assert.equal(sel.value, '');
 });
 
 test('a kept choice opens that host, through /peer', async () => {
-  const { ctx } = page({ home: on(), desk: on() }, 'desk');
-  await ctx.init();
-  assert.equal(ctx.get().via, 'desk');
-  assert.equal(ctx.at('/vnc/websockify'), '/peer/desk/vnc/websockify');
+  const { sel } = await page({ home: on(), desk: on() }, 'desk');
+  assert.equal(sel.value, 'desk');
+  assert.ok(window.fetches.some((f) => f.url === '/peer/desk/api/screen/phone'), 'the phone screen is asked of that host');
 });
 
 test('with no screen here, the first other host that has one is shown, as before', async () => {
-  const { ctx, els } = page({ laptop: on() });
-  await ctx.init();
-  assert.equal(ctx.get().via, 'laptop');
-  assert.equal(els['#screenhost'].hidden, false);
-  assert.equal(els['#screenhost'].disabled, true);
+  const { sel } = await page({ laptop: on() });
+  assert.equal(sel.value, 'laptop');
+  assert.equal(sel.hidden, false);
+  assert.equal(sel.disabled, true);
 });
 
 test('only this host has a screen: no picker', async () => {
-  const { ctx, els } = page({ home: on() });
-  await ctx.init();
-  assert.equal(els['#screenhost'].hidden, true);
-  assert.equal(els['#screentab'].hidden, false);
+  const { sel, tab } = await page({ home: on() });
+  assert.equal(sel.hidden, true);
+  assert.equal(tab.hidden, false);
 });
 
 test('no VNC screen anywhere: Stream tab stays hidden', async () => {
-  const { ctx, els } = page({});
-  await ctx.init();
-  assert.equal(els['#screentab'].hidden, true);
+  const { tab } = await page({});
+  assert.equal(tab.hidden, true);
 });
 
+// noVNC comes from the CDN, so this runs screen.js's connection steps in a VM with a stand-in RFB.
 test('Stop shows OFF: the closing connection is no longer current, so its own event is ignored', () => {
-  const src = source.slice(source.indexOf('function status('), source.indexOf('// Stream start and stop'));
-  const els = {};
-  const ctx = { $: (s) => (els[s] ||= { textContent: '' }), rfb: null, closed: 0, resetCalled: 0,
-    resetZoom: () => { ctx.resetCalled++; } };
+  const source = fs.readFileSync(path.join(__dirname, '../deck/static/screen.js'), 'utf8');
+  const src = source.slice(source.indexOf('/** @param {string} text */\nfunction status('), source.indexOf('// Stream start and stop'));
+  const els = { '#screenstatus': { textContent: 'LIVE' }, '#screencontrol': { checked: false } };
+  class FakeRfb extends EventTarget { disconnect() { this.closed = true; } }
+  const ctx = { $: (s) => els[s], inner: {}, location: { protocol: 'https:', host: 'deck.test' }, at: (p) => p,
+    applyZoom() {}, syncToggle() {}, fitPhone() {}, resetZoom() { ctx.resets = (ctx.resets || 0) + 1; }, rfb: null };
   vm.createContext(ctx);
-  vm.runInContext(src.replace('function disconnect()', 'var _d = 0; function disconnect()') +
-    '\nthis.disconnect = disconnect; this.setRfb = (r) => { rfb = r; };', ctx);
-  els['#screenstatus'] = { textContent: 'LIVE' };
-  ctx.setRfb({ disconnect() { ctx.closed++; } });
+  vm.runInContext(`var rfb = null;\n${src}\nthis.openRfb = openRfb; this.disconnect = disconnect; this.cur = () => rfb;`, ctx);
+  ctx.openRfb(FakeRfb, { enabled: true, path: '/vnc/websockify', password: 'x' });
+  const conn = ctx.cur();
+  conn.dispatchEvent(new NodeEvent('connect'));
+  assert.equal(els['#screenstatus'].textContent, 'LIVE');
   ctx.disconnect();
-  assert.equal(ctx.closed, 1);
-  assert.equal(ctx.resetCalled, 1);
+  assert.ok(conn.closed);
+  assert.equal(ctx.resets, 1);
   assert.equal(els['#screenstatus'].textContent, 'OFF');
+  conn.dispatchEvent(Object.assign(new NodeEvent('disconnect'), { detail: { clean: false } }));
+  assert.equal(els['#screenstatus'].textContent, 'OFF', 'not LOST: that connection was already let go');
 });
 
 test('Web, Stream, and Board share the side-by-side right pane and divider on PC, and use mobile layouts on phones', () => {

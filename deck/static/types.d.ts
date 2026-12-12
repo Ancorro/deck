@@ -199,9 +199,7 @@ interface Window {
   chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: string, fn: (e: MessageEvent) => void): void } };
   deckHost?: (msg: string) => Promise<unknown>;
   showSaveFilePicker?: (opts: { suggestedName?: string; [k: string]: unknown }) => Promise<SavePickerFile>;
-  toast?: (text: string) => void;
-  deckScreen?: { hasVnc(): boolean; follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
-  deckPage?: Record<string, unknown>;
+  deckScreen?: { follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
 }
 
 // ---- page wire shapes (deck/settings.py hosts()) ----

@@ -391,8 +391,12 @@ function setupDom(opts = {}) {
   return { document: doc, window: win, FakeSocket, Event: Ev };
 }
 
-// Import a page module (path from deck/static, e.g. "app/07-chat.js") after setupDom().
-const load = (rel) => import(pathToFileURL(path.join(__dirname, '../deck/static', rel)).href);
+// Import a page module (path from deck/static, e.g. "app/07-chat.js") after setupDom(). A query ("?case=2") loads a
+// fresh copy of that one module; the modules it imports stay shared.
+const load = (rel) => {
+  const [file, query = ''] = rel.split('?');
+  return import(pathToFileURL(path.join(__dirname, '../deck/static', file)).href + (query && `?${query}`));
+};
 const realTimeout = setTimeout;
 const tick = (ms = 0) => new Promise((r) => realTimeout(r, ms));
 

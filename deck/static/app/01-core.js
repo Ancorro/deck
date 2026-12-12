@@ -488,11 +488,6 @@ function toast(text) {
   syncToastPopover(stack, true);
   setTimeout(() => { el.remove(); syncToastPopover(stack, false); }, 4000);
 }
-window.toast = toast;
-window.deckPage = {
-  sessions: () => S.sessions, attached: () => S.attached, home: HOME_HOST, api, fullName,
-  poll: () => poll(), hostOf, hostBase, uiZoom,
-};
 
 /** @param {string} text */
 async function copyText(text) {

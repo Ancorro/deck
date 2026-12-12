@@ -167,18 +167,21 @@ const S = {
   remoteHost: "",
 };
 
-/** @type {Map<string, Set<(detail: unknown) => void>>} */
-const bus = new Map();
-/** @param {"sync" | "sessions" | "render" | "pair"} name @param {(detail: unknown) => void} fn */
+// Page events, so 01-core can reach later modules without importing them: name -> what the listener gets.
+/** @typedef {{ sync: undefined; sessions: { sessions: Session[]; rev: string }; render: undefined; pair: PairMode }} PageEvents */
+/** @type {{ [E in keyof PageEvents]: ((detail: PageEvents[E]) => void)[] }} */
+const bus = { sync: [], sessions: [], render: [], pair: [] };
+/** @template {keyof PageEvents} E @param {E} name @param {(detail: PageEvents[E]) => void} fn */
 function onEvent(name, fn) {
-  const set = bus.get(name) || new Set();
-  set.add(fn);
-  bus.set(name, set);
+  bus[name].push(fn);
 }
-/** @param {"sync" | "sessions" | "render" | "pair"} name @param {unknown} [detail] */
+/** @template {keyof PageEvents} E @param {E} name @param {PageEvents[E]} detail */
 function emitEvent(name, detail) {
-  for (const fn of bus.get(name) || []) fn(detail);
+  for (const fn of bus[name]) fn(detail);
 }
+
+/** @param {unknown} err */
+const errText = (err) => (err instanceof Error ? err.message : String(err));
 
 // ---- layout & theme media queries ----
 const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
@@ -239,7 +242,7 @@ function takeSessions(all) {
   S.hostsSeen = all.hosts;
   const rev = all.sync?.rev;
   const v = rev == null ? "" : String(rev);
-  if (S.syncSeen && v !== S.syncSeen) emitEvent("sync");
+  if (S.syncSeen && v !== S.syncSeen) emitEvent("sync", undefined);
   S.syncSeen = v;
   return all.hosts.flatMap((x) => x.sessions.filter((s) => s.deck).map((s) => ({
     ...s, name: `${x.name}/${s.name}`, host: x.name, offline: x.online === false,
@@ -787,12 +790,12 @@ function setPulse(text, cls) {
 
 function render() {
   setPulse("", "");
-  emitEvent("render");
+  emitEvent("render", undefined);
 }
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  S, onEvent, emitEvent, readJson, writeJson, closeSocket, fmtSize,
+  S, onEvent, emitEvent, errText, readJson, writeJson, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,

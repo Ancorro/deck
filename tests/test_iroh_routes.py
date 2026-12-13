@@ -68,7 +68,7 @@ def test_the_page_and_phone_get_the_hosts_own_address():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     start = (root / "deck/static/app/14-start.js").read_text(encoding="utf-8")
-    assert "const web = x.web || x.url;" in start and "new URL(web).origin" in start
+    assert "const web = x.web || x.url || \"\";" in start and "new URL(web).origin" in start
     site_py = (root / "deck/site.py").read_text(encoding="utf-8")
     assert '"writer_url": w.get("web") or w.get("url", "")' in site_py
 

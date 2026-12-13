@@ -14,8 +14,7 @@ from . import bad_request, read_json_obj
 
 async def list_plugins(_request: web.Request) -> web.Response:
     items = await asyncio.to_thread(mod.discover)
-    roots = [str(r) for r in mod.plugin_roots()]
-    return web.json_response({"plugins": [mod.public_info(p) for p in items], "roots": roots})
+    return web.json_response({"plugins": [mod.public_info(p) for p in items]})
 
 
 async def plugin_logo(request: web.Request) -> web.StreamResponse:

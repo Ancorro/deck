@@ -99,7 +99,6 @@ def _make_demo_plugin(root: Path, pid: str = "demo-plugin", disabled: bool = Fal
         "description": "A test MCP App plugin",
         "logo": "assets/logo.svg",
         "disabled": disabled,
-        "suggestedPrompts": ["Open Demo"],
     }), encoding="utf-8")
     (pdir / "mcp_config.json").write_text(json.dumps({
         "mcpServers": {

@@ -83,9 +83,9 @@ def _builtin_shelf(prefs_map: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": "shelf", "name": "shelf", "displayName": "Review", "version": "",
         "description": "Document reader (Review) with saved turns, files, pinned links, and skill files (Shelf).",
-        "author": "Deck", "homepage": "", "enabled": enabled, "builtin": True, "hasLogo": False, "hasMcp": False,
-        "hasUi": True, "servers": [], "skills": [], "rules": [], "agents": [], "hasHooks": False,
-        "suggestedPrompts": [], "running": False, "_dir": "", "_logo": "", "_servers": {},
+        "enabled": enabled, "builtin": True, "hasLogo": False, "hasMcp": False,
+        "hasUi": True, "servers": [], "skills": [], "rules": [], "hasHooks": False,
+        "running": False, "_dir": "", "_logo": "", "_servers": {},
     }
 
 
@@ -103,20 +103,15 @@ def _load_plugin_dir(pdir: Path, prefs_map: dict[str, Any]) -> dict[str, Any] | 
     logo_path = store.under_root(pdir, logo_rel) if logo_rel else None
     if logo_path and not logo_path.is_file():
         logo_path = None
-    raw_author = manifest.get("author")
-    author = (str(cast(dict[str, Any], raw_author).get("name") or "") if isinstance(raw_author, dict)
-              else (raw_author if isinstance(raw_author, str) else ""))
-    prompts = cast(list[Any], manifest.get("suggestedPrompts")) if isinstance(manifest.get("suggestedPrompts"), list) else []
     return {
         "id": pid, "name": str(manifest.get("name") or pid),
         "displayName": str(manifest.get("displayName") or manifest.get("name") or pid),
         "version": str(manifest.get("version") or ""), "description": str(manifest.get("description") or ""),
-        "author": author, "homepage": str(manifest.get("homepage") or ""), "enabled": enabled,
+        "enabled": enabled,
         "hasLogo": logo_path is not None, "hasMcp": bool(servers), "hasUi": _looks_like_ui_plugin(pdir, servers),
         "servers": list(servers.keys()), "skills": [n for n, _ in skills.plugin_skill_dirs(pdir)],
-        "rules": _discover_md(pdir, "rules"), "agents": _discover_md(pdir, "agents"),
+        "rules": _discover_md(pdir, "rules"),
         "hasHooks": (pdir / "hooks.json").is_file(),
-        "suggestedPrompts": [str(x) for x in prompts[:6] if isinstance(x, str) and x.strip()],
         "running": any(k[0] == pid and p.alive for k, p in _PROCS.items()),
         "_dir": str(pdir), "_logo": str(logo_path) if logo_path else "", "_servers": servers,
     }

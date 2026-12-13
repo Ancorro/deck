@@ -124,6 +124,7 @@ type DeckIds = {
   "#shelf": "aside";
   "#shelfhead": "button";
   "#shelfrow": "div";
+  "#shelfnote": "button";
   "#shelffile": "button";
   "#shelfshare": "label";
   "#shelfagents": "input";

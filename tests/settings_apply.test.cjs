@@ -52,3 +52,55 @@ test('the light theme does not paint a surface pure white', () => {
     assert.ok(!/^#(fff|ffffff)$/i.test(m[2]), `style.css --${m[1]} is pure white`);
 });
 
+test('Default agent offers every agent, Gemini included, even where it is not installed', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const core = read('deck/static/app/01-core.js');
+  const vm = require('node:vm');
+  const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
+  const fn = js.slice(js.indexOf('const lastAgentLabel'), js.indexOf('\n}\n', js.indexOf('function fillAgentControls(')) + 2);
+  const select = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
+  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [],
+    f: (name) => (name === 'agent' ? select : {}), $: (s) => (s === '#setagent' ? select : {}),
+    h: (_t, a, text) => ({ value: a.value, text }), agentsOn: (s) => s.agents };
+  vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${fn}\nfillAgentControls();`, ctx);
+  const gemini = select.options.find((o) => o.value === 'agy');
+  assert.equal(gemini.text, 'Gemini (not on this host)');
+  assert.equal(select.options.find((o) => o.value === 'claude').text, 'Claude');
+  assert.equal(select.value, 'agy');
+});
+
+test('syncSettingControls keeps Default agent select and Last used label in sync with agent/agentlast', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const core = read('deck/static/app/01-core.js');
+  const vm = require('node:vm');
+  const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
+  const labelFn = js.slice(js.indexOf('const lastAgentLabel'), js.indexOf('\n', js.indexOf('const lastAgentLabel')));
+  const block = js.slice(js.indexOf('function refreshThinkBlocks('), js.indexOf('\n}\n', js.indexOf('function syncSettingControls(')) + 2);
+  const lastOpt = { value: 'last', textContent: 'Last used (now Gemini)' };
+  const agentSel = { value: 'last', querySelector: (s) => (s === 'option[value="last"]' ? lastOpt : null) };
+  const ctx = {
+    S: { prefs: { agent: 'codex', agentlast: true } },
+    syncControl: () => {}, optField: (name) => (name === 'agent' ? agentSel : undefined),
+    $: () => ({}), document: { querySelectorAll: () => [] }, thinkBlock: () => {},
+  };
+  vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${labelFn}\n${block}\nthis.syncSettingControls = syncSettingControls;`, ctx);
+  ctx.syncSettingControls({ agent: 'codex' });
+  assert.equal(agentSel.value, 'last');
+  assert.equal(lastOpt.textContent, 'Last used (now Codex)');
+  ctx.S.prefs.agentlast = false;
+  ctx.syncSettingControls({ agentlast: false });
+  assert.equal(agentSel.value, 'codex');
+});
+
+test('Default agent "Last used" follows draft agent switches, materializeDraft, and session swap', () => {
+  const composer = read('deck/static/app/09-composer.js');
+  const tabs = read('deck/static/app/05-tabs.js');
+  const remFn = composer.slice(composer.indexOf('const rememberLastAgent'), composer.indexOf('\n/** @param {string} target', composer.indexOf('const rememberLastAgent')));
+  const draftFn = composer.slice(composer.indexOf('function pickDraftModel('), composer.indexOf('async function swapAgent('));
+  const swapFn = composer.slice(composer.indexOf('async function swapAgent('), composer.indexOf('function showPaneStatus('));
+  assert.match(remFn, /if \(S\.prefs\.agentlast && type && type !== S\.prefs\.agent\) void saveSetting\(\{ agent: type \}\)/);
+  assert.match(draftFn, /rememberLastAgent\(prov\.id\)/);
+  assert.match(swapFn, /\/swap`[\s\S]*if \(res\.row\) upsertSession\(res\.row, host\);[\s\S]*rememberLastAgent\(prov\.id\)/);
+  const matFn = tabs.slice(tabs.indexOf('async function materializeDraft('), tabs.indexOf('async function newShell('));
+  assert.match(matFn, /if \(S\.prefs\.agentlast && draft\.type && draft\.type !== S\.prefs\.agent\) void saveSetting\(\{ agent: draft\.type \}\)/);
+});

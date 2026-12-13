@@ -33,7 +33,7 @@ QUICK_KEYS = ("harness", "esc", "tab", "stab", "ctrlc", "up", "down", "left", "r
 STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder", "host")
 STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
 DEFAULTS: dict[str, Any] = {
-    "agent": "claude", "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
+    "agent": "claude", "agentlast": False, "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
     "theme": "system", "palette": "default", "font": 13, "pcfont": 13, "ui": 100, "pcui": 100, "uitext": 100,
     "pcuitext": 100, "composer": True, "statusbar": True, "statusitems": list(STATUS_DEFAULTS), "statusfmt": "",
     "shelfnew": "bottom", "shelfagents": False, "sessionagents": False, "chattools": True, "thinkopen": False,
@@ -288,7 +288,8 @@ def _merge_plugins(cur: dict[str, Any], v: Any) -> dict[str, dict[str, bool]]:
 
 
 _BOOLS = ("yolo", "debug", "hosting", "chatjump", "readernote", "chattools", "thinkopen", "notesopen", "shelfagents",
-          "sessionagents", "composer", "padfullshut", "statusbar", "git_checkpoints", "scriptshut", "agentpick", "scripts")
+          "sessionagents", "composer", "padfullshut", "statusbar", "git_checkpoints", "scriptshut", "agentpick",
+          "agentlast", "scripts")
 FIELDS: dict[str, FieldValidator] = {
     **{k: (lambda _c, v: bool(v)) for k in _BOOLS},
     "agent": _choice("agent", lambda: agents.AGENTS),

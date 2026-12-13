@@ -85,7 +85,7 @@ type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
 type Prefs = {
   agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
   ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
-  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; acp_command?: string; model?: Record<string, string>; effort?: Record<string, string>;
+  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; agentlast?: boolean; acp_command?: string; model?: Record<string, string>; effort?: Record<string, string>;
   chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
   fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
   layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;

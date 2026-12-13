@@ -71,7 +71,7 @@ The column left of the terminal. Shut, it is a strip of tab icons (on a PC, each
 
 Contents, top to bottom:
 
-1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. Holding `+` (or right-clicking it on a PC) always opens the picker.
+1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. With Default agent set to **Last used** (`agentlast`), every agent session started (from `+` or the picker) saves its agent as `agent`, so the next `+` opens the agent used last. Holding `+` (or right-clicking it on a PC) always opens the picker.
 2. **Session tabs**, oldest first. With more than one host, tabs are grouped under each host's name (this host first, "offline" when unreachable), each group with its own `+`.
 3. **Scripts**: opens the **Scripts** modal (`#scriptsdlg`) with all script keys and **+ New script** (shown when Settings → General → Advanced → Scripts is on or any script exists; see [Scripts](#scripts)).
 4. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
@@ -338,6 +338,7 @@ The `+` picker, the key editor and the key builder offer only the agents set up 
 - Never asks permission, so no YOLO setting.
 - Deck's note goes in `--append-system-prompt`; Restart uses `--continue`.
 - Model: pick in Pi (`/model`, or `defaultProvider`/`defaultModel` in `~/.pi/agent/settings.json`).
+- Update pi with `pi update --all` so its extensions keep up with it: `pi update` alone leaves them behind, and an old extension can break on a new pi (pi 1.10.0 with pi-claude-bridge before 0.13 shows a `prompt-capture` error note and no reply).
 
 ### agy
 
@@ -445,6 +446,7 @@ A column right of the chat (`deck/shelf.py`, `DATA/shelf.json`, synced to every 
 |---|---|
 | **Save turn** on a reply | Your message, the reply, tool calls and their output |
 | **Save messages** on a reply | The agent's words only |
+| **+ Note** | A new empty Markdown note (`Note YYYY-MM-DD HH.MM.md`), opened to write in (see [Documents and Review](#documents-and-review)) |
 | **+ File** | A document (see [Documents and Review](#documents-and-review)) |
 | Agent: `POST /api/shelf/pin` | A web page link; one item per address, so pinning again updates it. Can be made its project's main page |
 | Agent: `POST /api/shelf/link {path, title}` | A linked document (see below) |
@@ -464,13 +466,15 @@ A column right of the chat (`deck/shelf.py`, `DATA/shelf.json`, synced to every 
 
 **+ File** on the shelf adds PDF (Portable Document Format) files, Word files (`.docx`) and text files, 30 MB at most. The file stays on the host it was added on (`DATA/shelf-files/<id>`, with any text beside it as `<id>.txt`); other hosts open it through that host.
 
-**Review** (PC view tab) puts the chat on the left and a read-only reader on the right, with a tab per open item. Drag a document or saved turn in from the shelf, or drop a file from the computer (it goes on the shelf too). Drag the divider to share the width; double-click it for half and half. **Notes** opens a machine notes file. **↻** shows the open document as saved now. The reader also redraws by itself within 2 s when an agent or another device changes a text document. **Download** saves the open document's file (a PDF as the PDF, from whichever host has it); a document's shelf card has **Download** too, on a PC and a phone. **Tell agent** (`readernote`, shared with Code view) names the open documents in your next message.
+**+ Note** on the shelf makes an empty Markdown document there (`POST /api/shelf` with `kind: "doc"`, empty `text` and a title) and opens it with the editor open: the reader's on a PC, a full-screen editor on a phone (whose **Open** also has **Edit** for text documents). **Save** or Ctrl+S keeps it (`PUT /api/shelf/{id}/text`).
+
+**Review** (PC view tab) puts the chat on the left and a reader on the right, with a tab per open item. Drag a document or saved turn in from the shelf, or drop a file from the computer (it goes on the shelf too). Drag the divider to share the width; double-click it for half and half. **Notes** opens a machine notes file. **↻** shows the open document as saved now. The reader also redraws by itself within 2 s when an agent or another device changes a text document. **Download** saves the open document's file (a PDF as the PDF, from whichever host has it); a document's shelf card has **Download** too, on a PC and a phone. **Tell agent** (`readernote`, shared with Code view) names the open documents in your next message.
 
 | Format | Display | Editing |
 |---|---|---|
 | PDF, Word | Link to open in a browser tab + Download | — (read-only) |
-| Markdown | Formatted; **Source** in the bar shows the raw text, **Rendered** formats it again (remembered per browser; saved turns too) | Use Code view for files |
-| Other text | As is | Use Code view for files |
+| Markdown | Formatted; **Source** in the bar shows the raw text, **Rendered** formats it again (remembered per browser; saved turns too) | **Edit** in the bar for notes and text documents (saved turns: no); **Save** or Ctrl+S |
+| Other text | As is | **Edit** in the bar; **Save** or Ctrl+S |
 
 `+` and `−` zoom text and Markdown documents.
 
@@ -504,8 +508,8 @@ Sections not marked (tab) are in General, in this order on a PC; on a phone Gene
 | Hosts (tab) | Names and colours: a name and colour per host, set from any host | `hostnames` |
 | Hosts (tab) | Site order | `order` |
 | Hosts (tab) | Open another host when this one is down (phone app only; stored in the app) | — |
-| Logins | Shared agent and tool sign-ins (Claude Code, Codex, OpenCode, GitHub, Gemini (agy), Hugging Face): signed in, or **Log in** (see [Logins](#logins)) | — |
-| New sessions | Choose agent each time; Default agent (shown when it is off; every agent, those not set up on this host marked) | `agentpick`, `agent` |
+| Logins | Shared agent and tool sign-ins (Claude Code, Codex, OpenCode, GitHub, Gemini (agy), Hugging Face): **Log in**, or **Switch account** once signed in (see [Logins](#logins)) | — |
+| New sessions | Choose agent each time; Default agent (shown when it is off; **Last used** first, then every agent, those not set up on this host marked) | `agentpick`, `agent`, `agentlast` |
 | New sessions | Skip permissions (YOLO) by default | `yolo` |
 | New sessions | Default folder (replaces `~/work` for agent sessions) | `folder` |
 | New sessions | Default model (every agent, and Computer sessions) | `model` |
@@ -532,14 +536,14 @@ Advanced is folded on phones and open on a PC.
 
 ### Logins
 
-Settings → General → Logins lists the shared sign-in state across Deck's hosts (`deck/logins.py`), and the second step of a new install's setup (after **Host sessions**) checks that host alone (`?here=1`). Each host checks its installed CLIs with their read-only status commands (`claude auth status`, `codex login status`, `opencode auth list`, `gh auth status`, `agy models`, `hf auth whoami`), in parallel; each host reuses its own result for 20 s. **Log in** opens a terminal tab on the host that still needs sign-in running the tool's own login (`claude auth login`, `codex login --device-auth`, `opencode auth login`, `gh auth login --web`, `hf auth login`); its sign-in link is clickable, and the tab says when the tool is signed in. Deck never sees or keeps the login: each tool stores its own.
+Settings → General → Logins lists the shared sign-in state across Deck's hosts (`deck/logins.py`), and the second step of a new install's setup (after **Host sessions**) checks that host alone (`?here=1`). Each host checks its installed CLIs with their read-only status commands (`claude auth status`, `codex login status`, `opencode auth list`, `gh auth status`, `agy models`, `hf auth whoami`), in parallel; each host reuses its own result for 20 s. **Log in** opens a terminal tab on the host that still needs sign-in running the tool's own login (`claude auth login`, `codex login --device-auth`, `opencode auth login`, `gh auth login --web`, `hf auth login`); its sign-in link is clickable, and the tab says when the tool is signed in. **Switch account** beside a signed-in tool (`POST /api/logins/{tool}?switch=1`) opens the same kind of tab on that host, which signs the tool out and runs its login again so another account can sign in (`claude auth logout; claude auth login`, `codex logout; codex login --device-auth`, `opencode auth logout; opencode auth login`, `gh auth login --web` (the new account becomes the active one), `agy logout; agy`, `hf auth logout; hf auth login`). When the machine notes (`DECK_NOTES`) have `bin/switch-login.py`, the tools it lists (`switch-login.py --tools`) switch through it instead: a notes repo whose shims hand a stored token to a tool must store the new account's token there too, or the shim keeps using the old one. Deck never sees or keeps the login: each tool stores its own.
 
 **Log in** is refused for a tool that is already signed in: some logins drop the saved one as they start (Codex deletes `~/.codex/auth.json`). Gemini (`agy`) has no login command: its **Log in** tab opens `agy`, which asks to sign in. Pi signs in inside its own app (`/login`), so it is not listed. Hosts that don't answer, or run an older Deck, are left out.
 
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/api/logins` | Shared sign-in state across hosts: `[{tool, name, what, optional, signedin, hosts, missing}]`; `?here=1` queries only this host, `?fresh=1` skips the 20 s cache |
-| POST | `/api/logins/{tool}` | Start a login tab: `{session}`; 400 when the tool is unknown, missing or already signed in |
+| POST | `/api/logins/{tool}` | Start a login tab: `{session}`; 400 when the tool is unknown, missing or already signed in; `?switch=1` signs it out and in again (Switch account) |
 
 ### Settings keys
 
@@ -575,6 +579,7 @@ Settings → General → Logins lists the shared sign-in state across Deck's hos
 | `sampling` | `{plan\|build: {temperature, top_p, top_k}}`; merged; `""` or `null` clears a value | — | Shared |
 | `agentpick` | Boolean: `+` asks which agent; off starts `agent` | `true` | Shared |
 | `agent` | Default agent: `+` with `agentpick` off, and the key builder | `claude` | Shared |
+| `agentlast` | Default agent is **Last used**: each agent session started becomes `agent` | `false` | Shared |
 | `start` | `term`, `deck`, `agents`. Legacy: Deck always opens on Terminal | `term` | Shared |
 
 Page state, written by the page so every browser and the phone app open where the last one left off:
@@ -855,7 +860,7 @@ All routes require a paired device, the host's own browser, or the host key, exc
 | GET, PUT | `/api/settings` | Read or update settings |
 | GET | `/api/hosts` | Hosts, colours, palette, key order |
 | GET | `/api/logins` | Shared agent and tool sign-in state across hosts (`?here=1` for this host only; see [Logins](#logins)) |
-| POST | `/api/logins/{tool}` | Open a tab running that tool's login; refused when it is signed in |
+| POST | `/api/logins/{tool}` | Open a tab running that tool's login; refused when it is signed in unless `?switch=1` (Switch account) |
 | GET | `/api/me` | This device's pairing state |
 | POST | `/api/app/link` | A link to `/static/deck.apk` that an unpaired browser may open for 10 minutes (the phone app can't save downloads) |
 | POST | `/api/pair/start` | Make a pairing code |

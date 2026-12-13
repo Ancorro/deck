@@ -1,8 +1,8 @@
 // @ts-check
 // ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
-  $, AGENT_NAME, api, closestEl, copyText, errText, h, hostOf, popMenu, readJson, readKey, realName, renderList, S, since,
-  startPointerDrag, toast, trashIcon, tryGet, uiZoom, wide, writeJson, writeKey,
+  $, AGENT_NAME, api, closestEl, confirmTwice, copyText, errText, h, hostOf, popMenu, readJson, readKey, realName,
+  renderList, S, since, startPointerDrag, toast, trashIcon, tryGet, uiZoom, wide, writeJson, writeKey,
 } from "./01-core.js";
 import { show } from "./02-prefs.js";
 import { padOpen } from "./04-pad.js";
@@ -10,7 +10,7 @@ import { openSession } from "./06-terminal.js";
 import { chatShell, sidePane, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
-import { docFileUrl, docTitle, openDoc, openLink, openSkillReview, setReview } from "./11-review.js";
+import { docFileUrl, docTitle, editDoc, isTextDoc, openDoc, openLink, openSkillReview, saveDocText, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
 /** @typedef {HTMLElement & { blocks?: Block[]; _raw?: string }} ChatPart (07-chat.js keeps a reply's blocks and raw text on it) */
@@ -699,6 +699,25 @@ async function addPickedFiles() {
 }
 $("#docfile").onchange = () => void addPickedFiles();
 $("#shelffile").onclick = () => $("#docfile").click();
+// + Note: a new empty Markdown document on the shelf, opened to write in: the reader's editor on a wide screen, a full
+// screen editor on a phone (user 2026-12-11: "Let me add item to the shelf, Right now it does not open a text editor")
+const noteTitle = () => {
+  const d = new Date(), p = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `Note ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.md`;
+};
+async function newNote() {
+  /** @type {ShelfItem} */
+  const it = await api("POST", "/api/shelf", { kind: "doc", text: "", title: noteTitle() });
+  shelfOpenIds.add(it.id);
+  if (shelfOpen) void loadShelf();
+  if (wide.matches) { setReview(true); show("term"); return editDoc(it.id); }
+  return writeFull(it);
+}
+$("#shelfnote").onclick = (e) => {
+  const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+  b.disabled = true;
+  void newNote().catch((err) => toast(errText(err) || "Could not make a note")).finally(() => { b.disabled = false; });
+};
 
 const projBar = h("div", { class: "projbar", hidden: "" });
 const chatProject = () => (chatShell ? S.sessions.find((x) => x.name === S.attached)?.project || "" : "");
@@ -736,11 +755,40 @@ const fileName = (it) => (it.file?.name || `${docTitle(it).replace(/[\\/:*?"<>|\
 /** @param {ShelfItem} it */
 async function readFull(it) {
   const f = await fullItem(it);
-  const text = it.kind === "doc" ? h("pre", { class: "doctext" }, f.text) : h("div", { class: "cprose fullprose" });
-  if (it.kind !== "doc") text.innerHTML = markdown(f.text);
-  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)),
-    h("button", { type: "button", class: "ghost small", onclick: () => box.remove() }, "Close")), text);
+  const pre = it.kind === "doc" ? h("pre", { class: "doctext" }, f.text) : h("div", { class: "cprose fullprose" });
+  if (it.kind !== "doc") pre.innerHTML = markdown(f.text);
+  const close = h("button", { type: "button", class: "ghost small", onclick: () => box.remove() }, "Close");
+  const edit = isTextDoc(it) ? h("button", { type: "button", class: "ghost small", onclick: () => { box.remove(); writeFull({ ...it, text: f.text }); } }, "Edit") : "";
+  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), edit, close), pre);
   document.body.append(box);
+}
+// A text document's full-screen editor (phones; the reader's editor on a wide screen): Save (or Ctrl+S) keeps it
+/** @param {ShelfItem} it */
+function writeFull(it) {
+  const ta = h("textarea", { class: "doceditor fulledit", spellcheck: "true", "aria-label": `Edit ${docTitle(it)}` });
+  ta.value = it.text || "";
+  let saved = ta.value;
+  const save = async () => {
+    saveBtn.disabled = true;
+    try { await saveDocText(it, ta.value); saved = ta.value; it.text = saved; toast("Saved"); if (shelfOpen) void loadShelf(); }
+    catch (err) { saveBtn.disabled = false; toast(errText(err) || "Could not save"); }
+  };
+  const saveBtn = h("button", { type: "button", class: "primary small", disabled: "", onclick: () => void save() }, "Save");
+  const close = h("button", { type: "button", class: "ghost small" }, "Close");
+  close.onclick = () => {
+    if (ta.value !== saved && !confirmTwice(close, "Discard?")) return;
+    box.remove();
+  };
+  ta.addEventListener("input", () => { saveBtn.disabled = ta.value === saved; });
+  ta.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+    e.preventDefault();
+    if (!saveBtn.disabled) void save();
+  });
+  const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), saveBtn, close), ta);
+  document.body.append(box);
+  ta.focus();
+  return box;
 }
 /** @param {ShelfItem} it @param {HTMLElement} b */
 async function downloadItem(it, b) {

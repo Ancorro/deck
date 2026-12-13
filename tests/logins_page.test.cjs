@@ -26,7 +26,10 @@ test('the setup asks for logins after choosing to host sessions, not for a clien
 
 test('Log in goes to the host that runs the tool and opens its tab once the column lists it', () => {
   const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
-  assert.match(settings, /api\("POST", `\$\{hostBase\(host\)\}\/api\/logins\/\$\{t\.tool\}`\)/);
+  assert.match(settings, /api\("POST", `\$\{hostBase\(host\)\}\/api\/logins\/\$\{t\.tool\}\$\{switching \? "\?switch=1" : ""\}`\)/);
+  // Switch account (user 2026-12-11: "switch accounts", "all"): on the host the row is for, over a working login
+  assert.match(settings, /startLogin\(list\.only \|\| HOME_HOST, t, list, \{ btn: sw, switching: true \}\)/);
+  assert.match(settings, /"Switch account"/);
   assert.match(core, /const hostBase = \(host\) => \(!host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`\);/);
   assert.match(settings, /!S\.sessions\.some\(\(s\) => s\.name === fullName\(name\)\)[\s\S]*?openSession\(name\);/);
 });

@@ -660,7 +660,23 @@ async function openDoc(id, fresh = false) {
   showDoc(it, switching);
 }
 
-// ---- one open document: its bar, its body as text, Markdown or a file card, and editing a skill file ----
+// A text document: kind "doc" with no file (a note) or a text file; saved by the shelf's text route on the host that
+// keeps its file (deck/shelf.py edit_text).
+/** @param {Doc | null | undefined} it */
+const isTextDoc = (it) => it?.kind === "doc" && !it.skill && (!it.file || String(it.file.type || "").startsWith("text/"));
+/** @param {Doc} it @param {string} text */
+const saveDocText = (it, text) => api("PUT", `${hostBase(it.file?.host)}/api/shelf/${it.id}/text`, { text });
+/** @param {Doc | null | undefined} it */
+const isEditable = (it) => Boolean(it?.skill || isTextDoc(it));
+let editNext = "";
+// Open a document in the reader with its editor open (+ Note on the shelf).
+/** @param {string} id */
+function editDoc(id) {
+  editNext = id;
+  return openDoc(id);
+}
+
+// ---- one open document: its bar, its body as text, Markdown or a file card, and editing a text/skill file ----
 // 08-markdown.js is not type-checked yet.
 const markdown = /** @type {(text: string) => string} */ (chatMarkdown);
 /** @param {Doc} it */
@@ -671,7 +687,7 @@ function showText(it, switching) {
   docEditing = false;
   docDirty = false;
   $("#docsrc").hidden = !md;
-  $("#docedit").hidden = !it.skill;
+  $("#docedit").hidden = !isEditable(it);
   $("#docedit").textContent = "Edit";
   $("#docsave").hidden = true;
   $("#docsave").disabled = true;
@@ -681,24 +697,29 @@ function showText(it, switching) {
   if (switching) body.scrollTop = 0;
 }
 /** @param {Doc} it @param {HTMLTextAreaElement} ta */
-async function saveSkillFile(it, ta) {
+async function saveDocFile(it, ta) {
   const saveBtn = $("#docsave");
   if (saveBtn.disabled) return;
   saveBtn.disabled = true;
   try {
-    await api("PUT", "/api/skills/file", { path: it.skill, text: ta.value });
+    if (it.skill) {
+      await api("PUT", "/api/skills/file", { path: it.skill, text: ta.value });
+      skillDocs.set(it.id, it);
+    } else {
+      await saveDocText(it, ta.value);
+    }
     it.text = ta.value;
-    skillDocs.set(it.id, it);
     docDirty = false;
     syncDocDirty();
     toast("Saved");
   } catch (err) {
     saveBtn.disabled = false;
-    toast(errText(err) || "Could not save skill file");
+    toast(errText(err) || "Could not save");
   }
 }
 /** @param {Doc} it */
-function editSkillFile(it) {
+function enterEdit(it) {
+  if (!isEditable(it)) return;
   clearDocWatch();
   docEditing = true;
   docDirty = false;
@@ -709,7 +730,7 @@ function editSkillFile(it) {
   ta.value = it.text || "";
   $("#docsave").hidden = false;
   $("#docsave").disabled = true;
-  $("#docsave").onclick = () => void saveSkillFile(it, ta);
+  $("#docsave").onclick = () => void saveDocFile(it, ta);
   ta.addEventListener("input", () => {
     docDirty = ta.value !== (it.text || "");
     syncDocDirty();
@@ -718,7 +739,7 @@ function editSkillFile(it) {
   ta.addEventListener("keydown", (e) => {
     if (!((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s")) return;
     e.preventDefault();
-    void saveSkillFile(it, ta);
+    void saveDocFile(it, ta);
   });
   $("#docbody").replaceChildren(ta);
   ta.focus();
@@ -735,13 +756,12 @@ function binaryCard(it) {
 }
 /** @param {Doc} it @param {boolean} switching */
 function showDoc(it, switching) {
-  const body = $("#docbody");
-  const editBtn = $("#docedit");
-  editBtn.hidden = !it.skill;
+  const body = $("#docbody"), editBtn = $("#docedit"), editable = isEditable(it);
+  editBtn.hidden = !editable;
   editBtn.textContent = "Edit";
   editBtn.onclick = () => {
-    if (!it.skill) return;
-    if (!docEditing) { editSkillFile(it); return; }
+    if (!editable) return;
+    if (!docEditing) { enterEdit(it); return; }
     if (docDirty && !confirmTwice(editBtn, "Discard?")) return;
     showText(it, false);
     watchLinked(it);
@@ -764,8 +784,13 @@ function showDoc(it, switching) {
   $("#docdl").hidden = it.kind !== "doc" || !!it.skill;
   $("#docdl").textContent = "Download";
   $("#docdl").onclick = () => void downloadItem(it, $("#docdl"));
-  if (isBinary(it)) body.replaceChildren(binaryCard(it));
-  else showText(it, switching);
+  if (isBinary(it)) {
+    if (editNext === it.id) editNext = "";
+    body.replaceChildren(binaryCard(it));
+    return;
+  }
+  showText(it, switching);
+  if (editNext === it.id) { editNext = ""; enterEdit(it); }
 }
 
 // ---- the open document follows its file: a linked file, a shelf text document or a skill file ----
@@ -824,4 +849,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, enterReview, enterWeb, leaveReview, leaveWeb, openDoc, openLink, openSkillReview, openWeb, setReview, setWeb };
+export { docFileUrl, docTitle, editDoc, enterReview, enterWeb, isTextDoc, leaveReview, leaveWeb, openDoc, openLink, openSkillReview, openWeb, saveDocText, setReview, setWeb };

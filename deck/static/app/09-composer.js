@@ -15,7 +15,7 @@ import {
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
-import { hostLabel, hostList, loadHosts } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts, saveSetting } from "./13-settings.js";
 
 // The terminal's send: the main socket, else the main chat's outbox (06-terminal.js, untyped there).
 const sayTo = /** @type {(d: string, extra?: { now: boolean } | null) => boolean} */ (say);
@@ -486,10 +486,15 @@ function draftLabel(d, prov) {
   if (!d?.computer) return base;
   return prov.id === "claude" ? "Computer" : `Computer (${base})`;
 }
+/** @param {string} type */
+const rememberLastAgent = (type) => {
+  if (S.prefs.agentlast && type && type !== S.prefs.agent) void saveSetting({ agent: type });
+};
 /** @param {string} target @param {Provider} prov @param {string} modelId @param {string} curType */
 function pickDraftModel(target, prov, modelId, curType) {
   const label = draftLabel(getDraft(target), prov);
   patchSession(target, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
+  rememberLastAgent(prov.id);
   renderDraftStatus(target);
 }
 /** @param {ComposerCtx} c @param {string} target @param {Provider} prov @param {string} modelId */
@@ -504,6 +509,7 @@ async function swapAgent(c, target, prov, modelId) {
     const res = await apiAs("POST", `${hostBase(host)}/api/sessions/${encodeURIComponent(realName(target))}/swap`, { agent: prov.id, model: modelId });
     clearSessionPatch(target);
     if (res.row) upsertSession(res.row, host);
+    rememberLastAgent(prov.id);
   } catch (err) {
     clearSessionPatch(target);
     if (prevStatus) showPaneStatus(c.pane, target, prevStatus);

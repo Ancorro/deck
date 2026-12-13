@@ -2,7 +2,9 @@
 import concurrent.futures
 import os
 import re
+import shlex
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -17,23 +19,27 @@ class LoginTool:
     name: str
     status: tuple[str, ...]
     login: str
+    switch: str
     what: str
     optional: bool = False
 
 
 TOOLS: dict[str, LoginTool] = {
     "claude": LoginTool("Claude Code", ("claude", "auth", "status"), "claude auth login",
-                        "Anthropic account: Claude Code sessions"),
+                        "claude auth logout; claude auth login", "Anthropic account: Claude Code sessions"),
     "codex": LoginTool("Codex", ("codex", "login", "status"), "codex login --device-auth",
-                       "ChatGPT account: Codex sessions"),
+                       "codex logout; codex login --device-auth", "ChatGPT account: Codex sessions"),
     "opencode": LoginTool("OpenCode", ("opencode", "auth", "list"), "opencode auth login",
+                          "opencode auth logout; opencode auth login",
                           "model providers for OpenCode (its free model needs none)", optional=True),
     "gh": LoginTool("GitHub", ("gh", "auth", "status"),
                     "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
+                    "printf 'Y\\n' | gh auth login --hostname github.com --git-protocol https --web",
                     "GitHub account: agents push code and open pull requests"),
-    "agy": LoginTool("Gemini", ("agy", "models"), "agy", "Google account: Gemini (agy) sessions", optional=True),
+    "agy": LoginTool("Gemini", ("agy", "models"), "agy", "agy logout; agy",
+                     "Google account: Gemini (agy) sessions", optional=True),
     "hf": LoginTool("Hugging Face", ("hf", "auth", "whoami"), "hf auth login",
-                    "Hugging Face account: models and datasets", optional=True),
+                    "hf auth logout; hf auth login", "Hugging Face account: models and datasets", optional=True),
 }
 _cache: dict[str, Any] = {"at": 0.0, "list": []}
 _lock = threading.Lock()
@@ -102,17 +108,36 @@ def merge(per_host: list[tuple[str, list[dict[str, Any]]]]) -> list[dict[str, An
     return [{**by_tool[k], "signedin": not by_tool[k]["missing"]} for k in ordered]
 
 
-def login_key(tool: str) -> dict[str, Any]:
-    """The script key a login tab runs: the tool's own login, then its status, in the home folder."""
+def fleet_switch(tool: str) -> str:
+    """The machine notes' own account switch for tool, or "". A notes repo whose shims pass a stored token to a
+    tool (bin/switch-login.py) must also store the new account there, or the shim keeps using the old one."""
+    script = config.NOTES / "bin" / "switch-login.py"
+    if not script.is_file():
+        return ""
+    try:
+        r = subprocess.run([sys.executable, str(script), "--tools"], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL, **config.OWN_CONSOLE)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if r.returncode != 0 or tool not in r.stdout.split():
+        return ""
+    return f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(script.as_posix())} {tool}"
+
+
+def login_key(tool: str, switch: bool = False) -> dict[str, Any]:
+    """The script key a login tab runs: the tool's own login (switch: its sign-out, then login, so another account
+    can sign in), then its status, in the home folder (user 2026-12-11: "switch accounts", "all")."""
     spec = TOOLS.get(tool)
     if not spec:
         raise ValueError(f"unknown tool: {tool}")
     exe = find(tool)
     if not exe:
         raise ValueError(f"{spec.name} isn't installed on {config.HOST_NAME}")
-    if _signed_in(tool, exe):
+    # Never over a working login: some tools drop the saved one as their login starts (Codex removes auth.json)
+    if _signed_in(tool, exe) and not switch:
         raise ValueError(f"{spec.name} is already signed in on {config.HOST_NAME}")
     _cache["at"] = 0.0
+    run = (fleet_switch(tool) or spec.switch) if switch else spec.login
     status_cmd = " ".join(spec.status)
     match tool:
         case "opencode":
@@ -125,5 +150,6 @@ def login_key(tool: str) -> dict[str, Any]:
             check = f"{status_cmd} >/dev/null 2>&1"
     done = f"echo; {check} && echo 'Signed in. You can close this tab.' " \
            "|| echo 'Not signed in yet: run it again from Settings → General → Logins.'"
-    return {"id": f"login-{tool}", "label": f"{spec.name} login", "type": "shell",
-            "cwd": str(Path.home()), "text": f"{spec.login}; {done}"}
+    what = "account switch" if switch else "login"
+    return {"id": f"login-{tool}", "label": f"{spec.name} {what}", "type": "shell",
+            "cwd": str(Path.home()), "text": f"{run}; {done}"}

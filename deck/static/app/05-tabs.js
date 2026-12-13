@@ -14,7 +14,7 @@ import {
   setOptimisticWorking, showOptimisticSending, sidePane, swapChats, syncChat2Picker,
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
-import { hostLabel, hostList } from "./13-settings.js";
+import { hostLabel, hostList, saveSetting } from "./13-settings.js";
 
 /** @type {string[]} */
 let tabOrder = S.prefs.tabs || [];
@@ -544,6 +544,8 @@ async function startOn(path, body, host = "") {
 /** @param {NewAgent} opts */
 function startAgent({ type, computer = false, host = "", worktree = false, pane = "" }) {
   const draft = createDraft({ host, type, computer, worktree });
+  // Default agent "Last used" (user 2026-12-11: "each new session Previous agent used Not the set default")
+  if (S.prefs.agentlast && type !== S.prefs.agent) void saveSetting({ agent: type });
   if (pane === "chat2") openChat2(draft.name); else openSession(draft.name);
   if (wide.matches) $(pane === "chat2" ? "#chat2msg" : "#msg").focus();
   return draft.name;
@@ -714,6 +716,7 @@ async function commitDraft(draft, text) {
   const body = draftBody(draft, text);
   try {
     const { session: rawSession, row } = await startOn("/api/agent", body, draft.host);
+    if (S.prefs.agentlast && draft.type && draft.type !== S.prefs.agent) void saveSetting({ agent: draft.type });
     const realFull = fullName(rawSession);
     /** @type {Session} */
     const fallback = {

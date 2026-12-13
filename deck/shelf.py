@@ -1,4 +1,4 @@
-"""The shelf: saved chat turns/messages, documents (PDF, Word, raster images, text/JSON), pinned links, and folders."""
+"""The shelf: saved chat turns/messages, documents (PDF, Word, raster images, text/JSON, notes), pinned links, and folders."""
 import codecs
 import io
 import os
@@ -128,7 +128,9 @@ def add(raw: dict[str, Any], meta: dict[str, Any] | None = None, top: bool = Fal
     kind, text = raw.get("kind"), str(raw.get("text", "")).strip()
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
-    if not text:
+    # A new note (+ Note on the shelf) starts as an empty document with a title (user 2026-12-11: "Let me add item to
+    # the shelf, Right now it does not open a text editor")
+    if not text and not (kind == "doc" and str(raw.get("title", "")).strip()):
         raise ValueError("nothing to save")
     if len(text) > (MAX_DOC_TEXT if kind == "doc" else MAX_TEXT):
         raise ValueError("too long")

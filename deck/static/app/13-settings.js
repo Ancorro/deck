@@ -230,12 +230,14 @@ function loginWhat(t, missingOn) {
 /** @param {Login} t @param {LoginList} list */
 function loginRow(t, list) {
   const { target, what } = loginPlan(t, list.only);
+  const sw = h("button", { type: "button", class: "ghost small", title: `Sign out of ${t.name} and sign in with another account` }, "Switch account");
+  sw.onclick = () => void startLogin(list.only || HOME_HOST, t, list, { btn: sw, switching: true });
   const btn = h("button", { type: "button", class: "ghost small" }, "Log in");
-  btn.onclick = () => void startLogin(target, t, list, btn);
+  btn.onclick = () => void startLogin(target, t, list, { btn });
   return h("div", { class: "setlogin" },
     h("span", { class: "loginname" }, t.name),
     h("span", { class: "loginwhat", title: what }, what),
-    t.signedin ? h("span", { class: "loginok" }, "✓ Signed in") : btn);
+    t.signedin ? h("span", { class: "loginok" }, "✓ Signed in", sw) : btn);
 }
 /** @param {HTMLElement} box @param {{ fresh?: boolean; only?: string }} [opts] */
 async function renderLogins(box, opts = {}) {
@@ -282,12 +284,12 @@ async function chromeSignin(box, btn) {
   finally { if (btn.isConnected) btn.disabled = false; }
 }
 // The login runs as a session on its host: open its tab once the column lists it, then watch for the sign-in.
-/** @param {string} host @param {Login} t @param {LoginList} list @param {HTMLButtonElement} btn */
-async function startLogin(host, t, list, btn) {
+/** @param {string} host @param {Login} t @param {LoginList} list @param {{ btn: HTMLButtonElement; switching?: boolean }} opts */
+async function startLogin(host, t, list, { btn, switching = false }) {
   btn.disabled = true;
   try {
     /** @type {{ session: string }} */
-    const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}`);
+    const { session } = await api("POST", `${hostBase(host)}/api/logins/${t.tool}${switching ? "?switch=1" : ""}`);
     const name = host === HOME_HOST ? session : `${host}/${session}`;
     for (let i = 0; i < 20 && !S.sessions.some((s) => s.name === fullName(name)); i++) {
       await poll(); await new Promise((r) => setTimeout(r, 250));
@@ -295,6 +297,8 @@ async function startLogin(host, t, list, btn) {
     $("#settings").close(); $("#loginask").close();
     openSession(name);
     toast(`${t.name}: click the sign-in link in this tab, then approve in the browser`);
+    clearInterval(loginWatch);
+    if (switching) return;  // already signed in: the tab itself says when the new account is in
     watchLogin(10000, async () => {
       /** @type {Login[]} */
       const l = await tryGet(`${hostBase(host)}/api/logins?here=1&fresh=1`, []);
@@ -379,11 +383,20 @@ function fillControls() {
   f("uitext").value = String(Math.round(uiText() * 100));
   $("#setfontval").textContent = `${font()}px`;
 }
+const lastAgentLabel = () => `Last used${AGENT_NAME[S.prefs.agent] ? ` (now ${AGENT_NAME[S.prefs.agent]})` : ""}`;
+/** @param {string[]} here @param {string[]} agents */
+function defaultAgentValue(here, agents) {
+  if (S.prefs.agentlast) return "last";
+  return agents.includes(S.prefs.agent) ? S.prefs.agent : here[0] || "claude";
+}
 function fillAgentControls() {
   const here = agentsOn(S.prefs), agents = Object.keys(AGENT_NAME);
-  $("#setagent").replaceChildren(...agents.map((a) => h("option", { value: a },
-    here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)));
-  f("agent").value = agents.includes(S.prefs.agent) ? S.prefs.agent : here[0] || "claude";
+  $("#setagent").replaceChildren(
+    h("option", { value: "last" }, lastAgentLabel()),
+    ...agents.map((a) => h("option", { value: a },
+      here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)),
+  );
+  f("agent").value = defaultAgentValue(here, agents);
   $("#setagentwrap").hidden = S.prefs.agentpick !== false;
   for (const a of AGENTS) if (a.effort) f(`effort-${a.id}`).value = S.prefs.effort?.[a.id] || "";
   for (const a of modelEntries()) f(`model-${a.id}`).value = S.prefs.model?.[a.id] || "";
@@ -513,7 +526,7 @@ const showMap = (k) => (v) => { if (isRecord(v)) for (const [m, mv] of Object.en
 const SHOW = new Map([
   ["font", showFont], ["pcfont", showFont], ["ui", showUi], ["pcui", showUi], ["uitext", showUiText], ["pcuitext", showUiText],
   ["statusitems", renderStatusChips], ["model", showMap("model")], ["effort", showMap("effort")],
-  ["stt_model", (v) => { f("stt_model").value = text(v) || "auto"; updateSttHint(); }],
+  ["agent", () => {}], ["stt_model", (v) => { f("stt_model").value = text(v) || "auto"; updateSttHint(); }],
 ]);
 /** @param {string} k @param {unknown} v */
 function syncControl(k, v) {
@@ -527,12 +540,23 @@ function syncValue(name, v) {
   if (el instanceof HTMLInputElement && el.type === "checkbox") el.checked = !!v;
   else setValue(name, text(v));
 }
+function refreshThinkBlocks() {
+  for (const d of document.querySelectorAll(".cthink:not(.live)"))
+    d.replaceWith(thinkBlock(d.lastChild?.textContent || ""));
+}
+function syncAgentSelect() {
+  const sel = optField("agent");
+  if (!sel) return;
+  const lastOpt = sel.querySelector('option[value="last"]');
+  if (lastOpt) lastOpt.textContent = lastAgentLabel();
+  sel.value = S.prefs.agentlast ? "last" : (S.prefs.agent || "claude");
+}
 // Controls that show a setting changed elsewhere (another tab, a refused save rolled back).
 /** @param {Record<string, unknown>} fields */
 function syncSettingControls(fields) {
   for (const [k, v] of Object.entries(fields)) syncControl(k, v);
-  if ("thinkopen" in fields) for (const d of document.querySelectorAll(".cthink:not(.live)"))
-    d.replaceWith(thinkBlock(d.lastChild?.textContent || ""));
+  if ("agent" in fields || "agentlast" in fields) syncAgentSelect();
+  if ("thinkopen" in fields) refreshThinkBlocks();
   if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.toggleAttribute("open", !!S.prefs.notesopen);
   if ("agentpick" in fields) $("#setagentwrap").hidden = !!S.prefs.agentpick;
 }
@@ -622,6 +646,8 @@ function saveControl(el) {
   const m = /^(model|effort)-(.+)$/.exec(el.name);
   if (m?.[1] === "model") el.value = el.value.trim();
   if (m) return saveDefault(m[1] === "model" ? "model" : "effort", m[2], el.value);
+  // Default agent: "Last used" keeps `agent` and follows each agent session started (05-tabs.js startAgent).
+  if (el.name === "agent") return saveSetting(el.value === "last" ? { agentlast: true } : { agent: el.value, agentlast: false });
   return saveSetting({ [prefKey(el.name)]: controlValue(el) });
 }
 form.addEventListener("change", (e) => {

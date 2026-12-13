@@ -1699,11 +1699,11 @@ function bindDictation({ mic, msg, form, sendBtn: sBtn, getSession, onText }) {
 }
 stopDictation = bindDictation({
   mic: $("#mic"), msg: $("#msg"), form: $("#say"), sendBtn,
-  getSession: () => draftFor, onText: () => { resetHistoryNav("main"); syncHasText(); keepDraft(); },
+  getSession: () => draftFor, onText: () => { onHistoryInput("main"); syncHasText(); keepDraft(); },
 });
 stopChat2Dictation = bindDictation({
   mic: $("#chat2mic"), msg: $("#chat2msg"), form: $("#chat2say"), sendBtn: $("#chat2say button[type=submit]"),
-  getSession: () => chat2Name, onText: () => { resetHistoryNav("chat2"); syncChat2HasText(); keepChat2Draft(); },
+  getSession: () => chat2Name, onText: () => { onHistoryInput("chat2"); syncChat2HasText(); keepChat2Draft(); },
 });
 $("#msg").addEventListener("keydown", (ev) => {
   if (handlePaletteKey("main", ev)) return;
@@ -1811,6 +1811,13 @@ function resetHistoryNav(key = "main") {
 function clearHistoryPristine(key = "main") {
   if (historyNav[key]) historyNav[key].pristine = false;
 }
+function onHistoryInput(key = "main") {
+  const nav = historyNav[key];
+  if (!nav || nav.idx < 0) return;
+  const box = key === "chat2" ? $("#chat2msg") : $("#msg");
+  nav.pristine = false;
+  if (box) nav.list[nav.idx] = box.value;
+}
 function isSingleVisualLine(box) {
   const val = box.value || "";
   if (val.includes("\n")) return false;
@@ -1822,6 +1829,66 @@ function isSingleVisualLine(box) {
     if (box.scrollHeight > lh * 1.6 + pad) return false;
   }
   return true;
+}
+let historyMirror = null;
+function getHistoryMirror() {
+  if (historyMirror && historyMirror.isConnected) return historyMirror;
+  if (typeof document === "undefined" || !document.body) return null;
+  const el = document.createElement("div");
+  el.setAttribute("aria-hidden", "true");
+  el.style.cssText = "position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;word-wrap:break-word;";
+  document.body.appendChild(el);
+  historyMirror = el;
+  return el;
+}
+function isAtBoundaryLine(box, dir) {
+  const val = box.value || "";
+  if (!val) return true;
+  const pos = box.selectionStart ?? val.length;
+  if (dir === "up" && pos === 0) return true;
+  if (dir === "down" && pos === val.length) return true;
+  if (isSingleVisualLine(box)) return true;
+  if (dir === "up" && val.slice(0, pos).includes("\n")) return false;
+  if (dir === "down" && val.slice(pos).includes("\n")) return false;
+  if (typeof getComputedStyle === "function" && box.clientWidth) {
+    const mirror = getHistoryMirror();
+    if (mirror) {
+      const cs = getComputedStyle(box);
+      mirror.style.boxSizing = "border-box";
+      mirror.style.width = `${box.clientWidth}px`;
+      mirror.style.font = cs.font;
+      mirror.style.fontFamily = cs.fontFamily;
+      mirror.style.fontSize = cs.fontSize;
+      mirror.style.fontWeight = cs.fontWeight;
+      mirror.style.lineHeight = cs.lineHeight;
+      mirror.style.letterSpacing = cs.letterSpacing;
+      mirror.style.wordSpacing = cs.wordSpacing;
+      mirror.style.tabSize = cs.tabSize;
+      mirror.style.paddingTop = cs.paddingTop;
+      mirror.style.paddingRight = cs.paddingRight;
+      mirror.style.paddingBottom = cs.paddingBottom;
+      mirror.style.paddingLeft = cs.paddingLeft;
+      mirror.style.border = "0";
+      const first = document.createElement("span");
+      first.textContent = "\u200b";
+      const caret = document.createElement("span");
+      caret.textContent = "\u200b";
+      const last = document.createElement("span");
+      last.textContent = "\u200b";
+      mirror.replaceChildren(
+        first,
+        document.createTextNode(val.slice(0, pos)),
+        caret,
+        document.createTextNode(val.slice(pos)),
+        last,
+      );
+      const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
+      const top = caret.offsetTop;
+      if (dir === "up") return top - first.offsetTop < lh * 0.5;
+      return last.offsetTop - top < lh * 0.5;
+    }
+  }
+  return val.includes("\n");
 }
 function applyHistoryValue(key, text) {
   const isChat2 = key === "chat2";
@@ -1857,7 +1924,7 @@ function handleHistoryKey(key, ev) {
   const end = box.selectionEnd ?? start;
   if (start !== end) { nav.pristine = false; return false; }
   if (ev.key === "ArrowUp") {
-    if (!(nav.pristine || val === "" || start === 0 || isSingleVisualLine(box))) return false;
+    if (!(nav.pristine || isAtBoundaryLine(box, "up"))) return false;
     if (nav.idx < 0) {
       const list = sessionMsgHistory(target, targetView);
       if (!list.length) return false;
@@ -1876,7 +1943,7 @@ function handleHistoryKey(key, ev) {
     return true;
   }
   if (nav.idx < 0) return false;
-  if (!(nav.pristine || val === "" || start === val.length || isSingleVisualLine(box))) return false;
+  if (!(nav.pristine || isAtBoundaryLine(box, "down"))) return false;
   ev.preventDefault();
   if (nav.idx < nav.list.length - 1) {
     nav.idx++;
@@ -1964,10 +2031,10 @@ function useChat2Draft(name) {
   fitMsg(msg);
   syncChat2HasText();
 }
-$("#msg").oninput = (ev) => { resetHistoryNav("main"); fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
+$("#msg").oninput = (ev) => { onHistoryInput("main"); fitMsg(ev.target); clearTimeout(draftTimer); draftTimer = setTimeout(keepDraft, 250); };
 $("#msg").addEventListener("pointerdown", () => clearHistoryPristine("main"));
 $("#msg").addEventListener("blur", keepDraft);
-$("#chat2msg")?.addEventListener("input", () => { resetHistoryNav("chat2"); clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
+$("#chat2msg")?.addEventListener("input", () => { onHistoryInput("chat2"); clearTimeout(chat2DraftTimer); chat2DraftTimer = setTimeout(keepChat2Draft, 250); });
 $("#chat2msg")?.addEventListener("pointerdown", () => clearHistoryPristine("chat2"));
 $("#chat2msg")?.addEventListener("blur", keepChat2Draft);
 addEventListener("pagehide", keepAllDrafts);

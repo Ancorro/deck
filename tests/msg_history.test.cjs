@@ -89,7 +89,7 @@ function loadHistoryEnv(opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(
-    `${block}\n${migBlock}\nthis.out = { cleanHistoryText, recordSentMessage, mergeMsgHistory, sessionMsgHistory, handleHistoryKey, handleChat2HistoryKey, resetHistoryNav, clearHistoryPristine, migrateComposerKey, historyNav };`,
+    `${block}\n${migBlock}\nthis.out = { cleanHistoryText, recordSentMessage, mergeMsgHistory, sessionMsgHistory, handleHistoryKey, handleChat2HistoryKey, resetHistoryNav, clearHistoryPristine, onHistoryInput, isAtBoundaryLine, migrateComposerKey, historyNav };`,
     ctx,
   );
   return { ...ctx.out, ctx, msgBox, chat2Box, calls, storage };
@@ -184,14 +184,21 @@ test("multi-line and soft-wrapped text respect caret movement while keeping rapi
 
   // Moving caret (ArrowLeft or pointerdown) exits pristine mode so Up/Down move inside the multi-line text
   assert.equal(env.handleHistoryKey("main", makeKey("ArrowLeft")), false);
-  env.msgBox.setSelectionRange(8, 8);
+  env.msgBox.setSelectionRange(8, 8); // middle line ("line 2")
   assert.equal(env.handleHistoryKey("main", makeKey("ArrowUp")), false);
   assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), false);
 
-  // Reaching top (0) allows ArrowUp again; reaching end allows ArrowDown again
-  env.msgBox.setSelectionRange(0, 0);
+  // Caret on the first line (even not at 0) allows ArrowUp; caret on the last line (even not at end) allows ArrowDown
+  env.msgBox.setSelectionRange(3, 3); // middle of "line 1"
   assert.equal(env.handleHistoryKey("main", makeKey("ArrowUp")), true);
   assert.equal(env.msgBox.value, "older");
+
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), true);
+  assert.equal(env.msgBox.value, "line 1\nline 2\nline 3");
+  env.clearHistoryPristine("main");
+  env.msgBox.setSelectionRange(16, 16); // middle of "line 3" (val.length is 20)
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), true);
+  assert.equal(env.msgBox.value, "");
 
   // Soft-wrapped single paragraph draft with caret not at 0 is not hijacked
   env.resetHistoryNav("main");
@@ -207,6 +214,40 @@ test("multi-line and soft-wrapped text respect caret movement while keeping rapi
   env.msgBox.value = "abc";
   env.msgBox.setSelectionRange(0, 3);
   assert.equal(env.handleHistoryKey("main", makeKey("ArrowUp")), false);
+});
+
+test("editing a recalled message still allows ArrowDown to return to the saved draft", () => {
+  const env = loadHistoryEnv({
+    msg: "my wip draft",
+    chat2msg: "side draft",
+    chatView: { name: "h/s1", userHistory: ["first", "second"] },
+    chat2View: { name: "h/s2", userHistory: ["side old"] },
+  });
+
+  // Recall "second", edit it, then ArrowDown returns to "my wip draft"
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowUp")), true);
+  assert.equal(env.msgBox.value, "second");
+  env.msgBox.value = "second edited";
+  env.msgBox.setSelectionRange(13, 13);
+  env.onHistoryInput("main");
+
+  // Going up then down preserves the in-progress edit, and another down restores the saved draft
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowUp")), true);
+  assert.equal(env.msgBox.value, "first");
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), true);
+  assert.equal(env.msgBox.value, "second edited");
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), true);
+  assert.equal(env.msgBox.value, "my wip draft");
+  assert.equal(env.handleHistoryKey("main", makeKey("ArrowDown")), false);
+
+  // Same for PC Split Chat (#chat2msg)
+  assert.equal(env.handleChat2HistoryKey(makeKey("ArrowUp")), true);
+  assert.equal(env.chat2Box.value, "side old");
+  env.chat2Box.value = "side old tweak";
+  env.chat2Box.setSelectionRange(14, 14);
+  env.onHistoryInput("chat2");
+  assert.equal(env.handleChat2HistoryKey(makeKey("ArrowDown")), true);
+  assert.equal(env.chat2Box.value, "side draft");
 });
 
 test("migrateComposerKey carries message history from a draft session to its real name", () => {
@@ -231,4 +272,6 @@ test("wiring checks: palette runs before history, peer messages excluded, and bo
   assert.match(chatSrc, /const peerFrom = AGENT_FROM\.test\(ev\.from \|\| ""\) \? ev\.from : "";\s*if \(!peerFrom\) \{/);
   assert.match(chatSrc, /recordSentMessage\(v\.name, rawVal\);/);
   assert.match(composerSrc, /recordSentMessage\(target, rawTyped\);/);
+  assert.match(composerSrc, /\$\("#msg"\)\.oninput = \(ev\) => \{ onHistoryInput\("main"\);/);
+  assert.match(composerSrc, /\$\("#chat2msg"\)\?\.addEventListener\("input", \(\) => \{ onHistoryInput\("chat2"\);/);
 });

@@ -238,7 +238,7 @@ def snapshot() -> bytes:
         return out
 
 
-_CONTROL = ("rev.txt", "seq.txt", "manifest.json", "deletions.json")  # seq.txt: rev.txt's name in older snapshots
+_CONTROL = ("rev.txt", "manifest.json", "deletions.json")
 
 
 def _read_tar(body: bytes) -> tuple[dict[str, bytes], list[tuple[str, bytes]]]:
@@ -307,7 +307,7 @@ def restore(body: bytes) -> int:
     global _snap_cache
     with _lock:
         control, staged = _read_tar(body)
-        n = int((control.get("rev.txt") or control.get("seq.txt") or b"0").decode("utf-8").strip() or 0)
+        n = int((control.get("rev.txt") or b"0").decode("utf-8").strip() or 0)
         manifest = _json_list(control.get("manifest.json"))
         seen_files, settings_updated = _apply_staged(staged)
         keep = set(manifest) if manifest is not None else seen_files

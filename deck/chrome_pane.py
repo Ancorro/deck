@@ -161,20 +161,6 @@ def _chrome_windows(pid: int | None = None, *, visible_only: bool = True) -> lis
     return found
 
 
-def _close_legacy_children(main_hwnd: int) -> None:
-    """Close any leftover WS_CHILD Chrome windows from an earlier version."""
-    children: list[int] = []
-
-    def each(hwnd: int, _lparam: int) -> bool:
-        if _win_text(_user32.GetClassNameW, hwnd) == _CHROME_CLASS:
-            children.append(int(hwnd))
-        return True
-
-    _user32.EnumChildWindows(main_hwnd, _ENUM_CB(each), 0)
-    for h in children:
-        _user32.PostMessageW(h, _WM_CLOSE, 0, 0)
-
-
 def _owner(hwnd: int) -> int:
     return int(_user32.GetWindow(hwnd, _GW_OWNER) or 0)
 
@@ -187,7 +173,6 @@ def _find_main_window(port: int) -> tuple[int, int]:
     hwnd, pid = next(((h, p) for h, p, title in _chrome_windows() if titles and title in titles), (0, 0))
     if hwnd:
         _state.main_hwnd, _state.chrome_pid = hwnd, pid
-        _close_legacy_children(hwnd)
         _start_tracker(pid)
     return hwnd, pid
 

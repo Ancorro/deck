@@ -160,11 +160,9 @@ def start(name: str, argv: list[str], cwd: str, **fields: Any) -> None:
         raise
 
 
-def starting(name: str, *, include_swapping: bool = True) -> bool:
+def starting(name: str) -> bool:
     """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
     m = meta(name)
-    if include_swapping and m.get("swapping"):
-        return True
     started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
     return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
 
@@ -172,7 +170,7 @@ def starting(name: str, *, include_swapping: bool = True) -> bool:
 def stop(name: str, wait: float = 5.0) -> None:
     """End its bridge (and the agent under it): quit command first, then process tree. Returns once its lock is free."""
     end = time.time() + 15
-    while not alive(name) and starting(name, include_swapping=False) and time.time() < end:
+    while not alive(name) and starting(name) and time.time() < end:
         time.sleep(0.1)
     if not alive(name):
         return

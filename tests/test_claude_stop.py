@@ -194,8 +194,7 @@ def transcript_turn(tmp_path, monkeypatch):
 
 def add(transcript, *recs):
     with open(transcript, "a", encoding="utf-8") as f:
-        for r in recs:
-            f.write(json.dumps({"timestamp": "2999-01-01T00:00:00Z", **r}) + "\n")
+        f.writelines(json.dumps({"timestamp": "2999-01-01T00:00:00Z", **r}) + "\n" for r in recs)
 
 
 REPLY = {"type": "assistant", "message": {"id": "m1", "model": "claude-haiku", "stop_reason": "end_turn",

@@ -7,6 +7,7 @@ Run after pushing to the Deck repo: `~/deck/deploy/update-all`. Works from any D
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,8 +27,8 @@ for h in settings.hosts()["hosts"]:
             res = json.load(r)
         what = f"{res['old']} -> {res['new']}, restarting" if res["restarting"] else f"up to date ({res['new']})"
         print(f"{h['name']}: {what}")
-    except Exception as e:  # report and keep going
-        body = e.read().decode() if hasattr(e, "read") else ""
+    except (OSError, ValueError, KeyError) as e:  # a down host, a bad answer: report and keep going
+        body = e.read().decode() if isinstance(e, urllib.error.HTTPError) else ""
         print(f"{h['name']}: FAILED {e} {body}".rstrip())
         failed = True
 sys.exit(1 if failed else 0)

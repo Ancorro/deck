@@ -1,8 +1,10 @@
 // @ts-check
 // Core: shared agent config, consolidated helpers, single state object S, the API, and live session stream.
 
-/** @param {string} s @returns {HTMLElement | null} */
-const $ = (s) => /** @type {HTMLElement | null} */ (document.querySelector(s));
+// An id from index.html (dom.d.ts) gives that element, typed by its tag; any other selector may match nothing.
+/** @template {string} K @typedef {K extends keyof DeckIds ? HTMLElementTagNameMap[DeckIds[K]] : HTMLElement | null} Found */
+/** @template {string} K @param {K} s @returns {Found<K>} */
+const $ = (s) => /** @type {Found<K>} */ (document.querySelector(s));
 
 /** @type {Record<string, string>} */
 const KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", ctrlc: "\x03", up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C", enter: "\r" };
@@ -27,8 +29,8 @@ const AGENT_TYPES = AGENTS.map((a) => a.id);
 
 /** @param {ButtonItem | null | undefined} b */
 const asksArg = (b) => b?.type === "shell" && (!!b.fields?.length || /\$(\d|\{\d\}|@)/.test(b.text || ""));
-/** @param {Prefs} s @returns {string[]} */
-const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents : []);
+/** @param {{ agents?: unknown }} s @returns {string[]} */
+const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents.filter((a) => typeof a === "string") : []);
 
 /** @param {string} type @returns {string | SVGSVGElement} */
 function icon(type) {
@@ -95,27 +97,32 @@ function safeParse(raw) {
   }
 }
 
+// localStorage, which a private window or a blocked site may refuse: reads give "", writes last this visit only.
+/** @param {string} key */
+function readKey(key) {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+/** @param {string} key @param {string} val */
+function writeKey(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    return; // kept for this visit only
+  }
+}
+// The stored JSON is the page's own, so it is trusted to have the fallback's shape.
 /** @template T @param {string} key @param {T} fallback @returns {T} */
 function readJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const val = /** @type {T | undefined} */ (safeParse(raw));
-    return val ?? fallback;
-  } catch {
-    return fallback;
-  }
+  const raw = readKey(key);
+  const val = raw ? /** @type {T | undefined} */ (safeParse(raw)) : undefined;
+  return val ?? fallback;
 }
-
-/** @param {string} key @param {unknown} val @returns {boolean} */
-function writeJson(key, val) {
-  try {
-    localStorage.setItem(key, JSON.stringify(val));
-    return true;
-  } catch {
-    return false;
-  }
-}
+/** @param {string} key @param {unknown} val */
+const writeJson = (key, val) => writeKey(key, JSON.stringify(val));
 
 /** @param {WebSocket | null | undefined} sock @returns {null} */
 function closeSocket(sock) {
@@ -165,32 +172,39 @@ const S = {
   remoteHost: "",
 };
 
-/** @type {Map<string, Set<(detail: unknown) => void>>} */
-const bus = new Map();
-/** @param {"sync" | "sessions" | "render" | "pair"} name @param {(detail: unknown) => void} fn */
+// Page events, so 01-core can reach later modules without importing them: name -> what the listener gets.
+/** @typedef {{ sync: undefined; sessions: { sessions: Session[]; rev: string }; render: undefined; pair: PairMode }} PageEvents */
+/** @type {{ [E in keyof PageEvents]: ((detail: PageEvents[E]) => void)[] }} */
+const bus = { sync: [], sessions: [], render: [], pair: [] };
+/** @template {keyof PageEvents} E @param {E} name @param {(detail: PageEvents[E]) => void} fn */
 function onEvent(name, fn) {
-  const set = bus.get(name) || new Set();
-  set.add(fn);
-  bus.set(name, set);
+  bus[name].push(fn);
 }
-/** @param {"sync" | "sessions" | "render" | "pair"} name @param {unknown} [detail] */
+/** @template {keyof PageEvents} E @param {E} name @param {PageEvents[E]} detail */
 function emitEvent(name, detail) {
-  for (const fn of bus.get(name) || []) fn(detail);
+  for (const fn of bus[name]) fn(detail);
 }
+
+/** @param {unknown} v @returns {v is Record<string, unknown>} */
+const isRecord = (v) => typeof v === "object" && v !== null;
+
+// The nearest element at or above an event's target that matches sel.
+/** @param {EventTarget | null} t @param {string} sel */
+const closestEl = (t, sel) => {
+  const el = t instanceof Element ? t.closest(sel) : null;
+  return el instanceof HTMLElement ? el : null;
+};
+
+/** @param {unknown} err */
+const errText = (err) => (err instanceof Error ? err.message : String(err));
 
 // ---- layout & theme media queries ----
 const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
 function isPcLayout() {
-  try {
-    const q = new URLSearchParams(location.search);
-    if (q.has("pc")) return q.get("pc") !== "0";
-    const saved = localStorage.getItem("deck-pc");
-    if (saved === "1") return true;
-    if (saved === "0") return false;
-  } catch {
-    return wideMq.matches;
-  }
-  return wideMq.matches;
+  const q = new URLSearchParams(location.search);
+  if (q.has("pc")) return q.get("pc") !== "0";
+  const saved = readKey("deck-pc");
+  return saved === "1" || saved === "0" ? saved === "1" : wideMq.matches;
 }
 function syncPcClass() {
   const on = isPcLayout();
@@ -237,7 +251,7 @@ function takeSessions(all) {
   S.hostsSeen = all.hosts;
   const rev = all.sync?.rev;
   const v = rev == null ? "" : String(rev);
-  if (S.syncSeen && v !== S.syncSeen) emitEvent("sync");
+  if (S.syncSeen && v !== S.syncSeen) emitEvent("sync", undefined);
   S.syncSeen = v;
   return all.hosts.flatMap((x) => x.sessions.filter((s) => s.deck).map((s) => ({
     ...s, name: `${x.name}/${s.name}`, host: x.name, offline: x.online === false,
@@ -272,6 +286,14 @@ function hostRow({ glyph, title, sub, tag, onclick, extra, cls = "" }) {
   if (tag != null) el.append(h("em", {}, tag));
   if (extra) el.append(.../** @type {(Node | string)[]} */ (extra.filter(Boolean)));
   return el;
+}
+
+// A form's named control from index.html; a missing one is a bug in the page, not a state to handle.
+/** @param {HTMLFormElement} form @param {string} name */
+function field(form, name) {
+  const el = form.elements.namedItem(name);
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return el;
+  throw new Error(`no field ${name} in #${form.id}`);
 }
 
 /** @param {HTMLElement} box @param {Node[]} rows @param {string} empty */
@@ -377,7 +399,8 @@ function qualifySession(at, data) {
   return data;
 }
 
-/** @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<Record<string, unknown>>} */
+// T is the route's JSON shape, named by the caller (`/** @type {Foo} */ const x = await api(...)`); unchecked.
+/** @template [T=Record<string, unknown>] @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<T>} */
 async function api(method, path, body, headers = {}) {
   const { at, url, init } = buildApiReq(method, path, body, headers);
   const r = await fetch(url, init);
@@ -386,7 +409,33 @@ async function api(method, path, body, headers = {}) {
   const data = await readApiJson(r);
   if (data.unpaired || data.pending) emitEvent("pair", data.pending ? "wait" : "help");
   if (!r.ok) throw makeApiError(r, data);
-  return qualifySession(at, data);
+  return /** @type {T} */ (qualifySession(at, data));
+}
+
+// A GET whose failure (no answer, an error status) gives the fallback instead.
+/** @template T @param {string} path @param {NoInfer<T>} fallback @returns {Promise<T>} */
+async function tryGet(path, fallback) {
+  try {
+    return await api("GET", path);
+  } catch {
+    return fallback;
+  }
+}
+
+// At most 6 requests to other hosts at once (a browser's per-origin limit), the rest wait their turn.
+let limitRunning = 0;
+/** @type {(() => void)[]} */
+const limitQueue = [];
+/** @template T @param {() => Promise<T>} fn @returns {Promise<T>} */
+async function limit(fn) {
+  if (limitRunning >= 6) await new Promise((/** @type {(v?: unknown) => void} */ go) => limitQueue.push(go));
+  limitRunning++;
+  try {
+    return await fn();
+  } finally {
+    limitRunning--;
+    limitQueue.shift()?.();
+  }
 }
 
 /** @param {number} t */
@@ -446,11 +495,6 @@ function toast(text) {
   syncToastPopover(stack, true);
   setTimeout(() => { el.remove(); syncToastPopover(stack, false); }, 4000);
 }
-window.toast = toast;
-window.deckPage = {
-  sessions: () => S.sessions, attached: () => S.attached, home: HOME_HOST, api, fullName,
-  poll: () => poll(), hostOf, hostBase, uiZoom,
-};
 
 /** @param {string} text */
 async function copyText(text) {
@@ -469,7 +513,9 @@ let popClose = null;
 /** @type {{ owner: HTMLElement; at: number } | null} */
 let popOwnerClosed = null;
 
-/** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => Node[]} items @param {HTMLElement | null} [owner] */
+// items: the menu's buttons (null for one left out). A run that takes the button decides itself whether the menu
+// closes (false keeps it open, as for a second-tap confirm); one that takes nothing runs after the menu closes.
+/** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => (Node | null)[]} items @param {HTMLElement | null} [owner] */
 function popMenu(x, y, items, owner = null) {
   popClose?.();
   if (owner && popOwnerClosed?.owner === owner && Date.now() - popOwnerClosed.at < 350) {
@@ -512,15 +558,16 @@ function popMenu(x, y, items, owner = null) {
   return menu;
 }
 
-/** @typedef {{ target: HTMLElement; pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean; [k: string]: unknown }} DragState */
-/** @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown?: (e: PointerEvent) => ({ target: HTMLElement; [k: string]: unknown } | null); immediate?: (st: DragState, e: PointerEvent) => boolean; onHold?: (st: DragState, e: PointerEvent) => void; onStart?: (st: DragState, e: PointerEvent) => void; onMove?: (st: DragState, e: PointerEvent) => void; onEnd?: (st: DragState, e: PointerEvent) => void; onCancel?: (st: DragState) => void; onAbort?: (st: DragState) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
+// A drag's state: the caller's own fields (C, from onDown) plus the pointer's.
+/** @template {{ target: HTMLElement }} C @typedef {C & { pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean }} DragState */
+/** @template {{ target: HTMLElement }} C @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown: (e: PointerEvent) => C | null; immediate?: (st: DragState<C>, e: PointerEvent) => boolean; onHold?: (st: DragState<C>, e: PointerEvent) => void; onStart?: (st: DragState<C>, e: PointerEvent) => void; onMove?: (st: DragState<C>, e: PointerEvent) => void; onEnd?: (st: DragState<C>, e: PointerEvent) => void; onCancel?: (st: DragState<C>) => void; onAbort?: (st: DragState<C>) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
 
 /** @param {HTMLElement} el @param {number} pid */
 function tryCapture(el, pid) {
   try { el.setPointerCapture?.(pid); } catch { return; }
 }
 
-/** @param {DragState} st @param {PointerEvent} e @param {DragOpts} opts @returns {"cancel" | "abort" | "wait" | "move"} */
+/** @template {{ target: HTMLElement }} C @param {DragState<C>} st @param {PointerEvent} e @param {DragOpts<C>} opts @returns {"cancel" | "abort" | "wait" | "move"} */
 function stepDragMove(st, e, opts) {
   if (!st.target.isConnected) return "cancel";
   const far = Math.hypot(e.clientX - st.x, e.clientY - st.y) > (opts.dist ?? 6);
@@ -534,9 +581,9 @@ function stepDragMove(st, e, opts) {
   return "move";
 }
 
-/** @param {HTMLElement} box @param {DragOpts} opts */
+/** @template {{ target: HTMLElement }} C @param {HTMLElement} box @param {DragOpts<C>} opts */
 function startPointerDrag(box, opts) {
-  /** @type {DragState | null} */
+  /** @type {DragState<C> | null} */
   let st = null;
   let eat = false;
   /** @type {ReturnType<typeof setTimeout> | number} */
@@ -573,7 +620,7 @@ function startPointerDrag(box, opts) {
   box.addEventListener("pointerdown", (e) => {
     clearEat();
     if (e.button > 0) return;
-    const ctx = opts.onDown?.(e);
+    const ctx = opts.onDown(e);
     if (!ctx) return;
     st = { ...ctx, pid: e.pointerId, x: e.clientX, y: e.clientY, pointerType: e.pointerType, timer: 0, held: false, moved: false, live: false };
     const startHold = () => {
@@ -784,16 +831,16 @@ function setPulse(text, cls) {
 
 function render() {
   setPulse("", "");
-  emitEvent("render");
+  emitEvent("render", undefined);
 }
 
 export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
-  S, onEvent, emitEvent, readJson, writeJson, closeSocket, fmtSize,
+  S, onEvent, emitEvent, closestEl, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
-  listSessions, takeSessions, h, hostRow, renderList, trashIcon, reloadWhenIdle,
-  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api,
-  toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag,
+  listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
+  HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, tryGet, limit,
+  toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag, tryCapture,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render,
   isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
   patchSession, clearSessionPatch, upsertSession,

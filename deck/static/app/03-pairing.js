@@ -1,10 +1,23 @@
+// @ts-check
 // ---- pairing: this device must be paired before it may use the Deck ----
-import { $, api, confirmTwice, h, hostRow, onEvent, renderList, since, toast } from "./01-core.js";
+import { $, api, confirmTwice, errText, h, hostRow, onEvent, renderList, since, toast } from "./01-core.js";
 
+/** @typedef {{ enforced: boolean; local: boolean; device: { id: string; name: string } | null; pending: boolean }} Me */
+/** @typedef {{ id: string; name: string; created: number; last_seen: number | null; pending: boolean; me: boolean }} Device */
+
+/** @returns {Promise<Me | null>} */
+const fetchMe = () => fetch("/api/me").then((r) => /** @type {Promise<Me>} */ (r.json())).catch(() => null);
+
+/** @type {string | null} */
 let pairCode = null;
+/** @type {ReturnType<typeof setInterval> | undefined} */
+let approvalTimer;
+function stopApproval() { clearInterval(approvalTimer); approvalTimer = undefined; }
+
+/** @param {PairMode} mode */
 function showPairGate(mode) {
   if (mode === "help" && pairCode) return;
-  if (mode !== "wait") { clearInterval(approvalTimer); approvalTimer = 0; }
+  if (mode !== "wait") stopApproval();
   const g = $("#pairgate");
   $("#pairclaim").hidden = mode !== "claim";
   $("#pairwait").hidden = mode !== "wait";
@@ -15,14 +28,12 @@ function showPairGate(mode) {
 $("#pairgate").addEventListener("cancel", (e) => e.preventDefault());
 $("#pairleave").hidden = !window.Capacitor;
 $("#pairleavebtn").onclick = () => { location.href = "https://localhost/#hosts"; };
-let approvalTimer = 0;
 function waitForApproval() {
   if (approvalTimer) return;
-  approvalTimer = setInterval(async () => {
-    const me = await fetch("/api/me").then((r) => r.json()).catch(() => null);
-    if (me?.device && !me.pending) { clearInterval(approvalTimer); approvalTimer = 0; location.replace("/"); }
-    if (me && !me.device) { clearInterval(approvalTimer); approvalTimer = 0; pairCode = null; showPairGate("help"); $("#pairerr").textContent = "Pairing was refused."; }
-  }, 2000);
+  approvalTimer = setInterval(() => void fetchMe().then((me) => {
+    if (me?.device && !me.pending) { stopApproval(); location.replace("/"); }
+    if (me && !me.device) { stopApproval(); pairCode = null; showPairGate("help"); $("#pairerr").textContent = "Pairing was refused."; }
+  }), 2000);
 }
 $("#pairform").onsubmit = async (e) => {
   e.preventDefault();
@@ -31,52 +42,79 @@ $("#pairform").onsubmit = async (e) => {
     pairCode = null;
     history.replaceState(null, "", "/");
     showPairGate("wait");
-  } catch (err) { $("#pairerr").textContent = err.message; }
+  } catch (err) { $("#pairerr").textContent = errText(err); }
 };
+/** @param {string} ua */
+const deviceName = (ua) => {
+  if (/iPhone|iPad/.test(ua)) return "iPhone";
+  return /Android/.test(ua) ? "Android phone" : "Browser";
+};
+// The phone app's link: over iroh when the code carries this host's key, else by this page's address.
+/** @param {URLSearchParams} q @param {string} code */
+function appLink(q, code) {
+  const rawIroh = q.get("iroh") || "", enc = encodeURIComponent;
+  if (!/^[0-9a-f]{64}$/i.test(rawIroh)) return `intent://${location.host}/?pair=${enc(code)}#Intent;scheme=https;package=dev.deck.app;end`;
+  const name = q.get("name") || location.hostname.split(".")[0];
+  return `intent://pair?key=${enc(rawIroh)}&name=${enc(name)}&code=${enc(code)}#Intent;scheme=deck;package=dev.deck.app;end`;
+}
 function pairFromHash() {
   if (!location.hash.startsWith("#pair=")) return false;
-  clearInterval(approvalTimer); approvalTimer = 0;
+  stopApproval();
   $("#pairerr").textContent = "";
   const q = new URLSearchParams(location.hash.slice(1));
-  pairCode = q.get("pair");
+  const code = pairCode = q.get("pair") || "";
   $("#pairapp").hidden = !!window.Capacitor || !/Android/i.test(navigator.userAgent);
-  const rawIroh = q.get("iroh") || "", iroh = /^[0-9a-f]{64}$/i.test(rawIroh) ? rawIroh : "", enc = encodeURIComponent;
-  $("#pairapplink").href = iroh
-    ? `intent://pair?key=${enc(iroh)}&name=${enc(q.get("name") || location.hostname.split(".")[0])}&code=${enc(pairCode)}#Intent;scheme=deck;package=dev.deck.app;end`
-    : `intent://${location.host}/?pair=${enc(pairCode)}#Intent;scheme=https;package=dev.deck.app;end`;
-  $("#pairname").value = /iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android phone" : "Browser";
-  for (const d of document.querySelectorAll("dialog[open]")) if (d.id !== "pairgate") d.close();
+  $("#pairapplink").href = appLink(q, code);
+  $("#pairname").value = deviceName(navigator.userAgent);
+  for (const d of document.querySelectorAll("dialog")) if (d.open && d.id !== "pairgate") d.close();
   showPairGate("claim");
   return true;
 }
 window.addEventListener("hashchange", pairFromHash);
-(async () => {
-  if (pairFromHash()) return;
-  const me = await fetch("/api/me").then((r) => r.json()).catch(() => null);
-  if (me?.pending) showPairGate("wait");
-  else if (me?.enforced && !me.device) showPairGate("help");
-})();
+if (!pairFromHash()) {
+  void fetchMe().then((me) => {
+    if (me?.pending) showPairGate("wait");
+    else if (me?.enforced && !me.device) showPairGate("help");
+  });
+}
 
 // Settings → General → More → Devices: list, remove, and pair a new device (QR + approve).
 async function renderDevices() {
-  const list = await api("GET", "/api/devices").catch(() => []);
+  const list = /** @type {Device[]} */ (await api("GET", "/api/devices").catch(() => []));
+  /** @param {number | null} t */
   const ago = (t) => (t ? `${since(t)} ago` : "never");
   renderList($("#devlist"), list.map((d) => hostRow({
     title: d.name,
     sub: d.pending ? "waiting" : `used ${ago(d.last_seen)}`,
     tag: d.me ? "this one" : null,
-    extra: d.me ? null : [h("button", { type: "button", class: "ghost small", onclick: async (e) => {
-      if (!confirmTwice(e.currentTarget)) return;
-      await api("DELETE", `/api/devices/${encodeURIComponent(d.id)}`).catch((err) => toast(err.message));
-      renderDevices();
+    extra: d.me ? null : [h("button", { type: "button", class: "ghost small", onclick: async (/** @type {MouseEvent} */ e) => {
+      if (!confirmTwice(/** @type {HTMLElement} */ (e.currentTarget))) return;
+      await api("DELETE", `/api/devices/${encodeURIComponent(d.id)}`).catch((err) => toast(errText(err)));
+      await renderDevices();
     } }, "Remove")],
   })), "No devices paired yet.");
 }
-let pairPoll = 0, shownCode = null;
-$("#devbtn").onclick = () => { $("#pairbox").hidden = true; renderDevices(); $("#devices").showModal(); };
+/** @type {ReturnType<typeof setInterval> | undefined} */
+let pairPoll;
+/** @type {string | null} */
+let shownCode = null;
+function stopPairPoll() { clearInterval(pairPoll); pairPoll = undefined; }
+function openDevices() { $("#pairbox").hidden = true; void renderDevices(); $("#devices").showModal(); }
+$("#devbtn").onclick = openDevices;
 $("#devclose").onclick = () => $("#devices").close();
-$("#pairnew").onclick = async () => {
+/** @param {string} code */
+async function askPending(code) {
+  /** @type {{ device?: { id: string; name: string } | null }} */
+  const { device } = await api("GET", `/api/pair/pending?code=${encodeURIComponent(code)}`).catch(() => ({}));
+  if (!device || shownCode !== code) return;
+  stopPairPoll();
+  $("#pairask").textContent = `"${device.name}" is asking to join.`;
+  $("#pairapprovetext").textContent = `Allow "${device.name}" to use this Deck?`;
+  $("#pairapprove").showModal();
+}
+async function startPairing() {
   try {
+    /** @type {{ code: string; iroh: string | null; name: string; url: string | null }} */
     const { code, iroh, name, url } = await api("POST", "/api/pair/start");
     shownCode = code;
     const origin = url && /^(127\.|localhost$|\[::1\]$)/.test(location.hostname) ? url.replace(/\/$/, "") : location.origin;
@@ -88,41 +126,38 @@ $("#pairnew").onclick = async () => {
     $("#pairbox").hidden = false;
     clearInterval(pairPoll);
     const until = Date.now() + 5 * 60 * 1000;
-    pairPoll = setInterval(async () => {
-      if (shownCode !== code || Date.now() > until) {
-        if (shownCode === code) $("#pairask").textContent = "Code expired.";
-        clearInterval(pairPoll); pairPoll = 0; return;
-      }
-      const { device } = await api("GET", `/api/pair/pending?code=${encodeURIComponent(code)}`).catch(() => ({}));
-      if (!device || shownCode !== code) return;
-      clearInterval(pairPoll); pairPoll = 0;
-      $("#pairask").textContent = `"${device.name}" is asking to join.`;
-      $("#pairapprovetext").textContent = `Allow "${device.name}" to use this Deck?`;
-      $("#pairapprove").showModal();
+    pairPoll = setInterval(() => {
+      if (shownCode === code && Date.now() <= until) { void askPending(code); return; }
+      if (shownCode === code) $("#pairask").textContent = "Code expired.";
+      stopPairPoll();
     }, 2000);
-  } catch (e) { toast(e.message); }
-};
+  } catch (e) { toast(errText(e)); }
+}
+$("#pairnew").onclick = startPairing;
 function devicesPairFromHash() {
   if (location.hash !== "#devices-pair") return;
   history.replaceState(null, "", "/");
-  $("#devbtn").onclick();
-  $("#pairnew").onclick();
+  openDevices();
+  void startPairing();
 }
 window.addEventListener("hashchange", devicesPairFromHash);
 devicesPairFromHash();
-for (const [btn, allow] of [["#pairallow", true], ["#pairdeny", false]]) $(btn).onclick = async () => {
+/** @param {boolean} allow */
+async function decide(allow) {
   $("#pairapprove").close();
   const code = shownCode;
   shownCode = null;
-  clearInterval(pairPoll); pairPoll = 0;
+  stopPairPoll();
   if (!code) return;
   try {
     await api("POST", "/api/pair/decide", { code, allow });
     toast(allow ? "Device allowed" : "Device denied");
-  } catch (e) { toast(e.message); }
+  } catch (e) { toast(errText(e)); }
   $("#pairbox").hidden = true;
-  renderDevices();
-};
+  await renderDevices();
+}
+$("#pairallow").onclick = () => decide(true);
+$("#pairdeny").onclick = () => decide(false);
 $("#pairapprove").addEventListener("cancel", (e) => e.preventDefault());
 
 onEvent("pair", (mode) => showPairGate(mode));

@@ -14,6 +14,6 @@ test('the web-links addon loads after xterm.js, pinned and with an integrity has
 });
 
 test('a terminal link opens like a chat link: the Web pane when open, else a tab', () => {
-  assert.match(term, /term\.loadAddon\(new WebLinksAddon\.WebLinksAddon\(\(ev, url\) => \{ ev\.preventDefault\(\); openLink\(url\); \}\)\)/);
-  assert.match(term, /if \(window\.WebLinksAddon\)/); // a blocked CDN leaves the terminal working
+  assert.match(term, /term\.loadAddon\(new WebLinksAddon\.WebLinksAddon\(\(ev, url\) => \{ ev\.preventDefault\(\); void openLink\(url\); \}\)\)/);
+  assert.match(term, /if \(typeof WebLinksAddon !== "undefined"\)/); // a blocked CDN leaves the terminal working
 });

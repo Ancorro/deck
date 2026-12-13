@@ -56,7 +56,12 @@ class Element {
   }
   get className() { return this.getAttribute('class') || ''; }
   set className(v) { this.setAttribute('class', v); }
-  get value() { return this.localName === 'textarea' && !this._dirty ? this.textContent : this._value; }
+  get value() {
+    if (this.localName === 'option' && !this._dirty) return this.getAttribute('value') ?? this.textContent;
+    if (this.localName === 'input' && !this._dirty) return this.getAttribute('value') ?? '';
+    if (this.localName === 'select' && !this._dirty) return (this.options.find((o) => o.selected) || this.options[0])?.value ?? '';
+    return this.localName === 'textarea' && !this._dirty ? this.textContent : this._value;
+  }
   set value(v) { this._value = String(v ?? ''); this._dirty = true; this.selectionStart = this.selectionEnd = this._value.length; }
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
   setAttribute(k, v) { this.attributes.set(k, String(v)); }
@@ -64,6 +69,7 @@ class Element {
   hasAttribute(k) { return this.attributes.has(k); }
   toggleAttribute(k, on) { const want = on ?? !this.hasAttribute(k); if (want) this.setAttribute(k, ''); else this.removeAttribute(k); return want; }
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get options() { return this.localName === 'select' ? this.querySelectorAll('option') : undefined; }
   get childElementCount() { return this.children.length; }
   get firstChild() { return this.childNodes[0] || null; }
   get firstElementChild() { return this.children[0] || null; }
@@ -126,9 +132,17 @@ class Element {
   showPopover() { this._pop = true; }
   hidePopover() { this._pop = false; }
   requestSubmit() { this.dispatchEvent(new Ev('submit')); }
+  reset() { for (const e of this.querySelectorAll('input, select, textarea')) { e._dirty = false; e._value = ''; } }
   get elements() {
     const list = this.querySelectorAll('input, select, textarea, button');
-    return new Proxy(list, { get: (t, k) => (typeof k === 'string' && !(k in t) ? list.find((e) => e.name === k || e.id === k) : t[k]) });
+    // a radio group is a RadioNodeList, whose value checks the matching button
+    const radios = (k) => list.filter((e) => e.type === 'radio' && e.name === k);
+    const group = (k) => Object.defineProperty(radios(k), 'value', {
+      get: () => radios(k).find((r) => r.checked)?.value ?? '',
+      set: (v) => { for (const r of radios(k)) r.checked = r.value === v; },
+    });
+    const named = (k) => (radios(k).length > 1 ? group(k) : list.find((e) => e.name === k || e.id === k) ?? null);
+    return new Proxy(list, { get: (t, k) => (k === 'namedItem' ? named : typeof k === 'string' && !(k in t) ? named(k) : t[k]) });
   }
 }
 for (const k of BOOL) {
@@ -299,7 +313,7 @@ FakeSocket.CONNECTING = 0; FakeSocket.OPEN = 1; FakeSocket.CLOSING = 2; FakeSock
 function quietHost(method, url) {
   const p = new URL(url, 'https://deck.test/').pathname.replace(/^\/peer\/[^/]+/, '');
   if (p === '/api/sessions/all') return { hosts: [{ name: 'home', online: true, sessions: [] }], sync: { rev: 1 } };
-  if (p === '/api/buttons' || p === '/api/session-trash' || p === '/api/board' || p === '/api/shelf') return [];
+  if (p === '/api/buttons' || p === '/api/session-trash' || p === '/api/board' || p === '/api/shelf' || p === '/api/logins') return [];
   if (p === '/api/hosts') return { hosts: [], current: 'home' };
   if (p === '/api/settings') return { agents: ['claude', 'codex'], agent: 'claude' };
   if (p === '/api/plugins') return { plugins: [] };
@@ -341,7 +355,7 @@ function setupDom(opts = {}) {
     addEventListener(t, fn) { (this._ls[t] ||= []).push({ fn, capture: false }); },
     removeEventListener(t, fn) { this._ls[t] = (this._ls[t] || []).filter((l) => l.fn !== fn); },
     dispatchEvent(ev) { return dispatch(doc, ev); },
-    WebSocket: FakeSocket, Event: Ev, CustomEvent: Ev, KeyboardEvent: Ev, MouseEvent: Ev, Node: Element, HTMLElement: Element,
+    WebSocket: FakeSocket, Event: Ev, CustomEvent: Ev, KeyboardEvent: Ev, MouseEvent: Ev, Node: Element, Element, HTMLElement: Element,
     CSS: { escape: (s) => String(s).replace(/["\\]/g, '\\$&') },
     ResizeObserver: class { observe() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -351,6 +365,10 @@ function setupDom(opts = {}) {
   };
   win.window = win; win.self = win; win.globalThis = globalThis;
   doc.defaultView = win;
+  // instanceof HTMLInputElement and the like, by tag
+  const tags = { HTMLInputElement: 'input', HTMLSelectElement: 'select', HTMLTextAreaElement: 'textarea', HTMLButtonElement: 'button',
+    HTMLFormElement: 'form', HTMLDialogElement: 'dialog', HTMLAnchorElement: 'a', HTMLImageElement: 'img', HTMLIFrameElement: 'iframe' };
+  for (const [cls, tag] of Object.entries(tags)) win[cls] = { [Symbol.hasInstance]: (x) => x instanceof Element && x.localName === tag };
   for (const [k, v] of Object.entries(storage)) win.localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
   win.fetch = async (url, init = {}) => {
     const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
@@ -374,8 +392,12 @@ function setupDom(opts = {}) {
   return { document: doc, window: win, FakeSocket, Event: Ev };
 }
 
-// Import a page module (path from deck/static, e.g. "app/07-chat.js") after setupDom().
-const load = (rel) => import(pathToFileURL(path.join(__dirname, '../deck/static', rel)).href);
+// Import a page module (path from deck/static, e.g. "app/07-chat.js") after setupDom(). A query ("?case=2") loads a
+// fresh copy of that one module; the modules it imports stay shared.
+const load = (rel) => {
+  const [file, query = ''] = rel.split('?');
+  return import(pathToFileURL(path.join(__dirname, '../deck/static', file)).href + (query && `?${query}`));
+};
 const realTimeout = setTimeout;
 const tick = (ms = 0) => new Promise((r) => realTimeout(r, ms));
 

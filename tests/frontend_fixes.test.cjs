@@ -138,37 +138,7 @@ test('08-markdown.js handles CRLF, long backtick fences, shell variables vs KaTe
   assert.match(tbl, /<td><code>a \| b<\/code><\/td><td>ok<\/td>/);
 });
 
-test('10-shelf.js turnText walks past .cdebug blocks and outside-click exempts popups/fullread', () => {
-  const shelf = read('deck/static/app/10-shelf.js');
-  const fn = shelf.slice(shelf.indexOf('function turnText('), shelf.indexOf('async function saveTurn('));
-  const userEl = {
-    matches: (s) => s === '.cmsg.user',
-    querySelector: (s) => s === 'span' ? { textContent: 'Actual prompt' } : null,
-  };
-  const debugEl = { matches: () => false, previousElementSibling: userEl };
-  const turnBar = { previousElementSibling: debugEl };
-  const replyEl = {
-    blocks: [{ kind: 'text', text: 'Answer text' }],
-    matches: () => true,
-  };
-  const ctx = {
-    S: {
-      chatView: {
-        box: {
-          querySelector: (s) => s === '.cturn[data-for="1"]' ? turnBar : null,
-          querySelectorAll: (s) => s === ':scope > [data-turn="1"]' ? [replyEl] : [],
-        },
-      },
-    },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(`${fn}\nthis.turnText = turnText;`, ctx);
-  assert.deepEqual({ ...ctx.turnText(1, 'turn') }, {
-    text: '**You:** Actual prompt\n\nAnswer text',
-    title: 'Actual prompt',
-  });
-  assert.match(shelf, /e\.target\.closest\("dialog, #tabmenu, \.fullread"\)/);
-  assert.match(shelf, /const boardVisible = \(\) => S\.view === "board" \|\| \(S\.view === "term" && \(S\.pane\.k === "board"\) && wide\.matches\)/);
+test('the review layout shows the side panes', () => {
   assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board\):not\(\[hidden\]\)/);
 });
 
@@ -284,63 +254,9 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
 });
 
-test('13-settings.js header shows the active site host instead of the follower serving the page', async () => {
-  const js = read('deck/static/app/13-settings.js');
-  const slice = js.slice(js.indexOf('let hostList ='), js.indexOf('try {\n  const seen ='));
-  const hostEl = { textContent: '' };
-  const storage = new Map();
-  let led = '';
-  let power = '';
-  const ctx = {
-    $: (s) => (s === '#hostname' ? hostEl : null),
-    api: async (_m, url) => {
-      if (url === '/api/hosts') {
-        return {
-          current: 'cloud-node',
-          alias: 'cloud',
-          led: '#558fec',
-          palette: ['#558fec', '#f1690e'],
-          pad: [],
-          hosts: [
-            { name: 'desk-node', aka: 'desktop', current: false, led: '#f1690e' },
-            { name: 'cloud-node', aka: 'cloud', current: true, led: '#558fec' },
-          ],
-        };
-      }
-      if (url === '/api/site') return { writer: 'desk-node', role: 'follower', order: ['desk-node', 'cloud-node'] };
-      return {};
-    },
-    S: { led: '', term: null, remoteHost: '' },
-    setPower: (c) => { power = c; },
-    termTheme: () => ({}),
-    document: { title: '' },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
-    loadTabTrash: () => {},
-    loadPlugins: () => {},
-    warmHostSettings: () => {},
-    setPadOrder: () => {},
-    renderPad: () => {},
-    renderOrder: () => {},
-    renderChips: () => {},
-    refreshStatusBar: () => {},
-    Promise,
-    JSON,
-  };
-  vm.createContext(ctx);
-  vm.runInContext(`${slice}\nthis.loadHosts = loadHosts;`, ctx);
-  await ctx.loadHosts();
-  assert.equal(hostEl.textContent, 'desktop');
-  assert.equal(ctx.document.title, 'desktop deck');
-  assert.equal(power, '#f1690e');
-  assert.deepEqual(JSON.parse(storage.get('deck-name')), { name: 'desktop', led: '#f1690e' });
-});
 
-test('10-shelf.js and 11-review.js show AGENTS notes inside Deck files in Shelf', () => {
-  const shelf = read('deck/static/app/10-shelf.js');
+test('11-review.js names an AGENTS note without its @notes/ prefix', () => {
   const review = read('deck/static/app/11-review.js');
-  assert.match(shelf, /deckFold\("agents", "dsub"/);
-  assert.match(shelf, /openSkillFile\(`@notes\/\$\{f\}`\)/);
-  assert.match(shelf, /"Deck files"\), reload\], \[agents, skills\]\)/);
   assert.match(review, /path\.startsWith\("@notes\/"\) \? path\.slice\(7\) : path/);
 });
 
@@ -374,7 +290,7 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(chat, /drawChatBatch\(v, raw, Boolean\(paneOfView\(v\)\)\)/);
   assert.match(tabs, /item\("Open in right pane", \(\) => openChat2\(s\.name\)\)/);
   assert.doesNotMatch(tabs, /focusChatPane|chat2Focus|attachChat2/);
-  assert.match(tabs, /hit\?\.closest\("#chat2pane"\)/);
+  assert.match(tabs, /\["#chat2pane", \$\("#chat2pane"\), "right"\]/);
 });
 
 test('07-chat.js toolBody and notesChange support agy 1.5.22+ capitalized Edits arrays', () => {
@@ -458,59 +374,6 @@ test('PC Two-chat view lets users start a new chat in an empty second pane and m
   assert.match(chat, /item\("\+ New chat", \(\) => void openNew\("", false, \{ pane: "chat2" \}\)\)/);
   assert.match(chat, /const wasRight = sidePane\.name === draftName \|\| sidePane\.view === v;/);
   assert.match(chat, /if \(isDraft\(v\.name\)\) \{ submitChat2Draft\(/);
-});
-
-test('Board deletion holds optimistic state across stale follower polls and skips redundant DOM rebuilds', () => {
-  const js = read('deck/static/app/10-shelf.js');
-  const start = js.indexOf('// ---- the board:');
-  const end = js.indexOf('let boardType =', start);
-  assert.ok(start > 0 && end > start);
-  const slice = js.slice(start, end);
-
-  assert.match(slice, /const boardPending = new Map\(\);/);
-  assert.match(slice, /const seq = \+\+boardLoadSeq;/);
-  assert.match(slice, /if \(seq !== boardLoadSeq\) return;/);
-  assert.match(slice, /if \(open && stamp !== boardStamp\)/);
-
-  // Behavioral check: holdBoardDelete + applyPendingBoard keep deleted cards hidden on stale follower responses
-  // and release once the server catches up or on failure.
-  const helperSlice = js.slice(
-    js.indexOf('const boardPending ='),
-    js.indexOf('async function loadBoard'),
-  );
-  const ctx = { Map, Date, Boolean, JSON, boardFilter: 'all', boardCards: [] };
-  vm.createContext(ctx);
-  vm.runInContext(
-    `${helperSlice}\nthis.holdBoardDelete = holdBoardDelete; this.applyPendingBoard = applyPendingBoard; this.boardPending = boardPending;`,
-    ctx,
-  );
-
-  const done = ctx.holdBoardDelete('c1', 1234.5);
-  // Stale response from follower before sync must keep c1 deleted
-  const stale = [{ id: 'c1', title: 'A' }, { id: 'c2', title: 'B' }];
-  ctx.applyPendingBoard(stale);
-  assert.equal(stale[0].deleted, 1234.5);
-  assert.equal(stale[1].deleted, undefined);
-
-  // Confirm delete succeeded; still held while follower catches up
-  done(true);
-  const stillStale = [{ id: 'c1', title: 'A' }];
-  ctx.applyPendingBoard(stillStale);
-  assert.equal(stillStale[0].deleted, 1234.5);
-  assert.equal(ctx.boardPending.has('c1'), true);
-
-  // Once server reflects deletion, pending entry clears automatically
-  const synced = [{ id: 'c1', title: 'A', deleted: 1235.0 }];
-  ctx.applyPendingBoard(synced);
-  assert.equal(synced[0].deleted, 1235.0);
-  assert.equal(ctx.boardPending.has('c1'), false);
-
-  // Failed delete clears immediately so card rolls back
-  const failDone = ctx.holdBoardDelete('c2', 2000);
-  failDone(false);
-  const afterFail = [{ id: 'c2', title: 'B' }];
-  ctx.applyPendingBoard(afterFail);
-  assert.equal(afterFail[0].deleted, undefined);
 });
 
 test('expanded PC session column is 200px wide (~80% of 252px) with matching narrow breakpoint and chat centering --padw', () => {

@@ -7,15 +7,23 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
-test('bug report submission keeps current main view instead of calling openSession', () => {
-  const padJs = read('deck/static/app/04-pad.js');
-  const start = padJs.indexOf('$("#bugform").onsubmit = async (ev) => {');
-  const end = padJs.indexOf('};', start) + 2;
-  const block = padJs.slice(start, end);
-  assert.doesNotMatch(block, /openSession\(/, 'submitting a bug must not hijack the main view');
-  assert.match(block, /bug\.close\(\);/);
-  assert.match(block, /toast\(/);
-  assert.match(block, /poll\(\);/);
+test('bug report submission keeps current main view instead of calling openSession', async () => {
+  const { setupDom, load, tick } = require('./frontend_dom.cjs');
+  const { document, window } = setupDom();
+  const { S } = await load('app/01-core.js');
+  await load('app/14-start.js');
+  await tick(10);
+  const view = S.view, attached = S.attached;
+  document.querySelector('#bugbtn').click();
+  assert.equal(document.querySelector('#bug').open, true);
+  document.querySelector('#bugtext').value = 'the send button sticks';
+  document.querySelector('#bugform').requestSubmit();
+  await tick(10);
+  assert.deepEqual(window.fetches.find((f) => f.url === '/api/bug')?.body, { report: 'the send button sticks' });
+  assert.equal(document.querySelector('#bug').open, false);
+  assert.match(document.querySelector('#toasts').textContent, /Bug fixer started/);
+  assert.equal(S.view, view, 'submitting a bug must not hijack the main view');
+  assert.equal(S.attached, attached);
 });
 
 test('side chat (#chat2say) has slash/skills menu, msgmenu, attach, voice mic, harness, model/effort/mode, and status ring', () => {
@@ -110,7 +118,6 @@ test('07-chat.js strips trailing [Deck: mentioned sessions: ...] from displayed 
 test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click view & edit in #docpane', () => {
   const html = read('deck/static/index.html');
   const css = read('deck/static/style.css');
-  const shelfJs = read('deck/static/app/10-shelf.js');
   const reviewJs = read('deck/static/app/11-review.js');
   const composerJs = read('deck/static/app/09-composer.js');
   const prefsJs = read('deck/static/app/02-prefs.js');
@@ -124,9 +131,7 @@ test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click
   assert.match(css, /#skillshelf:not\(\[hidden\]\)/);
   assert.match(css, /\.doceditor\s*\{/);
   assert.match(prefsJs, /const sk = \$\("#skillshelf"\);/);
-  assert.match(shelfJs, /function renderSkillShelf\(\)/);
-  assert.match(shelfJs, /openSkillReview\(mainPath\)/);
-  assert.match(shelfJs, /insertSkillIntoChat\(st\.skill, st\.drop\.chat\)/);
+  // the shelf's drag and double-click: shelf_page.test.cjs
   assert.match(reviewJs, /function openSkillReview\(path\)/);
   assert.match(reviewJs, /api\("PUT", "\/api\/skills\/file"/);
   assert.match(composerJs, /function insertSkillIntoChat\(skillName, pane = "main"\)/);
@@ -145,12 +150,7 @@ test('chat drafts save and restore in both main chat and side chat (#chat2msg)',
 });
 
 test('Skill shelf items have right-click menu with Disable/Enable support', () => {
-  const shelfJs = read('deck/static/app/10-shelf.js');
   const composerJs = read('deck/static/app/09-composer.js');
-  assert.match(shelfJs, /function skillContextMenu\(/);
-  assert.match(shelfJs, /function toggleSkillDisabled\(/);
-  assert.match(shelfJs, /saveSetting\(\{ disabled_skills: next \}\)/);
-  assert.match(shelfJs, /item\(off \? "Enable" : "Disable"/);
-  assert.match(shelfJs, /oncontextmenu: \(e\) => skillContextMenu\(/);
+  // the menu itself: shelf_page.test.cjs
   assert.match(composerJs, /const disabled = new Set\(S\.prefs\.disabled_skills \|\| \[\]\);/);
 });

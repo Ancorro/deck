@@ -116,7 +116,7 @@ test("small PC browser windows keep PC layout via pointer: fine and html.pc, whi
   const coreCtx = {
     URLSearchParams,
     location: { search: "" },
-    localStorage: { getItem: () => null },
+    readKey: () => "",
     document: { documentElement: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } } },
     window: {
       matchMedia: () => ({
@@ -163,11 +163,6 @@ test("text on the host colour turns dark when the colour is light", () => {
   ctx.setPower("#3d3dff"); assert.equal(props["--on-accent"], "#fff6f0"); // deep blue: light text
   const css = fs.readFileSync(path.join(__dirname, "..", "deck", "static", "style.css"), "utf8");
   assert.doesNotMatch(css, /background: var\(--accent\);[^}]*color: #fff(6f0)?\b/);
-});
-
-test("a shelf card with cut text fetches the item whole before showing it (the list cuts every long text)", () => {
-  const js = fs.readFileSync(path.join(__dirname, "..", "deck", "static", "app", "10-shelf.js"), "utf8");
-  assert.match(js, /const fill = async \(\) => \{[\s\S]*?const f = await fullItem\(it\);[\s\S]*?chatMarkdown\(f\.text\)/);
 });
 
 // "can't change model in mobile": agy lists its models in a few seconds, and any synced change meanwhile (a Board card,

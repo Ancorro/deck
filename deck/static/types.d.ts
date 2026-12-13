@@ -85,7 +85,7 @@ type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
 type Prefs = {
   agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
   ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
-  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; acp_command?: string; model?: string; effort?: string;
+  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; acp_command?: string; model?: Record<string, string>; effort?: Record<string, string>;
   chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
   fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
   layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;
@@ -143,17 +143,22 @@ type State = {
 };
 
 // ---- board and shelf (deck/board.py, deck/shelf.py) ----
+// Who saved a shelf item or posted a card (deck/sessions.py session_meta; a shelf turn adds its model).
+type SessionMeta = {
+  host?: string; session?: string; agent?: string; label?: string; title?: string; folder?: string; started?: number;
+  conversation?: string; project?: string; computer?: boolean; model?: string;
+};
 type BoardKind = "note" | "link" | "list" | "status" | "alert";
 type BoardCard = {
   id: string; key?: string; kind: BoardKind; title?: string; text?: string; url?: string; session?: string;
-  x?: number; y?: number; z?: number; s?: number; at: number; deleted?: number; meta?: Record<string, unknown>;
+  x?: number; y?: number; z?: number; s?: number; at: number; deleted?: number; meta?: SessionMeta;
 };
 type ShelfKind = "turn" | "nl" | "doc" | "link" | "folder";
 type ShelfFile = { name: string; type?: string; size?: number; host: string; path: string; linked?: boolean };
 type ShelfItem = {
-  id: string; kind: ShelfKind; text?: string; title?: string; session?: string; at?: number; deleted?: number;
-  folder?: string; url?: string; project?: string; main?: number; cut?: boolean; file?: ShelfFile;
-  skill?: string; meta?: Record<string, unknown>;
+  id: string; kind: ShelfKind; text: string; title?: string; session?: string; at?: number; deleted?: number;
+  folder?: string; url?: string; project?: string; main?: number; cut?: number; file?: ShelfFile;
+  skill?: string; meta?: SessionMeta;
 };
 // Shelf items and files attached to the next message.
 type AttachKind = "doc" | "link" | "upload" | "quote" | "nl" | "turn";
@@ -196,10 +201,20 @@ interface Window {
   katex?: typeof katex;
   mermaid?: { initialize(o: Record<string, unknown>): void; render(id: string, src: string): Promise<{ svg: string }> };
   hljs?: unknown;
-  chrome?: { webview?: { postMessage(m: unknown): void; addEventListener(t: string, fn: (e: MessageEvent) => void): void } };
-  deckHost?: (msg: string) => Promise<unknown>;
-  showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<unknown>;
-  toast?: (text: string) => void;
-  deckScreen?: { hasVnc(): boolean; follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
-  deckPage?: Record<string, unknown>;
+  showSaveFilePicker?: (opts: { suggestedName?: string; [k: string]: unknown }) => Promise<SavePickerFile>;
+  deckScreen?: { follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
+}
+
+// ---- page wire shapes (deck/settings.py hosts()) ----
+type HostsInfo = { current: string; alias: string; led: string; palette: string[]; pad: string[]; hosts: HostInfo[] };
+type SavePickerFile = { name: string; createWritable(): Promise<WritableStream<Uint8Array>> };
+
+// ---- service worker (sw.js): the parts it uses; the DOM lib has no worker types ----
+type SwEvent = Event & { waitUntil(p: Promise<unknown>): void };
+type SwFetchEvent = SwEvent & { request: Request; respondWith(r: Promise<Response>): void };
+interface SwScope {
+  skipWaiting(): Promise<void>;
+  clients: { claim(): Promise<void> };
+  addEventListener(type: "install" | "activate", fn: (e: SwEvent) => void): void;
+  addEventListener(type: "fetch", fn: (e: SwFetchEvent) => void): void;
 }

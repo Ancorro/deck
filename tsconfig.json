@@ -13,5 +13,5 @@
     "noUncheckedIndexedAccess": false,
     "skipLibCheck": true
   },
-  "include": ["deck/static/app/*.js", "deck/static/screen.js", "deck/static/sw.js", "deck/static/types.d.ts"]
+  "include": ["deck/static/app/*.js", "deck/static/screen.js", "deck/static/sw.js", "deck/static/types.d.ts", "deck/static/dom.d.ts"]
 }

@@ -35,17 +35,13 @@ test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback and
   const reviewJs = read("deck/static/app/11-review.js");
   assert.match(reviewJs, /function syncHost\(/);
   assert.match(reviewJs, /!webUrl \|\| r\.width < 40 \|\| r\.height < 40[\s\S]*?dialog\[open\], #tabmenu/);
-  assert.match(reviewJs, /api\("GET", `\/api\/web\/probe\?url=\$\{encodeURIComponent\(url\)\}`\)/);
-  assert.match(reviewJs, /src: `\/api\/web\/proxy\?url=\$\{encodeURIComponent\(finalUrl\)\}`/);
-  assert.match(reviewJs, /sandbox: "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"/);
-  assert.doesNotMatch(reviewJs, /src: `\/api\/web\/proxy[\s\S]{0,200}allow-same-origin/);
-  assert.match(reviewJs, /e\.data\?\.type !== "deck-web-nav"/);
+  // probe, opaque proxy and its link messages: review_page.test.cjs
   assert.match(reviewJs, /a\.closest\("#webpane, dialog"\)/);
 });
 
 test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reconnect, confirmTwice label, and chatpulse CSS", () => {
   const startJs = read("deck/static/app/14-start.js");
-  const bootIdx = startJs.indexOf("await prefsReady;");
+  const bootIdx = startJs.indexOf("void prefsReady.then(() => {");
   const paneIdx = startJs.indexOf("loadSavedPane()");
   assert.ok(bootIdx > 0 && paneIdx > bootIdx, "side-pane restore must wait for prefsReady");
   assert.match(startJs, /if \(cv2\) cv2\.socket = closeSocket\(cv2\.socket\);/);

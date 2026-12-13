@@ -1,92 +1,81 @@
+// @ts-check
 // ---- Deck: pad ----
 import {
-  $, AGENT_NAME, AGENTS, agentsOn, api, asksArg, clock, confirmTwice, fullName, h, HOME_HOST, hostBase, ICON, icon,
-  poll, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide,
+  $, AGENT_NAME, AGENTS, agentsOn, api, asksArg, clock, confirmTwice, errText, fullName, h, HOME_HOST, hostBase, ICON, icon,
+  field, poll, readJson, readKey, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide, writeJson, writeKey,
 } from "./01-core.js";
-import { saveState } from "./02-prefs.js";
 import { scriptMenu } from "./05-tabs.js";
 import { openSession } from "./06-terminal.js";
 import { saveFile } from "./10-shelf.js";
 import { hostList } from "./13-settings.js";
 
 // Populate agent pickers in #askagent and #edit .types from shared AGENTS config.
-$("#askagent").replaceChildren(...AGENTS.filter((a) => !a.noBuild).map((a, i) =>
-  h("label", { id: a.id === "opencode" || a.id === "pi" || a.id === "agy" ? `ask${a.id}` : null },
+$("#askagent").replaceChildren(...AGENTS.map((a, i) =>
+  h("label", { id: ["opencode", "pi", "agy"].includes(a.id) ? `ask${a.id}` : null },
     h("input", { type: "radio", name: "agent", value: a.id, ...(i === 0 ? { checked: "" } : {}) }),
     h("span", {}, icon(a.id), " ", a.name))));
-$("#edit .types").replaceChildren(
+$("#edit").querySelector(".types")?.replaceChildren(
   h("label", {}, h("input", { type: "radio", name: "type", value: "shell" }), h("span", {}, `${ICON.shell} Shell`)),
   ...AGENTS.map((a) => h("label", {}, h("input", { type: "radio", name: "type", value: a.id }), h("span", {}, icon(a.id), " ", a.name))));
 
 const BUTTONS_CACHE_KEY = "deck-buttons-cache";
-try {
-  const cachedBtns = JSON.parse(localStorage.getItem(BUTTONS_CACHE_KEY) || "null");
-  if (Array.isArray(cachedBtns) && cachedBtns.length) S.buttons = cachedBtns;
-} catch { /* defaults */ }
+S.buttons = readJson(BUTTONS_CACHE_KEY, /** @type {ButtonItem[]} */ ([]));
 
 async function loadButtons() {
-  if (S.buttons.length) { renderPad(); applyScriptShut(); }
+  if (S.buttons.length) renderPad();
+  /** @type {ButtonItem[]} */
   const fresh = await api("GET", "/api/buttons");
   S.buttons = fresh;
-  try { localStorage.setItem(BUTTONS_CACHE_KEY, JSON.stringify(fresh)); } catch { /* private mode */ }
+  writeJson(BUTTONS_CACHE_KEY, fresh);
   renderPad();
-  applyScriptShut();
 }
 
-function runFor(b) {
-  const mine = S.sessions.filter((s) => s.button === b.id);
-  return mine.find((s) => s.running) || null;
-}
+/** @param {ButtonItem} b */
+const runFor = (b) => S.sessions.find((s) => s.button === b.id && s.running) || null;
 
-let padOrder = [], padBusy = false;
-let padOpen = false;
-try { padOpen = localStorage.getItem("deck-padcol") === "open"; } catch { /* default: shut */ }
+/** @type {string[]} */
+let padOrder = [];
+let padBusy = false;
+let padOpen = readKey("deck-padcol") === "open";
 const padTip = () => { $("#padhead").title = padOpen ? "Hide the session column" : "Show the session column"; };
 $("#padcol").classList.toggle("shut", !padOpen);
 padTip();
 $("#padhead").onclick = () => {
   padOpen = !padOpen;
-  try { localStorage.setItem("deck-padcol", padOpen ? "open" : "shut"); } catch { /* this visit only */ }
+  writeKey("deck-padcol", padOpen ? "open" : "shut");
   $("#padcol").classList.toggle("shut", !padOpen);
   padTip();
 };
 $("#padcol").addEventListener("click", (e) => {
   if (wide.matches) return;
-  if ([$("#padcol"), $("#chips")].includes(e.target)) $("#padhead").click();
+  if (e.target === $("#padcol") || e.target === $("#chips")) $("#padhead").click();
 });
 
-$("#padadd").onclick = () => {
-  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
-  openEdit(null);
-};
+$("#padadd").onclick = () => openEdit(null);
 function applyScriptShut() {
-  const box = $("#padscripts"), btn = $("#scriptsbtn"), cnt = $("#scriptscount"), dlgCnt = $("#scriptsdlgcount"), empty = $("#scriptsempty");
-  const show = Boolean(S.prefs.scripts || S.buttons.length);
-  if (box) box.hidden = !show;
-  if (cnt) { cnt.textContent = String(S.buttons.length); cnt.hidden = !S.buttons.length; }
-  if (dlgCnt) dlgCnt.textContent = String(S.buttons.length);
-  if (empty) empty.hidden = S.buttons.length > 0;
-  if (btn) {
-    const runs = S.buttons.map(runFor).filter(Boolean);
-    btn.classList.toggle("lit", runs.length > 0);
-    btn.classList.toggle("needs", runs.some((r) => r.state === "needs_you"));
-    btn.title = S.buttons.length ? `Scripts (${S.buttons.length})` : "Scripts";
-  }
+  const n = S.buttons.length, btn = $("#scriptsbtn");
+  $("#padscripts").hidden = !(S.prefs.scripts || n);
+  $("#scriptscount").textContent = String(n);
+  $("#scriptscount").hidden = !n;
+  $("#scriptsdlgcount").textContent = String(n);
+  $("#scriptsempty").hidden = n > 0;
+  const runs = S.buttons.flatMap((b) => runFor(b) ?? []);
+  btn.classList.toggle("lit", runs.length > 0);
+  btn.classList.toggle("needs", runs.some((r) => r.state === "needs_you"));
+  btn.title = n ? `Scripts (${n})` : "Scripts";
 }
-$("#scriptsbtn")?.addEventListener("click", () => {
-  const dlg = $("#scriptsdlg");
-  if (!dlg) return;
+$("#scriptsbtn").addEventListener("click", () => {
   renderPad();
-  applyScriptShut();
-  dlg.showModal();
-  loadButtons();
+  $("#scriptsdlg").showModal();
+  void loadButtons();
 });
-$("#scriptsdlg")?.addEventListener("click", (e) => {
-  if (e.target === e.currentTarget) e.currentTarget.close();
+$("#scriptsdlg").addEventListener("click", (e) => {
+  if (e.target === $("#scriptsdlg")) $("#scriptsdlg").close();
 });
 
 function renderPad() {
   if (padBusy) return;
+  /** @param {ButtonItem} b @param {number} i */
   const rank = (b, i) => { const p = padOrder.indexOf(b.id); return p < 0 ? i + padOrder.length : p; };
   const ordered = S.buttons.map((b, i) => ({ b, i, r: rank(b, i) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.b);
   const pad = $("#pad");
@@ -100,46 +89,49 @@ function renderPad() {
   applyScriptShut();
 }
 
-// Pad reorder via shared pointer drag.
+/** @param {EventTarget | null} t */
+const cellOf = (t) => (t instanceof Element ? t.closest("#pad .cell") : null);
+// Pad reorder via shared pointer drag: the dragged cell is the drag's target.
 startPointerDrag($("#pad"), {
   holdMs: 450, dist: 10, waitMove: true,
   onDown(e) {
-    const cell = e.target.closest(".cell");
-    return cell ? { target: cell, cell } : null;
+    const cell = cellOf(e.target);
+    return cell instanceof HTMLElement ? { target: cell } : null;
   },
   immediate: () => false,
   onHold(st) {
     padBusy = true;
     navigator.vibrate?.(25);
-    st.cell.classList.add("lifted");
+    st.target.classList.add("lifted");
   },
   onMove(st, e) {
-    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest("#pad .cell");
-    if (!over || over === st.cell) return;
+    const over = cellOf(document.elementFromPoint(e.clientX, e.clientY));
+    if (!over || over === st.target) return;
     const kids = [...$("#pad").children];
-    $("#pad").insertBefore(st.cell, kids.indexOf(over) < kids.indexOf(st.cell) ? over : over.nextSibling);
+    $("#pad").insertBefore(st.target, kids.indexOf(over) < kids.indexOf(st.target) ? over : over.nextSibling);
   },
   onCancel(st) {
-    st.cell.classList.remove("lifted");
+    st.target.classList.remove("lifted");
     padBusy = false;
     $("#pad").dataset.key = "";
     renderPad();
   },
   onEnd(st) {
-    st.cell.classList.remove("lifted");
+    st.target.classList.remove("lifted");
     padBusy = false;
-    if (st.moved) savePadOrder();
-    else if (st.held) openEdit(S.buttons.find((b) => b.id === st.cell.dataset.id));
+    if (st.moved) void savePadOrder();
+    else if (st.held) openEdit(S.buttons.find((b) => b.id === st.target.dataset.id) ?? null);
   },
 });
-$("#pad").addEventListener("contextmenu", (e) => { if (e.target.closest(".cell")) e.preventDefault(); });
+$("#pad").addEventListener("contextmenu", (e) => { if (cellOf(e.target)) e.preventDefault(); });
 
 async function savePadOrder() {
-  padOrder = [...$("#pad").children].map((c) => c.dataset.id);
+  padOrder = [...$("#pad").children].flatMap((c) => (c instanceof HTMLElement && c.dataset.id ? [c.dataset.id] : []));
   try { await api("PUT", "/api/settings", { pad: padOrder }); }
-  catch (e) { toast(e.message); }
+  catch (e) { toast(errText(e)); }
 }
 
+/** @param {ButtonItem} b */
 function key(b) {
   const run = runFor(b);
   const st = run?.state;
@@ -158,31 +150,69 @@ function key(b) {
   return cell;
 }
 
+/** @param {ButtonItem} b @param {HTMLElement} el */
 async function press(b, el) {
   navigator.vibrate?.(12);
   el.classList.add("pressed");
   setTimeout(() => el.classList.remove("pressed"), 350);
-  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
+  $("#scriptsdlg").close();
   const run = runFor(b);
-  if (run) return b.type === "shell" ? showRun(run.name, b.label) : openSession(run.name);
-  if ((AGENT_NAME[b.type] && !b.text) || asksArg(b)) return openAsk(b);
-  await launch(b);
+  if (run && b.type === "shell") showRun(run.name, b.label);
+  else if (run) openSession(run.name);
+  else if ((AGENT_NAME[b.type] && !b.text) || asksArg(b)) await openAsk({ k: "key", b });
+  else await launch(b);
 }
 
+/** @typedef {{ text?: string; cwd?: string; yolo?: boolean; worktree?: boolean; arg?: string; args?: string[] }} LaunchOpts */
+// A key on another host runs there by its whole definition; a key here by its id.
+/** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
+async function startKey(b, overrides) {
+  if (!b.host || b.host === HOME_HOST) {
+    /** @type {{ session: string }} */
+    const r = await api("POST", `/api/run/${encodeURIComponent(b.id)}`, overrides);
+    return r.session;
+  }
+  const body = { ...b, ...Object.fromEntries(Object.entries(overrides || {}).filter(([k, v]) => k === "yolo" || v)) };
+  /** @type {{ session: string }} */
+  const r = await api("POST", `${hostBase(b.host)}/api/run`, body);
+  return `${b.host}/${r.session}`;
+}
+/** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
 async function launch(b, overrides) {
   try {
-    const away = b.host && b.host !== HOME_HOST;
-    const body = { ...b, ...Object.fromEntries(Object.entries(overrides || {}).filter(([k, v]) => k === "yolo" || v)) };
-    const { session } = away ? await api("POST", `${hostBase(b.host)}/api/run`, body)
-      .then((r) => ({ session: `${b.host}/${r.session}` })) : await api("POST", `/api/run/${encodeURIComponent(b.id)}`, overrides);
+    const session = await startKey(b, overrides);
     await poll();
     if (b.type !== "shell") openSession(session);
     else showRun(fullName(session), b.label);
-  } catch (e) { toast(e.message); }
+  } catch (e) { toast(errText(e)); }
 }
 
-let runPoll = 0, runName = "";
+/** @type {ReturnType<typeof setInterval> | undefined} */
+let runPoll;
+let runName = "";
+/** @type {Set<string>} */
 const runSaving = new Set();
+/** @param {string} text */
+const tidyRun = (text) => text.replace(/\n*Pane is dead[^\n]*\s*$/, "").replace(/\n{3,}/g, "\n\n").trim();
+/** @param {Session | undefined} s */
+function runEnd(s) {
+  if (!s) return "closed";
+  const exit = /** @type {{ exit?: number | string | null }} */ (s).exit;
+  return exit === "0" || exit === 0 ? "done" : `exited ${exit ?? ""}`.trim();
+}
+/** @param {string} name */
+async function showRunText(name) {
+  const box = $("#runtext"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+  /** @type {{ text?: string; files?: { file: string }[] }} */
+  const { text, files } = await api("GET", `/api/sessions/${encodeURIComponent(name)}/text`).catch(() => ({}));
+  if (!$("#runout").open || runName !== name) return;
+  if (files) void saveRunFiles(name, files);
+  const shown = text === undefined ? null : tidyRun(text);
+  if (shown === null || shown === box.textContent) return;
+  box.textContent = shown;
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+/** @param {string} name @param {string} label */
 function showRun(name, label) {
   if (runName !== name) {
     $("#runfiles").replaceChildren();
@@ -197,26 +227,38 @@ function showRun(name, label) {
   clearInterval(runPoll);
   let seen = false, unseen = 0;
   const tick = async () => {
-    if (!$("#runout").open || runName !== name) return clearInterval(runPoll);
-    const box = $("#runtext"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
-    let { text, files } = await api("GET", `/api/sessions/${encodeURIComponent(name)}/text`).catch(() => ({ text: null }));
-    if (!$("#runout").open || runName !== name) return;
-    if (files) saveRunFiles(name, files);
-    if (text !== null) text = text.replace(/\n*Pane is dead[^\n]*\s*$/, "").replace(/\n{3,}/g, "\n\n").trim();
-    if (text !== null && text !== box.textContent) { box.textContent = text; if (atEnd) box.scrollTop = box.scrollHeight; }
-    await poll().catch(() => {});
+    if (!$("#runout").open || runName !== name) { clearInterval(runPoll); return; }
+    await showRunText(name);
+    await poll();
     if (runName !== name) return;
     const s = S.sessions.find((x) => x.name === name);
     seen ||= !!s;
     if (s ? !s.running : seen || ++unseen > 10) {
-      $("#runstate").textContent = !s ? "closed" : s.exit === "0" || s.exit === 0 ? "done" : `exited ${s.exit ?? ""}`.trim();
+      $("#runstate").textContent = runEnd(s);
       $("#runstop").hidden = true;
       clearInterval(runPoll);
     }
   };
-  tick();
-  runPoll = setInterval(tick, 1000);
+  void tick();
+  runPoll = setInterval(() => void tick(), 1000);
 }
+/** @param {string} name */
+async function pickSaveTarget(name) {
+  if (!window.showSaveFilePicker || window.Capacitor?.Plugins.Filesystem) return undefined;
+  return window.showSaveFilePicker({ suggestedName: name });
+}
+/** @param {string} url */
+async function fetchBlob(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.statusText || `HTTP ${r.status}`);
+  return r.blob();
+}
+/** @param {SavePickerFile} target @param {Blob} data */
+async function writeTo(target, data) {
+  await data.stream().pipeTo(await target.createWritable());
+  return target.name;
+}
+/** @param {string} name @param {{ file: string }[]} files */
 async function saveRunFiles(name, files) {
   for (const f of files) {
     if (runName !== name || !$("#runout").open) return;
@@ -226,39 +268,31 @@ async function saveRunFiles(name, files) {
     const status = h("span", { class: "hint", role: "status" }, `Fetching ${f.file}`);
     const button = h("button", { type: "button", class: "ghost" }, "Save on this device");
     $("#runfiles").append(h("div", { class: "row" }, button, status));
-    let blob, acknowledged = false;
+    /** @type {Blob | undefined} */
+    let blob;
+    let acknowledged = false;
+    // the script waits for this; a failed telling is retried on the next save
+    const acknowledge = async () => {
+      if (acknowledged) return;
+      acknowledged = true;
+      acknowledged = await api("POST", `${path}/saved`).then(() => true, () => false);
+    };
+    /** @param {boolean} chooseLocation */
     const save = async (chooseLocation) => {
       button.disabled = true;
       try {
-        let target;
-        if (chooseLocation && window.showSaveFilePicker && !window.Capacitor?.Plugins?.Filesystem) {
-          target = await window.showSaveFilePicker({ suggestedName: f.file });
-        }
-        if (!blob) {
-          const r = await fetch(route(path));
-          if (!r.ok) throw new Error(r.statusText || `HTTP ${r.status}`);
-          blob = await r.blob();
-        }
+        const target = chooseLocation ? await pickSaveTarget(f.file) : undefined;
+        blob ??= await fetchBlob(route(path));
         if (!button.isConnected) return;
-        let where;
-        if (target) {
-          await blob.stream().pipeTo(await target.createWritable());
-          where = target.name;
-        } else {
-          where = await saveFile(blob, f.file);
-        }
+        const where = target ? await writeTo(target, blob) : await saveFile(blob, f.file);
         status.textContent = where ? `Saved ${where}` : `Check browser downloads for ${f.file}`;
       } catch (e) {
-        if (e.name !== "AbortError") status.textContent = `Can't save ${f.file}: ${e.message || e}`;
+        if (!(e instanceof Error && e.name === "AbortError")) status.textContent = `Can't save ${f.file}: ${errText(e)}`;
         return;
       } finally {
         button.disabled = false;
       }
-      if (!acknowledged) {
-        acknowledged = true;
-        try { await api("POST", `${path}/saved`); }
-        catch { acknowledged = false; }
-      }
+      await acknowledge();
     };
     button.onclick = () => save(true);
     await save(false);
@@ -267,156 +301,205 @@ async function saveRunFiles(name, files) {
 $("#runclose").onclick = () => $("#runout").close();
 $("#runopen").onclick = () => { $("#runout").close(); openSession(runName); };
 $("#runstop").onclick = async () => {
-  await api("DELETE", `/api/sessions/${encodeURIComponent(runName)}`).catch((e) => toast(e.message));
-  $("#runstate").textContent = "stopped"; $("#runstop").hidden = true; clearInterval(runPoll); poll();
+  await api("DELETE", `/api/sessions/${encodeURIComponent(runName)}`).catch((e) => toast(errText(e)));
+  $("#runstate").textContent = "stopped"; $("#runstop").hidden = true; clearInterval(runPoll); await poll();
 };
 
-// ---- ask sheet ----
+// ---- ask sheet: what an agent key should do, or what key to have an agent build ----
+/** @typedef {{ k: "build" } | { k: "key"; b: ButtonItem & { wsl?: boolean } }} Asking */
+/** @typedef {{ default: string; recent: string[]; projects: string[] }} Folders */
 const ask = $("#ask");
-let asking = null;
+/** @type {Asking} */
+let asking = { k: "build" };
+/** @param {string} p */
 function pickFolder(p) {
   $("#askcwd").value = p;
-  for (const c of $("#folderchips").children) c.classList.toggle("on", c.dataset.path === p);
+  for (const c of $("#folderchips").children) {
+    if (c instanceof HTMLElement) c.classList.toggle("on", c.dataset.path === p);
+  }
 }
-async function openAsk(target) {
-  asking = target;
-  const build = target === "build";
-  $("#askicon").replaceChildren(icon(build ? "claude" : target.type));
-  $("#asktitle").textContent = build ? "Build a key" : target.label;
+/** @param {ButtonItem | null} b @param {boolean} arg @param {string[]} fields */
+function askPlaceholder(b, arg, fields) {
+  if (!b) return "e.g. a key that shows disk space and the 5 biggest folders in ~/work";
+  if (arg) return fields[0] || "What should it do?";
+  return `What should ${AGENT_NAME[b.type] || "Claude"} do? (blank = empty session)`;
+}
+function showBuildChoices() {
+  const builders = agentsOn(S.prefs);
+  const builderAgent = builders.includes(S.prefs.agent) ? S.prefs.agent : builders[0] || "claude";
+  const rb = $("#askform").querySelector(`input[name=agent][value=${builderAgent}]`);
+  if (rb instanceof HTMLInputElement) rb.checked = true;
+  $("#askhosts").replaceChildren(...hostList.map((x) => {
+    const chip = h("button", { type: "button", class: `fchip${x.current ? " on" : ""}`, onclick: () => {
+      for (const c of $("#askhosts").children) c.classList.toggle("on", c === chip);
+    } }, x.name);
+    chip.dataset.host = x.name; chip.dataset.current = x.current ? "1" : "";
+    return chip;
+  }));
+}
+/** @param {string} cwd */
+async function showFolders(cwd) {
+  /** @type {Folders} */
+  const f = await api("GET", "/api/folders");
+  const list = [...new Set([cwd, f.default, ...f.recent, ...f.projects].filter(Boolean))].slice(0, 10);
+  $("#askcwd").placeholder = f.default;
+  $("#folderchips").replaceChildren(...list.map((p) => {
+    const chip = h("button", { type: "button", class: "fchip", onclick: () => pickFolder(p) }, p.replace(/^~\/work\//, ""));
+    chip.dataset.path = p;
+    return chip;
+  }));
+  pickFolder(cwd || f.recent[0] || f.default);
+}
+/** @param {ButtonItem | null} b */
+function fillPrompt(b) {
+  const arg = asksArg(b);
+  const fields = arg ? b?.fields || [] : [];
+  $("#askicon").replaceChildren(icon(b ? b.type : "claude"));
+  $("#asktitle").textContent = b ? b.label : "Build a key";
   $("#askprompt").value = "";
-  const arg = !build && asksArg(target);
-  const fields = arg ? target.fields || [] : [];
-  $("#askprompt").placeholder = build
-    ? "e.g. a key that shows disk space and the 5 biggest folders in ~/work"
-    : arg ? fields[0] || "What should it do?"
-    : `What should ${AGENT_NAME[target.type] || "Claude"} do? (blank = empty session)`;
+  $("#askprompt").placeholder = askPlaceholder(b, arg, fields);
   $("#askprompt").rows = fields.length ? 2 : 4;
   $("#askfields").replaceChildren(...fields.slice(1).map((f) => h("input", { placeholder: f, "aria-label": f })));
   $("#askerr").textContent = "";
-  $("#askfolders").hidden = build || arg;
-  $("#askyolowrap").hidden = build || arg || target.type === "pi";
-  $("#askyolo").checked = !build && (target.yolo ?? true);
-  if ($("#askwtwrap")) { $("#askwtwrap").hidden = build || arg; $("#askwt").checked = false; }
-  const builders = agentsOn(S.prefs).filter((a) => !AGENTS.find((x) => x.id === a)?.noBuild);
-  const builderAgent = builders.includes(S.prefs.agent) ? S.prefs.agent : builders[0] || "claude";
-  if (build) {
-    const rb = $("#askform").querySelector(`input[name=agent][value=${builderAgent}]`);
-    if (rb) rb.checked = true;
-  }
-  $("#askagent").hidden = !build;
-  $("#askhostwrap").hidden = !build || hostList.length < 2;
-  if (build) {
-    $("#askhosts").replaceChildren(...hostList.map((x) => {
-      const chip = h("button", { type: "button", class: `fchip${x.current ? " on" : ""}`, onclick: () => {
-        for (const c of $("#askhosts").children) c.classList.toggle("on", c === chip);
-      } }, x.name);
-      chip.dataset.host = x.name; chip.dataset.current = x.current ? "1" : "";
-      return chip;
-    }));
-  }
+}
+// An agent key with no arguments asks where and how to run; building a key asks which agent and host.
+/** @param {(ButtonItem & { wsl?: boolean }) | null} agentKey */
+function showRunChoices(agentKey) {
+  $("#askfolders").hidden = $("#askwtwrap").hidden = !agentKey;
+  $("#askyolowrap").hidden = !agentKey || agentKey.type === "pi";
+  $("#askyolo").checked = agentKey ? agentKey.yolo ?? true : false;
+  $("#askwt").checked = false;
   $("#folderchips").replaceChildren();
+}
+/** @param {Asking} target */
+async function openAsk(target) {
+  asking = target;
+  const b = target.k === "key" ? target.b : null;
+  const agentKey = b && !asksArg(b) ? b : null;
+  fillPrompt(b);
+  $("#askagent").hidden = Boolean(b);
+  $("#askhostwrap").hidden = Boolean(b) || hostList.length < 2;
+  if (!b) showBuildChoices();
+  showRunChoices(agentKey);
   ask.showModal();
   $("#askprompt").focus();
-  if (build || arg) return;
-  if (target.wsl) {
-    $("#askcwd").placeholder = target.cwd || "~/projects/rv-tasks/<task>";
-    pickFolder(target.cwd || "");
-    return;
-  }
-  try {
-    const f = await api("GET", "/api/folders");
-    const list = [...new Set([target.cwd, f.default, ...f.recent, ...f.projects].filter(Boolean))].slice(0, 10);
-    $("#askcwd").placeholder = f.default;
-    $("#folderchips").replaceChildren(...list.map((p) => {
-      const chip = h("button", { type: "button", class: "fchip", onclick: () => pickFolder(p) }, p.replace(/^~\/work\//, ""));
-      chip.dataset.path = p;
-      return chip;
-    }));
-    pickFolder(target.cwd || f.recent[0] || f.default);
-  } catch { /* convenience */ }
+  if (agentKey) await offerFolders(agentKey);
+}
+// A WSL key runs in its own folder; others offer the host's recent and project folders.
+/** @param {ButtonItem & { wsl?: boolean }} b */
+async function offerFolders(b) {
+  const cwd = b.cwd || "";
+  if (!b.wsl) { await showFolders(cwd).catch(() => undefined); return; } // the chips are a convenience
+  $("#askcwd").placeholder = cwd || "~/projects/rv-tasks/<task>";
+  pickFolder(cwd);
 }
 $("#askcancel").onclick = () => ask.close();
+/** @param {string} text */
+async function askBuild(text) {
+  const picked = $("#askform").querySelector("input[name=agent]:checked");
+  const agent = picked instanceof HTMLInputElement ? picked.value : "claude";
+  const target = $("#askhosts .fchip.on");
+  const at = target && !target.dataset.current ? target.dataset.host || "" : "";
+  /** @type {{ session: string }} */
+  const { session } = await api("POST", `${hostBase(at)}/api/build`, { request: text, agent });
+  ask.close(); await poll(); openSession(at ? `${at}/${session}` : session);
+}
+/** @param {ButtonItem} b @param {string} text */
+async function askKey(b, text) {
+  if (!asksArg(b)) {
+    ask.close();
+    await launch(b, { text, cwd: $("#askcwd").value.trim(), yolo: $("#askyolo").checked, ...($("#askwt").checked ? { worktree: true } : {}) });
+    return;
+  }
+  if (!text) { $("#askerr").textContent = b.fields?.length ? `${b.fields[0]}?` : "say what it should do"; return; }
+  const args = [text, ...[...$("#askfields").children].map((x) => (x instanceof HTMLInputElement ? x.value.trim() : ""))];
+  ask.close();
+  await launch(b, { arg: text, args });
+}
 $("#askform").onsubmit = async (ev) => {
   ev.preventDefault();
   const text = $("#askprompt").value.trim();
   try {
-    if (asking === "build") {
-      const agent = $("#askform").querySelector("input[name=agent]:checked")?.value || "claude";
-      const target = $("#askhosts .fchip.on");
-      if (target && !target.dataset.current) {
-        const at = target.dataset.host;
-        const { session } = await api("POST", `${hostBase(at)}/api/build`, { request: text, agent });
-        ask.close(); await poll(); openSession(`${at}/${session}`);
-        return;
-      }
-      const { session } = await api("POST", "/api/build", { request: text, agent });
-      ask.close(); await poll(); openSession(session);
-    } else {
-      const b = asking;
-      if (asksArg(b)) {
-        if (!text) { $("#askerr").textContent = b.fields?.length ? `${b.fields[0]}?` : "say what it should do"; return; }
-        const args = [text, ...[...$("#askfields").children].map((x) => x.value.trim())];
-        ask.close();
-        await launch(b, { arg: text, args });
-        return;
-      }
-      ask.close();
-      await launch(b, { text, cwd: $("#askcwd").value.trim(), yolo: $("#askyolo").checked, ...($("#askwt")?.checked ? { worktree: true } : {}) });
-    }
-  } catch (e) { $("#askerr").textContent = e.message; }
+    if (asking.k === "build") await askBuild(text);
+    else await askKey(asking.b, text);
+  } catch (e) { $("#askerr").textContent = errText(e); }
 };
 
 // ---- edit dialog ----
+/** @typedef {ButtonItem & { clean?: boolean; wsl?: boolean; bin?: string }} SavedKey */
 const dlg = $("#edit"), form = $("#editform");
+/** @param {string} name */
+const f = (name) => field(form, name);
+/** @type {SavedKey | null} */
 let editing = null;
+const checkedType = () => {
+  const r = form.querySelector("input[name=type]:checked");
+  return r instanceof HTMLInputElement ? r.value : "";
+};
+/** @param {string} host */
+function fillHosts(host) {
+  const away = host && host !== HOME_HOST ? host : "";
+  const names = [...new Set([HOME_HOST, ...hostList.map((x) => x.name), ...(away ? [away] : [])])];
+  const runOn = f("host");
+  runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n)));
+  runOn.value = away;
+}
+/** @param {SavedKey | null} b */
 function openEdit(b) {
-  if ($("#scriptsdlg")?.open) $("#scriptsdlg").close();
+  $("#scriptsdlg").close();
   editing = b;
   form.reset();
   $("#editerr").textContent = "";
   $("#edittitle").textContent = b ? "Edit script" : "New script";
   $("#del").hidden = $("#again").hidden = !b;
   $("#buildwith").hidden = !!b;
-  form.elements.id.value = b?.id || "";
-  form.elements.label.value = b?.label || "";
-  form.elements.text.value = b?.text || "";
-  form.elements.cwd.value = b?.cwd || "";
-  form.elements.fields.value = (b?.fields || []).join(", ");
-  const runOn = form.elements.host;
-  const names = [...new Set([HOME_HOST, ...hostList.map((x) => x.name), ...(b?.host ? [b.host] : [])])];
-  runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n)));
-  runOn.value = b?.host && b.host !== HOME_HOST ? b.host : "";
-  form.elements.yolo.checked = b?.yolo ?? S.prefs.yolo;
-  const tRadio = form.querySelector(`input[name=type][value=${b?.type || "claude"}]`);
-  if (tRadio) tRadio.checked = true;
+  fillEdit(b ?? { id: "", label: "", type: "claude", yolo: S.prefs.yolo });
   syncLabel();
   dlg.showModal();
 }
-function syncLabel() {
-  $("#textlabel").textContent = TEXT_LABEL[form.elements.type.value];
-  $("#edityolo").hidden = ["shell", "pi"].includes(form.elements.type.value);
-  $("#editfields").hidden = form.elements.type.value !== "shell";
+/** @param {SavedKey} b */
+function fillEdit({ id, label, text = "", cwd = "", fields = [], host = "", type, yolo }) {
+  f("id").value = id;
+  f("label").value = label;
+  f("text").value = text;
+  f("cwd").value = cwd;
+  f("fields").value = fields.join(", ");
+  fillHosts(host);
+  const yoloBox = f("yolo");
+  if (yoloBox instanceof HTMLInputElement) yoloBox.checked = yolo ?? S.prefs.yolo;
+  const tRadio = form.querySelector(`input[name=type][value=${type}]`);
+  if (tRadio instanceof HTMLInputElement) tRadio.checked = true;
 }
-for (const r of form.querySelectorAll("input[name=type]")) r.onchange = syncLabel;
+function syncLabel() {
+  const type = checkedType();
+  $("#textlabel").textContent = TEXT_LABEL[type] ?? "";
+  $("#edityolo").hidden = ["shell", "pi"].includes(type);
+  $("#editfields").hidden = type !== "shell";
+}
+for (const r of form.querySelectorAll("input[name=type]")) {
+  if (r instanceof HTMLInputElement) r.onchange = syncLabel;
+}
 $("#editcancel").onclick = () => dlg.close();
-form.onsubmit = async (ev) => {
+form.onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
+  /** @type {Record<string, unknown>} */
   const data = Object.fromEntries(new FormData(form));
+  // an agent key keeps the settings the form does not show
   if (editing && data.type !== "shell") {
     if (editing.clean) data.clean = true;
     if (editing.wsl) data.wsl = true;
     if (editing.bin && data.type === editing.type) data.bin = editing.bin;
   }
-  try { await api("POST", "/api/buttons", data); dlg.close(); loadButtons(); }
-  catch (e) { $("#editerr").textContent = e.message; }
+  try { await api("POST", "/api/buttons", data); dlg.close(); await loadButtons(); }
+  catch (e) { $("#editerr").textContent = errText(e); }
 };
 $("#del").onclick = async () => {
   if (!confirmTwice($("#del"))) return;
-  await api("DELETE", `/api/buttons/${form.elements.id.value}`);
-  dlg.close(); loadButtons();
+  await api("DELETE", `/api/buttons/${f("id").value}`);
+  dlg.close(); await loadButtons();
 };
-$("#again").onclick = () => { dlg.close(); if (editing) launch(editing); };
-$("#buildwith").onclick = () => { dlg.close(); openAsk("build"); };
+$("#again").onclick = () => { dlg.close(); if (editing) void launch(editing); };
+$("#buildwith").onclick = () => { dlg.close(); void openAsk({ k: "build" }); };
 
 // ---- bug report ----
 const bug = $("#bug");
@@ -427,14 +510,15 @@ $("#bugbtn").onclick = () => {
   bug.showModal(); $("#bugtext").focus();
 };
 $("#bugcancel").onclick = () => bug.close();
-$("#bugform").onsubmit = async (ev) => {
+$("#bugform").onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
   try {
     await api("POST", "/api/bug", { report: $("#bugtext").value.trim() });
-    bug.close(); toast("Bug fixer started"); poll();
-  } catch (e) { $("#bugerr").textContent = e.message; }
+    bug.close(); toast("Bug fixer started"); void poll();
+  } catch (e) { $("#bugerr").textContent = errText(e); }
 };
 
+/** @param {string[]} v */
 const setPadOrder = (v) => { padOrder = v; };
 
-export { applyScriptShut, ask, dlg, key, launch, loadButtons, openEdit, padOpen, padOrder, press, renderPad, setPadOrder };
+export { applyScriptShut, loadButtons, openEdit, padOpen, press, renderPad, setPadOrder };

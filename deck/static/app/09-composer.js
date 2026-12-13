@@ -1409,28 +1409,38 @@ function clearMainBox() {
   syncHasText();
 }
 const BTW_RE = /^\/btw(?:\s+([\s\S]*))?$/i;
-/** @param {{ forceSendNow?: boolean | null }} [opts] */
-function submitMsg({ forceSendNow = null } = {}) {
-  closePalette("main");
-  stopDictation.main(true);
-  const v = S.chatView, target = S.attached;
-  if (v && attachItemsOf(draftFor.main).some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
-  const rawTyped = msgBox.value, typed = withAttached(rawTyped);
-  if (v && !typed.trim()) return false;
-  const btw = v ? BTW_RE.exec(typed.trim()) : null;
-  if (v && btw) return submitMainBtw(v, target, (btw[1] || "").trim(), typed.trim(), rawTyped);
-  const text = v ? withMentions(withReader(typed), target) : withReader(typed);
-  const sendNow = forceSendNow ?? S.prefs.sendmode === "now";
-  if (v && target && isDraft(target)) { submitMainDraft(target, text, typed, sendNow); return true; }
-  if (!sayTo(text, v ? { now: sendNow } : null)) { toast("Terminal not connected yet"); return false; }
-  recordSentMessage(target, rawTyped);
-  if (v && target && sendNow && !typed.trim().startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
+/** @param {string} rawTyped @param {string} typed */
+function submitTerminalMsg(rawTyped, typed) {
+  if (!sayTo(withReader(typed), null)) { toast("Terminal not connected yet"); return false; }
+  recordSentMessage(S.attached, rawTyped);
   clearMainBox();
   return true;
 }
-/** @param {ChatView} v @param {string | null} target @param {string} q @param {string} line @param {string} rawTyped */
-function submitMainBtw(v, target, q, line, rawTyped) {
-  if (!q) {
+/** @param {ChatView} v @param {string} rawTyped @param {string} typed @param {boolean} sendNow */
+function submitChatMsg(v, rawTyped, typed, sendNow) {
+  if (attachItemsOf(draftFor.main).some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return false; }
+  const trimmed = typed.trim();
+  if (!trimmed) return false;
+  if (BTW_RE.test(trimmed)) return submitMainBtw(v, S.attached, trimmed, rawTyped);
+  const target = S.attached, text = withMentions(withReader(typed), target);
+  if (target && isDraft(target)) { submitMainDraft(target, text, typed, sendNow); return true; }
+  if (!sayTo(text, { now: sendNow })) { toast("Terminal not connected yet"); return false; }
+  recordSentMessage(target, rawTyped);
+  if (target && sendNow && !trimmed.startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
+  clearMainBox();
+  return true;
+}
+/** @param {{ forceSendNow?: boolean | null }} [opts] */
+function submitMsg(opts = {}) {
+  closePalette("main");
+  stopDictation.main(true);
+  const v = S.chatView, rawTyped = msgBox.value, typed = withAttached(rawTyped);
+  if (!v) return submitTerminalMsg(rawTyped, typed);
+  return submitChatMsg(v, rawTyped, typed, opts.forceSendNow ?? S.prefs.sendmode === "now");
+}
+/** @param {ChatView} v @param {string | null} target @param {string} line @param {string} rawTyped */
+function submitMainBtw(v, target, line, rawTyped) {
+  if (!line.slice(4).trim()) {
     msgBox.value = ""; fitMsg(msgBox); syncHasText();
     resetHistoryNav("main");
     if (!reopenBtw(v)) toast("Usage: /btw <question>");
@@ -1666,7 +1676,10 @@ function pipeAudio(w, sock, stream) {
 }
 /** @param {string} raw @returns {SttMsg | null} */
 function parseStt(raw) {
-  try { return /** @type {SttMsg} */ (JSON.parse(raw)); } catch { return null; }
+  try {
+    const val = /** @type {unknown} */ (JSON.parse(raw));
+    return val && typeof val === "object" ? /** @type {SttMsg} */ (val) : null;
+  } catch { return null; }
 }
 /** @param {WebMic} w @param {string} raw @param {{ text: string }} committed */
 function sttMessage(w, raw, committed) {
@@ -1701,7 +1714,10 @@ async function record(w) {
 /** @param {Blob[]} chunks */
 async function postAudio(chunks) {
   const r = await fetch(`/api/transcribe${sttModelQs()}`, { method: "POST", headers: { "Content-Type": chunks[0]?.type || "audio/webm" }, body: new Blob(chunks) });
-  const data = /** @type {{ error?: string; text?: string }} */ (await r.json().catch(() => ({})));
+  /** @type {unknown} */
+  let raw = {};
+  try { raw = /** @type {unknown} */ (await r.json()); } catch { raw = {}; }
+  const data = raw && typeof raw === "object" ? /** @type {{ error?: string; text?: string }} */ (raw) : {};
   if (!r.ok) throw new Error(data.error || r.statusText);
   return (data.text || "").trim();
 }

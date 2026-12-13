@@ -163,9 +163,9 @@ function hideHost(send, url) {
   send({ t: "hide" }).catch(() => undefined); // the next sync tries again
 }
 /** @param {string} [url] @param {{ open?: boolean }} [opts] */
-function syncHost(url = "", { open = false } = {}) {
+function syncHost(url = "", opts = {}) {
   if (!deckHost) return;
-  const asked = open ? url : "";
+  const asked = opts.open ? url : "";
   if (hostCovered()) { hideHost(deckHost, asked); return; }
   const sendUrl = asked || pendingHostUrl;
   pendingHostUrl = "";

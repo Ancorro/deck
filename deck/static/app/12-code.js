@@ -1,33 +1,58 @@
+// @ts-check
 // ---- Code (PC): the chat on the left, a code editor on the right, and a file tree in the shelf's place ----
 import {
-  $, api, confirmTwice, h, HOME_HOST, hostBase, hostOf, S, shownTheme, toast,
+  $, api, closestEl, confirmTwice, errText, fmtSize, h, HOME_HOST, hostBase, hostOf, readJson, readKey, S, shownTheme,
+  toast, writeJson, writeKey,
 } from "./01-core.js";
 import { setPane } from "./02-prefs.js";
 import { attachQuote } from "./09-composer.js";
 import { hostList } from "./13-settings.js";
 
-let codeRoot = null, codePinned = false;
+/** @typedef {{ shown?: string; pinned?: boolean; root?: CodeRoot | null; tabs?: { key: string; host: string; root: string; path: string; name: string }[] }} SavedCode */
+/** @typedef {{ host: string; root: string; rootKey: string; open: Set<string>; shownPath: string }} TreeCtx */
+
+/** @type {CodeRoot | null} */
+let codeRoot = null;
+let codePinned = false;
+/** @type {Map<string, Set<string>>} */
 const codeOpen = new Map();
+/** @type {CodeTab[]} */
 let codeTabs = [];
 let codeShown = "", cmShownKey = "";
-let cmLib = null, cmView = null, cmLangs = new Map();
-try {
-  const s = JSON.parse(localStorage.getItem("deck-code") || "null");
+/** @type {Promise<CmLib> | null} */
+let cmLib = null;
+/** @type {CmEditorView | null} */
+let cmView = null;
+/** @type {Map<string, Promise<CmExtension>>} */
+const cmLangs = new Map();
+/** @type {ReturnType<typeof setInterval> | number} */
+let codeWatch = 0;
+let codeBusy = false;
+let treeSeq = 0, showSeq = 0;
+
+{
+  const s = readJson("deck-code", /** @type {SavedCode | null} */ (null));
   if (s?.tabs) codeTabs = s.tabs.map((t) => ({ ...t, state: null, dirty: false }));
   if (s?.shown) codeShown = s.shown;
   if (s?.root && s.pinned) { codeRoot = s.root; codePinned = true; }
-} catch { /* none */ }
+}
+/** @param {string} host @param {string} root @param {string} path */
 const codeKey = (host, root, path) => `${host}|${root}|${path}`;
+/** @param {string} root @param {string} path */
 const codeQ = (root, path) => `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`;
 function saveCode() {
-  try {
-    localStorage.setItem("deck-code", JSON.stringify({ shown: codeShown, pinned: codePinned, root: codePinned ? codeRoot : null,
-      tabs: codeTabs.filter((t) => !t.deleted).map(({ key, host, root, path, name }) => ({ key, host, root, path, name })) }));
-  } catch { /* fine */ }
+  writeJson("deck-code", {
+    shown: codeShown, pinned: codePinned, root: codePinned ? codeRoot : null,
+    tabs: codeTabs.filter((t) => !t.deleted).map(({ key, host, root, path, name }) => ({ key, host, root, path, name })),
+  });
 }
 const codeDirty = () => codeTabs.some((t) => t.dirty);
 const syncCodeDirty = () => { S.codeDirty = codeDirty(); };
-window.addEventListener("beforeunload", (e) => { if (codeDirty()) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => {
+  if (!codeDirty()) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
 
 function enterCode() {
   $("#app").classList.add("coding");
@@ -36,8 +61,8 @@ function enterCode() {
   saveCode();
   codeFollow();
   renderCodeTabs();
-  if (codeShown) showCodeTab(codeShown);
-  refreshGit();
+  if (codeShown) void showCodeTab(codeShown);
+  void refreshGit();
 }
 function leaveCode() {
   $("#app").classList.remove("coding");
@@ -47,35 +72,99 @@ function leaveCode() {
   codeWatch = 0;
   saveCode();
 }
+/** @param {boolean} on */
 function setCode(on) {
   if (on) setPane({ k: "code" });
   else if (S.pane.k === "code") setPane({ k: "none" });
 }
 
 // ---- the tree ----
-let codeTreeFor = null;
-function codeFollow(force = false) {
-  if (!(S.pane.k === "code")) return;
-  if (!codePinned || force) {
-    const s = S.attached && S.sessions.find((x) => x.name === S.attached);
-    if (s?.folder && (force || s.host !== codeRoot?.host || s.folder !== codeRoot?.root)) {
-      codeRoot = { host: s.host || HOME_HOST, root: s.folder }; codePinned = false;
-      saveCode();
-    }
-  }
-  if (force || codeTreeFor !== (codeRoot ? `${codeRoot.host}|${codeRoot.root}` : "")) {
-    renderCodeTree();
-    refreshGit();
-  }
+let codeTreeFor = "";
+function attachedRoot() {
+  if (!S.attached) return null;
+  const s = S.sessions.find((x) => x.name === S.attached);
+  return s?.folder ? { host: s.host || HOME_HOST, root: s.folder } : null;
 }
+/** @param {boolean} force */
+function syncRootFromSession(force) {
+  if (codePinned && !force) return;
+  const next = attachedRoot();
+  if (!next) return;
+  if (!force && next.host === codeRoot?.host && next.root === codeRoot.root) return;
+  codeRoot = next;
+  codePinned = false;
+  saveCode();
+}
+function codeFollow(force = false) {
+  if (S.pane.k !== "code") return;
+  syncRootFromSession(force);
+  const rootKey = codeRoot ? `${codeRoot.host}|${codeRoot.root}` : "";
+  if (!force && codeTreeFor === rootKey) return;
+  void renderCodeTree();
+  void refreshGit();
+}
+/** @type {Map<string, CodeListing>} */
 const codeFolders = new Map();
-async function codeList(path, host = codeRoot.host, root = codeRoot.root) {
-  const r = await api("GET", `${hostBase(host)}/api/code/list?${codeQ(root, path)}`);
+/** @param {string} path @param {string} host @param {string} root @returns {Promise<CodeListing>} */
+async function codeList(path, host, root) {
+  const r = /** @type {CodeListing} */ (await api("GET", `${hostBase(host)}/api/code/list?${codeQ(root, path)}`));
   const k = `${host}|${root}|${path}`;
   codeFolders.delete(k);
   codeFolders.set(k, r);
-  if (codeFolders.size > 50) codeFolders.delete(codeFolders.keys().next().value);
+  const oldest = codeFolders.keys().next().value;
+  if (codeFolders.size > 50 && oldest !== undefined) codeFolders.delete(oldest);
   return r;
+}
+/** @param {CodeEntry} e @param {string} p @param {number} depth @param {Set<string>} open */
+function dirTreeBtn(e, p, depth, open) {
+  const isOpen = open.has(p);
+  return h("button", {
+    type: "button", class: `coderow codedir${e.heavy ? " heavy" : ""}${isOpen ? " open" : ""}`,
+    style: `--depth:${depth}`, title: p,
+    onclick: () => { if (isOpen) open.delete(p); else open.add(p); void renderCodeTree(); },
+  }, h("span", { class: "codechev", "aria-hidden": "true" }, isOpen ? "▾" : "▸"), h("span", { class: "codename" }, e.name));
+}
+/** @param {CodeEntry} e @param {string} p @param {number} depth @param {TreeCtx} ctx */
+function fileTreeBtn(e, p, depth, ctx) {
+  const sizeNote = e.size != null ? ` (${fmtSize(e.size)})` : "";
+  return h("button", {
+    type: "button", class: `coderow codefile${p === ctx.shownPath ? " on" : ""}`,
+    style: `--depth:${depth}`, title: `${p}${sizeNote}`, "data-path": p,
+    onclick: () => void openCodeFile(ctx.host, ctx.root, p),
+  }, h("span", { class: "codechev", "aria-hidden": "true" }), h("span", { class: "codename" }, e.name));
+}
+/** @param {string} path @param {number} depth @param {TreeCtx} ctx @returns {Promise<HTMLElement[]>} */
+async function treeRows(path, depth, ctx) {
+  let r = codeFolders.get(`${ctx.rootKey}|${path}`);
+  if (!r) {
+    try { r = await codeList(path, ctx.host, ctx.root); }
+    catch (e) { return [h("div", { class: "codenone", style: `--depth:${depth}` }, errText(e))]; }
+  }
+  /** @type {HTMLElement[]} */
+  const out = [];
+  for (const e of r.entries) {
+    const p = path ? `${path}/${e.name}` : e.name;
+    if (e.dir) {
+      out.push(dirTreeBtn(e, p, depth, ctx.open));
+      if (ctx.open.has(p)) out.push(...await treeRows(p, depth + 1, ctx));
+    } else {
+      out.push(fileTreeBtn(e, p, depth, ctx));
+    }
+  }
+  if (r.more) out.push(h("div", { class: "codenone", style: `--depth:${depth}` }, `${r.more} more not shown`));
+  if (!r.entries.length && !path) out.push(h("div", { class: "codenone" }, "Empty folder"));
+  return out;
+}
+/** @param {string} host @param {string} root */
+function showTreeHead(host, root) {
+  const head = $("#codetreepath");
+  head.value = host === HOME_HOST ? root : `${host}: ${root}`;
+  head.title = head.value;
+  requestAnimationFrame(() => { if (document.activeElement !== head) head.scrollLeft = head.scrollWidth; }); // a long path shows its end
+}
+/** @param {string} rootKey */
+function clearCachedRoot(rootKey) {
+  for (const k of [...codeFolders.keys()]) if (k.startsWith(`${rootKey}|`)) codeFolders.delete(k);
 }
 async function renderCodeTree(fresh = false) {
   const box = $("#codetreelist"), head = $("#codetreepath");
@@ -86,64 +175,49 @@ async function renderCodeTree(fresh = false) {
     return;
   }
   const { host, root } = codeRoot, rootKey = `${host}|${root}`;
-  head.value = host === HOME_HOST ? root : `${host}: ${root}`;
-  head.title = head.value;
-  requestAnimationFrame(() => { if (document.activeElement !== head) head.scrollLeft = head.scrollWidth; }); // a long path shows its end
-  if (!codeOpen.has(rootKey)) codeOpen.set(rootKey, new Set([""]));
-  const open = codeOpen.get(rootKey);
-  if (fresh) for (const k of [...codeFolders.keys()]) if (k.startsWith(`${rootKey}|`)) codeFolders.delete(k);
-  const shownPath = codeTabs.find((t) => t.key === codeShown)?.path;
-  const rows = async (path, depth) => {
-    let r = codeFolders.get(`${rootKey}|${path}`);
-    if (!r) try { r = await codeList(path, host, root); } catch (e) { return [h("div", { class: "codenone", style: `--depth:${depth}` }, e.message)]; }
-    const out = [];
-    for (const e of r.entries) {
-      const p = path ? `${path}/${e.name}` : e.name;
-      if (e.dir) {
-        const isOpen = open.has(p);
-        out.push(h("button", { type: "button", class: `coderow codedir${e.heavy ? " heavy" : ""}${isOpen ? " open" : ""}`, style: `--depth:${depth}`,
-          title: p, onclick: () => { if (open.has(p)) open.delete(p); else open.add(p); renderCodeTree(); } },
-          h("span", { class: "codechev", "aria-hidden": "true" }, isOpen ? "▾" : "▸"), h("span", { class: "codename" }, e.name)));
-        if (isOpen) out.push(...await rows(p, depth + 1));
-      } else {
-        out.push(h("button", { type: "button", class: `coderow codefile${p === shownPath ? " on" : ""}`, style: `--depth:${depth}`,
-          title: `${p}${e.size != null ? ` (${fmtSize(e.size)})` : ""}`, "data-path": p, onclick: () => openCodeFile(host, root, p) },
-          h("span", { class: "codechev", "aria-hidden": "true" }), h("span", { class: "codename" }, e.name)));
-      }
-    }
-    if (r.more) out.push(h("div", { class: "codenone", style: `--depth:${depth}` }, `${r.more} more not shown`));
-    if (!r.entries.length && !path) out.push(h("div", { class: "codenone" }, "Empty folder"));
-    return out;
-  };
-  const mine = (renderCodeTree.n = (renderCodeTree.n || 0) + 1);
-  const list = await rows("", 0);
-  if (mine !== renderCodeTree.n) return;
+  showTreeHead(host, root);
+  const open = codeOpen.get(rootKey) || new Set([""]);
+  codeOpen.set(rootKey, open);
+  if (fresh) clearCachedRoot(rootKey);
+  const shownPath = codeTabs.find((t) => t.key === codeShown)?.path || "";
+  const mine = ++treeSeq;
+  const list = await treeRows("", 0, { host, root, rootKey, open, shownPath });
+  if (mine !== treeSeq) return;
   const keep = box.scrollTop;
   box.replaceChildren(...list);
   box.scrollTop = keep;
 }
+/** @param {string | null | undefined} p */
 const normDir = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+/** @param {string} root @param {string} rel */
 const fullCodePath = (root, rel) => `${normDir(root)}/${String(rel || "").replace(/^\/+/, "")}`;
-const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+/** @param {string} v @returns {CodeRoot} */
+function parseTreeInput(v) {
+  const m = v.match(/^([\w.-]+):\s+(.+)$/);
+  const matchedHost = m && hostList.some((x) => x.name === m[1]) ? m[1] : "";
+  const host = matchedHost || codeRoot?.host || hostOf(S.attached || "") || HOME_HOST;
+  const root = (matchedHost && m ? m[2] : v).replace(/\\/g, "/");
+  return { host, root };
+}
 $("#codetreeform").onsubmit = (e) => {
   e.preventDefault();
   const v = $("#codetreepath").value.trim();
   if (!v) { codePinned = false; codeRoot = null; codeFollow(true); saveCode(); return; }
-  const m = v.match(/^([\w.-]+):\s+(.+)$/);
-  const host = m && hostList.some((x) => x.name === m[1]) ? m[1] : codeRoot?.host || hostOf(S.attached || "") || HOME_HOST;
-  codeRoot = { host, root: (m && hostList.some((x) => x.name === m[1]) ? m[2] : v).replace(/\\/g, "/") };
+  codeRoot = parseTreeInput(v);
   codePinned = true;
   tabGitCache.clear();
   saveCode();
-  renderCodeTree(true);
-  refreshGit(true);
+  void renderCodeTree(true);
+  void refreshGit(true);
 };
-$("#codetreepath").addEventListener("blur", (e) => { e.target.scrollLeft = e.target.scrollWidth; });
+$("#codetreepath").addEventListener("blur", (e) => {
+  if (e.target instanceof HTMLElement) e.target.scrollLeft = e.target.scrollWidth;
+});
 if (typeof ResizeObserver === "function") new ResizeObserver(() => {
   const p = $("#codetreepath");
   if (document.activeElement !== p) p.scrollLeft = p.scrollWidth;
 }).observe($("#codetreepath"));
-$("#codetreereload").onclick = () => { tabGitCache.clear(); renderCodeTree(true); refreshGit(true); };
+$("#codetreereload").onclick = () => { tabGitCache.clear(); void renderCodeTree(true); void refreshGit(true); };
 $("#codetreesession").onclick = () => { codePinned = false; codeFollow(true); };
 $("#codetreeup").onclick = () => {
   if (!codeRoot) return;
@@ -156,19 +230,35 @@ $("#codetreeup").onclick = () => {
   codePinned = true;
   tabGitCache.clear();
   saveCode();
-  renderCodeTree();
-  refreshGit(true);
+  void renderCodeTree();
+  void refreshGit(true);
 };
 
 // ---- the editor ----
+/** @returns {Promise<CmLib>} */
 function loadCodeMirror() {
-  cmLib ||= Promise.all(["@codemirror/state", "@codemirror/view", "@codemirror/commands", "@codemirror/language",
-    "@codemirror/search", "@codemirror/autocomplete", "@codemirror/merge", "@lezer/highlight"].map((m) => import(m)))
-    .then(([state, view, commands, language, search, autocomplete, merge, highlight]) => ({ state, view, commands, language, search, autocomplete, merge, highlight }))
-    .catch((e) => { cmLib = null; throw e; });
+  cmLib ||= Promise.all([
+    import("@codemirror/state"),
+    import("@codemirror/view"),
+    import("@codemirror/commands"),
+    import("@codemirror/language"),
+    import("@codemirror/search"),
+    import("@codemirror/autocomplete"),
+    import("@codemirror/merge"),
+    import("@lezer/highlight"),
+  ]).then(([state, view, commands, language, search, autocomplete, merge, highlight]) => ({
+    state, view, commands, language, search, autocomplete, merge, highlight,
+  })).catch((e) => { cmLib = null; throw e; });
   return cmLib;
 }
-const LEGACY = (mode, name) => async (L) => L.language.StreamLanguage.define((await import(`@codemirror/legacy-modes/mode/${mode}`))[name]);
+/** @param {string} mode @returns {Promise<Record<string, unknown>>} */
+async function importLegacyMode(mode) {
+  const raw = /** @type {unknown} */ (await import(`@codemirror/legacy-modes/mode/${mode}`));
+  return /** @type {Record<string, unknown>} */ (raw);
+}
+/** @param {string} mode @param {string} name @returns {(L: CmLib) => Promise<CmExtension>} */
+const LEGACY = (mode, name) => async (L) => L.language.StreamLanguage.define((await importLegacyMode(mode))[name]);
+/** @type {[RegExp, (L: CmLib) => Promise<CmExtension>][]} */
 const CODE_LANGS = [
   [/\.(m?js|cjs|jsx)$/i, async () => (await import("@codemirror/lang-javascript")).javascript({ jsx: true })],
   [/\.(ts|mts|cts|tsx)$/i, async () => (await import("@codemirror/lang-javascript")).javascript({ typescript: true, jsx: true })],
@@ -205,16 +295,20 @@ const CODE_LANGS = [
   [/^CMakeLists\.txt$|\.cmake$/i, LEGACY("cmake", "cmake")],
   [/\.proto$/i, LEGACY("protobuf", "protobuf")],
 ];
-async function langFor(name, L) {
+/** @param {string} name @param {CmLib} L @returns {Promise<CmExtension | CmExtension[]>} */
+function langFor(name, L) {
   const hit = CODE_LANGS.find(([re]) => re.test(name));
-  if (!hit) return [];
+  if (!hit) return Promise.resolve([]);
   const key = String(hit[0]);
-  if (!cmLangs.has(key)) cmLangs.set(key, hit[1](L).catch(() => { cmLangs.delete(key); return []; }));
-  return cmLangs.get(key);
+  const cached = cmLangs.get(key);
+  if (cached) return cached;
+  const pending = hit[1](L).catch(() => { cmLangs.delete(key); return /** @type {CmExtension} */ (/** @type {unknown} */ ([])); });
+  cmLangs.set(key, pending);
+  return pending;
 }
+/** @param {CmLib} L */
 function cmTheme(L) {
-  const dark = shownTheme() !== "light";
-  const t = L.highlight.tags;
+  const dark = shownTheme() !== "light", t = L.highlight.tags;
   const c = dark
     ? { kw: "#c792ea", str: "#c3e88d", num: "#f78c6c", com: "#7d8b6f", fn: "#82aaff", type: "#ffcb6b", prop: "#89ddff", op: "#89ddff", head: "#ff9e64", link: "#4fd1c5", err: "#ff5370", tag: "#f07178", attr: "#ffcb6b", meta: "#8f8c84" }
     : { kw: "#7b3fb0", str: "#3d7a12", num: "#b4500f", com: "#6a7a5a", fn: "#0b5fb8", type: "#8a6500", prop: "#0b7c72", op: "#0b7c72", head: "#b4530a", link: "#0b7c72", err: "#c0392b", tag: "#c0392b", attr: "#8a6500", meta: "#7f7c74" };
@@ -268,12 +362,26 @@ function cmTheme(L) {
   }, { dark }), L.language.syntaxHighlighting(style)];
 }
 
+/** @type {{ theme: CmCompartment | null; lang: CmCompartment | null; wrap: CmCompartment | null; merge: CmCompartment | null; readOnly: CmCompartment | null }} */
 const cmCompart = { theme: null, lang: null, wrap: null, merge: null, readOnly: null };
-let codeWrap = false;
-try { codeWrap = localStorage.getItem("deck-code-wrap") === "1"; } catch { /* off */ }
+/** @param {CmLib} L */
+function compartments(L) {
+  cmCompart.theme ||= new L.state.Compartment();
+  cmCompart.lang ||= new L.state.Compartment();
+  cmCompart.wrap ||= new L.state.Compartment();
+  cmCompart.merge ||= new L.state.Compartment();
+  cmCompart.readOnly ||= new L.state.Compartment();
+  return {
+    theme: cmCompart.theme, lang: cmCompart.lang, wrap: cmCompart.wrap,
+    merge: cmCompart.merge, readOnly: cmCompart.readOnly,
+  };
+}
+let codeWrap = readKey("deck-code-wrap") === "1";
+/** @param {CmLib} L @param {boolean} ro @returns {CmExtension[]} */
 function readOnlyExt(L, ro) {
   return ro ? [L.state.EditorState.readOnly.of(true), L.view.EditorView.editable.of(false)] : [];
 }
+/** @param {CmLib} L @param {CodeTab} t @returns {CmExtension | CmExtension[]} */
 function mergeExt(L, t) {
   if (!t.diffOn || t.diffBase == null) return [];
   return L.merge.unifiedMergeView({
@@ -285,26 +393,28 @@ function mergeExt(L, t) {
     collapseUnchanged: { margin: 3, minSize: 4 },
   });
 }
+/** @param {CodeTab} t @param {string} text */
 async function makeState(t, text) {
   const L = await loadCodeMirror();
-  const { EditorState, Compartment } = L.state, { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  const { EditorState } = L.state;
+  const { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     drawSelection, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor } = L.view;
-  cmCompart.theme ||= new Compartment(); cmCompart.lang ||= new Compartment(); cmCompart.wrap ||= new Compartment();
-  cmCompart.merge ||= new Compartment(); cmCompart.readOnly ||= new Compartment();
+  const c = compartments(L);
   return EditorState.create({ doc: text, extensions: [
     lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), L.commands.history(), L.language.foldGutter(),
     drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true), L.language.indentOnInput(),
     L.language.bracketMatching(), L.autocomplete.closeBrackets(), rectangularSelection(), crosshairCursor(),
     highlightActiveLine(), L.search.highlightSelectionMatches(), L.language.indentUnit.of(guessIndent(text)),
-    keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { saveCodeTab(t.key); return true; } },
+    keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { void saveCodeTab(t.key); return true; } },
       ...L.autocomplete.closeBracketsKeymap, ...L.commands.defaultKeymap, ...L.search.searchKeymap, ...L.commands.historyKeymap,
       ...L.language.foldKeymap, L.commands.indentWithTab]),
-    cmCompart.theme.of(cmTheme(L)), cmCompart.lang.of(await langFor(t.name, L)), cmCompart.wrap.of(codeWrap ? EditorView.lineWrapping : []),
-    cmCompart.readOnly.of(readOnlyExt(L, !!t.readOnly)),
-    cmCompart.merge.of(mergeExt(L, t)),
+    c.theme.of(cmTheme(L)), c.lang.of(await langFor(t.name, L)), c.wrap.of(codeWrap ? EditorView.lineWrapping : []),
+    c.readOnly.of(readOnlyExt(L, Boolean(t.readOnly))),
+    c.merge.of(mergeExt(L, t)),
     EditorView.updateListener.of((u) => { if (u.docChanged) markDirty(t); }),
   ] });
 }
+/** @param {string} text */
 function guessIndent(text) {
   const lines = text.split("\n", 400);
   if (lines.filter((l) => l.startsWith("\t")).length > lines.filter((l) => /^ {2,}\S/.test(l)).length) return "\t";
@@ -319,6 +429,7 @@ function guessIndent(text) {
   }
   return " ".repeat(steps[2] > steps[4] ? 2 : 4);
 }
+/** @param {CodeTab} t */
 function markDirty(t) {
   const dirty = t.state && cmView && cmShownKey === t.key ? cmView.state.doc.toString() !== t.saved : t.dirty;
   if (dirty === t.dirty) return;
@@ -327,11 +438,12 @@ function markDirty(t) {
   renderCodeTabs();
 }
 
+/** @param {string} host @param {string} root @param {string} path @param {number} [line] */
 async function openCodeFile(host, root, path, line = 0) {
   const key = codeKey(host, root, path);
   const existing = codeTabs.find((t) => t.key === key);
   if (!existing) {
-    codeTabs.push({ key, host, root, path, name: path.split("/").pop(), state: null, dirty: false });
+    codeTabs.push({ key, host, root, path, name: path.split("/").pop() || path, state: null, dirty: false });
     saveCode();
   } else if (existing.deleted) {
     Object.assign(existing, { state: null, deleted: false, readOnly: false, note: null });
@@ -339,9 +451,60 @@ async function openCodeFile(host, root, path, line = 0) {
   }
   await showCodeTab(key, line);
 }
-async function readCodeFile(t) {
+/** @param {CodeTab} t @returns {Promise<CodeFileRead>} */
+function readCodeFile(t) {
   return api("GET", `${hostBase(t.host)}/api/code/file?${codeQ(t.root, t.path)}`);
 }
+/** @param {CodeTab} t */
+function highlightTreeFile(t) {
+  for (const el of document.querySelectorAll("#codetreelist .codefile")) {
+    const match = el instanceof HTMLElement && t.host === codeRoot?.host && t.root === codeRoot?.root && el.dataset.path === t.path;
+    el.classList.toggle("on", match);
+  }
+}
+/** @param {CodeTab} t @param {HTMLElement} body @param {number} mine @returns {Promise<boolean>} */
+async function loadTabContent(t, body, mine) {
+  if (t.state || t.note) return true;
+  cmShownKey = "";
+  body.replaceChildren(h("p", { class: "codehint" }, "Opening…"));
+  try {
+    const f = await readCodeFile(t);
+    if (mine !== showSeq) return false;
+    if (f.big || f.binary) {
+      t.note = f.big ? `${t.path} is ${fmtSize(f.size)}: too big to edit here (2 MB at most).` : `${t.path} isn't a text file.`;
+      return true;
+    }
+    Object.assign(t, { version: f.version, eol: f.eol, bom: Boolean(f.bom), saved: f.text, mtime: f.mtime, size: f.size });
+    t.state = await makeState(t, f.text);
+    return mine === showSeq;
+  } catch (e) {
+    if (mine !== showSeq) return false;
+    cmShownKey = "";
+    body.replaceChildren(h("p", { class: "codehint" }, `Couldn't open ${t.path}: ${errText(e)}`));
+    return false;
+  }
+}
+/** @param {CodeTab} t @param {CmLib} L @param {number} line */
+function mountEditorView(t, L, line) {
+  if (!t.state) return;
+  if (!cmView) cmView = new L.view.EditorView({ state: t.state });
+  else cmView.setState(t.state);
+  cmShownKey = t.key;
+  cmView.dispatch({ effects: compartments(L).theme.reconfigure(cmTheme(L)) });
+  $("#codebody").replaceChildren(cmView.dom);
+  if (line > 0) {
+    const ln = cmView.state.doc.line(Math.min(line, cmView.state.doc.lines));
+    cmView.dispatch({ selection: { anchor: ln.from }, effects: L.view.EditorView.scrollIntoView(ln.from, { y: "center" }) });
+  } else if (t.scroll != null) {
+    const top = t.scroll;
+    requestAnimationFrame(() => { if (codeShown === t.key && cmView) cmView.scrollDOM.scrollTop = top; });
+  }
+  cmView.focus();
+  codeStatus(t);
+  void probeTabGit(t);
+  watchCode(t);
+}
+/** @param {string} key @param {number} [line] */
 async function showCodeTab(key, line = 0) {
   const t = codeTabs.find((x) => x.key === key);
   if (!t) return;
@@ -350,44 +513,13 @@ async function showCodeTab(key, line = 0) {
   codeShown = key;
   saveCode();
   renderCodeTabs();
-  for (const el of document.querySelectorAll("#codetreelist .codefile")) el.classList.toggle("on", t.host === codeRoot?.host && t.root === codeRoot?.root && el.dataset.path === t.path);
-  const body = $("#codebody"), mine = (showCodeTab.n = (showCodeTab.n || 0) + 1);
-  if (!t.state && !t.note) {
-    cmShownKey = "";
-    body.replaceChildren(h("p", { class: "codehint" }, "Opening…"));
-    try {
-      const f = await readCodeFile(t);
-      if (mine !== showCodeTab.n) return;
-      if (f.big || f.binary) {
-        t.note = f.big ? `${t.path} is ${fmtSize(f.size)}: too big to edit here (2 MB at most).` : `${t.path} isn't a text file.`;
-      } else {
-        Object.assign(t, { version: f.version, eol: f.eol, bom: !!f.bom, saved: f.text, mtime: f.mtime, size: f.size });
-        t.state = await makeState(t, f.text);
-      }
-    } catch (e) {
-      if (mine !== showCodeTab.n) return;
-      cmShownKey = "";
-      body.replaceChildren(h("p", { class: "codehint" }, `Couldn't open ${t.path}: ${e.message}`));
-      return;
-    }
-  }
-  if (mine !== showCodeTab.n) return;
+  highlightTreeFile(t);
+  const body = $("#codebody"), mine = ++showSeq;
+  if (!await loadTabContent(t, body, mine) || mine !== showSeq) return;
   if (t.note) { cmShownKey = ""; body.replaceChildren(h("p", { class: "codehint" }, t.note)); codeStatus(t); return; }
   const L = await loadCodeMirror();
-  if (mine !== showCodeTab.n) return;
-  if (!cmView) cmView = new L.view.EditorView({ state: t.state });
-  else cmView.setState(t.state);
-  cmShownKey = t.key;
-  cmView.dispatch({ effects: cmCompart.theme.reconfigure(cmTheme(L)) });
-  body.replaceChildren(cmView.dom);
-  if (line > 0) {
-    const ln = cmView.state.doc.line(Math.min(line, cmView.state.doc.lines));
-    cmView.dispatch({ selection: { anchor: ln.from }, effects: L.view.EditorView.scrollIntoView(ln.from, { y: "center" }) });
-  } else if (t.scroll != null) requestAnimationFrame(() => { if (codeShown === key) cmView.scrollDOM.scrollTop = t.scroll; });
-  cmView.focus();
-  codeStatus(t);
-  probeTabGit(t);
-  watchCode(t);
+  if (mine !== showSeq) return;
+  mountEditorView(t, L, line);
 }
 // Stash cmView state strictly into cmShownKey (never codeShown, which may point to a different closing/opening tab).
 function stashShown() {
@@ -395,28 +527,45 @@ function stashShown() {
   const t = codeTabs.find((x) => x.key === cmShownKey);
   if (t && cmView && t.state) { t.state = cmView.state; t.scroll = cmView.scrollDOM.scrollTop; }
 }
+/** @param {CodeTab | null | undefined} t */
 function tabDocText(t) {
   if (cmView && cmShownKey === t?.key) return cmView.state.doc.toString();
   return t?.state ? t.state.doc.toString() : (t?.saved ?? "");
 }
+/** @param {CodeTab | null | undefined} t @param {string} [msg] */
 function codeStatus(t, msg = "") {
-  const noDiff = Boolean(t?.diffOn && !t.deleted && t.diffBase != null && tabDocText(t) === t.diffBase);
-  const diffLbl = t?.diffOn ? (noDiff ? "Diff (no changes)" : t.diffStaged ? "Diff (staged)" : "Diff") : "";
-  const parts = t ? [t.host !== HOME_HOST ? t.host : "", t.path, t.deleted ? "Deleted" : "", diffLbl, t.eol === "crlf" ? "CRLF" : t.eol ? "LF" : ""].filter(Boolean) : [];
-  $("#codestatus").textContent = msg || parts.join(" · ");
+  $("#codestatus").textContent = msg || (t ? statusText(t) : "");
   $("#codestatus").title = t ? `${t.root}/${t.path}` : "";
-  $("#codesave").hidden = !t || !!t.note || !!t.readOnly;
+  $("#codesave").hidden = !t || Boolean(t.note) || Boolean(t.readOnly);
   $("#codesave").disabled = !t?.dirty;
+  syncDiffButtons(t);
+}
+/** @param {CodeTab | null | undefined} t */
+function diffStatusLabel(t) {
+  if (!t?.diffOn) return "";
+  if (!t.deleted && t.diffBase != null && tabDocText(t) === t.diffBase) return "Diff (no changes)";
+  return t.diffStaged ? "Diff (staged)" : "Diff";
+}
+/** @param {CodeTab} t */
+function statusText(t) {
+  let eol = "";
+  if (t.eol === "crlf") eol = "CRLF";
+  else if (t.eol) eol = "LF";
+  return [t.host !== HOME_HOST ? t.host : "", t.path, t.deleted ? "Deleted" : "", diffStatusLabel(t), eol].filter(Boolean).join(" · ");
+}
+/** @param {CodeTab | null | undefined} t */
+function syncDiffButtons(t) {
   const canDiff = tabCanDiff(t);
+  const diffOn = Boolean(t?.diffOn);
   $("#codediff").hidden = !canDiff;
   $("#codediff").disabled = Boolean(t?.deleted);
-  $("#codediff").setAttribute("aria-pressed", String(Boolean(t?.diffOn)));
-  $("#codediffprev").hidden = $("#codediffnext").hidden = !canDiff || !t?.diffOn;
+  $("#codediff").setAttribute("aria-pressed", String(diffOn));
+  $("#codediffprev").hidden = $("#codediffnext").hidden = !canDiff || !diffOn;
 }
 function renderCodeTabs() {
   const box = $("#codetabs");
   box.replaceChildren(...codeTabs.map((t) => h("div", { class: `doctab codetab${t.key === codeShown ? " on" : ""}${t.dirty ? " dirty" : ""}`, title: `${t.host !== HOME_HOST ? `${t.host}: ` : ""}${t.root}/${t.path}` },
-    h("button", { type: "button", class: "doctabname", onclick: () => showCodeTab(t.key), onauxclick: (e) => { if (e.button === 1) closeCodeTab(t.key); } }, t.name),
+    h("button", { type: "button", class: "doctabname", onclick: () => void showCodeTab(t.key), onauxclick: (/** @type {MouseEvent} */ e) => { if (e.button === 1) closeCodeTab(t.key); } }, t.name),
     h("button", { type: "button", class: "doctabx", "aria-label": t.dirty ? "Unsaved; close" : "Close", onclick: () => closeCodeTab(t.key) }, t.dirty ? "●" : "×"))));
   const t = codeTabs.find((x) => x.key === codeShown);
   codeStatus(t);
@@ -428,6 +577,7 @@ function renderCodeTabs() {
     codeStatus(null);
   }
 }
+/** @param {string} key */
 function closeCodeTab(key) {
   const t = codeTabs.find((x) => x.key === key);
   if (!t) return;
@@ -438,11 +588,13 @@ function closeCodeTab(key) {
   if (codeShown === key) {
     $("#codepane .codeconflict")?.remove();
     codeShown = codeTabs[Math.min(i, codeTabs.length - 1)]?.key || "";
-    if (codeShown) { renderCodeTabs(); showCodeTab(codeShown); } else renderCodeTabs();
+    if (codeShown) { renderCodeTabs(); void showCodeTab(codeShown); } else renderCodeTabs();
   } else renderCodeTabs();
   saveCode();
 }
+/** @type {Set<string>} */
 const armed = new Set();
+/** @param {CodeTab} t */
 function confirmClose(t) {
   if (armed.has(t.key)) { armed.delete(t.key); return true; }
   armed.add(t.key);
@@ -451,111 +603,172 @@ function confirmClose(t) {
   return false;
 }
 
-async function saveCodeTab(key, overwrite = false) {
+/** @param {CodeTab} t @param {string} msg @param {number} [ms] */
+function flashCodeStatus(t, msg, ms = 1200) {
+  if (codeShown !== t.key) return;
+  codeStatus(t, msg);
+  setTimeout(() => { if (codeShown === t.key) codeStatus(t); }, ms);
+}
+/** @param {Response} r @returns {Promise<Record<string, unknown>>} */
+async function readJsonSafe(r) {
+  try {
+    const val = /** @type {unknown} */ (await r.json());
+    return val && typeof val === "object" ? /** @type {Record<string, unknown>} */ (val) : {};
+  } catch { return {}; }
+}
+/** @param {CodeTab} t @param {string} text @param {boolean} overwrite @returns {Promise<CodeWriteRes | null>} */
+async function sendCodeSave(t, text, overwrite) {
+  const r = await fetch(`${hostBase(t.host)}/api/code/file`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ root: t.root, path: t.path, text, base: overwrite ? null : t.version, eol: t.eol, bom: t.bom }),
+  });
+  const d = /** @type {CodeWriteRes & CodeConflictRes} */ (await readJsonSafe(r));
+  if (r.status === 409 && d.conflict) { codeConflict(t, d.now); return null; }
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+}
+/** @param {CodeTab} t @param {string} text @param {CodeWriteRes} d */
+function applySaveResult(t, text, d) {
+  const liveDoc = cmShownKey === t.key && cmView ? cmView.state.doc.toString() : t.state?.doc.toString();
+  Object.assign(t, { version: d.version, saved: text, mtime: d.mtime, size: d.size, conflictVer: null, dirty: liveDoc !== text });
+  renderCodeTabs();
+  void refreshGit();
+  flashCodeStatus(t, t.dirty ? "Saved earlier copy" : "Saved");
+}
+/** @param {string} key */
+function editableTab(key) {
   const t = codeTabs.find((x) => x.key === key);
-  if (!t || t.note || !t.state || t.readOnly) return;
+  return t && !t.note && t.state && !t.readOnly ? t : null;
+}
+/** @param {CodeTab} t */
+function currentTabText(t) {
   if (t.key === cmShownKey && cmView) t.state = cmView.state;
-  const text = t.state.doc.toString();
-  if (!overwrite && text === t.saved) { if (codeShown === t.key) { codeStatus(t, "No changes"); setTimeout(() => { if (codeShown === t.key) codeStatus(t); }, 1200); } return; }
+  return t.state?.doc.toString() ?? "";
+}
+/** @param {string} key @param {boolean} [overwrite] */
+async function saveCodeTab(key, overwrite = false) {
+  const t = editableTab(key);
+  if (!t) return;
+  const text = currentTabText(t);
+  if (!overwrite && text === t.saved) { flashCodeStatus(t, "No changes"); return; }
   if (codeShown === t.key) codeStatus(t, "Saving…");
   try {
-    const r = await fetch(`${hostBase(t.host)}/api/code/file`, { method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ root: t.root, path: t.path, text, base: overwrite ? null : t.version, eol: t.eol, bom: t.bom }) });
-    const d = await r.json().catch(() => ({}));
-    if (r.status === 409 && d.conflict) return codeConflict(t, d.now);
-    if (!r.ok) throw new Error(d.error || r.statusText);
-    const liveDoc = cmShownKey === t.key && cmView ? cmView.state.doc.toString() : t.state.doc.toString();
-    Object.assign(t, { version: d.version, saved: text, mtime: d.mtime, size: d.size, conflictVer: null, dirty: liveDoc !== text });
-    renderCodeTabs();
-    refreshGit();
-    if (codeShown === t.key) {
-      codeStatus(t, t.dirty ? "Saved earlier copy" : "Saved");
-      setTimeout(() => { if (codeShown === t.key) codeStatus(t); }, 1200);
-    }
+    const d = await sendCodeSave(t, text, overwrite);
+    if (d) applySaveResult(t, text, d);
   } catch (e) {
-    if (codeShown === t.key) codeStatus(t, `Not saved: ${e.message}`);
-    toast(`${t.name}: not saved (${e.message})`);
+    const msg = errText(e);
+    if (codeShown === t.key) codeStatus(t, `Not saved: ${msg}`);
+    toast(`${t.name}: not saved (${msg})`);
   }
 }
-$("#codesave").onclick = () => saveCodeTab(codeShown);
+$("#codesave").onclick = () => void saveCodeTab(codeShown);
+/** @param {CodeTab} t @param {CodeFileRead | null | undefined} now */
 function codeConflict(t, now) {
   Object.assign(t, { mtime: now?.mtime ?? t.mtime, size: now?.size ?? t.size });
   if (codeShown === t.key) codeStatus(t, "Changed on disk");
   const bar = h("div", { class: "codeconflict" },
     h("span", {}, `${t.name} changed on disk since you opened it (an agent's edit?).`),
     h("button", { type: "button", class: "ghost small", onclick: async () => { bar.remove(); t.conflictVer = null; await reloadCodeTab(t, now); } }, "Reload theirs"),
-    h("button", { type: "button", class: "primary small", onclick: () => { bar.remove(); saveCodeTab(t.key, true); } }, "Overwrite with mine"),
+    h("button", { type: "button", class: "primary small", onclick: () => { bar.remove(); void saveCodeTab(t.key, true); } }, "Overwrite with mine"),
     h("button", { type: "button", class: "ghost small", "aria-label": "Dismiss", onclick: () => { t.conflictVer = now?.version ?? t.conflictVer; bar.remove(); } }, "×"));
   $("#codepane .codeconflict")?.remove();
   $("#codebody").before(bar);
 }
-async function reloadCodeTab(t, now = null) {
-  const f = now?.text != null ? now : await readCodeFile(t);
-  if (f.big || f.binary) {
-    t.note = f.big ? `${t.path} is too big to edit here now.` : `${t.path} isn't a text file now.`;
-    t.state = null; t.dirty = false; t.deleted = false; t.readOnly = false;
-    if (cmShownKey === t.key) cmShownKey = "";
-    if (codeShown === t.key) showCodeTab(t.key);
-    else renderCodeTabs();
-    return;
-  }
-  const wasReadOnly = !!t.readOnly;
-  Object.assign(t, { version: f.version, eol: f.eol, bom: !!f.bom, saved: f.text, mtime: f.mtime, size: f.size, conflictVer: null, deleted: false, readOnly: false });
-  const live = cmShownKey === t.key && cmView;
-  const st = live ? cmView.state : t.state;
+/** @param {CodeTab} t @param {Extract<CodeFileRead, { big: true } | { binary: true }>} f */
+function markTabUneditable(t, f) {
+  t.note = f.big ? `${t.path} is too big to edit here now.` : `${t.path} isn't a text file now.`;
+  t.state = null; t.dirty = false; t.deleted = false; t.readOnly = false;
+  if (cmShownKey === t.key) cmShownKey = "";
+  if (codeShown === t.key) void showCodeTab(t.key);
+  else renderCodeTabs();
+}
+/** @param {CodeTab} t @param {boolean} wasReadOnly @returns {Promise<CmStateEffect[]>} */
+async function reloadEffects(t, wasReadOnly) {
+  if (!wasReadOnly) return [];
+  const L = await loadCodeMirror(), c = compartments(L);
+  const eff = [c.readOnly.reconfigure(readOnlyExt(L, false))];
+  if (t.diffOn) eff.push(c.merge.reconfigure(mergeExt(L, t)));
+  return eff;
+}
+/** @param {CodeTab} t @param {CodeTextFile} f */
+async function applyReloadedText(t, f) {
+  const wasReadOnly = Boolean(t.readOnly);
+  Object.assign(t, { version: f.version, eol: f.eol, bom: Boolean(f.bom), saved: f.text, mtime: f.mtime, size: f.size, conflictVer: null, deleted: false, readOnly: false });
+  const live = Boolean(cmShownKey === t.key && cmView);
+  const st = live && cmView ? cmView.state : t.state;
   if (!st) return;
-  const effects = [];
-  if (wasReadOnly) {
-    const L = await loadCodeMirror();
-    effects.push(cmCompart.readOnly.reconfigure(readOnlyExt(L, false)));
-    if (t.diffOn) effects.push(cmCompart.merge.reconfigure(mergeExt(L, t)));
-  }
-  const tr = st.update({ changes: { from: 0, to: st.doc.length, insert: f.text }, ...(effects.length ? { effects } : {}) });
-  if (live) { const sel = cmView.state.selection.main.head; cmView.dispatch(tr); cmView.dispatch({ selection: { anchor: Math.min(sel, f.text.length) } }); t.state = cmView.state; }
-  else t.state = tr.state;
+  const effects = await reloadEffects(t, wasReadOnly);
+  const spec = { changes: { from: 0, to: st.doc.length, insert: f.text }, ...(effects.length ? { effects } : {}) };
+  if (live && cmView) {
+    const sel = cmView.state.selection.main.head;
+    cmView.dispatch(spec);
+    cmView.dispatch({ selection: { anchor: Math.min(sel, f.text.length) } });
+    t.state = cmView.state;
+  } else t.state = st.update(spec).state;
   t.dirty = false;
   renderCodeTabs();
 }
-let codeWatch = 0, codeBusy = false;
+/** @param {CodeTab} t @param {CodeFileRead | null} [now] */
+async function reloadCodeTab(t, now = null) {
+  const f = now?.text != null ? now : await readCodeFile(t);
+  if (f.big || f.binary) { markTabUneditable(t, f); return; }
+  await applyReloadedText(t, f);
+}
+const canPollCode = () => S.pane.k === "code" && S.view === "term" && !document.hidden && !codeBusy;
+const stillViewingCode = (/** @type {CodeTab} */ t) => S.pane.k === "code" && S.view === "term" && codeShown === t.key;
+/** @param {CodeTab} t */
+async function fetchUpdatedCodeFile(t) {
+  const s = /** @type {CodeFileStat | null} */ (await api("GET", `${hostBase(t.host)}/api/code/stat?${codeQ(t.root, t.path)}`).catch(() => null));
+  if (!s || !stillViewingCode(t)) return null;
+  if (s.mtime === t.mtime && s.size === t.size) return null;
+  const f = await readCodeFile(t).catch(() => null);
+  if (!f || codeShown !== t.key) return null;
+  if (f.version === t.version || f.version === t.conflictVer) {
+    Object.assign(t, { mtime: f.mtime, size: f.size });
+    return null;
+  }
+  return f;
+}
+/** @param {CodeTab} t */
+async function pollCodeTab(t) {
+  if (!canPollCode() || codeShown !== t.key || !t.state || t.deleted) return;
+  codeBusy = true;
+  try {
+    const f = await fetchUpdatedCodeFile(t);
+    if (!f) return;
+    if (t.dirty) { if (!$("#codepane .codeconflict")) codeConflict(t, f); return; }
+    await reloadCodeTab(t, f);
+    flashCodeStatus(t, "Reloaded: changed on disk", 2000);
+  } finally { codeBusy = false; }
+}
+/** @param {CodeTab} t */
 function watchCode(t) {
   clearInterval(codeWatch);
   if (t.deleted) return;
-  codeWatch = setInterval(async () => {
-    if (!(S.pane.k === "code") || S.view !== "term" || codeShown !== t.key || document.hidden || !t.state || t.deleted || codeBusy) return;
-    codeBusy = true;
-    try {
-      const s = await api("GET", `${hostBase(t.host)}/api/code/stat?${codeQ(t.root, t.path)}`).catch(() => null);
-      if (!s || !(S.pane.k === "code") || S.view !== "term" || codeShown !== t.key || (s.mtime === t.mtime && s.size === t.size)) return;
-      const f = await readCodeFile(t).catch(() => null);
-      if (!f || codeShown !== t.key || f.version === t.version) { if (f) Object.assign(t, { mtime: f.mtime, size: f.size }); return; }
-      if (f.version === t.conflictVer) { Object.assign(t, { mtime: f.mtime, size: f.size }); return; }
-      if (t.dirty) { if (!$("#codepane .codeconflict")) codeConflict(t, f); return; }
-      await reloadCodeTab(t, f);
-      codeStatus(t, "Reloaded: changed on disk");
-      setTimeout(() => { if (codeShown === t.key) codeStatus(t); }, 2000);
-    } finally { codeBusy = false; }
-  }, 2000);
+  codeWatch = setInterval(() => void pollCodeTab(t), 2000);
 }
 $("#codewrap").onclick = async () => {
   codeWrap = !codeWrap;
-  try { localStorage.setItem("deck-code-wrap", codeWrap ? "1" : "0"); } catch { /* fine */ }
-  $("#codewrap").setAttribute("aria-pressed", codeWrap);
+  writeKey("deck-code-wrap", codeWrap ? "1" : "0");
+  $("#codewrap").setAttribute("aria-pressed", String(codeWrap));
   if (!cmView) return;
-  const L = await loadCodeMirror();
-  cmView.dispatch({ effects: cmCompart.wrap.reconfigure(codeWrap ? L.view.EditorView.lineWrapping : []) });
-  for (const t of codeTabs) if (t.state && t.key !== cmShownKey) t.state = t.state.update({ effects: cmCompart.wrap.reconfigure(codeWrap ? L.view.EditorView.lineWrapping : []) }).state;
+  const L = await loadCodeMirror(), eff = compartments(L).wrap.reconfigure(codeWrap ? L.view.EditorView.lineWrapping : []);
+  cmView.dispatch({ effects: eff });
+  for (const t of codeTabs) if (t.state && t.key !== cmShownKey) t.state = t.state.update({ effects: eff }).state;
 };
-$("#codewrap").setAttribute("aria-pressed", codeWrap);
+$("#codewrap").setAttribute("aria-pressed", String(codeWrap));
 function codeRetheme() {
   if (!cmLib) return;
-  cmLib.then((L) => {
-    if (cmView && cmShownKey) cmView.dispatch({ effects: cmCompart.theme.reconfigure(cmTheme(L)) });
+  void cmLib.then((L) => {
+    if (cmView && cmShownKey) cmView.dispatch({ effects: compartments(L).theme.reconfigure(cmTheme(L)) });
   });
 }
-$("#codebody").addEventListener("pointerup", (e) => setTimeout(() => {
-  if (!e.target.closest?.(".cm-content")) return;
+/** @param {MouseEvent} e */
+function quoteCodeSelection(e) {
+  if (!closestEl(e.target, ".cm-content")) return;
   const t = codeTabs.find((x) => x.key === codeShown);
-  if (!cmView || !cmView.dom.isConnected || cmShownKey !== t?.key) return;
+  if (!t || !cmView || !cmView.dom.isConnected || cmShownKey !== t.key) return;
   const sel = cmView.state.selection.main;
   if (sel.empty) return;
   const q = cmView.state.sliceDoc(sel.from, sel.to);
@@ -563,51 +776,64 @@ $("#codebody").addEventListener("pointerup", (e) => setTimeout(() => {
   const a = cmView.state.doc.lineAt(sel.from).number, b = cmView.state.doc.lineAt(sel.to).number;
   const where = `${t.path}, line${a === b ? ` ${a}` : `s ${a}-${b}`}`;
   attachQuote({ id: "quote", kind: "quote", open: false, text: q, title: `${where}: “${q.trim().slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: where });
-}, 0));
+}
+$("#codebody").addEventListener("pointerup", (e) => setTimeout(() => quoteCodeSelection(e), 0));
 
 // ---- Git panel and editable @codemirror/merge diff (Phases 1-4) ----
-let gitState = null, gitTab = "files", gitReq = 0, gitBusy = false;
+/** @type {GitStatus | null} */
+let gitState = null;
+/** @type {"files" | "git"} */
+let gitTab = "files";
+let gitReq = 0, gitBusy = false;
+/** @type {Map<string, boolean>} */
 const tabGitCache = new Map();
+/** @param {CodeTab} t */
 function tabDir(t) {
-  const base = (t.root || "").replace(/\/+$/, "");
-  const i = (t.path || "").lastIndexOf("/");
-  return i > 0 ? `${base}/${t.path.slice(0, i)}` : (t.root || "");
+  const base = normDir(t.root);
+  const i = t.path.lastIndexOf("/");
+  return i > 0 ? `${base}/${t.path.slice(0, i)}` : t.root;
 }
+/** @param {CodeTab | null | undefined} t */
 function tabInCurrentRepo(t) {
   if (!t || !gitState?.is_repo || !codeRoot || t.host !== codeRoot.host) return false;
-  const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
-  const tr = norm(t.root);
-  return tr === norm(codeRoot.root) || tr === norm(gitState.root);
+  const tr = normDir(t.root);
+  return tr === normDir(codeRoot.root) || tr === normDir(gitState.root);
 }
+/** @param {CodeTab | null | undefined} t */
 function tabCanDiff(t) {
   if (!t || t.note) return false;
   if (t.deleted) return true;
   if (t.canDiff != null) return Boolean(t.canDiff);
   return tabInCurrentRepo(t);
 }
+/** @param {CodeTab} t @param {boolean} ok */
+function setTabCanDiff(t, ok) {
+  t.canDiff = ok;
+  if (codeShown === t.key) codeStatus(t);
+}
+/** @param {CodeTab} t @param {string} ck @param {string} dir */
+async function fetchTabGitRepo(t, ck, dir) {
+  try {
+    const st = /** @type {GitStatus} */ (await gitApi("GET", `/api/git/status?root=${encodeURIComponent(dir)}`, null, t.host));
+    const ok = Boolean(st?.is_repo);
+    tabGitCache.set(ck, ok);
+    const oldest = tabGitCache.keys().next().value;
+    if (tabGitCache.size > 60 && oldest !== undefined) tabGitCache.delete(oldest);
+    setTabCanDiff(t, ok);
+  } catch { return; }
+}
+/** @param {CodeTab} t */
 async function probeTabGit(t) {
-  if (!t || t.note || t.deleted) return;
-  if (tabInCurrentRepo(t)) {
-    if (t.canDiff !== true) { t.canDiff = true; if (codeShown === t.key) codeStatus(t); }
-    return;
-  }
+  if (t.note || t.deleted) return;
+  if (tabInCurrentRepo(t)) { if (t.canDiff !== true) setTabCanDiff(t, true); return; }
   const dir = tabDir(t);
   if (!dir) return;
   const ck = `${t.host}|${dir}`;
-  if (tabGitCache.has(ck)) {
-    t.canDiff = tabGitCache.get(ck);
-    if (codeShown === t.key) codeStatus(t);
-    return;
-  }
-  try {
-    const st = await gitApi("GET", `/api/git/status?root=${encodeURIComponent(dir)}`, null, t.host);
-    const ok = Boolean(st?.is_repo);
-    tabGitCache.set(ck, ok);
-    if (tabGitCache.size > 60) tabGitCache.delete(tabGitCache.keys().next().value);
-    t.canDiff = ok;
-    if (codeShown === t.key) codeStatus(t);
-  } catch { /* ignore */ }
+  const cached = tabGitCache.get(ck);
+  if (cached !== undefined) { setTabCanDiff(t, cached); return; }
+  await fetchTabGitRepo(t, ck, dir);
 }
+/** @param {"files" | "git"} which */
 function setCodeSidebarTab(which) {
   gitTab = which === "git" ? "git" : "files";
   const isGit = gitTab === "git";
@@ -617,129 +843,139 @@ function setCodeSidebarTab(which) {
   $("#codetabgit").setAttribute("aria-selected", String(isGit));
   $("#codetreelist").hidden = isGit;
   $("#codegit").hidden = !isGit;
-  if (isGit) refreshGit(true);
+  if (isGit) void refreshGit(true);
 }
 $("#codetabfiles").onclick = () => setCodeSidebarTab("files");
 $("#codetabgit").onclick = () => setCodeSidebarTab("git");
 
-async function gitApi(method, path, body = null, host = codeRoot?.host) {
+/** @template [T=Record<string, unknown>] @param {string} method @param {string} path @param {unknown} [body] @param {string} [host] @returns {Promise<T>} */
+function gitApi(method, path, body = null, host = codeRoot?.host) {
   return api(method, `${hostBase(host)}${path}`, body);
 }
-async function applyDiffToTab(t, on, { staged = false, quiet = false } = {}) {
-  if (!t || t.note) return;
-  const req = (t.diffReq = (t.diffReq || 0) + 1);
-  if (!on) {
-    if (t.deleted) return;
-    t.diffOn = false;
-    t.diffStaged = false;
-    const L = await loadCodeMirror();
-    if (req !== t.diffReq) return;
-    if (cmView && cmShownKey === t.key) cmView.dispatch({ effects: cmCompart.merge.reconfigure([]) });
-    else if (t.state) t.state = t.state.update({ effects: cmCompart.merge.reconfigure([]) }).state;
-    if (codeShown === t.key) codeStatus(t);
-    return;
+/** @param {CodeTab} t @param {number} req */
+async function clearTabDiff(t, req) {
+  if (t.deleted) return;
+  t.diffOn = false;
+  t.diffStaged = false;
+  await loadCodeMirror();
+  if (req !== t.diffReq || !cmCompart.merge) return;
+  const eff = cmCompart.merge.reconfigure([]);
+  if (cmView && cmShownKey === t.key) cmView.dispatch({ effects: eff });
+  else if (t.state) t.state = t.state.update({ effects: eff }).state;
+  if (codeShown === t.key) codeStatus(t);
+}
+/** @param {CodeTab} t @param {CmLib} L @param {boolean} deleted */
+function applyMergeEffects(t, L, deleted) {
+  const c = compartments(L);
+  const effects = [c.merge.reconfigure(mergeExt(L, t))];
+  if (deleted) effects.push(c.readOnly.reconfigure(readOnlyExt(L, true)));
+  if (cmView && cmShownKey === t.key) {
+    const clear = deleted && cmView.state.doc.length ? { changes: { from: 0, to: cmView.state.doc.length, insert: "" } } : {};
+    cmView.dispatch({ ...clear, effects });
+    t.state = cmView.state;
+  } else if (t.state) {
+    const clear = deleted && t.state.doc.length ? { changes: { from: 0, to: t.state.doc.length, insert: "" } } : {};
+    t.state = t.state.update({ ...clear, effects }).state;
   }
+}
+/** @param {CodeTab} t @param {GitDiffRes} d @param {number} req @param {{ staged: boolean; quiet: boolean }} opts */
+async function applyDiffResult(t, d, req, { staged, quiet }) {
+  Object.assign(t, { diffBase: d.base_text ?? "", diffOn: true, diffStaged: staged, canDiff: true });
+  if (d.deleted) Object.assign(t, { deleted: true, readOnly: true, dirty: false, saved: "" });
+  const L = await loadCodeMirror();
+  if (req !== t.diffReq) return;
+  applyMergeEffects(t, L, d.deleted);
+  if (codeShown === t.key) codeStatus(t);
+  if (!quiet && !d.deleted && tabDocText(t) === t.diffBase) toast(`No Git changes for ${t.name}`);
+}
+/** @param {CodeTab} t @param {boolean} on @param {{ staged?: boolean; quiet?: boolean }} [opts] */
+async function applyDiffToTab(t, on, opts = {}) {
+  if (t.note) return;
+  const req = (t.diffReq = (t.diffReq || 0) + 1);
+  if (!on) { await clearTabDiff(t, req); return; }
+  const staged = Boolean(opts.staged);
   try {
-    const d = await gitApi("GET", `/api/git/diff?${codeQ(t.root, t.path)}${staged ? "&staged=1" : ""}`, null, t.host);
-    if (req !== t.diffReq) return;
-    t.diffBase = d.base_text ?? "";
-    t.diffOn = true;
-    t.diffStaged = Boolean(staged);
-    t.canDiff = true;
-    if (d.deleted) {
-      t.deleted = true;
-      t.readOnly = true;
-      t.dirty = false;
-      t.saved = "";
-    }
-    const L = await loadCodeMirror();
-    if (req !== t.diffReq) return;
-    const effects = [cmCompart.merge.reconfigure(mergeExt(L, t))];
-    if (d.deleted) effects.push(cmCompart.readOnly.reconfigure(readOnlyExt(L, true)));
-    if (cmView && cmShownKey === t.key) {
-      if (d.deleted && cmView.state.doc.length) {
-        cmView.dispatch({ changes: { from: 0, to: cmView.state.doc.length, insert: "" }, effects });
-      } else {
-        cmView.dispatch({ effects });
-      }
-      t.state = cmView.state;
-    } else if (t.state) {
-      t.state = t.state.update({ ...(d.deleted && t.state.doc.length ? { changes: { from: 0, to: t.state.doc.length, insert: "" } } : {}), effects }).state;
-    }
-    if (codeShown === t.key) codeStatus(t);
-    if (!quiet && !d.deleted && tabDocText(t) === t.diffBase) toast(`No Git changes for ${t.name}`);
+    const d = /** @type {GitDiffRes} */ (await gitApi("GET", `/api/git/diff?${codeQ(t.root, t.path)}${staged ? "&staged=1" : ""}`, null, t.host));
+    if (req === t.diffReq) await applyDiffResult(t, d, req, { staged, quiet: Boolean(opts.quiet) });
   } catch (e) {
-    if (req === t.diffReq) toast(`Diff: ${e.message}`);
+    if (req === t.diffReq) toast(`Diff: ${errText(e)}`);
   }
 }
 $("#codediff").onclick = () => {
   const t = codeTabs.find((x) => x.key === codeShown);
-  if (t && !t.deleted) applyDiffToTab(t, !t.diffOn);
+  if (t && !t.deleted) void applyDiffToTab(t, !t.diffOn);
 };
-for (const [id, dir] of [["#codediffprev", -1], ["#codediffnext", 1]]) $(id).onclick = async () => {
+for (const [id, dir] of /** @type {const} */ ([["#codediffprev", -1], ["#codediffnext", 1]])) $(id).onclick = async () => {
   if (!cmView || !cmShownKey) return;
   const L = await loadCodeMirror();
   (dir < 0 ? L.merge.goToPreviousChunk : L.merge.goToNextChunk)(cmView);
   cmView.focus();
 };
 
-async function openDeletedDiffTab(host, root, path, d, staged = false) {
+/** @param {string} host @param {string} root @param {string} path @param {GitDiffRes} d */
+async function openDeletedDiffTab(host, root, path, d) {
   const key = codeKey(host, root, path);
   let t = codeTabs.find((x) => x.key === key);
   if (!t) {
-    t = { key, host, root, path, name: path.split("/").pop(), state: null, dirty: false };
+    t = { key, host, root, path, name: path.split("/").pop() || path, state: null, dirty: false };
     codeTabs.push(t);
   }
-  Object.assign(t, { note: null, deleted: true, readOnly: true, dirty: false, saved: "", diffOn: true, diffStaged: Boolean(staged), diffBase: d.base_text ?? "", canDiff: true });
+  Object.assign(t, { note: null, deleted: true, readOnly: true, dirty: false, saved: "", diffOn: true, diffStaged: Boolean(d.staged), diffBase: d.base_text ?? "", canDiff: true });
   t.state = await makeState(t, "");
   saveCode();
   await showCodeTab(key);
 }
-async function openGitDiffFile(path, { staged = false, deleted = false } = {}) {
-  if (!codeRoot || !gitState?.is_repo) return;
-  const root = gitState.root || codeRoot.root;
-  const host = codeRoot.host;
-  if (deleted) {
-    try {
-      const d = await gitApi("GET", `/api/git/diff?${codeQ(root, path)}${staged ? "&staged=1" : ""}`, null, host);
-      if (d.deleted) { await openDeletedDiffTab(host, root, path, d, staged); return; }
-    } catch (e) {
-      toast(`Diff: ${e.message}`);
-      return;
-    }
-  }
+/** @param {string} host @param {string} root @param {string} path @param {boolean} staged */
+async function tryOpenDeletedDiff(host, root, path, staged) {
+  const d = /** @type {GitDiffRes} */ (await gitApi("GET", `/api/git/diff?${codeQ(root, path)}${staged ? "&staged=1" : ""}`, null, host));
+  if (!d.deleted) return false;
+  await openDeletedDiffTab(host, root, path, d);
+  return true;
+}
+/** @param {string} host @param {string} root @param {string} path @param {boolean} staged */
+async function openNormalDiffFile(host, root, path, staged) {
   await openCodeFile(host, root, path);
-  const key = codeKey(host, root, path);
-  const t = codeTabs.find((x) => x.key === key);
+  const t = codeTabs.find((x) => x.key === codeKey(host, root, path));
   if (!t) return;
   if (!t.state && !t.note) {
-    try {
-      const d = await gitApi("GET", `/api/git/diff?${codeQ(root, path)}${staged ? "&staged=1" : ""}`, null, host);
-      if (d.deleted) { await openDeletedDiffTab(host, root, path, d, staged); return; }
-    } catch { /* keep openCodeFile error */ }
+    try { await tryOpenDeletedDiff(host, root, path, staged); } catch { return; }
     return;
   }
   if (!t.note) await applyDiffToTab(t, true, { staged, quiet: true });
 }
+/** @param {string} path @param {{ staged?: boolean; deleted?: boolean }} [opts] */
+async function openGitDiffFile(path, opts = {}) {
+  if (!codeRoot || !gitState?.is_repo) return;
+  const root = gitState.root || codeRoot.root, host = codeRoot.host, staged = Boolean(opts.staged);
+  if (opts.deleted) {
+    try { if (await tryOpenDeletedDiff(host, root, path, staged)) return; }
+    catch (e) { toast(`Diff: ${errText(e)}`); return; }
+  }
+  await openNormalDiffFile(host, root, path, staged);
+}
 
+/** @param {GitStatus} st */
+function syncTabAfterGit(st) {
+  const cur = codeTabs.find((x) => x.key === codeShown);
+  if (cur) {
+    if (tabInCurrentRepo(cur)) cur.canDiff = true;
+    else if (cur.canDiff == null) void probeTabGit(cur);
+    codeStatus(cur);
+    if (cur.diffOn && tabCanDiff(cur)) void applyDiffToTab(cur, true, { staged: Boolean(cur.diffStaged), quiet: true });
+  }
+  if (st.is_repo && gitTab === "git") void refreshCheckpoints();
+}
 async function refreshGit(force = false) {
-  if (!(S.pane.k === "code") || !codeRoot) return;
+  if (S.pane.k !== "code" || !codeRoot) return;
   if (gitBusy && !force) return;
   const mine = ++gitReq;
   gitBusy = true;
   try {
-    const st = await gitApi("GET", `/api/git/status?root=${encodeURIComponent(codeRoot.root)}`, null, codeRoot.host);
+    const st = /** @type {GitStatus} */ (await gitApi("GET", `/api/git/status?root=${encodeURIComponent(codeRoot.root)}`, null, codeRoot.host));
     if (mine !== gitReq) return;
     gitState = st;
     renderGitPanel();
-    const cur = codeTabs.find((x) => x.key === codeShown);
-    if (cur) {
-      if (tabInCurrentRepo(cur)) cur.canDiff = true;
-      else if (cur.canDiff == null) probeTabGit(cur);
-      codeStatus(cur);
-      if (cur.diffOn && tabCanDiff(cur)) applyDiffToTab(cur, true, { staged: !!cur.diffStaged, quiet: true });
-    }
-    if (st.is_repo && gitTab === "git") refreshCheckpoints();
+    syncTabAfterGit(st);
   } catch {
     if (mine === gitReq) { gitState = null; renderGitPanel(); }
   } finally {
@@ -747,116 +983,123 @@ async function refreshGit(force = false) {
   }
 }
 
+/** @param {GitStatus} st */
+function applyGitActionStatus(st) {
+  gitState = st;
+  renderGitPanel();
+  const cur = codeTabs.find((x) => x.key === codeShown);
+  if (cur?.diffOn && tabCanDiff(cur)) void applyDiffToTab(cur, true, { staged: Boolean(cur.diffStaged), quiet: true });
+}
+/** @template {GitActionRes} T @param {() => Promise<T>} fn @param {string} [okMsg] @returns {Promise<T | null>} */
 async function gitAction(fn, okMsg = "") {
-  if (!gitState?.is_repo || !codeRoot) return;
+  if (!gitState?.is_repo || !codeRoot) return null;
   try {
     const res = await fn();
-    if (res?.status) {
-      gitState = res.status;
-      renderGitPanel();
-      const cur = codeTabs.find((x) => x.key === codeShown);
-      if (cur?.diffOn && tabCanDiff(cur)) applyDiffToTab(cur, true, { staged: !!cur.diffStaged, quiet: true });
-    } else await refreshGit(true);
+    if (res?.status) applyGitActionStatus(res.status);
+    else await refreshGit(true);
     if (okMsg) toast(okMsg);
     return res;
   } catch (e) {
-    toast(e.message || "Git action failed");
+    toast(errText(e) || "Git action failed");
     return null;
   }
 }
 
+/** @param {GitRepoStatus} st */
+function renderGitHeader(st) {
+  const ab = [st.ahead ? `↑${st.ahead}` : "", st.behind ? `↓${st.behind}` : ""].filter(Boolean).join(" ");
+  $("#gitprbtn").hidden = !st.has_gh;
+  $("#githead").replaceChildren(
+    h("div", { class: "gitbranchrow" },
+      h("span", { class: "gitbranch", title: st.upstream || st.branch }, st.branch || "HEAD"),
+      st.worktree ? h("span", { class: "gittag", title: "Linked Git worktree" }, "WT") : null,
+      ab ? h("span", { class: "gitab", title: `${st.ahead} ahead, ${st.behind} behind` }, ab) : null,
+      st.public_hint ? h("span", { class: "gittag warn", title: "Public repository" }, "PUB") : null));
+}
+/** @param {GitFileEntry} f @param {boolean} isStaged @param {string} repoRoot */
+function gitFileRow(f, isStaged, repoRoot) {
+  const unstagedCh = f.untracked ? "U" : f.worktree;
+  const codeCh = isStaged ? f.index : unstagedCh;
+  const acts = isStaged
+    ? [h("button", { type: "button", class: "gitact", title: "Unstage file", "aria-label": `Unstage ${f.path}`,
+      onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); void gitAction(() => gitApi("POST", "/api/git/unstage", { root: repoRoot, paths: [f.path] })); } }, "−")]
+    : [
+      h("button", { type: "button", class: "gitact", title: "Stage file", "aria-label": `Stage ${f.path}`,
+        onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); void gitAction(() => gitApi("POST", "/api/git/stage", { root: repoRoot, paths: [f.path] })); } }, "+"),
+      h("button", { type: "button", class: "gitact danger", title: "Discard changes (click twice)", "aria-label": `Discard ${f.path}`,
+        onclick: (/** @type {MouseEvent} */ e) => {
+          e.stopPropagation();
+          if (!(e.currentTarget instanceof HTMLElement) || !confirmTwice(e.currentTarget, "Discard?")) return;
+          void gitAction(async () => {
+            const r = /** @type {GitStatus} */ (await gitApi("POST", "/api/git/discard", { root: repoRoot, paths: [f.path] }));
+            const openTab = codeTabs.find((x) => x.host === codeRoot?.host && fullCodePath(x.root, x.path) === fullCodePath(repoRoot, f.path));
+            if (openTab) await reloadCodeTab(openTab).catch(() => null);
+            return /** @type {GitActionRes} */ ({ status: r });
+          }, `Discarded ${f.path}`);
+        } }, "↩"),
+    ];
+  return h("div", { class: "gitrow", title: f.orig_path ? `${f.orig_path} → ${f.path}` : f.path,
+    onclick: () => void openGitDiffFile(f.path, { staged: isStaged, deleted: codeCh === "D" }) },
+    h("span", { class: `gitst st-${codeCh.toLowerCase()}` }, codeCh),
+    h("span", { class: "gitpath" }, f.path),
+    h("span", { class: "gitacts" }, ...acts));
+}
+/** @param {{ title: string; btnLabel: string; files: GitFileEntry[]; isStaged: boolean; repoRoot: string; onAll: () => void }} sec */
+function gitSection({ title, btnLabel, files, isStaged, repoRoot, onAll }) {
+  return h("div", { class: "gitsec" },
+    h("div", { class: "gitsechd" }, h("span", {}, `${title} (${files.length})`),
+      h("button", { type: "button", class: "ghost small", onclick: onAll }, btnLabel)),
+    ...files.map((f) => gitFileRow(f, isStaged, repoRoot)));
+}
 function renderGitPanel() {
   const head = $("#githead"), box = $("#gitcommitbox"), list = $("#gitfiles"), checks = $("#gitchecks");
-  const badge = $("#gitbadge");
-  const count = gitState?.is_repo ? (gitState.files || []).length : 0;
+  const badge = $("#gitbadge"), count = gitState?.is_repo ? gitState.files.length : 0;
   badge.textContent = String(count);
   badge.hidden = !count;
-  if (!gitState || !gitState.is_repo) {
+  if (!gitState?.is_repo) {
     head.replaceChildren(h("p", { class: "codehint" }, codeRoot ? "Not a Git repository." : "Open a session folder to inspect Git."));
-    box.hidden = true;
-    checks.hidden = true;
-    list.replaceChildren();
+    box.hidden = true; checks.hidden = true; list.replaceChildren();
     return;
   }
-  box.hidden = false;
-  checks.hidden = false;
-  $("#gitprbtn").hidden = !gitState.has_gh;
-  const ab = [gitState.ahead ? `↑${gitState.ahead}` : "", gitState.behind ? `↓${gitState.behind}` : ""].filter(Boolean).join(" ");
-  head.replaceChildren(
-    h("div", { class: "gitbranchrow" },
-      h("span", { class: "gitbranch", title: gitState.upstream || gitState.branch }, gitState.branch || "HEAD"),
-      gitState.worktree ? h("span", { class: "gittag", title: "Linked Git worktree" }, "WT") : null,
-      ab ? h("span", { class: "gitab", title: `${gitState.ahead} ahead, ${gitState.behind} behind` }, ab) : null,
-      gitState.public_hint ? h("span", { class: "gittag warn", title: "Public repository" }, "PUB") : null));
-
-  const files = gitState.files || [];
-  const staged = files.filter((f) => f.staged);
-  const unstaged = files.filter((f) => f.unstaged || f.untracked);
+  const st = gitState;
+  box.hidden = false; checks.hidden = false;
+  renderGitHeader(st);
+  const staged = st.files.filter((f) => f.staged);
+  const unstaged = st.files.filter((f) => f.unstaged || f.untracked);
   const sections = [];
-  const makeRow = (f, isStaged) => {
-    const codeCh = isStaged ? f.index : (f.untracked ? "U" : f.worktree);
-    const acts = [];
-    if (isStaged) {
-      acts.push(h("button", { type: "button", class: "gitact", title: "Unstage file", "aria-label": `Unstage ${f.path}`,
-        onclick: (e) => { e.stopPropagation(); gitAction(() => gitApi("POST", "/api/git/unstage", { root: gitState.root, paths: [f.path] })); } }, "−"));
-    } else {
-      acts.push(h("button", { type: "button", class: "gitact", title: "Stage file", "aria-label": `Stage ${f.path}`,
-        onclick: (e) => { e.stopPropagation(); gitAction(() => gitApi("POST", "/api/git/stage", { root: gitState.root, paths: [f.path] })); } }, "+"));
-      acts.push(h("button", { type: "button", class: "gitact danger", title: "Discard changes (click twice)", "aria-label": `Discard ${f.path}`,
-        onclick: (e) => {
-          e.stopPropagation();
-          if (!confirmTwice(e.currentTarget, "Discard?")) return;
-          gitAction(async () => {
-            const r = await gitApi("POST", "/api/git/discard", { root: gitState.root, paths: [f.path] });
-            const openTab = codeTabs.find((x) => x.host === codeRoot.host && fullCodePath(x.root, x.path) === fullCodePath(gitState.root, f.path));
-            if (openTab) await reloadCodeTab(openTab).catch(() => {});
-            return r;
-          }, `Discarded ${f.path}`);
-        } }, "↩"));
-    }
-    return h("div", { class: "gitrow", title: f.orig_path ? `${f.orig_path} → ${f.path}` : f.path,
-      onclick: () => openGitDiffFile(f.path, { staged: isStaged, deleted: codeCh === "D" }) },
-      h("span", { class: `gitst st-${codeCh.toLowerCase()}` }, codeCh),
-      h("span", { class: "gitpath" }, f.path),
-      h("span", { class: "gitacts" }, ...acts));
-  };
-  if (staged.length) {
-    sections.push(h("div", { class: "gitsec" },
-      h("div", { class: "gitsechd" }, h("span", {}, `Staged (${staged.length})`),
-        h("button", { type: "button", class: "ghost small", onclick: () => gitAction(() => gitApi("POST", "/api/git/unstage", { root: gitState.root, all: true })) }, "Unstage all")),
-      ...staged.map((f) => makeRow(f, true))));
-  }
-  if (unstaged.length) {
-    sections.push(h("div", { class: "gitsec" },
-      h("div", { class: "gitsechd" }, h("span", {}, `Changes (${unstaged.length})`),
-        h("button", { type: "button", class: "ghost small", onclick: () => gitAction(() => gitApi("POST", "/api/git/stage", { root: gitState.root, all: true })) }, "Stage all")),
-      ...unstaged.map((f) => makeRow(f, false))));
-  }
+  if (staged.length) sections.push(gitSection({ title: "Staged", btnLabel: "Unstage all", files: staged, isStaged: true, repoRoot: st.root,
+    onAll: () => void gitAction(() => gitApi("POST", "/api/git/unstage", { root: st.root, all: true })) }));
+  if (unstaged.length) sections.push(gitSection({ title: "Changes", btnLabel: "Stage all", files: unstaged, isStaged: false, repoRoot: st.root,
+    onAll: () => void gitAction(() => gitApi("POST", "/api/git/stage", { root: st.root, all: true })) }));
   if (!sections.length) sections.push(h("p", { class: "codehint" }, "Working tree clean."));
   list.replaceChildren(...sections);
 }
 
 $("#gitcommitbtn").onclick = async () => {
   const msg = $("#gitmsg").value.trim();
-  if (!msg) return toast("Enter a commit message first");
+  if (!msg) { toast("Enter a commit message first"); return; }
   if (!gitState?.is_repo) return;
-  const hasStaged = (gitState.files || []).some((f) => f.staged);
-  const res = await gitAction(() => gitApi("POST", "/api/git/commit", { root: gitState.root, message: msg, stage_all: !hasStaged }));
+  const st = gitState;
+  const hasStaged = st.files.some((f) => f.staged);
+  const res = await gitAction(() => /** @type {Promise<GitCommitRes>} */ (gitApi("POST", "/api/git/commit", { root: st.root, message: msg, stage_all: !hasStaged })));
   if (res) {
     $("#gitmsg").value = "";
     toast(`Committed ${res.oid || ""}`.trim());
-    refreshGit(true);
+    void refreshGit(true);
   }
 };
 $("#gitpullbtn").onclick = async () => {
-  const res = await gitAction(() => gitApi("POST", "/api/git/pull", { root: gitState.root }));
+  if (!gitState?.is_repo) return;
+  const st = gitState;
+  const res = await gitAction(() => /** @type {Promise<GitPullRes>} */ (gitApi("POST", "/api/git/pull", { root: st.root })));
   if (res) toast(res.output || "Pulled");
 };
 let armedPublicPush = 0;
 $("#gitpushbtn").onclick = async () => {
   if (!gitState?.is_repo) return;
+  const st = gitState;
   const confirmPublic = Date.now() < armedPublicPush;
-  const res = await gitAction(() => gitApi("POST", "/api/git/push", { root: gitState.root, set_upstream: !gitState.upstream, confirm_public: confirmPublic }));
+  const res = await gitAction(() => /** @type {Promise<GitPushRes>} */ (gitApi("POST", "/api/git/push", { root: st.root, set_upstream: !st.upstream, confirm_public: confirmPublic })));
   if (!res) return;
   if (res.needs_confirm) {
     armedPublicPush = Date.now() + 8000;
@@ -882,52 +1125,59 @@ $("#gitprform").onsubmit = async (e) => {
   if (!gitState?.is_repo) return;
   $("#gitprerr").textContent = "";
   try {
-    const res = await gitApi("POST", "/api/git/pr", {
+    const res = /** @type {GitPrRes} */ (await gitApi("POST", "/api/git/pr", {
       root: gitState.root,
       title: $("#gitprtitle").value.trim(),
       base: $("#gitprbase").value.trim(),
       body: $("#gitprbody").value.trim(),
       draft: $("#gitprdraft").checked,
-    });
+    }));
     $("#gitpr").close();
     toast(res.url ? `PR created: ${res.url}` : "Pull request created");
     if (res.url) window.open(res.url, "_blank", "noopener");
   } catch (err) {
-    $("#gitprerr").textContent = err.message || "PR creation failed";
+    $("#gitprerr").textContent = errText(err) || "PR creation failed";
   }
 };
 
+/** @param {GitCheckpoint} cp @param {string} repoRoot @param {string} host */
+function checkpointRow(cp, repoRoot, host) {
+  const when = cp.ts ? new Date(cp.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return h("div", { class: "gitcprow", title: cp.ref },
+    h("span", { class: "gitcplbl" }, `T${cp.turn}${cp.label ? ` · ${cp.label}` : ""}${when ? ` (${when})` : ""}`),
+    h("button", { type: "button", class: "ghost small", onclick: async (/** @type {MouseEvent} */ e) => {
+      if (!(e.currentTarget instanceof HTMLElement) || !confirmTwice(e.currentTarget, "Restore?")) return;
+      const r = await gitAction(() => /** @type {Promise<GitRestoreRes>} */ (gitApi("POST", "/api/git/checkpoints/restore", { root: repoRoot, ref: cp.ref })), `Restored checkpoint T${cp.turn}`);
+      if (!r) return;
+      const gRoot = normDir(repoRoot);
+      for (const t of codeTabs) {
+        if (t.host === host && !t.dirty && (normDir(t.root) === gRoot || normDir(t.root).startsWith(`${gRoot}/`))) {
+          await reloadCodeTab(t).catch(() => null);
+        }
+      }
+      void refreshCheckpoints();
+    } }, "Restore"));
+}
 async function refreshCheckpoints() {
   if (!gitState?.is_repo || !codeRoot) return;
+  const repoRoot = gitState.root, host = codeRoot.host;
   try {
-    const res = await gitApi("GET", `/api/git/checkpoints?root=${encodeURIComponent(gitState.root)}`, null, codeRoot.host);
+    const res = /** @type {GitCheckpointsRes} */ (await gitApi("GET", `/api/git/checkpoints?root=${encodeURIComponent(repoRoot)}`, null, host));
     const items = res.checkpoints || [];
     $("#gitcheckcount").textContent = String(items.length);
     const list = $("#gitchecklist");
     if (!items.length) { list.replaceChildren(h("p", { class: "codehint" }, "No checkpoints yet.")); return; }
-    list.replaceChildren(...items.map((cp) => {
-      const when = cp.ts ? new Date(cp.ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-      return h("div", { class: "gitcprow", title: cp.ref },
-        h("span", { class: "gitcplbl" }, `T${cp.turn}${cp.label ? ` · ${cp.label}` : ""}${when ? ` (${when})` : ""}`),
-        h("button", { type: "button", class: "ghost small", onclick: async (e) => {
-          if (!confirmTwice(e.currentTarget, "Restore?")) return;
-          const r = await gitAction(() => gitApi("POST", "/api/git/checkpoints/restore", { root: gitState.root, ref: cp.ref }), `Restored checkpoint T${cp.turn}`);
-          if (r) {
-            const gRoot = normDir(gitState.root);
-            for (const t of codeTabs) if (t.host === codeRoot.host && !t.dirty && (normDir(t.root) === gRoot || normDir(t.root).startsWith(`${gRoot}/`))) await reloadCodeTab(t).catch(() => {});
-            refreshCheckpoints();
-          }
-        } }, "Restore"));
-    }));
-  } catch { /* ignore */ }
+    list.replaceChildren(...items.map((cp) => checkpointRow(cp, repoRoot, host)));
+  } catch { return; }
 }
 $("#gitsnapbtn").onclick = async (e) => {
   e.preventDefault(); e.stopPropagation();
   if (!gitState?.is_repo) return;
+  const st = gitState;
   const sess = (S.attached || "manual").split("/").pop();
-  const res = await gitAction(() => gitApi("POST", "/api/git/checkpoints", { root: gitState.root, session: sess, label: "manual" }), "Checkpoint saved");
-  if (res) { $("#gitchecks").open = true; refreshCheckpoints(); }
+  const res = await gitAction(() => gitApi("POST", "/api/git/checkpoints", { root: st.root, session: sess, label: "manual" }), "Checkpoint saved");
+  if (res) { $("#gitchecks").open = true; void refreshCheckpoints(); }
 };
-$("#gitchecks").addEventListener("toggle", () => { if ($("#gitchecks").open) refreshCheckpoints(); });
+$("#gitchecks").addEventListener("toggle", () => { if ($("#gitchecks").open) void refreshCheckpoints(); });
 
 export { codeDirty, codeFollow, codeRetheme, codeShown, codeTabs, enterCode, leaveCode, openCodeFile, refreshGit, setCode };

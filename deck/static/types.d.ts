@@ -193,6 +193,222 @@ type ReviewDisplay =
 // ---- dictation: which engine the mic uses ----
 type DictationBackend = "capacitor" | "webspeech" | "stream" | "post";
 
+// ---- code editor & git panel (deck/code.py, deck/git.py, deck/api/shelf_board.py, deck/api/git.py) ----
+type CodeRoot = { host: string; root: string };
+type CodeEntry = { name: string; dir: boolean; heavy?: boolean; size?: number; link?: boolean };
+type CodeListing = { root: string; path: string; entries: CodeEntry[]; more: number };
+type CodeFileStat = { mtime: number; size: number };
+type CodeFileRead =
+  | { path: string; mtime: number; size: number; big: true; binary?: undefined; version?: undefined; text?: undefined; eol?: undefined; bom?: undefined }
+  | { path: string; mtime: number; size: number; version?: string; binary: true; big?: undefined; text?: undefined; eol?: undefined; bom?: undefined }
+  | { path: string; mtime: number; size: number; version: string; text: string; eol: "lf" | "crlf"; bom?: boolean; big?: undefined; binary?: undefined };
+type CodeTextFile = Extract<CodeFileRead, { text: string }>;
+type CodeWriteRes = { path: string; version: string; mtime: number; size: number };
+type CodeConflictRes = { error?: string; conflict?: boolean; now?: CodeFileRead };
+
+type GitFileEntry = {
+  path: string; orig_path?: string; index: string; worktree: string; status: string;
+  staged: boolean; unstaged: boolean; untracked: boolean; conflict?: boolean;
+};
+type GitStatus =
+  | { is_repo: false; root: string }
+  | {
+    is_repo: true; root: string; name: string; branch: string; oid: string; upstream: string;
+    ahead: number; behind: number; remote: string; public_hint: boolean; worktree: boolean;
+    files: GitFileEntry[]; has_gh: boolean;
+  };
+type GitRepoStatus = Extract<GitStatus, { is_repo: true }>;
+type GitDiffRes = {
+  root: string; path: string; staged: boolean; base_ref: string; editable: boolean;
+  base_text: string; text: string; patch: string; deleted: boolean;
+  version?: string | null; eol?: "lf" | "crlf"; bom?: boolean;
+  mtime?: number | null; size?: number | null; binary?: boolean; big?: boolean;
+};
+type GitCheckpoint = { ref: string; session: string; turn: number; tree: string; commit: string; ts: number; label: string };
+type GitCheckpointsRes = { checkpoints: GitCheckpoint[] };
+type GitCommitRes = { oid: string; output: string; status: GitStatus };
+type GitPullRes = { output: string; status: GitStatus };
+type GitPushRes =
+  | { needs_confirm: true; visibility: string; remote: string; message: string; output?: undefined; status?: undefined }
+  | { needs_confirm?: undefined; output: string; status: GitStatus };
+type GitPrRes = { url: string; output: string };
+type GitRestoreRes = { restored: string; safety: GitCheckpoint | null; status: GitStatus };
+type GitActionRes = { status?: GitStatus; output?: string; oid?: string; needs_confirm?: boolean; message?: string; url?: string };
+
+type CodeTab = {
+  key: string; host: string; root: string; path: string; name: string;
+  state: CmEditorState | null; dirty: boolean;
+  version?: string; eol?: "lf" | "crlf"; bom?: boolean; saved?: string; mtime?: number; size?: number;
+  note?: string | null; deleted?: boolean; readOnly?: boolean; scroll?: number; conflictVer?: string | null;
+  canDiff?: boolean | null; diffOn?: boolean; diffStaged?: boolean; diffBase?: string | null; diffReq?: number;
+};
+
+// ---- CodeMirror (loaded dynamically via index.html importmap) ----
+type CmExtension = { readonly __cmExt?: unique symbol };
+type CmStateEffect = { readonly __cmEff?: unique symbol };
+interface CmText {
+  readonly length: number;
+  readonly lines: number;
+  toString(): string;
+  line(n: number): { from: number; to: number };
+  lineAt(pos: number): { number: number; from: number; to: number };
+}
+interface CmEditorState {
+  readonly doc: CmText;
+  readonly selection: { main: { from: number; to: number; head: number; empty: boolean } };
+  sliceDoc(from: number, to: number): string;
+  update(spec: {
+    changes?: { from: number; to: number; insert: string };
+    effects?: CmStateEffect | CmStateEffect[];
+    selection?: { anchor: number };
+  }): { state: CmEditorState };
+}
+interface CmCompartment {
+  of(ext: CmExtension | CmExtension[]): CmExtension;
+  reconfigure(ext: CmExtension | CmExtension[]): CmStateEffect;
+}
+interface CmEditorView {
+  readonly state: CmEditorState;
+  readonly dom: HTMLElement;
+  readonly scrollDOM: HTMLElement;
+  setState(state: CmEditorState): void;
+  dispatch(spec: {
+    changes?: { from: number; to: number; insert: string };
+    effects?: CmStateEffect | CmStateEffect[];
+    selection?: { anchor: number };
+  }): void;
+  focus(): void;
+}
+type CmKeyBinding = { key?: string; preventDefault?: boolean; run?: () => boolean };
+type CmLib = {
+  state: {
+    EditorState: {
+      create(cfg: { doc?: string; extensions?: CmExtension[] }): CmEditorState;
+      allowMultipleSelections: { of(v: boolean): CmExtension };
+      readOnly: { of(v: boolean): CmExtension };
+    };
+    Compartment: new () => CmCompartment;
+  };
+  view: {
+    EditorView: (new (cfg: { state: CmEditorState }) => CmEditorView) & {
+      editable: { of(v: boolean): CmExtension };
+      lineWrapping: CmExtension;
+      theme(spec: Record<string, Record<string, string>>, opts?: { dark?: boolean }): CmExtension;
+      updateListener: { of(fn: (u: { docChanged: boolean }) => void): CmExtension };
+      scrollIntoView(pos: number, opts?: { y?: string }): CmStateEffect;
+    };
+    keymap: { of(bindings: CmKeyBinding[]): CmExtension };
+    lineNumbers: (this: void) => CmExtension;
+    highlightActiveLine: (this: void) => CmExtension;
+    highlightActiveLineGutter: (this: void) => CmExtension;
+    drawSelection: (this: void) => CmExtension;
+    highlightSpecialChars: (this: void) => CmExtension;
+    rectangularSelection: (this: void) => CmExtension;
+    crosshairCursor: (this: void) => CmExtension;
+    dropCursor: (this: void) => CmExtension;
+  };
+  commands: {
+    history: (this: void) => CmExtension;
+    defaultKeymap: CmKeyBinding[];
+    historyKeymap: CmKeyBinding[];
+    indentWithTab: CmKeyBinding;
+  };
+  language: {
+    StreamLanguage: { define(parser: unknown): CmExtension };
+    HighlightStyle: { define(specs: { tag: unknown[]; color?: string; fontStyle?: string; fontWeight?: string; textDecoration?: string }[]): unknown };
+    syntaxHighlighting: (this: void, style: unknown) => CmExtension;
+    foldGutter: (this: void) => CmExtension;
+    foldKeymap: CmKeyBinding[];
+    indentOnInput: (this: void) => CmExtension;
+    bracketMatching: (this: void) => CmExtension;
+    indentUnit: { of(unit: string): CmExtension };
+  };
+  search: {
+    highlightSelectionMatches: (this: void) => CmExtension;
+    searchKeymap: CmKeyBinding[];
+  };
+  autocomplete: {
+    closeBrackets: (this: void) => CmExtension;
+    closeBracketsKeymap: CmKeyBinding[];
+  };
+  merge: {
+    unifiedMergeView(cfg: {
+      original: string; highlightChanges?: boolean; gutter?: boolean;
+      mergeControls?: boolean; allowInlineDiffs?: boolean; collapseUnchanged?: { margin: number; minSize: number };
+    }): CmExtension;
+    goToPreviousChunk: (this: void, view: CmEditorView) => boolean;
+    goToNextChunk: (this: void, view: CmEditorView) => boolean;
+  };
+  highlight: {
+    tags: Record<string, unknown> & {
+      special(t: unknown): unknown; function(t: unknown): unknown;
+      definition(t: unknown): unknown; standard(t: unknown): unknown;
+    };
+  };
+};
+
+declare module "@codemirror/state" {
+  export const EditorState: CmLib["state"]["EditorState"];
+  export const Compartment: CmLib["state"]["Compartment"];
+}
+declare module "@codemirror/view" {
+  export const EditorView: CmLib["view"]["EditorView"];
+  export const keymap: CmLib["view"]["keymap"];
+  export const lineNumbers: CmLib["view"]["lineNumbers"];
+  export const highlightActiveLine: CmLib["view"]["highlightActiveLine"];
+  export const highlightActiveLineGutter: CmLib["view"]["highlightActiveLineGutter"];
+  export const drawSelection: CmLib["view"]["drawSelection"];
+  export const highlightSpecialChars: CmLib["view"]["highlightSpecialChars"];
+  export const rectangularSelection: CmLib["view"]["rectangularSelection"];
+  export const crosshairCursor: CmLib["view"]["crosshairCursor"];
+  export const dropCursor: CmLib["view"]["dropCursor"];
+}
+declare module "@codemirror/commands" {
+  export const history: CmLib["commands"]["history"];
+  export const defaultKeymap: CmLib["commands"]["defaultKeymap"];
+  export const historyKeymap: CmLib["commands"]["historyKeymap"];
+  export const indentWithTab: CmLib["commands"]["indentWithTab"];
+}
+declare module "@codemirror/language" {
+  export const StreamLanguage: CmLib["language"]["StreamLanguage"];
+  export const HighlightStyle: CmLib["language"]["HighlightStyle"];
+  export const syntaxHighlighting: CmLib["language"]["syntaxHighlighting"];
+  export const foldGutter: CmLib["language"]["foldGutter"];
+  export const foldKeymap: CmLib["language"]["foldKeymap"];
+  export const indentOnInput: CmLib["language"]["indentOnInput"];
+  export const bracketMatching: CmLib["language"]["bracketMatching"];
+  export const indentUnit: CmLib["language"]["indentUnit"];
+}
+declare module "@codemirror/search" {
+  export const highlightSelectionMatches: CmLib["search"]["highlightSelectionMatches"];
+  export const searchKeymap: CmLib["search"]["searchKeymap"];
+}
+declare module "@codemirror/autocomplete" {
+  export const closeBrackets: CmLib["autocomplete"]["closeBrackets"];
+  export const closeBracketsKeymap: CmLib["autocomplete"]["closeBracketsKeymap"];
+}
+declare module "@codemirror/merge" {
+  export const unifiedMergeView: CmLib["merge"]["unifiedMergeView"];
+  export const goToPreviousChunk: CmLib["merge"]["goToPreviousChunk"];
+  export const goToNextChunk: CmLib["merge"]["goToNextChunk"];
+}
+declare module "@lezer/highlight" {
+  export const tags: CmLib["highlight"]["tags"];
+}
+declare module "@codemirror/lang-javascript" { export function javascript(opts?: { jsx?: boolean; typescript?: boolean }): CmExtension; }
+declare module "@codemirror/lang-python" { export function python(): CmExtension; }
+declare module "@codemirror/lang-json" { export function json(): CmExtension; }
+declare module "@codemirror/lang-markdown" { export function markdown(): CmExtension; }
+declare module "@codemirror/lang-html" { export function html(): CmExtension; }
+declare module "@codemirror/lang-css" { export function css(): CmExtension; }
+declare module "@codemirror/lang-cpp" { export function cpp(): CmExtension; }
+declare module "@codemirror/lang-rust" { export function rust(): CmExtension; }
+declare module "@codemirror/lang-go" { export function go(): CmExtension; }
+declare module "@codemirror/lang-java" { export function java(): CmExtension; }
+declare module "@codemirror/lang-yaml" { export function yaml(): CmExtension; }
+declare module "@codemirror/lang-xml" { export function xml(): CmExtension; }
+declare module "@codemirror/lang-sql" { export function sql(): CmExtension; }
+
 // ---- CDN globals (index.html <script> tags) ----
 interface XTerm {
   options: { theme?: unknown; fontSize?: number; fontFamily?: string };

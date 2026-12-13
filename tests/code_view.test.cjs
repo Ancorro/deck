@@ -92,22 +92,22 @@ test('the language modes the editor names exist in cdn-sri, which re-pins them',
 
 test('saves name the version they started from and show a conflict instead of overwriting', () => {
   assert.match(code, /body: JSON\.stringify\(\{ root: t\.root, path: t\.path, text, base: overwrite \? null : t\.version/);
-  assert.match(code, /if \(r\.status === 409 && d\.conflict\) return codeConflict\(t, d\.now\);/);
+  assert.match(code, /if \(r\.status === 409 && d\.conflict\) \{ codeConflict\(t, d\.now\); return null; \}/);
   // an open file an agent changed reloads by itself, unless it has unsaved edits (then: the conflict bar)
   assert.match(code, /if \(t\.dirty\) \{ if \(!\$\("#codepane \.codeconflict"\)\) codeConflict\(t, f\); return; \}\s*await reloadCodeTab\(t, f\);/);
 });
 
 test('Code view diff refreshes Git on folder navigation and handles staged, deleted, and nested-repo files', () => {
   // Typing a path or moving up refreshes Git state so #codediff stays accurate
-  assert.match(code, /\$\("#codetreeform"\)\.onsubmit = [\s\S]*?renderCodeTree\(true\);\s*refreshGit\(true\);/);
-  assert.match(code, /\$\("#codetreeup"\)\.onclick = [\s\S]*?renderCodeTree\(\);\s*refreshGit\(true\);/);
+  assert.match(code, /\$\("#codetreeform"\)\.onsubmit = [\s\S]*?renderCodeTree\(true\);\s*(?:void )?refreshGit\(true\);/);
+  assert.match(code, /\$\("#codetreeup"\)\.onclick = [\s\S]*?renderCodeTree\(\);\s*(?:void )?refreshGit\(true\);/);
   // Git sidebar rows pass staged and deleted flags to openGitDiffFile
-  assert.match(code, /onclick: \(\) => openGitDiffFile\(f\.path, \{ staged: isStaged, deleted: codeCh === "D" \}\)/);
+  assert.match(code, /onclick: \(\) => (?:void )?openGitDiffFile\(f\.path, \{ staged: isStaged, deleted: codeCh === "D" \}\)/);
   // Staged diff requests pass staged=1 and guard against overlapping async toggles
   assert.match(code, /const req = \(t\.diffReq = \(t\.diffReq \|\| 0\) \+ 1\);/);
   assert.match(code, /\/api\/git\/diff\?\$\{codeQ\(t\.root, t\.path\)\}\$\{staged \? "&staged=1" : ""\}/);
   // Deleted files open as read-only diff tabs instead of failing on /api/code/file
-  assert.match(code, /async function openDeletedDiffTab\(host, root, path, d, staged = false\)/);
+  assert.match(code, /async function openDeletedDiffTab\(host, root, path, d\)/);
   assert.match(code, /mergeControls: !t\.readOnly/);
   // Nested repos under a non-repo codeRoot probe the file's own directory
   assert.match(code, /async function probeTabGit\(t\)/);

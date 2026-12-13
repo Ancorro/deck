@@ -185,3 +185,12 @@ test("a settings reload keeps the open Model menu; opening another session close
 
 // Pulling a menu back onto a narrow key row is driven on the page in composer_menus.test.cjs.
 
+test("mobile UI polish: snug tabbar, zero-jump 14px edge strips, two-row logins and board header", () => {
+  assert.match(css, /\.brand \.tabbar \{ flex: 0 1 auto;/);
+  assert.match(css, /\.termwrap:has\(#padcol:not\(\.shut\)\) \{ padding-left: 14px; \}/);
+  assert.match(css, /\.termwrap:has\(#shelf:not\(\.shut\)\) \{ padding-right: 14px; \}/);
+  assert.match(css, /\.setlogin \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(css, /\.boardfilters \{ order: 3; flex: 1 0 100%; \}/);
+});
+
+

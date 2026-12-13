@@ -6,6 +6,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 ## Unreleased
 
 ### Changes
+- Refined mobile UI across all phone screens (`deck/static/style.css`): tightened the top header segmented tab bar so it hugs its tabs with larger tap targets, eliminated the 5px horizontal jump when opening the 14px tab or shelf edge strips, added breathing room and taller touch targets to the bottom key row and composer, gave Settings and dialogs wider usable space with a two-row Logins layout so tool descriptions never truncate, and structured the mobile Board header into a two-row layout with full-width filter tabs and visible card dismiss buttons.
 - Fixed chat composer **Down** arrow (`ArrowDown`) failing to return to your saved draft after editing a recalled message or moving the cursor onto the last line of a multi-line or soft-wrapped recalled message (`deck/static/app/09-composer.js`).
 - Pi docs: update pi with `pi update --all` so extensions such as pi-claude-bridge keep up (pi 1.10.0 needs pi-claude-bridge 0.13 or later). The live agent test now fails as soon as a turn ends with an error note instead of waiting out its timeout.
 - Added **+ Note** to the shelf: a new empty Markdown note that opens in an editor (the reader on a PC, full screen on a phone). The reader's **Edit** works again for notes and text documents, not only skill files.

@@ -7,7 +7,6 @@ const vm = require('node:vm');
 const coreSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
 const chatSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/07-chat.js'), 'utf8');
 const tabsSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/05-tabs.js'), 'utf8');
-const composerSrc = fs.readFileSync(path.join(__dirname, '../deck/static/app/09-composer.js'), 'utf8');
 
 function loadCoreHelpers() {
   const start = coreSrc.indexOf('const draftSessions = new Map();');

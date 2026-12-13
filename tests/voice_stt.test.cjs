@@ -26,12 +26,12 @@ test('index.html voice model options clearly display model size and streaming ty
   }
 });
 
-test('deck/api/__init__.py registers host before terminal so /ws/transcribe is not shadowed by /ws/{name}', () => {
-  const py = read('deck/api/__init__.py');
+test('deck/api/app.py registers transcribe before terminal so /ws/transcribe is not shadowed by /ws/{name}', () => {
+  const py = read('deck/api/app.py');
   const m = py.match(/ROUTE_MODULES\s*=\s*\(([^)]+)\)/);
   assert.ok(m, 'ROUTE_MODULES tuple found');
   const mods = m[1].split(',').map((s) => s.trim());
-  assert.ok(mods.indexOf('host') >= 0 && mods.indexOf('terminal') >= 0);
-  assert.ok(mods.indexOf('host') < mods.indexOf('terminal'), 'host must precede terminal');
+  assert.ok(mods.indexOf('transcribe') >= 0 && mods.indexOf('terminal') >= 0);
+  assert.ok(mods.indexOf('transcribe') < mods.indexOf('terminal'), 'transcribe must precede terminal');
 });
 

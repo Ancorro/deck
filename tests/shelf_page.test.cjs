@@ -16,12 +16,14 @@ const SKILLS = {
 
 let answer = () => undefined;
 const { document, window } = setupDom({ fetch: (m, url, body) => answer(m, url, body) });
-let S, shelf, core;
+let S, shelf, core, composer, chat;
 const ready = (async () => {
   core = await load('app/01-core.js');
   ({ S } = core);
   await load('app/14-start.js');
   shelf = await load('app/10-shelf.js');
+  composer = await load('app/09-composer.js');
+  chat = await load('app/07-chat.js');
   await tick(10);
 })();
 const el = (sel) => document.querySelector(sel);
@@ -166,10 +168,12 @@ test('dragging a card into another makes a folder of the two; onto the chat atta
   await tick(5);
   assert.deepEqual(asked('POST', /^\/api\/shelf-arrange$/).at(-1).body, { order: [{ id: 'c1' }, { id: 'n1' }], folders: [] });
 
+  S.attached = 'home/deck-1'; composer.useDraft('home/deck-1'); // as openSession does
   el('#term').classList.add('chat');
   drag(card('n1').querySelector('summary'), el('#term'));
   assert.match(el('#attach').textContent, /A turn/);
   el('#term').classList.remove('chat');
+  S.attached = null; composer.useDraft(null);
 });
 
 test('Deck files list the AGENTS notes and the skills, and open a note in the reader', async () => {
@@ -202,7 +206,7 @@ test('the Skills shelf filters, drags a skill into the chat, and disables one fr
   el('#skillshelfq').value = '';
   el('#skillshelfq').dispatchEvent(new Ev('input'));
 
-  S.chatView = { name: 'home/deck-1' }; S.attached = 'home/deck-1';
+  S.chatView = chat.mainPane.view = { name: 'home/deck-1' }; S.attached = 'home/deck-1'; composer.useDraft('home/deck-1');
   el('#term').classList.add('chat');
   drag(el('#skillshelflist .skrow'), el('#term'));
   assert.equal(el('#msg').value, '/reports ');
@@ -213,7 +217,7 @@ test('the Skills shelf filters, drags a skill into the chat, and disables one fr
   await tick(10);
   assert.deepEqual(window.fetches.filter((f) => f.method === 'PUT' && f.url === '/api/settings').at(-1).body, { disabled_skills: ['reports'] });
   assert.deepEqual(all('#skillshelflist .skitem').map((x) => x.dataset.skill), ['zeta', 'reports']); // off sorts last
-  S.chatView = null; S.attached = null;
+  S.chatView = chat.mainPane.view = null; S.attached = null; composer.useDraft(null);
 });
 
 test('a removed Board card stays removed while a stale host still lists it, and comes back when restored', async () => {

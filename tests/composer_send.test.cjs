@@ -223,18 +223,68 @@ test("Up and Down recall sent messages per box and bring back what was being typ
   key(msg2(), "ArrowDown");
   assert.equal(msg2().value, "");
 
-  // Inside multi-line text the caret moves; a modified key or a selection is left to the browser.
+  // Inside multi-line text the caret moves; on the first or last line, Up/Down recalls.
   type(msg(), "line 1\nline 2");
   msg().setSelectionRange(8, 8);
   assert.equal(key(msg(), "ArrowUp").defaultPrevented, false);
-  msg().setSelectionRange(0, 0);
-  assert.equal(key(msg(), "ArrowUp").defaultPrevented, true, "at the top, Up recalls");
+  msg().setSelectionRange(3, 3);
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, true, "on the first line, Up recalls");
   p.resetHistoryNav("main");
   type(msg(), "abc");
   msg().setSelectionRange(0, 3);
   assert.equal(key(msg(), "ArrowUp").defaultPrevented, false);
   assert.equal(key(msg(), "ArrowUp", { shiftKey: true }).defaultPrevented, false);
   type(msg(), "");
+});
+
+test("editing or moving to the last line of a recalled message still allows Down to return to the saved draft", async () => {
+  const { p, main, right } = await chats("home/h3", { side: "home/h4" });
+  main.userHistory = ["first", "line 1\nline 2\nline 3"];
+  right.userHistory = ["side old"];
+
+  // Editing a recalled message in main chat preserves the edit across Up/Down and still returns to the saved draft
+  type(msg(), "my wip draft");
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, true);
+  assert.equal(msg().value, "line 1\nline 2\nline 3");
+  type(msg(), "second edited");
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, true);
+  assert.equal(msg().value, "first");
+  assert.equal(key(msg(), "ArrowDown").defaultPrevented, true);
+  assert.equal(msg().value, "second edited");
+  assert.equal(key(msg(), "ArrowDown").defaultPrevented, true);
+  assert.equal(msg().value, "my wip draft");
+  assert.equal(key(msg(), "ArrowDown").defaultPrevented, false);
+
+  // Moving the caret inside a recalled multi-line message exits pristine; reaching the last line (not only end) returns to draft
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, true);
+  assert.equal(msg().value, "line 1\nline 2\nline 3");
+  msg().dispatchEvent(new Ev("pointerdown"));
+  msg().setSelectionRange(8, 8);
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, false);
+  assert.equal(key(msg(), "ArrowDown").defaultPrevented, false);
+  msg().setSelectionRange(16, 16);
+  assert.equal(key(msg(), "ArrowDown").defaultPrevented, true);
+  assert.equal(msg().value, "my wip draft");
+
+  // Soft-wrapped single paragraph draft with caret not at 0 is not hijacked
+  p.resetHistoryNav("main");
+  type(msg(), "a very long soft-wrapped line without any explicit newline characters at all");
+  msg().offsetHeight = 64;
+  msg().scrollHeight = 64;
+  msg().setSelectionRange(40, 40);
+  assert.equal(key(msg(), "ArrowUp").defaultPrevented, false);
+  msg().offsetHeight = 0;
+  msg().scrollHeight = 0;
+
+  // Same for split chat (#chat2msg)
+  type(msg2(), "side draft");
+  assert.equal(key(msg2(), "ArrowUp").defaultPrevented, true);
+  assert.equal(msg2().value, "side old");
+  type(msg2(), "side old tweak");
+  assert.equal(key(msg2(), "ArrowDown").defaultPrevented, true);
+  assert.equal(msg2().value, "side draft");
+  type(msg(), "");
+  type(msg2(), "");
 });
 
 test("sent-message history drops Deck's notes and files and follows a draft to its real name", async () => {

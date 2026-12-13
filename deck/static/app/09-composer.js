@@ -1510,7 +1510,7 @@ function sepBase(s) {
 function putDictated(m, text) {
   m.msg.value = text;
   fitMsg(m.msg);
-  resetHistoryNav(m.key);
+  onHistoryInput(m.key);
   syncComposerText(m.key);
   keepComposerDraft(m.key);
 }
@@ -1893,6 +1893,14 @@ const freshNav = () => ({ idx: -1, draft: "", list: [], pristine: false });
 const historyNav = { main: freshNav(), chat2: freshNav() };
 /** @param {ComposerKey} key */
 function resetHistoryNav(key) { historyNav[key] = freshNav(); }
+/** @param {ComposerKey} key */
+function onHistoryInput(key) {
+  const nav = historyNav[key];
+  if (nav.idx < 0) return;
+  const box = boxOf(key);
+  nav.pristine = false;
+  if (box) nav.list[nav.idx] = box.value;
+}
 /** @param {HTMLTextAreaElement} box */
 function isSingleVisualLine(box) {
   const val = box.value;
@@ -1902,6 +1910,39 @@ function isSingleVisualLine(box) {
   const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   return box.scrollHeight <= lh * 1.6 + pad;
+}
+/** @type {HTMLDivElement | null} */
+let historyMirror = null;
+function getHistoryMirror() {
+  if (historyMirror?.isConnected) return historyMirror;
+  if (typeof document === "undefined" || !document.body) return null;
+  const el = document.createElement("div");
+  el.setAttribute("aria-hidden", "true");
+  el.style.cssText = "position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;word-wrap:break-word;";
+  document.body.appendChild(el);
+  historyMirror = el;
+  return el;
+}
+const MIRROR_STYLES = /** @type {const} */ ([
+  "font", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "wordSpacing", "tabSize",
+  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+]);
+/** @param {HTMLTextAreaElement} box @param {string} val @param {number} pos @param {boolean} up */
+function measureBoundaryLine(box, val, pos, up) {
+  const mirror = getHistoryMirror();
+  if (!mirror) return val.includes("\n");
+  const cs = getComputedStyle(box);
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${box.clientWidth}px`;
+  mirror.style.border = "0";
+  for (const prop of MIRROR_STYLES) mirror.style[prop] = cs[prop];
+  const first = document.createElement("span");
+  const caret = document.createElement("span");
+  const last = document.createElement("span");
+  first.textContent = caret.textContent = last.textContent = "\u200b";
+  mirror.replaceChildren(first, document.createTextNode(val.slice(0, pos)), caret, document.createTextNode(val.slice(pos)), last);
+  const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20;
+  return (up ? caret.offsetTop - first.offsetTop : last.offsetTop - caret.offsetTop) < lh * 0.5;
 }
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {string} text */
 function applyHistoryValue(key, box, text) {
@@ -1931,9 +1972,17 @@ function handleHistoryKey(key, ev) {
 }
 /** @param {KeyboardEvent} ev */
 const isRecallKey = (ev) => (ev.key === "ArrowUp" || ev.key === "ArrowDown") && !(ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.isComposing);
-// The caret could not move further up (or down) in the text.
+// The caret is on the first (up) or last (down) visual line, so moving that way leaves the box.
 /** @param {HTMLTextAreaElement} box @param {boolean} up */
-const caretAtEdge = (box, up) => box.value === "" || box.selectionStart === (up ? 0 : box.value.length) || isSingleVisualLine(box);
+function caretAtEdge(box, up) {
+  const val = box.value;
+  if (!val) return true;
+  const pos = box.selectionStart;
+  if (pos === (up ? 0 : val.length) || isSingleVisualLine(box)) return true;
+  if ((up ? val.slice(0, pos) : val.slice(pos)).includes("\n")) return false;
+  if (typeof getComputedStyle === "function" && box.clientWidth) return measureBoundaryLine(box, val, pos, up);
+  return val.includes("\n");
+}
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {KeyboardEvent} ev @param {string} target */
 function historyUp(key, box, ev, target) {
   const nav = historyNav[key];
@@ -2020,7 +2069,7 @@ const useChat2Draft = (name) => switchDraft("chat2", name || null);
 for (const key of COMPOSER_KEYS) {
   const box = boxOf(key);
   box?.addEventListener("input", () => {
-    resetHistoryNav(key);
+    onHistoryInput(key);
     if (key === "main") fitMsg(box);
     clearTimeout(draftTimer[key]);
     draftTimer[key] = setTimeout(() => keepComposerDraft(key), 250);

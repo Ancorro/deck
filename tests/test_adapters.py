@@ -11,8 +11,11 @@ from deck.bridge import adapter as adapter_mod
 from deck.bridge import codex as codex_mod
 from deck.bridge import opencode as opencode_mod
 from deck.bridge import util
+from deck.bridge.bridge import Bridge
+from deck.bridge.codex import Codex
+from deck.bridge.opencode import OpenCode
+from deck.bridge.pi import Pi
 from deck.bridge.protocol import Abort, Answer, Menu, Rename, Say
-from deck.chat_bridge import Bridge, Codex, OpenCode, Pi
 
 
 def events(b):

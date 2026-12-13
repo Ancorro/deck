@@ -1,8 +1,9 @@
 import json
 import threading
 
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude
 from deck.bridge.protocol import Say
-from deck.chat_bridge import Bridge, Claude
 
 
 def claude_transcript(tmp_path):

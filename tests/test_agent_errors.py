@@ -4,7 +4,8 @@ import threading
 
 import pytest
 
-from deck.chat_bridge import Bridge, Claude
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude
 
 
 @pytest.mark.parametrize("payload, expected", [

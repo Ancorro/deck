@@ -3,9 +3,9 @@ The card shows the options read off the terminal and presses the arrow keys to t
 import json
 import threading
 
-from deck.bridge.claude import Screen, screen_dialog
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude, Screen, screen_dialog
 from deck.bridge.protocol import Answer
-from deck.chat_bridge import Bridge, Claude
 
 # Claude Code 2.1.317 drawing its usage-credits dialog (recorded at 160x45): cursor moves, not spaces or newlines
 CREDITS = (

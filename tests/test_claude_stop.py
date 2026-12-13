@@ -3,16 +3,17 @@ import threading
 
 import pytest
 
-from deck import chat_bridge
 from deck.bridge import claude as claude_adapter
 from deck.bridge import util
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude
 from deck.bridge.protocol import Abort, Answer, Say
 
 
 def claude(tmp_path, monkeypatch):
     monkeypatch.setattr(util, "resolve", lambda _: ["claude"])
-    b = chat_bridge.Bridge(str(tmp_path), "stop-test")
-    c = chat_bridge.Claude(b, [], False, str(tmp_path))
+    b = Bridge(str(tmp_path), "stop-test")
+    c = Claude(b, [], False, str(tmp_path))
     c.ready = True
     writes = []
     c.write = writes.append
@@ -341,14 +342,14 @@ def test_late_end_turn_assistant_record_does_not_rearm_working(tmp_path, monkeyp
 
 def test_claude_non_yolo_passes_explicit_permission_mode_and_slash_mode_switches_cleanly(tmp_path, monkeypatch):
     monkeypatch.setattr(util, "resolve", lambda _: ["claude"])
-    b = chat_bridge.Bridge(str(tmp_path), "perm-test")
+    b = Bridge(str(tmp_path), "perm-test")
     # Non-YOLO explicitly passes --permission-mode default so ~/.claude/settings.json cannot bypass permissions.
-    c = chat_bridge.Claude(b, [], False, str(tmp_path))
+    c = Claude(b, [], False, str(tmp_path))
     assert "--dangerously-skip-permissions" not in c.argv
     assert c.argv[c.argv.index("--permission-mode") + 1] == "default"
 
     # YOLO passes --dangerously-skip-permissions without a conflicting --permission-mode flag.
-    c_yolo = chat_bridge.Claude(b, ["--dangerously-skip-permissions"], False, str(tmp_path))
+    c_yolo = Claude(b, ["--dangerously-skip-permissions"], False, str(tmp_path))
     assert "--dangerously-skip-permissions" in c_yolo.argv
     assert "--permission-mode" not in c_yolo.argv
 

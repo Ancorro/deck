@@ -4,8 +4,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude, Screen, input_box
+from deck.bridge.codex import Codex
+from deck.bridge.opencode import OpenCode
+from deck.bridge.pi import Pi
 from deck.bridge.protocol import Abort, Answer, Say, SendNow, Unhold
-from deck.chat_bridge import OUT_LIMIT, Bridge, Codex
+from deck.bridge.util import OUT_LIMIT
 
 
 def test_concurrent_status_updates_do_not_lose_the_temporary_file(tmp_path, monkeypatch):
@@ -98,12 +103,11 @@ def test_claude_model_pick_does_not_change_the_hosts_default(tmp_path, monkeypat
     import json
     from pathlib import Path
 
-    from deck import chat_bridge
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
     settings.write_text(json.dumps({"model": "opus", "effortLevel": "high"}), encoding="utf-8")
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     c.saved_defaults = {"model": "opus", "effortLevel": "high"}  # what type() keeps before typing /model
     settings.write_text(json.dumps({"model": "fable", "effortLevel": "high"}), encoding="utf-8")  # Claude's save
@@ -120,13 +124,12 @@ def test_claude_effort_pick_and_2_1_322_replies_leave_the_hosts_defaults(tmp_pat
     """Claude Code 2.1.322 writes a slash command's reply as a "user" record (not system/local_command) and saves an
     /effort pick per model under modelSettings: both still go back to the host's own defaults, and the note says the
     pick is this session's (user 2026-11-11: a host's Claude defaults had been changed by a chat's picks)."""
-    from deck import chat_bridge
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
     host = {"model": "fable", "theme": "dark", "modelSettings": {"claude-opus-5-5": {"effortLevel": "xhigh"}}}
     settings.write_text(json.dumps(host), encoding="utf-8")
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "picks")
     c.saved_defaults, c.goal, c.pending_until = None, "", 0.0
@@ -154,9 +157,7 @@ def test_claude_typing_waits_for_its_input_box(tmp_path, monkeypatch):
     user 2026-11-11). type() holds them until the box shows; a Stop gives way at once."""
     import threading
 
-    from deck import chat_bridge
-    from deck.bridge.claude import Screen, input_box
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "ready")
     c.cancelled_at, c.prompt_lines, c.saved_defaults = None, 1, None
@@ -197,11 +198,10 @@ def test_claude_typing_waits_for_its_input_box(tmp_path, monkeypatch):
 
 def test_claude_bar_starts_on_the_model_it_was_given(tmp_path, monkeypatch):
     """The bar's first chip is the --model Deck starts Claude on (Default model), not the host's settings file default."""
-    from deck import chat_bridge
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text(json.dumps({"model": "fable"}), encoding="utf-8")
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     c.b = Bridge(str(tmp_path), "bar")
     c.argv = ["claude", "--settings", "{}", "--model", "opus", "--effort", "medium"]
@@ -214,7 +214,7 @@ def test_claude_bar_starts_on_the_model_it_was_given(tmp_path, monkeypatch):
 
     def no_term(*a):
         raise Stop
-    monkeypatch.setattr(chat_bridge.Claude, "settings", staticmethod(lambda: {"model": "fable"}))
+    monkeypatch.setattr(Claude, "settings", staticmethod(lambda: {"model": "fable"}))
     monkeypatch.setattr("deck.bridge.claude.Term", no_term)
     try:
         c.run("")
@@ -227,8 +227,7 @@ def test_claude_bar_starts_on_the_model_it_was_given(tmp_path, monkeypatch):
 def test_queued_message_wrapped_as_a_paste_is_taken_in(tmp_path, monkeypatch):
     """A long message sent mid-turn (an agent's handoff) arrives as a queued_command attachment wrapped in
     <pasted_content>: the chat must get its "user" event, or the message stays shown as Sending."""
-    from deck import chat_bridge
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     got = []
     c.b = type("B", (), {"user": lambda self, t: got.append(t), "hidden": lambda self, *a: None})()
@@ -242,8 +241,7 @@ def test_queued_message_wrapped_as_a_paste_is_taken_in(tmp_path, monkeypatch):
 def test_goal_is_taken_in_and_shown_on_the_bar():
     """/goal is recorded only as a note for the agent (isMeta): the chat must still get its "user" event, or it stays
     shown as Sending, and the bar shows the goal till goal_status says it is met."""
-    from deck import chat_bridge
-    c = chat_bridge.Claude.__new__(chat_bridge.Claude)
+    c = Claude.__new__(Claude)
     c._state_lock = threading.RLock()
     got, bars, notes = [], [], []
     c.b = type("B", (), {"user": lambda self, t: got.append(t), "hidden": lambda self, *a: None,
@@ -259,11 +257,10 @@ def test_goal_is_taken_in_and_shown_on_the_bar():
 
 def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar(tmp_path, monkeypatch):
     """Codex's /goal is a thread request in its app server (a typed "/goal" would only reach the model as text)."""
-    from deck import chat_bridge
     monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
     monkeypatch.setattr(Codex, "start", lambda *_: None)
     b = Bridge(str(tmp_path), "goal")
-    c = chat_bridge.Codex(b, [], False, str(tmp_path))
+    c = Codex(b, [], False, str(tmp_path))
     sent, bars, notes, states = [], [], [], []
     c.b = type("B", (), {"bar": lambda self, *p, **k: bars.append((p, k.get("mode", ""))),
                          "note": lambda self, t, err=False: notes.append(t),
@@ -284,8 +281,7 @@ def test_codex_goal_goes_to_the_app_server_and_shows_on_the_bar(tmp_path, monkey
 
 def test_opencode_bar_shows_the_sessions_cost():
     """Each reply carries its cost; the bar shows their sum (each reply's updates replace, not add), none while $0."""
-    from deck import chat_bridge
-    c = chat_bridge.OpenCode.__new__(chat_bridge.OpenCode)
+    c = OpenCode.__new__(OpenCode)
     bars = []
     c.b = type("B", (), {"bar": lambda self, *p, mode="": bars.append((tuple(x for x in p if x), mode))})()  # as Bridge.bar
     c.roles, c.used, c.costs, c.yolo, c.mode, c._archived_cost, c.shown = {}, {}, {}, False, "", 0.0, ["", "", ""]
@@ -300,7 +296,6 @@ def test_opencode_bar_shows_the_sessions_cost():
 
 def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):
     """Queue mode holds messages on non-PTY adapters with Send now + Edit; now=True steers immediately."""
-    from deck.chat_bridge import Claude, Pi
     monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
     assert Claude.NATIVE_QUEUE is True and Claude.QUEUE_KEYS == ["sendnow", "edit"] and Codex.QUEUE_KEYS == []
     b = Bridge(str(tmp_path), "pi")
@@ -330,7 +325,6 @@ def test_queued_messages_offer_what_the_agent_can_do(tmp_path, monkeypatch):
 
 
 def test_adapter_abort_clears_hold_queue_and_pick_restores_state(tmp_path, monkeypatch):
-    from deck.chat_bridge import Pi
     monkeypatch.setattr("deck.bridge.util.resolve", lambda cmd: [cmd])
     monkeypatch.setattr(Pi, "start", lambda *_: None)
     b = Bridge(str(tmp_path), "pi-hold")

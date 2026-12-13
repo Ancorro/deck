@@ -15,8 +15,13 @@ from deck.bridge import codex as codex_mod
 from deck.bridge import opencode as opencode_mod
 from deck.bridge import util
 from deck.bridge.acp import Acp
+from deck.bridge.agy import Agy
+from deck.bridge.bridge import Bridge
+from deck.bridge.claude import Claude
+from deck.bridge.codex import Codex
+from deck.bridge.opencode import OpenCode
+from deck.bridge.pi import Pi
 from deck.bridge.protocol import BtwDismiss, Say
-from deck.chat_bridge import Agy, Bridge, Claude, Codex, OpenCode, Pi
 
 
 def events(b):

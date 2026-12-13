@@ -6,9 +6,10 @@ import pytest
 
 from deck import agents, buttons, config
 from deck.bridge.adapter import Quiz
-from deck.bridge.bridge import edited_path
+from deck.bridge.agy import Agy
+from deck.bridge.bridge import Bridge, edited_path
 from deck.bridge.protocol import Abort, Answer, Menu, Say
-from deck.chat_bridge import Agy, Bridge, resolve
+from deck.bridge.util import resolve
 
 REAL_SPAWN = Agy.spawn  # the fixture stubs it out
 
@@ -236,7 +237,8 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
 
     # Reset clears overrides and drops --cli_dir_name
     a.restarting = False
-    a.slash_orchestrator("reset")
+    a.slash_planner("reset")
+    a.slash_executor("reset")
     assert not a.orch_planner and not a.orch_executor and a._cli_dir_args() == []
 
 

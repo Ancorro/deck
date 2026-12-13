@@ -150,107 +150,7 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
   assert.equal(migrated[0].to, 'desk/deck-claude-99');
 });
 
-test('sendDraftCommand and openMenu run slash commands and bridge menus on draft chats', async () => {
-  const sendStart = composerSrc.indexOf('function sendDraftCommand(');
-  const sendEnd = composerSrc.indexOf('for (const k of document.querySelectorAll', sendStart);
-  const sendBlock = composerSrc.slice(sendStart, sendEnd);
-
-  const menuStart = composerSrc.indexOf('function openMenu(');
-  const menuEnd = composerSrc.indexOf('function fillMenu(', menuStart);
-  const menuBlock = composerSrc.slice(menuStart, menuEnd);
-
-  const migrateStart = composerSrc.indexOf('function migrateComposerKey(');
-  const migrateEnd = composerSrc.indexOf('function useDraft(', migrateStart);
-  const migrateBlock = composerSrc.slice(migrateStart, migrateEnd);
-
-  const materializeCalls = [];
-  const patches = [];
-  let failMat = false;
-  let attached = 'cloud/draft-1';
-  let menuReq = null;
-  let menuSession = null;
-  const draft = { name: 'cloud/draft-1', type: 'claude', committing: false };
-  const fakeView = { name: 'cloud/draft-1', outbox: [] };
-  const pop = { hidden: true, dataset: {}, children: [], replaceChildren(...xs) { this.children = xs; } };
-  const btn = { dataset: { cmd: '/resume' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
-  const S = { attached: 'cloud/draft-1', chatView: fakeView, menuReq: null, menuSession: null };
-  const ctx = {
-    $: (sel) => (sel === '#msgmenu' ? pop : null),
-    AGENTS: [{ id: 'claude', effort: ['low', 'medium', 'high'] }],
-    VIA: 'PC browser',
-    S,
-    isDraft: (n) => n === draft.name,
-    getDraft: (n) => (n === draft.name ? draft : null),
-    patchSession: (n, p) => patches.push({ n, p }),
-    renderDraftStatus: () => {},
-    showHarness: () => {},
-    closeSlash: () => {},
-    closeMenu: () => { pop.hidden = true; S.menuReq = null; },
-    openModelPicker: () => {},
-    menuCacheKey: () => '',
-    getCachedMenu: () => null,
-    renderMenuOptions: () => {},
-    placeMenu: () => {},
-    pendingMenuPicks: new Map(),
-    queueChatPayload: (v, payload) => { v.outbox.push(payload); return true; },
-    materializeDraft: async (name, opts) => {
-      materializeCalls.push({ name, opts });
-      return failMat ? null : 'cloud/deck-claude-1';
-    },
-    toast: () => {},
-    h: (tag, attrs, ...kids) => ({ tag, attrs, kids }),
-    drafts: {},
-    sessionAttaches: new Map(),
-    draftFor: null,
-    localStorage: { setItem: () => {} },
-    setTimeout: () => 0,
-    Date, JSON,
-  };
-  vm.createContext(ctx);
-  vm.runInContext(
-    `${sendBlock}\n${menuBlock}\n${migrateBlock}\nthis.out = { sendDraftCommand, openMenu, migrateComposerKey };`,
-    ctx,
-  );
-
-  // 1. Slash command on a draft chat queues {t:"say"} and materializes with empty text.
-  let failed = false;
-  assert.equal(ctx.out.sendDraftCommand('cloud/draft-1', '/plan fix it', { onFail: () => { failed = true; } }), true);
-  await Promise.resolve();
-  assert.equal(failed, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(materializeCalls)), [{ name: 'cloud/draft-1', opts: { text: '' } }]);
-  assert.equal(fakeView.outbox.length, 1);
-  assert.equal(fakeView.outbox[0].t, 'say');
-  assert.equal(fakeView.outbox[0].d, '/plan fix it');
-
-  // 2. Materialization failure rolls back the queued command and invokes onFail.
-  fakeView.outbox.length = 0;
-  materializeCalls.length = 0;
-  failMat = true;
-  ctx.out.sendDraftCommand('cloud/draft-1', '/resume', { onFail: () => { failed = true; } });
-  await Promise.resolve();
-  assert.equal(failed, true);
-  assert.equal(fakeView.outbox.length, 0);
-
-  // 3. Effort menu on a draft stays local without materializing.
-  failMat = false;
-  materializeCalls.length = 0;
-  const effBtn = { dataset: { cmd: '/effort' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
-  ctx.out.openMenu(effBtn);
-  assert.equal(materializeCalls.length, 0);
-  assert.equal(pop.hidden, false);
-
-  // 4. Bridge menu (/resume) on a draft queues {t:"menu"}, materializes with empty text, and migrates menuSession.
-  ctx.out.openMenu(btn);
-  assert.equal(fakeView.outbox.length, 1);
-  assert.equal(fakeView.outbox[0].t, 'menu');
-  assert.equal(fakeView.outbox[0].text, '/resume');
-  assert.equal(S.menuSession, 'cloud/draft-1');
-  ctx.out.migrateComposerKey('cloud/draft-1', 'cloud/deck-claude-1');
-  assert.equal(S.menuSession, 'cloud/deck-claude-1');
-  await Promise.resolve();
-  assert.deepEqual(JSON.parse(JSON.stringify(materializeCalls)), [{ name: 'cloud/draft-1', opts: { text: '' } }]);
-});
-
+// Slash keys and menus on a draft chat are driven on the page in composer_menus.test.cjs.
 test('migrateDraftChat connects and flushes outbox even if user switched tabs during materialization', () => {
   const start = chatSrc.indexOf('function renameCachedView(');
   const end = chatSrc.indexOf('function scheduleChatReconnect(', start);
@@ -401,10 +301,8 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
   }
 });
 
-test('chat menus are mutually exclusive, right-aligned menus clamp left overflow, and tabMenu includes Restart', () => {
-  assert.match(composerSrc, /function showHarness\(on\) \{\s*if \(on\) \{ closeMenu\(\); closeSlash\(\); \}/);
-  assert.match(composerSrc, /function openMenu\(btn\) \{\s*showHarness\(false\);\s*closeSlash\(\);\s*closeMenu\(\);/);
-  assert.match(composerSrc, /const overL = \(o\.left - pop\.getBoundingClientRect\(\)\.left\) \/ uiZoom\(\);/);
+// Harness/menu exclusion and right-aligned clamping are driven on the page in composer_menus.test.cjs.
+test('tabMenu includes Restart', () => {
   assert.match(tabsSrc, /const agentChat = s\.chat && !s\.draft && AGENT_TYPES\.includes\(s\.type\);/);
   assert.match(tabsSrc, /agentChat \? item\("Restart"/);
 });

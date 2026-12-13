@@ -23,9 +23,7 @@ test("closed-chats trash uses modal dialog instead of inline details drawer", ()
 
 test("Chat composer menus and Scripts pad buttons cache in localStorage", () => {
   assert.match(composerJs, /const MENU_CACHE_KEY = "deck-menu-cache"/);
-  assert.match(composerJs, /getCachedMenu\(cacheKey\)/);
-  assert.match(composerJs, /saveCachedMenu\(S\.menuReq\.cacheKey/);
-  assert.match(composerJs, /pendingMenuPicks\.set\(/);
+  // Showing, saving and answering cached menus is driven on the page in composer_menus.test.cjs.
   assert.match(chatJs, /menu\(_v, ev\) \{ fillMenu\(ev\); \}/);
   assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);
   assert.match(padJs, /S\.buttons = readJson\(BUTTONS_CACHE_KEY,/);
@@ -43,9 +41,7 @@ test("consecutive thinking blocks collapse repeated Thinking tags", () => {
 test("Chat composer provides / slash command and skill autocomplete palette", () => {
   assert.match(html, /id="slashmenu"/);
   assert.match(composerJs, /const SLASH_COMMANDS = \[/);
-  assert.match(composerJs, /api\("GET", "\/api\/skills\?all=1"\)/);
-  assert.match(composerJs, /function updateSlash\(\)/);
-  assert.match(composerJs, /function applySlashItem\(/);
+  // Listing, filling in and closing the palette is driven on the page in composer_send.test.cjs.
 });
 
 test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Source toggle", () => {

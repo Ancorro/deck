@@ -67,8 +67,7 @@ test('09-composer.js exposes /btw in SLASH_COMMANDS, handles empty /btw reopen, 
   const js = read('deck/static/app/09-composer.js');
   assert.match(js, /\{\s*name:\s*"btw",\s*desc:\s*"Ask a quick side question without adding to chat history"\s*\}/);
   assert.match(js, /if\s*\(hasOpenBtw\(\)\)\s*\{\s*dismissOpenBtw\(\);\s*\}/);
-  assert.match(js, /if\s*\(!reopenBtw\(S\.chatView\)\)\s*toast\("Usage: \/btw <question>"\)/);
-  assert.match(js, /if\s*\(isDraft\(target\)\)\s*\{\s*toast\("Send a first message before using \/btw"\);/);
+  // Empty /btw and /btw on a draft are driven on the page in composer_send.test.cjs.
 });
 
 test('07-chat.js renders streaming /btw overlay, supports history paging, stop, copy, dismiss, and reopen without polluting main chat', () => {

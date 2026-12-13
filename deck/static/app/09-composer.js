@@ -1052,7 +1052,6 @@ const SLASH_COMMANDS = [
   { name: "teamwork", desc: "Coordinate a team of autonomous agents", agents: ["agy"] },
   { name: "planner", desc: "Choose Orchestrator planner model", agents: ["agy"], menu: true },
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
-  { name: "orchestrator", desc: "Inspect or toggle Orchestrator mode", agents: ["agy"] },
 ];
 /** @type {SlashItem[]} */
 let slashSkills = readJson(SLASH_SKILLS_KEY, /** @type {SlashItem[]} */ ([]));
@@ -1161,7 +1160,7 @@ function mentionRow(s, { curHost, multiHost, q }) {
   const item = { kind: "session", session: s, name: handle, handle, desc, source };
   return { item, rank: [liveRank(s), Number(s.type === "terminal"), prefix, Number(s.host !== curHost), -(s.created || 0)] };
 }
-const NO_MENTION_CMDS = /^\/(?:btw|model|effort|thinking|mode|compact|resume|new|clear|planner|executor|orchestrator|orch|goal)(?:\s|$)/i;
+const NO_MENTION_CMDS = /^\/(?:btw|model|effort|thinking|mode|compact|resume|new|clear|planner|executor|goal)(?:\s|$)/i;
 /** @param {Session[]} pool @param {string} token @param {string} curHost */
 function findMentioned(pool, token, curHost) {
   const low = token.toLowerCase();

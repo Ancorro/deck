@@ -309,25 +309,6 @@ class Agy(Acp):
     def slash_executor(self, arg: str) -> None:
         self._pick_role("executor", arg)
 
-    def slash_orchestrator(self, arg: str) -> None:
-        text = arg.strip()
-        if text.lower() in RESET_WORDS:
-            self.set_orchestrator_split("", "")
-            return
-        if kv := dict(re.findall(r"\b(planner|executor)\s*=\s*(\S+)", text, re.I)):
-            self.set_orchestrator_split(
-                "" if kv.get("planner", "").lower() in RESET_WORDS else kv.get("planner", self.orch_planner),
-                "" if kv.get("executor", "").lower() in RESET_WORDS else kv.get("executor", self.orch_executor),
-            )
-            return
-        opts = [(f"Planner: {self._role_label(self.orch_planner) if self.orch_planner else 'preset default'}", "planner"),
-                (f"Executor: {self._role_label(self.orch_executor) if self.orch_executor else 'preset default'}", "executor"),
-                *([("Reset both to preset defaults", "reset")] if self.orch_planner or self.orch_executor else [])]
-        self.pick("Orchestrator split", opts, lambda w: (
-            self.set_orchestrator_split("", "") if w == "reset" else self._pick_role(w, "")))
-
-    slash_orch = slash_orchestrator
-
     def set_orchestrator_role(self, role: str, value: str) -> None:
         self.set_orchestrator_split(value if role == "planner" else self.orch_planner,
                                     value if role == "executor" else self.orch_executor)

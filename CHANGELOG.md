@@ -72,6 +72,7 @@ Notable changes. Deck updates from `main`; releases are tags with prebuilt binar
 - Added an ORX-inspired grouped provider/model picker (`GET /api/models`) with disk + `localStorage` stale-while-revalidate caching, startup prewarming, live search, manual refresh (`↻`), and in-session agent swapping (`POST /api/sessions/{name}/swap`), plus a `+` attachment picker to choose files/items directly from Shelf or upload from device.
 
 ### Fixes
+- Fixed shelf, Board, skills, and code routes (`deck/api/shelf_board.py`) returning 500 on unexpected file errors: they now answer with JSON 4xx responses, and a missing skills file returns 404 instead of 400.
 - Fixed permission modes across all agent bridges and exposed the **Mode** button and `/mode` switcher for Claude, Codex, OpenCode, Gemini (`agy`), and generic ACP (all agents except Pi):
   - **Gemini (`agy`)**: separated `auto` ("Auto (safe commands)", which still prompts on irreversible actions) from `yolo` ("Skip permissions (YOLO)"), and ensured switching into `yolo` leaves `plan` mode.
   - **Claude Code**: non-YOLO sessions now explicitly pass `--permission-mode default` so host `defaultMode: "bypassPermissions"` settings cannot silently bypass Deck; added live `/mode` (`default`, `acceptEdits`, `auto`, `plan`, `dontAsk`, `bypassPermissions`) with clean in-place restart and transcript mode persistence without conflicting `--dangerously-skip-permissions`.

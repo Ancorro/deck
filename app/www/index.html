@@ -9,7 +9,7 @@
      settings, and it must open with no network. */
   :root { --bg: #141414; --card: #1c1c1c; --line: #ffffff14; --ink: #ececec; --ink2: #9a9a9a; --ink3: #6a6a6a; --accent: #ff4f12; color-scheme: dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, "Segoe UI", system-ui, Roboto, sans-serif;
+  body { margin: 0; min-height: 100vh; overflow-x: hidden; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, "Segoe UI", system-ui, Roboto, sans-serif;
     padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); -webkit-font-smoothing: antialiased; }
   h1 { display: flex; align-items: center; gap: 8px; margin: 8px 2px 18px; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
   h1 span { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
@@ -17,9 +17,9 @@
   .host { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; margin-bottom: 8px; border-radius: 10px; background: var(--card);
     box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); text-align: left; }
   .host:active { background: #262626; }
-  .host b { font-weight: 600; font-size: 15px; }
-  .host small { margin-left: auto; color: var(--ink3); font-size: 12px; }
-  .host .x { margin-left: 8px; padding: 4px 8px; border-radius: 6px; color: var(--ink3); }
+  .host b { min-width: 0; font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+  .host small { margin-left: auto; min-width: 0; color: var(--ink3); font-size: 12px; overflow-wrap: anywhere; }
+  .host .x { flex: none; margin-left: 8px; padding: 4px 8px; border-radius: 6px; color: var(--ink3); }
   .host.member { padding: 10px 16px 10px 28px; margin: -2px 0 8px; background: none; }
   .host.member b { font-size: 14px; font-weight: 500; }
   form { display: flex; gap: 8px; margin-top: 18px; }

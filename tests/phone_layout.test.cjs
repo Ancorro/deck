@@ -193,4 +193,29 @@ test("mobile UI polish: snug tabbar, zero-jump 14px edge strips, two-row logins 
   assert.match(css, /\.boardfilters \{ order: 3; flex: 1 0 100%; \}/);
 });
 
+test("mobile Settings button stays visible with gear icon and pill even when deckname hides", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "deck", "static", "index.html"), "utf8");
+  assert.match(html, /<button id="hostbtn"[^>]*><svg class="seticon"[^>]*>/);
+  assert.match(css, /\.hostbtn \{[^}]*min-height: 32px;[^}]*max-width: calc\(30vw \/ var\(--uizoom, 1\)\);[^}]*background: var\(--frame-2\);[^}]*box-shadow: inset 0 0 0 1px var\(--frame-line\);/);
+  assert.match(css, /\.hostbtn \.seticon \{[^}]*flex: none;/);
+});
+
+test("mobile views, chat composer, dialogs, Settings, and app host list prevent horizontal overflow", () => {
+  const appHtml = fs.readFileSync(path.join(__dirname, "..", "app", "www", "index.html"), "utf8");
+  assert.match(css, /\.view \{[^}]*overflow-x: hidden;/);
+  assert.match(css, /\.chatlog \{[^}]*overflow-x: hidden;/);
+  assert.match(css, /\.boardbody \{[^}]*overflow-x: hidden;/);
+  assert.match(css, /#pluginbody \{[^}]*overflow-x: hidden;/);
+  assert.match(css, /dialog \{[^}]*overflow-x: hidden;/);
+  assert.match(css, /\.boardcards \{ grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(css, /\.msgfield :is\(#msg, #chat2msg\) \{ flex: 1 1 0; min-width: 0; \}/);
+  assert.match(css, /dialog\.trashdlg \{ width: min\(620px, calc\(94vw \/ var\(--uizoom, 1\)\)\);/);
+  assert.match(css, /\.settabs \{[^}]*overflow-x: auto;/);
+  assert.match(css, /#settings \.setrow:not\(\.stack\) > input:not\(\[type=checkbox\], \[type=color\]\) \{[^}]*max-width: min\(100%, calc\(52vw \/ var\(--uizoom, 1\)\)\);[^}]*min-width: 0;/);
+  assert.match(appHtml, /body \{[^}]*overflow-x: hidden;/);
+  assert.match(appHtml, /\.host b \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
+});
+
+
+
 

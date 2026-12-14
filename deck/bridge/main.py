@@ -71,7 +71,7 @@ def wsl_main(argv: list[str]) -> int:
     script = (
         'set -e; '
         'dir="$1"; bridge="$2"; agent="$3"; chat_dir="$4"; session="$5"; resume="$6"; first="$7"; shift 7; '
-        'case "$dir" in "~") dir="$HOME" ;; "~/"*) dir="$HOME/${dir#~/}" ;; esac; '
+        'case "$dir" in "~") dir="$HOME" ;; "~/"*) dir="$HOME/${dir#??}" ;; esac; '
         'cd "$dir"; '
         'for v in $(compgen -v DECK_ 2>/dev/null || true); do unset "$v"; done; '
         'exec python3 "$bridge" "$agent" "$chat_dir" "$session" "$resume" "$first" -- "$@"'

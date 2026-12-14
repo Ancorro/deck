@@ -156,7 +156,34 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
 
 
 def run_key(body: Fields) -> dict[str, str]:
-    return {"session": sessions.start_run({**buttons.clean_button(body), "host": "", **buttons.run_arg(body)})}
+    b = {**buttons.clean_button(body), "host": "", **buttons.run_arg(body)}
+    if b["type"] != "shell" and not b.get("bin") and (resolved := buttons.resolve_bin(b, str(b["type"]))):
+        b["bin"] = resolved
+    return {"session": sessions.start_run(b)}
+
+
+def _apply_agent_overrides(b: dict[str, Any], body: dict[str, Any]) -> None:
+    orig_type = str(b["type"])
+    if chosen := str(body.get("agent") or "").strip():
+        if chosen not in agents.AGENTS:
+            raise ValueError(f"unknown agent: {chosen}")
+        b["type"] = chosen
+    resolved_bin = buttons.resolve_bin(b, str(b["type"]), orig_type)
+    if resolved_bin:
+        b["bin"] = resolved_bin
+    else:
+        b.pop("bin", None)
+    for k in ("yolo", "clean", "wsl"):
+        if k in body:
+            b[k] = bool(body[k])
+    if "bin" in body:
+        custom_bin = str(body.get("bin") or "").strip()
+        if not buttons.valid_bin(custom_bin):
+            raise ValueError("invalid bin")
+        if custom_bin:
+            b["bin"] = custom_bin
+        else:
+            b.pop("bin", None)
 
 
 async def run_button(request: web.Request) -> web.Response:
@@ -166,14 +193,10 @@ async def run_button(request: web.Request) -> web.Response:
         raise web.HTTPNotFound()
     body = await read_json_obj(request, optional=True)
     b = {**b, **{k: str(body[k]).strip() for k in ("text", "cwd") if body.get(k)}}
-    if b["type"] != "shell":
-        for k in ("yolo", "clean", "wsl"):
-            if k in body:
-                b[k] = bool(body[k])
-        if body.get("bin"):
-            b["bin"] = str(body["bin"]).strip()
-    b = {**b, **buttons.run_arg(body)}
     try:
+        if b["type"] != "shell":
+            _apply_agent_overrides(b, body)
+        b = {**b, **buttons.run_arg(body)}
         if body.get("worktree") and b["type"] != "shell":
             wt = await asyncio.to_thread(git.create_worktree, str(b.get("cwd") or settings.default_folder()), str(b["type"]))
             b["cwd"] = wt["path"]

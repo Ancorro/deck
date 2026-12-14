@@ -377,7 +377,11 @@ class Claude(Adapter):
         mode = self.start_mode()
         # Always pass an explicit --permission-mode when not bypassing so a host's ~/.claude/settings.json
         # defaultMode (e.g. bypassPermissions) cannot silently bypass Deck's non-YOLO sessions.
-        perm = [self.YOLO] if mode == "bypassPermissions" else ["--permission-mode", mode]
+        # In --clean mode with no explicit YOLO or mode pick, leave the wrapped CLI's own mode untouched.
+        if self.b.clean and not self.yolo and "mode" not in self.b.prefs:
+            perm: list[str] = []
+        else:
+            perm = [self.YOLO] if mode == "bypassPermissions" else ["--permission-mode", mode]
         return [*util.resolve(self._bin_name), "--settings", self._hooks_settings, *conv,
                 *perm, *self.args,
                 *(["--model", model] if model else []),

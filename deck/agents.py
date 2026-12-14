@@ -588,12 +588,18 @@ def model_args(kind: str, model: str | None = None) -> list[str]:
     return ["--model", model] if isinstance(model, str) and kind in AGENTS and valid_model(kind, model) else []
 
 
-def _model_effort(s: AgentSpec, b: dict[str, Any]) -> list[str]:
+def _model_effort(s: AgentSpec, b: dict[str, Any], *, clean: bool = False) -> list[str]:
     """Settings defaults, or the key's own; a chat's own /model, /effort pick overrides them. A Claude Computer session
-    has its own Default model row; blank, it takes Claude's."""
+    has its own Default model row; blank, it takes Claude's. Clean chats ignore Deck's saved defaults."""
     kind = s.id
-    picked = b.get("model") or (_saved("model", "computer") if b.get("computer") and s.computer_home else None)
-    model, effort = model_args(kind, picked), effort_args(kind, b.get("effort"))
+    if clean:
+        picked = b.get("model")
+        model = ["--model", picked] if isinstance(picked, str) and valid_model(kind, picked) else []
+        lvl = b.get("effort")
+        effort = s.effort_args(lvl) if isinstance(lvl, str) and lvl in s.efforts else []
+    else:
+        picked = b.get("model") or (_saved("model", "computer") if b.get("computer") and s.computer_home else None)
+        model, effort = model_args(kind, picked), effort_args(kind, b.get("effort"))
     if kind == "agy" and model and effort:  # agy encodes effort in its model ID when suffixed; conflicting flags fail
         new_m, replaced = re.subn(r"-(low|medium|high|xhigh|max)$", "-" + effort[1], model[1])
         if replaced:
@@ -615,7 +621,7 @@ def build_argv(b: dict[str, Any]) -> list[str]:
     args = [*(["--clean"] if clean else []), *(["--bin", custom_bin] if custom_bin else []),
             *([] if clean else context_args(s, session, computer=computer, wsl=wsl)),
             *(["-e", str(PI_NAME)] if kind == "pi" and not clean else []),
-            *(s.yolo if b.get("yolo") else ()), *_model_effort(s, b), *b.get("extra", []),
+            *(s.yolo if b.get("yolo") else ()), *_model_effort(s, b, clean=clean), *b.get("extra", []),
             *(computer_args(kind) if computer and not clean else [])]
     resume = "1" if b.get("resume") else "0"
     if wsl:

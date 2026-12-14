@@ -158,12 +158,12 @@ async function press(b, el) {
   $("#scriptsdlg").close();
   const run = runFor(b);
   if (run && b.type === "shell") showRun(run.name, b.label);
-  else if (run) openSession(run.name);
-  else if ((AGENT_NAME[b.type] && !b.text) || asksArg(b)) await openAsk({ k: "key", b });
+  else if (run && !b.pick_agent) openSession(run.name);
+  else if ((AGENT_NAME[b.type] && (!b.text || b.pick_agent)) || asksArg(b)) await openAsk({ k: "key", b });
   else await launch(b);
 }
 
-/** @typedef {{ text?: string; cwd?: string; yolo?: boolean; worktree?: boolean; arg?: string; args?: string[] }} LaunchOpts */
+/** @typedef {{ text?: string; cwd?: string; yolo?: boolean; worktree?: boolean; agent?: string; arg?: string; args?: string[] }} LaunchOpts */
 // A key on another host runs there by its whole definition; a key here by its id.
 /** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
 async function startKey(b, overrides) {
@@ -172,7 +172,10 @@ async function startKey(b, overrides) {
     const r = await api("POST", `/api/run/${encodeURIComponent(b.id)}`, overrides);
     return r.session;
   }
-  const body = { ...b, ...Object.fromEntries(Object.entries(overrides || {}).filter(([k, v]) => k === "yolo" || v)) };
+  const ov = overrides || {};
+  const chosen = ov.agent && b.type !== "shell" ? ov.agent : b.type;
+  const bin = b.bins?.[chosen] ?? (chosen === b.type ? b.bin : "");
+  const body = { ...b, type: chosen, ...(bin ? { bin } : { bin: "" }), ...Object.fromEntries(Object.entries(ov).filter(([k, v]) => k !== "agent" && (k === "yolo" || v))) };
   /** @type {{ session: string }} */
   const r = await api("POST", `${hostBase(b.host)}/api/run`, body);
   return `${b.host}/${r.session}`;
@@ -306,11 +309,42 @@ $("#runstop").onclick = async () => {
 };
 
 // ---- ask sheet: what an agent key should do, or what key to have an agent build ----
-/** @typedef {{ k: "build" } | { k: "key"; b: ButtonItem & { wsl?: boolean } }} Asking */
+/** @typedef {{ k: "build" } | { k: "key"; b: ButtonItem }} Asking */
 /** @typedef {{ default: string; recent: string[]; projects: string[] }} Folders */
 const ask = $("#ask");
 /** @type {Asking} */
 let asking = { k: "build" };
+const checkedAskAgent = () => {
+  const picked = $("#askform").querySelector("input[name=agent]:checked");
+  return picked instanceof HTMLInputElement ? picked.value : "claude";
+};
+/** @param {string[]} allowed @param {string} selected */
+function setAskAgents(allowed, selected) {
+  const pick = allowed.includes(selected) ? selected : allowed[0] || selected;
+  for (const el of $("#askagent").querySelectorAll("input[name=agent]")) {
+    if (!(el instanceof HTMLInputElement)) continue;
+    const lbl = /** @type {HTMLElement | null} */ (el.closest("label"));
+    if (lbl) lbl.style.display = allowed.includes(el.value) ? "" : "none";
+    el.checked = el.value === pick;
+  }
+}
+/** @param {ButtonItem} b */
+function askAgentOptions(b) {
+  if (b.agents?.length) return b.agents;
+  const setUp = agentsOn(S.prefs);
+  if (b.wsl) return AGENTS.map((a) => a.id).filter((id) => id !== "acp" || setUp.includes("acp"));
+  return [...new Set([...setUp, b.type, ...Object.keys(b.bins || {})])];
+}
+function syncAskAgentUI() {
+  if (asking.k !== "key" || !asking.b.pick_agent) return;
+  const agent = checkedAskAgent();
+  $("#askicon").replaceChildren(icon(agent));
+  $("#askprompt").placeholder = `What should ${AGENT_NAME[agent] || agent} do? (blank = empty session)`;
+  $("#askyolowrap").hidden = agent === "pi";
+}
+for (const el of $("#askagent").querySelectorAll("input[name=agent]")) {
+  if (el instanceof HTMLInputElement) el.onchange = syncAskAgentUI;
+}
 /** @param {string} p */
 function pickFolder(p) {
   $("#askcwd").value = p;
@@ -327,8 +361,7 @@ function askPlaceholder(b, arg, fields) {
 function showBuildChoices() {
   const builders = agentsOn(S.prefs);
   const builderAgent = builders.includes(S.prefs.agent) ? S.prefs.agent : builders[0] || "claude";
-  const rb = $("#askform").querySelector(`input[name=agent][value=${builderAgent}]`);
-  if (rb instanceof HTMLInputElement) rb.checked = true;
+  setAskAgents(builders, builderAgent);
   $("#askhosts").replaceChildren(...hostList.map((x) => {
     const chip = h("button", { type: "button", class: `fchip${x.current ? " on" : ""}`, onclick: () => {
       for (const c of $("#askhosts").children) c.classList.toggle("on", c === chip);
@@ -363,13 +396,22 @@ function fillPrompt(b) {
   $("#askerr").textContent = "";
 }
 // An agent key with no arguments asks where and how to run; building a key asks which agent and host.
-/** @param {(ButtonItem & { wsl?: boolean }) | null} agentKey */
+/** @param {ButtonItem | null} agentKey */
 function showRunChoices(agentKey) {
-  $("#askfolders").hidden = $("#askwtwrap").hidden = !agentKey;
+  $("#askfolders").hidden = !agentKey;
+  $("#askwtwrap").hidden = !agentKey || Boolean(agentKey.wsl);
   $("#askyolowrap").hidden = !agentKey || agentKey.type === "pi";
   $("#askyolo").checked = agentKey ? agentKey.yolo ?? true : false;
   $("#askwt").checked = false;
   $("#folderchips").replaceChildren();
+}
+/** @param {ButtonItem | null} agentKey */
+function showAgentPicker(agentKey) {
+  const pickAgent = Boolean(agentKey?.pick_agent);
+  $("#askagent").hidden = Boolean(asking.k === "key") && !pickAgent;
+  if (!agentKey || !pickAgent) return;
+  setAskAgents(askAgentOptions(agentKey), agentKey.type);
+  syncAskAgentUI();
 }
 /** @param {Asking} target */
 async function openAsk(target) {
@@ -377,27 +419,26 @@ async function openAsk(target) {
   const b = target.k === "key" ? target.b : null;
   const agentKey = b && !asksArg(b) ? b : null;
   fillPrompt(b);
-  $("#askagent").hidden = Boolean(b);
   $("#askhostwrap").hidden = Boolean(b) || hostList.length < 2;
   if (!b) showBuildChoices();
   showRunChoices(agentKey);
+  showAgentPicker(agentKey);
   ask.showModal();
   $("#askprompt").focus();
   if (agentKey) await offerFolders(agentKey);
 }
 // A WSL key runs in its own folder; others offer the host's recent and project folders.
-/** @param {ButtonItem & { wsl?: boolean }} b */
+/** @param {ButtonItem} b */
 async function offerFolders(b) {
   const cwd = b.cwd || "";
   if (!b.wsl) { await showFolders(cwd).catch(() => undefined); return; } // the chips are a convenience
-  $("#askcwd").placeholder = cwd || "~/projects/rv-tasks/<task>";
+  $("#askcwd").placeholder = cwd || "~/projects/<task>";
   pickFolder(cwd);
 }
 $("#askcancel").onclick = () => ask.close();
 /** @param {string} text */
 async function askBuild(text) {
-  const picked = $("#askform").querySelector("input[name=agent]:checked");
-  const agent = picked instanceof HTMLInputElement ? picked.value : "claude";
+  const agent = checkedAskAgent();
   const target = $("#askhosts .fchip.on");
   const at = target && !target.dataset.current ? target.dataset.host || "" : "";
   /** @type {{ session: string }} */
@@ -408,7 +449,11 @@ async function askBuild(text) {
 async function askKey(b, text) {
   if (!asksArg(b)) {
     ask.close();
-    await launch(b, { text, cwd: $("#askcwd").value.trim(), yolo: $("#askyolo").checked, ...($("#askwt").checked ? { worktree: true } : {}) });
+    const agent = b.pick_agent ? checkedAskAgent() : undefined;
+    await launch(b, {
+      text, cwd: $("#askcwd").value.trim(), yolo: $("#askyolo").checked,
+      ...(agent ? { agent } : {}), ...($("#askwt").checked ? { worktree: true } : {}),
+    });
     return;
   }
   if (!text) { $("#askerr").textContent = b.fields?.length ? `${b.fields[0]}?` : "say what it should do"; return; }
@@ -426,11 +471,10 @@ $("#askform").onsubmit = async (ev) => {
 };
 
 // ---- edit dialog ----
-/** @typedef {ButtonItem & { clean?: boolean; wsl?: boolean; bin?: string }} SavedKey */
 const dlg = $("#edit"), form = $("#editform");
 /** @param {string} name */
 const f = (name) => field(form, name);
-/** @type {SavedKey | null} */
+/** @type {ButtonItem | null} */
 let editing = null;
 const checkedType = () => {
   const r = form.querySelector("input[name=type]:checked");
@@ -444,7 +488,7 @@ function fillHosts(host) {
   runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n)));
   runOn.value = away;
 }
-/** @param {SavedKey | null} b */
+/** @param {ButtonItem | null} b */
 function openEdit(b) {
   $("#scriptsdlg").close();
   editing = b;
@@ -457,7 +501,7 @@ function openEdit(b) {
   syncLabel();
   dlg.showModal();
 }
-/** @param {SavedKey} b */
+/** @param {ButtonItem} b */
 function fillEdit({ id, label, text = "", cwd = "", fields = [], host = "", type, yolo }) {
   f("id").value = id;
   f("label").value = label;
@@ -480,16 +524,20 @@ for (const r of form.querySelectorAll("input[name=type]")) {
   if (r instanceof HTMLInputElement) r.onchange = syncLabel;
 }
 $("#editcancel").onclick = () => dlg.close();
+/** @param {Record<string, unknown>} data @param {ButtonItem | null} prev */
+function preserveHiddenFields(data, prev) {
+  if (!prev || data.type === "shell") return;
+  for (const k of /** @type {const} */ (["clean", "wsl", "pick_agent", "agents", "bins"])) {
+    if (prev[k]) data[k] = prev[k];
+  }
+  if (prev.bin && data.type === prev.type) data.bin = prev.bin;
+}
 form.onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
   /** @type {Record<string, unknown>} */
   const data = Object.fromEntries(new FormData(form));
   // an agent key keeps the settings the form does not show
-  if (editing && data.type !== "shell") {
-    if (editing.clean) data.clean = true;
-    if (editing.wsl) data.wsl = true;
-    if (editing.bin && data.type === editing.type) data.bin = editing.bin;
-  }
+  preserveHiddenFields(data, editing);
   try { await api("POST", "/api/buttons", data); dlg.close(); await loadButtons(); }
   catch (e) { $("#editerr").textContent = errText(e); }
 };

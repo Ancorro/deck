@@ -109,12 +109,16 @@ def session_env(argv: list[str], name: str = "") -> list[str]:
 
 
 def _bridge_button(m: dict[str, Any], agent: str, *, resume: bool, model: str = "", keep_bin: bool = True) -> dict[str, Any]:
+    raw_bins = m.get("bins")
+    mapped = str(cast(dict[str, Any], raw_bins).get(agent) or "").strip() if isinstance(raw_bins, dict) else ""
+    chosen_bin = mapped or (str(m.get("bin") or "").strip() if keep_bin else "")
     return {
         "type": agent, "text": "", "resume": resume, "yolo": bool(m.get("yolo")), "chat": True,
         "session": m.get("name", ""), "computer": bool(m.get("computer")),
         **({"clean": True} if m.get("clean") else {}),
         **({"wsl": True, "wsl_cwd": m.get("wsl_cwd") or m.get("cwd") or "~"} if m.get("wsl") else {}),
-        **({"bin": m["bin"]} if keep_bin and m.get("bin") else {}),
+        **({"bin": chosen_bin} if chosen_bin else {}),
+        **({"bins": raw_bins} if isinstance(raw_bins, dict) and raw_bins else {}),
         **({"model": model} if model else {}),
     }
 
@@ -130,6 +134,7 @@ def _start_chat(b: dict[str, Any], name: str, cwd: str, is_wsl: bool, wsl_cwd: s
         **({"clean": True} if b.get("clean") else {}),
         **({"wsl": True, **({"wsl_cwd": wsl_cwd} if wsl_cwd else {})} if b.get("wsl") else {}),
         **({"bin": b["bin"]} if b.get("bin") else {}),
+        **({"bins": b["bins"]} if b.get("bins") else {}),
     }
     bridges.start(name, agents.build_argv(b), cwd, label=b["label"], type=b["type"], button=b.get("id", ""),
                   computer=bool(b.get("computer")), yolo=bool(b.get("yolo")), **extra)

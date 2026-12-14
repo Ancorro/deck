@@ -139,8 +139,9 @@ class Codex(JsonRpcAdapter):
         if self.mode:
             self.yolo = self.mode == "yolo"
         self._mode_override = False
+        self._bin_name = b.custom_bin or "codex"
         self.instructions = read_text(self.flag("--deck-context"))
-        self.start([*util.resolve("codex"), "app-server", *self.args])
+        self.start([*util.resolve(self._bin_name), "app-server", *self.args])
 
     # ---- /btw ----
     def run_btw(self, bid: str, question: str) -> None:

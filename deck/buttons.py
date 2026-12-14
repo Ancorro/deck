@@ -45,6 +45,9 @@ class AgentButton:
     clean: bool = False
     wsl: bool = False
     bin: str = ""
+    pick_agent: bool = False
+    agents: tuple[AgentKind, ...] = ()
+    bins: tuple[tuple[AgentKind, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +56,9 @@ class AgentButton:
             **({"clean": True} if self.clean else {}),
             **({"wsl": True} if self.wsl else {}),
             **({"bin": self.bin} if self.bin else {}),
+            **({"pick_agent": True} if self.pick_agent else {}),
+            **({"agents": list(self.agents)} if self.agents else {}),
+            **({"bins": dict(self.bins)} if self.bins else {}),
         }
 
 
@@ -82,6 +88,53 @@ def clean_fields(raw: Any) -> list[str]:
     return [str(x).strip()[:60] for x in items if str(x).strip()][:6]
 
 
+def valid_bin(name: str) -> bool:
+    return not name or bool(_BIN_RE.fullmatch(name))
+
+
+def resolve_bin(b: dict[str, Any], agent: str, orig_type: str = "") -> str:
+    """Custom CLI binary for agent on button b: per-agent bins map, else single bin when keeping the button's type."""
+    raw_bins = b.get("bins")
+    if isinstance(raw_bins, dict):
+        mapped = str(cast(dict[str, Any], raw_bins).get(agent) or "").strip()
+        if mapped:
+            return mapped
+    base = orig_type or str(b.get("type") or "")
+    return str(b.get("bin") or "").strip() if agent == base else ""
+
+
+def _parse_agents(raw: Any) -> tuple[AgentKind, ...]:
+    if not raw:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("invalid agents")
+    out: list[AgentKind] = []
+    for item in cast(list[Any], raw):
+        s = str(item).strip()
+        if s not in agents.AGENTS:
+            raise ValueError(f"invalid agent: {s}")
+        if s not in out:
+            out.append(s)
+    return tuple(out)
+
+
+def _parse_bins(raw: Any) -> tuple[tuple[AgentKind, str], ...]:
+    if not raw:
+        return ()
+    if not isinstance(raw, dict):
+        raise ValueError("invalid bins")
+    out: list[tuple[AgentKind, str]] = []
+    for k, v in cast(dict[str, Any], raw).items():
+        ks, vs = str(k).strip(), str(v or "").strip()
+        if ks not in agents.AGENTS:
+            raise ValueError(f"invalid bin agent: {ks}")
+        if not valid_bin(vs):
+            raise ValueError("invalid bin")
+        if vs:
+            out.append((ks, vs))
+    return tuple(out)
+
+
 def parse_button(raw: dict[str, Any]) -> Button:
     """Validate user input into a typed ShellButton or AgentButton. Raises ValueError."""
     label = str(raw.get("label", "")).strip()
@@ -104,10 +157,12 @@ def parse_button(raw: dict[str, Any]) -> Button:
         return ShellButton(id=bid, label=label, type="shell", cwd=cwd, text=text, host=host,
                            fields=tuple(clean_fields(raw.get("fields"))))
     bin_name = str(raw.get("bin", "")).strip()
-    if bin_name and not _BIN_RE.fullmatch(bin_name):
+    if not valid_bin(bin_name):
         raise ValueError("invalid bin")
     return AgentButton(id=bid, label=label, type=kind, cwd=cwd, text=text, yolo=_flag(raw, "yolo"),
-                       host=host, clean=_flag(raw, "clean"), wsl=_flag(raw, "wsl"), bin=bin_name)
+                       host=host, clean=_flag(raw, "clean"), wsl=_flag(raw, "wsl"), bin=bin_name,
+                       pick_agent=_flag(raw, "pick_agent"), agents=_parse_agents(raw.get("agents")),
+                       bins=_parse_bins(raw.get("bins")))
 
 
 def clean_button(raw: dict[str, Any]) -> dict[str, Any]:

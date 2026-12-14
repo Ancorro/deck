@@ -22,9 +22,126 @@ def test_clean_button_preserves_clean_wsl_and_bin():
     assert b["bin"] == "rv-claude"
 
 
-def test_clean_button_rejects_bad_bin():
+def test_clean_button_preserves_pick_agent_agents_and_bins():
+    b = buttons.clean_button({
+        "id": "clean-pipe",
+        "label": "Clean pipe",
+        "type": "opencode",
+        "cwd": "~/projects/tasks",
+        "clean": True,
+        "wsl": True,
+        "pick_agent": True,
+        "agents": ["opencode", "claude", "agy", "opencode"],
+        "bins": {"opencode": "rv-opencode", "claude": "rv-claude"},
+    })
+    assert b["pick_agent"] is True
+    assert b["agents"] == ["opencode", "claude", "agy"]
+    assert b["bins"] == {"opencode": "rv-opencode", "claude": "rv-claude"}
+    assert buttons.resolve_bin(b, "opencode") == "rv-opencode"
+    assert buttons.resolve_bin(b, "claude") == "rv-claude"
+    assert buttons.resolve_bin(b, "agy") == ""
+
+
+def test_clean_button_rejects_bad_bin_and_bins():
     with pytest.raises(ValueError, match="invalid bin"):
         buttons.clean_button({"label": "x", "type": "claude", "bin": "rv-claude; rm -rf /"})
+    with pytest.raises(ValueError, match="invalid bin"):
+        buttons.clean_button({"label": "x", "type": "opencode", "bins": {"opencode": "bad; cmd"}})
+    with pytest.raises(ValueError, match="invalid agent"):
+        buttons.clean_button({"label": "x", "type": "opencode", "agents": ["bogus"]})
+
+
+def test_build_argv_clean_ignores_saved_deck_model_and_effort(monkeypatch, tmp_path):
+    from deck import settings
+
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(config, "WINDOWS", False)
+    monkeypatch.setattr(settings, "load_settings", lambda: {"model": {"opencode": "openai/gpt-5", "claude": "opus"}, "effort": {"claude": "max"}})
+    for kind in ("opencode", "claude"):
+        argv = agents.build_argv({"id": "pipe", "label": "pipe", "type": kind, "cwd": str(tmp_path), "text": "", "clean": True, "session": f"deck-{kind}-1"})
+        assert "--model" not in argv
+        assert "--effort" not in argv
+    argv_explicit = agents.build_argv({
+        "id": "pipe", "label": "pipe", "type": "claude", "cwd": str(tmp_path), "text": "",
+        "clean": True, "model": "sonnet", "effort": "high", "session": "deck-claude-2",
+    })
+    assert "--model" in argv_explicit and argv_explicit[argv_explicit.index("--model") + 1] == "sonnet"
+    assert "--effort" in argv_explicit and argv_explicit[argv_explicit.index("--effort") + 1] == "high"
+
+
+def test_opencode_and_claude_clean_custom_bin_and_perm(monkeypatch, tmp_path):
+    from deck.bridge import claude as bridge_claude
+    from deck.bridge import opencode as bridge_opencode
+    from deck.bridge import util as bridge_util
+    from deck.bridge.bridge import Bridge
+
+    resolved = []
+
+    def fake_resolve(name):
+        resolved.append(name)
+        return [f"/usr/local/bin/{name}"]
+
+    monkeypatch.setattr(bridge_util, "resolve", fake_resolve)
+    spawned = []
+    monkeypatch.setattr(bridge_util, "popen", lambda argv, cwd, **_kw: spawned.append((argv, cwd)))
+
+    b_oc = Bridge(str(tmp_path), "deck-oc-clean")
+    b_oc.clean = True
+    b_oc.custom_bin = "rv-opencode"
+    bridge_opencode.OpenCode(b_oc, [], False, str(tmp_path))
+    assert resolved[-1] == "rv-opencode"
+    assert spawned[-1][0][0] == "/usr/local/bin/rv-opencode"
+    assert spawned[-1][0][1] == "serve"
+
+    b_cl = Bridge(str(tmp_path), "deck-cl-clean")
+    b_cl.clean = True
+    b_cl.custom_bin = "rv-claude"
+    c = bridge_claude.Claude(b_cl, [], False, str(tmp_path))
+    assert c.argv[0] == "/usr/local/bin/rv-claude"
+    assert "--permission-mode" not in c.argv
+    assert "--dangerously-skip-permissions" not in c.argv
+
+
+@pytest.mark.asyncio
+async def test_run_button_agent_override_resolves_bins(monkeypatch):
+    from deck import sessions as deck_sessions
+    from deck.api import sessions as api_sessions
+
+    saved = [{
+        "id": "pipe", "label": "Pipe", "type": "opencode", "cwd": "~/projects/tasks",
+        "text": "", "yolo": False, "host": "", "fields": [], "clean": True, "wsl": True,
+        "pick_agent": True, "agents": ["opencode", "claude", "agy"],
+        "bins": {"opencode": "rv-opencode", "claude": "rv-claude"},
+    }]
+    started = []
+    monkeypatch.setattr(buttons, "load_buttons", lambda: saved)
+    monkeypatch.setattr(deck_sessions, "start_run", lambda b: (started.append(b), "deck-pipe-1")[1])
+
+    class FakeReq:
+        can_read_body = True
+
+        def __init__(self, body):
+            self.match_info = {"id": "pipe"}
+            self._body = body
+
+        async def read(self):
+            import json
+            return json.dumps(self._body).encode()
+
+    r1 = await api_sessions.run_button(FakeReq({"agent": "claude", "cwd": "~/projects/tasks/t1"}))
+    assert r1.status == 200
+    assert started[-1]["type"] == "claude"
+    assert started[-1]["bin"] == "rv-claude"
+    assert started[-1]["clean"] is True
+    assert started[-1]["wsl"] is True
+
+    r2 = await api_sessions.run_button(FakeReq({"agent": "agy", "cwd": "~/projects/tasks/t1"}))
+    assert r2.status == 200
+    assert started[-1]["type"] == "agy"
+    assert "bin" not in started[-1]
+
+    r3 = await api_sessions.run_button(FakeReq({"agent": "bogus"}))
+    assert r3.status == 400
 
 
 def test_build_argv_clean_omits_deck_context_and_env(monkeypatch, tmp_path):
@@ -79,6 +196,14 @@ def test_build_argv_wsl_on_windows_uses_wsl_proxy(monkeypatch, tmp_path):
 def test_win_to_wsl_path():
     assert bridge_main._win_to_wsl(r"C:\Users\alice\.config\deck\chat") == "/mnt/c/Users/alice/.config/deck/chat"
     assert bridge_main._win_to_wsl("/home/alice/projects") == "/home/alice/projects"
+
+
+def test_wsl_main_script_expands_tilde_without_bash_tilde_bug():
+    import inspect
+
+    src = inspect.getsource(bridge_main.wsl_main)
+    assert '${dir#~/}' not in src
+    assert '${dir#??}' in src
 
 
 def test_clean_adapter_skips_timestamp_stamp():

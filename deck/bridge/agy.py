@@ -97,6 +97,7 @@ class Agy(Acp):
         self.limits_at = self._usage_ts = 0.0
         self._usage_groups: list[Json] = []
         self._usage_fetching = False
+        self._bin_name = b.custom_bin or "agy"
         self._usage_cache = util.JsonCache(self.b.out_path.parent / ".agy-usage.json")
         self.spawn()
 
@@ -118,7 +119,7 @@ class Agy(Acp):
         return ["--cli_dir_name", cli_dir]
 
     def spawn(self) -> None:
-        self.start([*util.resolve("agy"), "acp", "--stdio",
+        self.start([*util.resolve(self._bin_name), "acp", "--stdio",
                     *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
 
     def _session_meta(self) -> Json:
@@ -164,7 +165,7 @@ class Agy(Acp):
         if isinstance(c, Say) and (text := c.text.strip()) and (cmd := text.split(maxsplit=1)[0]) in INFO_COMMANDS:
             self.b.user(text)
             try:
-                out = util.run_text([*util.resolve("agy"), "-p", text, "--output-format", "json",
+                out = util.run_text([*util.resolve(self._bin_name), "-p", text, "--output-format", "json",
                                      *(["--model", self.model] if self.model else [])], cwd=self.cwd, timeout=30)
                 result = util.obj(json.loads(out))
                 if result.get("status") == "ERROR":
@@ -212,7 +213,7 @@ class Agy(Acp):
 
     def _fallback_models(self) -> list[tuple[str, str]]:
         try:
-            out = util.run_text([*util.resolve("agy"), "models"], timeout=60)
+            out = util.run_text([*util.resolve(self._bin_name), "models"], timeout=60)
             return [(n.strip() or mid.strip(), mid.strip())
                     for mid, _, n in (line.partition("\t") for line in out.splitlines()) if mid.strip()]
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -366,7 +367,8 @@ class Agy(Acp):
 
     def _fetch_usage(self) -> None:
         try:
-            out = util.run_text([*util.resolve("agy"), "-p", "/usage", "--output-format", "json"], cwd=self.cwd, timeout=60)
+            out = util.run_text(
+                [*util.resolve(self._bin_name), "-p", "/usage", "--output-format", "json"], cwd=self.cwd, timeout=60)
             data = util.obj(util.obj(util.obj(json.loads(out)).get("command")).get("data"))
             groups = [util.obj(g) for g in util.arr(data.get("groups"))]
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError):

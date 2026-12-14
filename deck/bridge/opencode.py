@@ -73,6 +73,7 @@ class OpenCode(Adapter):
         self.said, self.resent = "", 0.0  # the last message sent; when it went again without sampling settings
         self.shown: list[str] = ["", "", ""]  # the bar: model, variant, mode
         self.costs: dict[Any, float] = {}  # each reply's cost in dollars, by message id: the bar's session cost chip
+        self._bin_name = b.custom_bin or "opencode"
         self.port = 0
         self.base = ""
         self._spawn_server()
@@ -97,7 +98,7 @@ class OpenCode(Adapter):
             s.bind(("127.0.0.1", 0))
             self.port = int(s.getsockname()[1])
         self.base = f"http://127.0.0.1:{self.port}"
-        argv = [*util.resolve("opencode"), "serve", "--hostname", "127.0.0.1", "--port", str(self.port), *self.args]
+        argv = [*util.resolve(self._bin_name), "serve", "--hostname", "127.0.0.1", "--port", str(self.port), *self.args]
         self.p = util.popen(argv, self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=None,
                             env=self._serve_env())
 

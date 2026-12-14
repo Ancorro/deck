@@ -28,8 +28,9 @@ class Pi(Adapter):
         self.m = 0
         self.asks: dict[AskId, str] = {}
         self.provider, self.model_id, self.thinking = "", "", ""
+        self._bin_name = b.custom_bin or "pi"
         own = self.b.prev_resume if self.resume else ""  # its session file; else the folder's newest
-        self.start([*util.resolve("pi"), "--mode", "rpc",
+        self.start([*util.resolve(self._bin_name), "--mode", "rpc",
                     *(["--session", own] if own else ["--continue"] if self.resume else []), *self.args])
 
     def rpc(self, cmd: Json, then: Callable[[Json], object] | None = None) -> None:
@@ -182,7 +183,7 @@ class Pi(Adapter):
 
     def run_btw(self, bid: str, question: str) -> None:
         """Answer /btw in a forked, ephemeral, tool-less pi -p --mode json subprocess."""
-        argv = [*util.resolve("pi"), "-p", "--no-session", "--no-tools", "--mode", "json"]
+        argv = [*util.resolve(self._bin_name), "-p", "--no-session", "--no-tools", "--mode", "json"]
         sess = str(self.b.status.get("resume") or "")
         if sess and Path(sess).is_file():
             argv.extend(["--fork", sess])

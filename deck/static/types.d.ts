@@ -64,7 +64,10 @@ type Session = {
 type HostSeen = { name: string; online: boolean | null; sessions: Session[] };
 type HostInfo = { name: string; aka?: string; led?: string; url?: string; web?: string; iroh?: string; current?: boolean; linked?: boolean; via?: string };
 type AgentSpec = { id: string; name: string; glyph: string; effort?: string[]; modelHint?: string; noYolo?: boolean; noModelList?: boolean };
-type ButtonItem = { id: string; label: string; type: string; text?: string; cwd?: string; host?: string; yolo?: boolean; fields?: string[] };
+type ButtonItem = {
+  id: string; label: string; type: string; text?: string; cwd?: string; host?: string; yolo?: boolean; fields?: string[];
+  clean?: boolean; wsl?: boolean; bin?: string; pick_agent?: boolean; agents?: string[]; bins?: Record<string, string>;
+};
 
 // ---- the side pane beside Chat (PC) or over it (phone): one at a time ----
 type Pane =

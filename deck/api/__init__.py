@@ -50,7 +50,7 @@ async def read_json_obj(request: web.Request, *, optional: bool = False) -> dict
     if optional and not raw.strip():
         return {}
     try:
-        body = json.loads(raw)
+        body = json.loads(raw.decode("utf-8-sig"))
     except ValueError:
         raise web.HTTPBadRequest(text=json.dumps({"error": "invalid JSON"}), content_type="application/json") from None
     if not isinstance(body, dict):

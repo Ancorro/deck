@@ -425,3 +425,41 @@ def test_computer_mcp_clamps_wait_and_settle(monkeypatch):
     comp.call("wait", {"seconds": -5})
     comp.after("did", {"settle": -2})
     assert slept == [0.0, 0.0]
+
+
+def test_deck_context_uses_powershell_on_windows_and_curl_on_posix(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "HOST_NAME", "pc-box")
+    monkeypatch.setenv("DECK_PORT", "8787")
+    monkeypatch.setattr(config, "NOTES", tmp_path / "missing-notes")
+
+    monkeypatch.setattr(config, "WINDOWS", False)
+    for kind in ("", "agy", "codex", "claude"):
+        ctx = agents.deck_context(kind)
+        assert "curl -s http://127.0.0.1:8787/api/agent/sessions/NAME/send" in ctx
+        assert '"from": "pc-box/\'"$DECK_SESSION_NAME"\'"' in ctx
+        assert "ConvertTo-Json" not in ctx
+
+    monkeypatch.setattr(config, "WINDOWS", True)
+    for kind in ("", "agy", "codex", "pi", "opencode", "acp"):
+        ctx = agents.deck_context(kind)
+        assert "irm -Method Post http://127.0.0.1:8787/api/agent/sessions/NAME/send" in ctx
+        assert "irm -Method Put \"http://127.0.0.1:8787/api/sessions/$env:DECK_SESSION_NAME/project\"" in ctx
+        assert "from=\"pc-box/$env:DECK_SESSION_NAME\"" in ctx
+        assert "ConvertTo-Json -Compress" in ctx
+        assert "@'" in ctx
+        assert "curl -s" not in ctx
+        assert "'\"$DECK_SESSION_NAME\"'" not in ctx
+
+    # Claude Code on Windows runs its Bash tool in Git Bash, and WSL sessions run inside Linux bash.
+    assert "curl -s http://127.0.0.1:8787/api/agent/sessions/NAME/send" in agents.deck_context("claude")
+    assert "curl -s http://127.0.0.1:8787/api/agent/sessions/NAME/send" in agents.deck_context("codex", wsl=True)
+
+    # build_argv forwards wsl=True so a WSL session on Windows receives POSIX curl commands in its context file.
+    b = buttons.clean_button({"label": "wsl-codex", "type": "codex", "text": "hi", "wsl": True})
+    agents.build_argv({**b, "session": "deck-wsl-1"})
+    wsl_note = (config.DATA / "deck-wsl-1-context.md").read_text(encoding="utf-8")
+    assert "curl -s http://127.0.0.1:8787/api/agent/sessions/NAME/send" in wsl_note
+    b_win = buttons.clean_button({"label": "win-codex", "type": "codex", "text": "hi", "wsl": False})
+    agents.build_argv({**b_win, "session": "deck-win-1"})
+    win_note = (config.DATA / "deck-win-1-context.md").read_text(encoding="utf-8")
+    assert "irm -Method Post http://127.0.0.1:8787/api/agent/sessions/NAME/send" in win_note

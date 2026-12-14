@@ -121,16 +121,55 @@ Always:
 - Name local files as plain paths, never `file://` Markdown links.
 - If you are stuck (blocked, unsure, or repeating attempts that fail), stop and ask the user instead of guessing or looping.
 - When you ask the user something, use your question tool (AskUserQuestion, ask_question, or Deck's question card) with the choices as options, so they show as buttons; a yes/no question offers Yes and No, and every question includes a way to say no (user 2026-11-15: "deck sessions with a qustions feature should use then presenting options or Yes/No"). Put the context inside the question: Deck hides chat text written just before it.
-- The user's shelf (chat they saved, in folders): `curl -s http://127.0.0.1:{port}/api/shelf/agent` lists it (`?id=ID`: one item, `?all=1`: everything), if they allow agents to read it. Read it when they mention the shelf or a saved item.
+- The user's shelf (chat they saved, in folders): `{shelf_get}` lists it (`?id=ID`: one item, `?all=1`: everything), if they allow agents to read it. Read it when they mention the shelf or a saved item.
 - Do not save, pin, or link deliverables, artifacts, or files to the shelf by default; only use `/api/shelf/pin` or `/api/shelf/link` when the user explicitly asks.
-- When asked to pin a web page (an artifact, docs, a dashboard) to the shelf: `curl -s http://127.0.0.1:{port}/api/shelf/pin -H 'Content-Type: application/json' -d '{{"url": "...", "title": "...", "note": "one line"}}'`. The same url again updates its item; keep one artifact page per project and add `"main": true, "session": "'"$DECK_SESSION_NAME"'", "folder": "<the repo's path>"` to make it the project's main page.
-- Post a card to the user's Board (Deck's first view) when something is worth a glance: `curl -s http://127.0.0.1:{port}/api/board -H 'Content-Type: application/json' -d '{{"kind": "...", "title": "...", "text": "...", "session": "'"$DECK_SESSION_NAME"'"}}'`. Kinds: note (short Markdown text), link (`url`, title optional), list (one item per line of text), status (a run's progress: title and one line), alert (needs the user). Add `"key": "..."` to update that card instead of adding one. Each project has one status card, `"kind": "status", "key": "status-<repo folder name>"`, shared by every session in it: update it (title: the repo, text: where things stand, 30 words max) after each large step of your work.
+- When asked to pin a web page (an artifact, docs, a dashboard) to the shelf: `{pin_cmd}`. The same url again updates its item; keep one artifact page per project and add `{pin_main}` to make it the project's main page.
+- Post a card to the user's Board (Deck's first view) when something is worth a glance: `{board_cmd}`. Kinds: note (short Markdown text), link (`url`, title optional), list (one item per line of text), status (a run's progress: title and one line), alert (needs the user). Add `{board_key}` to update that card instead of adding one. Each project has one status card, `{board_status}`, shared by every session in it: update it (title: the repo, text: where things stand, 30 words max) after each large step of your work.
 - Shelf, Board and pin calls answer with the saved item (its `id`). A 503 with `"retry": true` means Deck's main copy is out of reach from this host: nothing was saved, so retry in a few seconds; never report an item as added without its `id`.
-- When asked to put a file on the shelf to read or edit in Deck (a paper's source, its PDF), link the file itself rather than copying it: `curl -s http://127.0.0.1:{port}/api/shelf/link -H 'Content-Type: application/json' -d '{{"path": "<full path>", "title": "...", "session": "'"$DECK_SESSION_NAME"'"}}'`. The reader shows it live; your edits (and rebuilds) show in the reader within seconds.
-- When you start working in a project's repo, outside the folder you started in, tell Deck (its main-page bar follows): `curl -s -X PUT http://127.0.0.1:{port}/api/sessions/$DECK_SESSION_NAME/project -H 'Content-Type: application/json' -d '{{"folder": "<the repo's path>"}}'`.
-- The user's other sessions, on this host and their other hosts, if the user allows it: `curl -s http://127.0.0.1:{port}/api/agent/sessions` lists them, `/api/agent/sessions/NAME` reads one's recent output (another host's: `/peer/HOST/api/agent/sessions/NAME`), and `curl -s http://127.0.0.1:{port}/api/agent/sessions/NAME/send -H 'Content-Type: application/json' -d '{{"text": "...", "from": "{host}/'"$DECK_SESSION_NAME"'"}}'` messages it (same /peer/HOST prefix for another host). Message another session only for a clear handoff or when the user asks; answer an agent's message only if it asks you something.{notes}"""
+- When asked to put a file on the shelf to read or edit in Deck (a paper's source, its PDF), link the file itself rather than copying it: `{link_cmd}`. The reader shows it live; your edits (and rebuilds) show in the reader within seconds.
+- When you start working in a project's repo, outside the folder you started in, tell Deck (its main-page bar follows): `{project_cmd}`.
+- The user's other sessions, on this host and their other hosts, if the user allows it: `{sessions_get}` lists them, `/api/agent/sessions/NAME` reads one's recent output (another host's: `/peer/HOST/api/agent/sessions/NAME`), and `{send_cmd}` messages it (same /peer/HOST prefix for another host).{ps_note} Message another session only for a clear handoff or when the user asks; answer an agent's message only if it asks you something.{notes}"""
 # Only when the machine notes repo has agent instructions (DECK_NOTES/AGENTS.md).
 NOTES_LINE = "\n- Machine facts and admin notes live in {path}: follow its AGENTS.md and record any admin change there."
+
+
+def _pwsh_call(url: str, body: str, *, method: str = "Post") -> str:
+    return (f"irm -Method {method} {url} -ContentType 'application/json; charset=utf-8' "
+            f"-Body (@{{{body}}} | ConvertTo-Json -Compress)")
+
+
+def _context_cmds(host: str, port: str, *, pwsh: bool) -> dict[str, str]:
+    base = f"http://127.0.0.1:{port}"
+    if pwsh:
+        return {
+            "shelf_get": f"irm {base}/api/shelf/agent",
+            "pin_cmd": _pwsh_call(f"{base}/api/shelf/pin", "url='...'; title='...'; note='one line'"),
+            "pin_main": "main=$true; session=$env:DECK_SESSION_NAME; folder='<the repo path>'",
+            "board_cmd": _pwsh_call(f"{base}/api/board", "kind='...'; title='...'; text='...'; session=$env:DECK_SESSION_NAME"),
+            "board_key": "key='...'",
+            "board_status": "kind='status'; key='status-<repo folder name>'",
+            "link_cmd": _pwsh_call(f"{base}/api/shelf/link", "path='<full path>'; title='...'; session=$env:DECK_SESSION_NAME"),
+            "project_cmd": _pwsh_call(f'"{base}/api/sessions/$env:DECK_SESSION_NAME/project"',
+                                      "folder='<the repo path>'", method="Put"),
+            "sessions_get": f"irm {base}/api/agent/sessions",
+            "send_cmd": _pwsh_call(f"{base}/api/agent/sessions/NAME/send",
+                                   f"text='...'; from=\"{host}/$env:DECK_SESSION_NAME\""),
+            "ps_note": (" On PowerShell, for quotes or newlines in text, assign `$t = @'` ... `'@` on its own lines first "
+                        "and pass `text=$t`."),
+        }
+    return {
+        "shelf_get": f"curl -s {base}/api/shelf/agent",
+        "pin_cmd": f"curl -s {base}/api/shelf/pin -H 'Content-Type: application/json' -d '{{\"url\": \"...\", \"title\": \"...\", \"note\": \"one line\"}}'",
+        "pin_main": '"main": true, "session": "\'"$DECK_SESSION_NAME"\'", "folder": "<the repo\'s path>"',
+        "board_cmd": f"curl -s {base}/api/board -H 'Content-Type: application/json' -d '{{\"kind\": \"...\", \"title\": \"...\", \"text\": \"...\", \"session\": \"'\"$DECK_SESSION_NAME\"'\"}}'",
+        "board_key": '"key": "..."',
+        "board_status": '"kind": "status", "key": "status-<repo folder name>"',
+        "link_cmd": f"curl -s {base}/api/shelf/link -H 'Content-Type: application/json' -d '{{\"path\": \"<full path>\", \"title\": \"...\", \"session\": \"'\"$DECK_SESSION_NAME\"'\"}}'",
+        "project_cmd": f"curl -s -X PUT {base}/api/sessions/$DECK_SESSION_NAME/project -H 'Content-Type: application/json' -d '{{\"folder\": \"<the repo\'s path>\"}}'",
+        "sessions_get": f"curl -s {base}/api/agent/sessions",
+        "send_cmd": f"curl -s {base}/api/agent/sessions/NAME/send -H 'Content-Type: application/json' -d '{{\"text\": \"...\", \"from\": \"{host}/'\"$DECK_SESSION_NAME\"'\"}}'",
+        "ps_note": "",
+    }
 
 
 def notes_files() -> list[str]:
@@ -164,7 +203,7 @@ def _native_infra(kind: str) -> bool:
             return False
 
 
-def deck_context(kind: str = "") -> str:
+def deck_context(kind: str = "", *, wsl: bool = False) -> str:
     notes, repo = "", config.NOTES
     if (repo / "AGENTS.md").exists():
         notes = NOTES_LINE.format(path=config.shorten_home(repo))
@@ -175,11 +214,15 @@ def deck_context(kind: str = "") -> str:
                 except OSError:
                     continue
                 notes += f"\n\n# {name} (from {repo.name}, as of this session's start; follow it)\n\n{text}"
-    return DECK_CONTEXT.format(host=config.HOST_NAME, notes=notes, port=os.environ.get("DECK_PORT", "8787"))
+    port = os.environ.get("DECK_PORT", "8787")
+    # Windows native agents (Codex, Gemini, Pi, OpenCode, ACP) run commands in PowerShell; Claude Code uses Git Bash,
+    # and WSL sessions run inside Linux bash.
+    pwsh = config.WINDOWS and not wsl and kind != "claude"
+    return DECK_CONTEXT.format(host=config.HOST_NAME, notes=notes, **_context_cmds(config.HOST_NAME, port, pwsh=pwsh))
 
 
-def _context_text(kind: AgentKind, *, computer: bool) -> str:
-    text = deck_context(kind)
+def _context_text(kind: AgentKind, *, computer: bool, wsl: bool = False) -> str:
+    text = deck_context(kind, wsl=True) if wsl else deck_context(kind)
     if computer and not SPECS[kind].computer_home and (cfg := computer_config()):
         text += "\n\n" + computer_mcp.instructions(cfg)
     return text
@@ -484,11 +527,11 @@ def computer_args(kind: str) -> list[str]:
 
 # ---- how each agent is started ----
 
-def context_args(s: AgentSpec, session: str, *, computer: bool) -> list[str]:
+def context_args(s: AgentSpec, session: str, *, computer: bool, wsl: bool = False) -> list[str]:
     """Tell the agent it is in a Deck session (env vars alone are invisible to it)."""
     if s.context == "env":
         return []
-    note = _write_note(f"{session}-context.md", _context_text(s.id, computer=computer))
+    note = _write_note(f"{session}-context.md", _context_text(s.id, computer=computer, wsl=wsl))
     match s.context:
         case "deck-context":  # a file the app-server or ACP bridge reads: the context can outgrow a command line
             cmd = acp_command() if s.id == "acp" else ""
@@ -499,14 +542,14 @@ def context_args(s: AgentSpec, session: str, *, computer: bool) -> list[str]:
             return ["--append-system-prompt", note]
 
 
-def env_prefix(kind: str, session: str, *, computer: bool) -> list[str]:
+def env_prefix(kind: str, session: str, *, computer: bool, wsl: bool = False) -> list[str]:
     """Per-agent environment variables stripped and applied by bridges.split_env."""
     if kind == "pi":
         return ["env", f"DECK_COMPUTER_MCP={computer_mcp_file()[0].as_posix()}"] if computer else []
     if kind != "opencode":
         return []
     cfg: dict[str, Any] = {"instructions": [_write_note(f"{session}-opencode-context.md",
-                                                        _context_text("opencode", computer=computer))]}
+                                                        _context_text("opencode", computer=computer, wsl=wsl))]}
     mcp: dict[str, Any] = {}
     pw = config.HOME / ".config" / "playwright-mcp.json"
     if pw.exists():
@@ -568,20 +611,21 @@ def build_argv(b: dict[str, Any]) -> list[str]:
     computer, clean = bool(b.get("computer")), bool(b.get("clean"))
     custom_bin = str(b.get("bin") or "").strip()
     session = str(b.get("session") or b.get("id") or "session")
+    wsl = bool(b.get("wsl")) and config.WINDOWS
     args = [*(["--clean"] if clean else []), *(["--bin", custom_bin] if custom_bin else []),
-            *([] if clean else context_args(s, session, computer=computer)),
+            *([] if clean else context_args(s, session, computer=computer, wsl=wsl)),
             *(["-e", str(PI_NAME)] if kind == "pi" and not clean else []),
             *(s.yolo if b.get("yolo") else ()), *_model_effort(s, b), *b.get("extra", []),
             *(computer_args(kind) if computer and not clean else [])]
     resume = "1" if b.get("resume") else "0"
-    if b.get("wsl") and config.WINDOWS:
+    if wsl:
         wsl_cwd = str(b.get("wsl_cwd") or b.get("cwd") or "~").strip() or "~"
         return [sys.executable, str(CHAT_BRIDGE), "wsl", str(config.CHAT_DIR), session, wsl_cwd,
                 "--", kind, resume, text, "--", *args]
     # Run detached by deck/bridges.py, not in tmux. Windows: natively; elsewhere through login bash for user PATH.
     bridge = [sys.executable, str(CHAT_BRIDGE), kind, str(config.CHAT_DIR), session, resume, text, "--", *args]
     login = [] if config.WINDOWS else [config.BASH, "-lc", 'exec "$@"', "deck"]
-    prefix = [] if clean else env_prefix(kind, session, computer=computer)
+    prefix = [] if clean else env_prefix(kind, session, computer=computer, wsl=wsl)
     return [*prefix, *login, *bridge]
 
 

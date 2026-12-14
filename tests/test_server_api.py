@@ -410,6 +410,26 @@ async def test_agent_session_send_passes_now_and_plugin_ui_escapes_errors(client
     assert r.status == 200
     assert cmds == [("s1", {"t": "say", "text": "ping", "from": "agent in me/s0", "now": True})]
 
+    r_bom = await client.post(
+        "/api/agent/sessions/s1/send",
+        data='\ufeff{"text": "bom ping", "from": "me/s0"}'.encode(),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    assert r_bom.status == 200
+    assert cmds[-1] == ("s1", {"t": "say", "text": "bom ping", "from": "agent in me/s0", "now": True})
+
+    r_bad = await client.post("/api/agent/sessions/s1/send", data=b"{text: mangled}")
+    assert r_bad.status == 400
+    assert "ConvertTo-Json -Compress" in (await r_bad.json())["error"]
+
+    r_board = await client.post(
+        "/api/board",
+        data='\ufeff{"kind": "note", "title": "BOM", "text": "ok"}'.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_board.status == 200
+    assert (await r_board.json())["title"] == "BOM"
+
     async def boom(*_a, **_kw):
         raise plugin_mgr.McpError("bad <script>alert(1)</script>")
 

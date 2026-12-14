@@ -382,8 +382,8 @@ def _parse_agent_send_body(body: Any, name: str) -> tuple[str, str]:
     if not isinstance(body, dict):
         raise ValueError(
             'the body isn\'t a JSON object like {"text": "...", "from": "HOST/SESSION"}. PowerShell drops the quotes in '
-            "curl.exe -d's JSON: use Invoke-RestMethod -Method Post -ContentType application/json -Uri URL "
-            "-Body (@{text='...'; from=\"HOST/$env:DECK_SESSION_NAME\"} | ConvertTo-Json)")
+            "curl.exe -d's JSON: use irm -Method Post URL -ContentType 'application/json; charset=utf-8' "
+            "-Body (@{text='...'; from=\"HOST/$env:DECK_SESSION_NAME\"} | ConvertTo-Json -Compress)")
     bd = cast(dict[str, Any], body)
     text = str(bd.get("text", "")).strip()
     frm = " ".join(str(bd.get("from") or "").replace("]", ")").split())[:80]
@@ -402,7 +402,7 @@ async def agent_session_send(request: web.Request) -> web.Response:
     if not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound(text=f"no session {name}\n")
     try:
-        raw = await request.json()
+        raw = json.loads((await request.read()).decode("utf-8-sig"))
     except ValueError:
         raw = None
     try:

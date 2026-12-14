@@ -98,7 +98,7 @@ async def _proxy_ws(request: web.Request, base: str, tail: str, headers: dict[st
     ws_timeout = cast(Any, aiohttp).ClientWSTimeout(ws_close=5) if hasattr(aiohttp, "ClientWSTimeout") else 5
     try:
         up = await request.app["peer_http"].ws_connect(
-            url, params=request.query, headers=headers, heartbeat=25, max_msg_size=0,
+            url, params=request.query, headers=headers, heartbeat=25, max_msg_size=0, compress=15,
             timeout=ws_timeout, **({"protocols": protos} if protos else {}),
         )
     except (TimeoutError, aiohttp.ClientError, OSError):

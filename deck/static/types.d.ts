@@ -30,6 +30,7 @@ type ChatEvent = { ts?: number } & (
   | { t: "btw"; id: string; q?: string; text?: string; status?: BtwStatus }
   | { t: "btw_delta"; id: string; d: string }
   | { t: "btw_dismiss"; id: string }
+  | { t: "sync"; seen: number }
 );
 type EventOf<T extends ChatEvent["t"]> = Extract<ChatEvent, { t: T }>;
 

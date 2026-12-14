@@ -91,17 +91,99 @@ async def _handle_chat_ws_msg(request: web.Request, name: str, m: dict[str, Any]
             return
 
 
+def _parse_chat_segment(raw: list[str]) -> list[tuple[str, dict[str, Any] | None]]:
+    parsed: list[tuple[str, dict[str, Any] | None]] = []
+    last_clear = 0
+    for i, s in enumerate(raw):
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            parsed.append((s, None))
+            continue
+        ev = obj if isinstance(obj, dict) else None
+        parsed.append((s, ev))
+        if ev and ev.get("t") == "clear":
+            last_clear = i
+    return parsed[last_clear:]
+
+
+def _index_chat_segment(seg: list[tuple[str, dict[str, Any] | None]]) -> dict[str, Any]:
+    first_msg: dict[str, int] = {}
+    last_msg: dict[str, int] = {}
+    last_tool: dict[str, int] = {}
+    unqueued: set[str] = set()
+    last_of = {"status": -1, "steps": -1, "state": -1}
+    for i, (_, ev) in enumerate(seg):
+        if not ev:
+            continue
+        t = ev.get("t")
+        if t in ("msg", "delta") and isinstance(ev.get("m"), str):
+            first_msg.setdefault(ev["m"], i)
+            if t == "msg":
+                last_msg[ev["m"]] = i
+        elif t == "tool_end" and isinstance(ev.get("id"), str):
+            last_tool[ev["id"]] = i
+        elif t in last_of:
+            last_of[t] = i
+        elif t == "unqueued" and isinstance(ev.get("id"), str):
+            unqueued.add(ev["id"])
+    place_msg = {first_msg[m]: seg[idx][0] for m, idx in last_msg.items()}
+    return {"place_msg": place_msg, "last_msg": last_msg, "last_tool": last_tool,
+            "last_of": last_of, "unqueued": unqueued}
+
+
+def _drop_chat_event(i: int, ev: dict[str, Any], idx: dict[str, Any]) -> bool:
+    t = ev.get("t")
+    if t in ("msg", "delta") and isinstance(ev.get("m"), str):
+        return ev["m"] in idx["last_msg"]
+    if t == "tool_end" and isinstance(ev.get("id"), str):
+        return idx["last_tool"].get(ev["id"]) != i
+    if t in ("status", "steps"):
+        return i != idx["last_of"][t]
+    if t == "state":
+        return i != idx["last_of"]["state"] and not ev.get("ts")
+    if t in ("queued", "unqueued") and isinstance(ev.get("id"), str):
+        return ev["id"] in idx["unqueued"]
+    return False
+
+
+def compact_chat_lines(lines: list[bytes]) -> list[str]:
+    """Drop superseded events from a full-log replay while preserving DOM order and exact line count."""
+    raw = [x.decode("utf-8", "replace") for x in lines if x.strip()]
+    total = len(raw)
+    if total <= 1:
+        return raw
+    seg = _parse_chat_segment(raw)
+    idx = _index_chat_segment(seg)
+    place_msg = idx["place_msg"]
+    out: list[str] = []
+    for i, (s, ev) in enumerate(seg):
+        if i in place_msg:
+            out.append(place_msg[i])
+        elif not ev or not _drop_chat_event(i, ev, idx):
+            out.append(s)
+    if len(out) < total:
+        out.append(json.dumps({"t": "sync", "seen": total}, separators=(",", ":")))
+    return out
+
+
 async def terminal_chat(ws: web.WebSocketResponse, request: web.Request, name: str,
-                        log: str = "", seen: str = "") -> web.WebSocketResponse:
+                        log: str = "", seen: str = "", compact: bool = False) -> web.WebSocketResponse:
     path = config.CHAT_DIR / f"{name}.jsonl"
 
     async def follow() -> None:
         pos = await asyncio.to_thread(chat_resume_at, path, log, seen)
         buf = b""
         while not ws.closed:
+            pos_before = pos
             pos, buf, lines = await asyncio.to_thread(_read_chat_delta, path, pos, buf)
             if lines:
-                await ws.send_str("[" + ",".join(x.decode("utf-8", "replace") for x in lines if x.strip()) + "]")
+                if compact and (pos_before == 0 or pos < pos_before):
+                    items = await asyncio.to_thread(compact_chat_lines, lines)
+                else:
+                    items = [x.decode("utf-8", "replace") for x in lines if x.strip()]
+                if items:
+                    await ws.send_str("[" + ",".join(items) + "]")
             await asyncio.sleep(0.1)
 
     task = asyncio.get_running_loop().create_task(follow())
@@ -295,10 +377,13 @@ async def terminal(request: web.Request) -> web.WebSocketResponse:
     name = request.match_info["name"]
     if not sessions.valid_session_name(name) or not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound()
-    ws = web.WebSocketResponse(heartbeat=25)
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=0)
     await ws.prepare(request)
     if request.query.get("mode") == "chat":
-        return await terminal_chat(ws, request, name, request.query.get("log", ""), request.query.get("from", ""))
+        return await terminal_chat(
+            ws, request, name, request.query.get("log", ""), request.query.get("from", ""),
+            compact=request.query.get("compact") == "1",
+        )
     if sessions.bridges.exists(name):
         await ws.close(code=4004, message=b"chat session: no terminal")
         return ws

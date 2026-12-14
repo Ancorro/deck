@@ -680,7 +680,7 @@ function openChatSocket(v, name) {
   clearTimeout(v === S.chatView ? S.reconnectTimer : v.reconnectTimer);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const more = v.log ? `&log=${v.log}&from=${v.seen || 0}` : "";
-  const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}?mode=chat${more}`);
+  const socket = new WebSocket(`${proto}://${location.host}${wsPath(name)}?mode=chat&compact=1${more}`);
   v.socket = socket;
   if (S.chatView === v) S.ws = socket;
   socket.onopen = () => { if (v.socket === socket) flushChatOutbox(v); };
@@ -720,12 +720,20 @@ let liveDirty = null;
 function trackBatchSeen(v, evs) {
   /** @type {Map<string, number>} */
   const last = new Map();
+  /** @type {Map<string, number>} */
+  const lastTool = new Map();
+  let lastStatus = -1, lastSteps = -1, hasState = false;
   evs.forEach((ev, i) => {
+    if (ev.t === "sync") { v.seen = ev.seen; return; }
     if (ev.t === "msg") last.set(ev.m, i);
+    else if (ev.t === "tool_end") lastTool.set(ev.id, i);
+    else if (ev.t === "status") lastStatus = i;
+    else if (ev.t === "steps") lastSteps = i;
+    else if (ev.t === "state") hasState = true;
     if (ev.t === "clear" && ev.log) { v.log = ev.log; v.seen = 0; }
     v.seen = (v.seen || 0) + 1;
   });
-  return last;
+  return { last, lastTool, lastStatus, lastSteps, hasState };
 }
 
 const BTW_EVENTS = new Set(["btw", "btw_delta", "btw_dismiss", "clear"]);
@@ -736,18 +744,24 @@ function parseEvents(data) {
   return /** @type {ChatEvent[]} */ (raw);
 }
 
-/** @param {ChatView} v @param {string} data @param {boolean} shown */
-function drawChatBatch(v, data, shown) {
+/** @param {ChatEvent} ev @param {number} i @param {ReturnType<typeof trackBatchSeen>} idx */
+function shouldSkipBatchEvent(ev, i, idx) {
+  if (ev.t === "delta") return idx.last.has(ev.m);
+  if (ev.t === "tool_end") return idx.lastTool.get(ev.id) !== i;
+  if (ev.t === "status") return i !== idx.lastStatus;
+  return ev.t === "steps" && i !== idx.lastSteps;
+}
+
+/** @param {ChatEl} b */
+function pinQueuedToEnd(b) {
+  for (const q of b.querySelectorAll(".cqueued")) if (q !== b.lastElementChild) b.append(q);
+}
+
+/** @param {ChatView} v @param {ChatEvent[]} evs @param {ReturnType<typeof trackBatchSeen>} idx @param {{ shown: boolean; stick: boolean }} opts */
+function finishChatBatch(v, evs, idx, { shown, stick }) {
   const b = /** @type {ChatEl} */ (v.box);
-  const stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60;
-  const evs = parseEvents(data);
-  const last = trackBatchSeen(v, evs);
-  chatBatch = true;
-  liveDirty = new Set();
-  try {
-    evs.forEach((ev, i) => chatEvent(v, ev.t === "msg" && last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev));
-    for (const blk of liveDirty) if (blk.isConnected) renderLiveProse(blk);
-  } finally { chatBatch = false; liveDirty = null; }
+  pinQueuedToEnd(b);
+  if (idx.hasState) { paneOfView(v)?.syncWorking(); renderLiveSteps(v); }
   if (evs.some((ev) => BTW_EVENTS.has(ev.t))) renderBtw(v);
   foldOldSteps(b);
   if (!shown) return;
@@ -755,6 +769,24 @@ function drawChatBatch(v, data, shown) {
   else if (v.turn) turnBar(v.turn, v);
   if (stick) chatToEnd(b);
   paneOfView(v)?.syncToLatest();
+}
+
+/** @param {ChatView} v @param {string} data @param {boolean} shown */
+function drawChatBatch(v, data, shown) {
+  const b = /** @type {ChatEl} */ (v.box);
+  const stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60;
+  const evs = parseEvents(data);
+  const idx = trackBatchSeen(v, evs);
+  chatBatch = true;
+  liveDirty = new Set();
+  try {
+    evs.forEach((ev, i) => {
+      if (shouldSkipBatchEvent(ev, i, idx)) return;
+      chatEvent(v, ev.t === "msg" && idx.last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev);
+    });
+    for (const blk of liveDirty) if (blk.isConnected) renderLiveProse(blk);
+  } finally { chatBatch = false; liveDirty = null; }
+  finishChatBatch(v, evs, idx, { shown, stick });
 }
 
 /** @param {ChatView} v @param {string} m */
@@ -1436,9 +1468,11 @@ function handleState(v, ev) {
   v.working = ev.s === "working";
   if (v.working) clearChatFailure(v); else syncChatFailure(v);
   v.status.hidden = !v.working;
-  paneOfView(v)?.syncWorking();
-  renderLiveSteps(v);
-  if (stopped && !chatBatch) void refreshGit();
+  if (!chatBatch) {
+    paneOfView(v)?.syncWorking();
+    renderLiveSteps(v);
+    if (stopped) void refreshGit();
+  }
   if (!v.working && ev.ts) stampTurnEnd(v, ev.ts);
 }
 /** @type {{ [K in ChatEvent["t"]]: (v: ChatView, ev: EventOf<K>) => void }} */
@@ -1484,6 +1518,7 @@ const EVENT_HANDLERS = {
   answered(v, ev) { for (const c of v.box.querySelectorAll(`.cask[data-id="${CSS.escape(ev.id)}"]`)) askDone(/** @type {HTMLElement} */ (c), ev.choice || "", ev.how); },
   queued: handleQueued,
   unqueued(v, ev) { v.box.querySelector(`.cqueued[data-id="${CSS.escape(ev.id)}"]`)?.remove(); },
+  sync() {},
 };
 
 /** @param {ChatView} v @param {number} n */
@@ -1515,7 +1550,7 @@ function groupTurn(v, ev) {
     if (!chatBatch) turnBar(n, v);
   }
   if (v.turn && TURN_CONTENT_EVENTS.has(ev.t)) { tagTurnParts(v, v.turn); if (!chatBatch) turnBar(v.turn, v); }
-  for (const q of box.querySelectorAll(".cqueued")) if (q !== box.lastElementChild) box.append(q);
+  if (!chatBatch) for (const q of box.querySelectorAll(".cqueued")) if (q !== box.lastElementChild) box.append(q);
 }
 
 /** @param {ChatView} v @param {ChatEvent} ev */

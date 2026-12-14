@@ -727,7 +727,13 @@ function renderAccent() {
 }
 $("#guidebtn").onclick = () => { $("#guide").showModal(); $("#guide").scrollTop = 0; };
 $("#apkbtn").hidden = !!window.Capacitor || !/Android/i.test(navigator.userAgent);
-$("#appbtn").hidden = !window.Capacitor;
+$("#appbtn").hidden = true;
+if (window.Capacitor) {
+  void Promise.resolve()
+    .then(() => window.Capacitor?.Plugins?.Hosts?.info?.())
+    .then((r) => { $("#appbtn").hidden = !!r?.playStore; })
+    .catch(() => { $("#appbtn").hidden = false; });
+}
 $("#appbtn").onclick = async () => {
   $("#applinkurl").value = ""; $("#applinkerr").textContent = "";
   $("#applink").showModal();

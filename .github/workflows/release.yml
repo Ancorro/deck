@@ -21,6 +21,10 @@ on:
         description: Also build the phone app (APK)
         type: boolean
         default: false
+      aab:
+        description: Also build the Play Store bundle (AAB) with the phone app
+        type: boolean
+        default: false
       version:
         description: Version for a manual APK (e.g. 0.3.1; its versionCode must exceed the installed app's, so 0.0.1 never installs over a release)
         type: string
@@ -97,7 +101,7 @@ jobs:
 
   # The phone app with no host list (app/build.sh, DECK_APP_VERSION). The runner image has the Android SDK and NDK.
   apk:
-    if: inputs.apk || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.apk || inputs.aab || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,8 +120,10 @@ jobs:
           KS: "${{ secrets.DECK_KEYSTORE_B64 }}"
           DECK_KEYSTORE_PASS: "${{ secrets.DECK_KEYSTORE_PASS }}"
           DECK_APP_VERSION: "${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || '0.0.1' }}"
+          BUILD_AAB: "${{ inputs.aab }}"
         run: |
           if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/deck.keystore"; export DECK_KEYSTORE="$RUNNER_TEMP/deck.keystore"; fi
+          if [ "$BUILD_AAB" = "true" ] || { [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -n "$KS" ]; }; then export DECK_BUILD_AAB=1; fi
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" CARGO="$(command -v cargo)"
           app/build.sh
           [ -n "$KS" ] && touch dist/signed || true

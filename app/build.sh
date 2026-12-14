@@ -5,6 +5,8 @@
 # DECK_APP_VERSION (e.g. 0.2.0, set by the release workflow): a public build instead: no host list, that version, and
 # release-signed with DECK_KEYSTORE (password in DECK_KEYSTORE_PASS, alias DECK_KEY_ALIAS, default deck) when given,
 # else debug-signed. Written to ../dist/deck-<version>.apk, not published at /static/deck.apk.
+# DECK_APP_ID overrides applicationId (default dev.deck.app). DECK_BUILD_AAB=1 (with DECK_APP_VERSION) also builds
+# ../dist/deck-<version>.aab (signed with jarsigner if DECK_KEYSTORE is set) and ../dist/play-assets/.
 set -euo pipefail
 cd "$(dirname "$0")"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/sdk}"
@@ -21,6 +23,13 @@ print(json.dumps([{"name": h["name"], "url": h["url"]} for h in settings.hosts()
 [ -d node_modules ] || npm install --no-audit --no-fund -s
 [ -d android ] || npx cap add android
 npx cap sync android
+if [ -n "$VERSION" ] && [ "${DECK_BUILD_AAB:-0}" = "1" ]; then
+  python3 make-icons.py --play-assets ../dist/play-assets
+else
+  python3 make-icons.py
+fi
+APP_ID="${DECK_APP_ID:-dev.deck.app}"
+sed -i -E "s/applicationId \"[^\"]*\"/applicationId \"$APP_ID\"/" android/app/build.gradle
 # Our native code: MainActivity (plugins on host pages too), the Dictation and Tunnel plugins (app/native/).
 cp native/*.java android/app/src/main/java/dev/deck/app/
 # The iroh tunnel (Rust, ../tunnel) as libdeck_tunnel.so. 64-bit ARM phones only; DECK_ABIS="arm64-v8a x86_64" adds
@@ -29,6 +38,27 @@ export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sor
 ABIS=(); for a in ${DECK_ABIS:-arm64-v8a}; do ABIS+=(-t "$a"); done
 rm -rf android/app/src/main/jniLibs  # an earlier emulator build's x86_64 library must not ship in a phone build
 (cd ../tunnel && "${CARGO:-$HOME/.cargo/bin/cargo}" ndk -q "${ABIS[@]}" --platform 24 -o ../app/android/app/src/main/jniLibs build --release --lib)
+python3 -c '
+import glob, struct, sys
+for p in sorted(glob.glob("android/app/src/main/jniLibs/*/libdeck_tunnel.so")):
+    d = open(p, "rb").read()
+    if d[:4] != b"\x7fELF":
+        continue
+    ei_class, ei_data = d[4], d[5]
+    end = "<" if ei_data == 1 else ">"
+    if ei_class == 2:
+        phoff, phentsize, phnum = struct.unpack_from(end + "Q14xHH", d, 32)
+        for i in range(phnum):
+            ptype, p_align = struct.unpack_from(end + "I44xQ", d, phoff + i * phentsize)
+            if ptype == 1 and p_align != 0x4000:
+                print(f"WARNING: {p} PT_LOAD align={hex(p_align)} (expected 0x4000 for 16 KB pages)", file=sys.stderr)
+    elif ei_class == 1:
+        phoff, phentsize, phnum = struct.unpack_from(end + "I10xHH", d, 28)
+        for i in range(phnum):
+            ptype, p_align = struct.unpack_from(end + "I24xI", d, phoff + i * phentsize)
+            if ptype == 1 and p_align != 0x4000:
+                print(f"WARNING: {p} PT_LOAD align={hex(p_align)} (expected 0x4000 for 16 KB pages)", file=sys.stderr)
+'
 # Portrait only: the app never rotates. android/ is generated, so set it on every build.
 M=android/app/src/main/AndroidManifest.xml
 grep -q 'screenOrientation' "$M" || sed -i 's|android:name=".MainActivity"|android:name=".MainActivity"\n            android:screenOrientation="portrait"|' "$M"
@@ -74,3 +104,17 @@ else
   echo "No DECK_KEYSTORE: debug-signed"
 fi
 echo "APK: $(du -h "$OUT" | cut -f1) at dist/${OUT##*/}"
+if [ "${DECK_BUILD_AAB:-0}" = "1" ]; then
+  AAB_OUT="../dist/deck-${VERSION#v}.aab"
+  (cd android && ./gradlew -q bundleRelease)
+  AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+  [ -f "$AAB_SRC" ] || AAB_SRC="android/app/build/outputs/bundle/release/app-release-unsigned.aab"
+  cp "$AAB_SRC" "$AAB_OUT"
+  if [ -n "${DECK_KEYSTORE:-}" ]; then
+    jarsigner -keystore "$DECK_KEYSTORE" -storepass:env DECK_KEYSTORE_PASS \
+      "$AAB_OUT" "${DECK_KEY_ALIAS:-deck}"
+  else
+    echo "No DECK_KEYSTORE: AAB is unsigned"
+  fi
+  echo "AAB: $(du -h "$AAB_OUT" | cut -f1) at dist/${AAB_OUT##*/}"
+fi

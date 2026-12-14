@@ -67,7 +67,8 @@ test('App in the phone app asks for a browser link instead of downloading in the
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   assert.match(html, /<button type="button" id="appbtn" hidden class="setrow link">App /);
   assert.match(html, /<dialog id="applink">/);
-  assert.match(source, /\$\("#appbtn"\)\.hidden = !window\.Capacitor;/);
+  assert.match(source, /\$\("#appbtn"\)\.hidden = true;/);
+  assert.match(source, /window\.Capacitor\?\.Plugins\?\.Hosts\?\.info\?\.\(\)/);
   assert.match(source, /api\("POST", "\/api\/app\/link"\)/);
   const java = fs.readFileSync(path.join(__dirname, '../app/native/MainActivity.java'), 'utf8');
   assert.match(java, /setDownloadListener/);

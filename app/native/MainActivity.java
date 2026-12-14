@@ -3,6 +3,7 @@ package dev.deck.app;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
 import com.getcapacitor.Bridge;
@@ -10,6 +11,7 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Logger;
 import java.lang.reflect.Method;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 // Copied over the generated MainActivity by build.sh (android/ is generated).
@@ -49,11 +51,29 @@ public class MainActivity extends BridgeActivity {
         // The browser is picked outright: a ts.net link would otherwise come back to this app ("Open supported links").
         WebView view = getBridge().getWebView();
         view.setDownloadListener((url, agent, disposition, mime, length) -> {
+            if (url == null) return;
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            boolean isApk = (path != null && path.toLowerCase(Locale.ROOT).endsWith(".apk"))
+                || "application/vnd.android.package-archive".equalsIgnoreCase(mime);
+            if (isPlayStoreInstall() && isApk) return;
             Intent browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER);
-            browser.setData(Uri.parse(url));
+            browser.setData(uri);
             browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try { startActivity(browser); } catch (Exception e) { Logger.error("Deck: no browser for the download", e); }
         });
+    }
+
+    @SuppressWarnings("deprecation")
+    boolean isPlayStoreInstall() {
+        try {
+            String installer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? getPackageManager().getInstallSourceInfo(getPackageName()).getInstallingPackageName()
+                : getPackageManager().getInstallerPackageName(getPackageName());
+            return "com.android.vending".equals(installer);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @Override

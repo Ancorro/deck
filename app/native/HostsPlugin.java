@@ -2,6 +2,7 @@ package dev.deck.app;
 
 import android.net.Uri;
 import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -33,6 +34,14 @@ public class HostsPlugin extends Plugin {
             ((MainActivity) getActivity()).trust(origins);
             call.resolve();
         });
+    }
+
+    @PluginMethod
+    public void info(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        JSObject res = new JSObject();
+        res.put("playStore", activity != null && activity.isPlayStoreInstall());
+        call.resolve(res);
     }
 
     @Override

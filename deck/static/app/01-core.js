@@ -310,6 +310,15 @@ function trashIcon() {
   return svg;
 }
 
+function archiveIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "ticon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>';
+  return svg;
+}
+
 const ASSETS = /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="deck-assets"]'))?.content;
 /** @type {ReturnType<typeof setInterval> | number} */
 let reloadTimer = 0;
@@ -838,7 +847,7 @@ export {
   $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
   S, onEvent, emitEvent, closestEl, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
-  listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, reloadWhenIdle,
+  listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, archiveIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, tryGet, limit,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag, tryCapture,
   shown, poll, connectLive, liveOn, dropLive, setPulse, render,

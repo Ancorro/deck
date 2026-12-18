@@ -1,10 +1,10 @@
 // @ts-check
 // ---- the tab column: every host's sessions as tabs (folders, drag to arrange, rename, menus), + for a new
-// session, the trash of closed chats ----
+// session, the archive of closed chats ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, agentsOn, api, clearPendingDelete, clearSessionPatch, closestEl, confirmTwice, createDraft,
+  $, AGENT_NAME, AGENT_TYPES, agentsOn, api, archiveIcon, clearPendingDelete, clearSessionPatch, closestEl, confirmTwice, createDraft,
   dropDraft, errText, fullName, getDraft, h, HOME_HOST, hostBase, hostOf, hostRow, ICON, icon, isDraft, markPendingDelete,
-  limit, patchSession, poll, popMenu, readJson, S, startPointerDrag, tint, toast, trashIcon, upsertSession, wide, writeJson,
+  limit, patchSession, poll, popMenu, readJson, S, startPointerDrag, tint, toast, upsertSession, wide, writeJson,
 } from "./01-core.js";
 import { saveState, sessionKey } from "./02-prefs.js";
 import { loadButtons, openEdit, padOpen, press } from "./04-pad.js";
@@ -833,12 +833,9 @@ function renderTabTrash() {
   const q = trashQuery.trim().toLowerCase();
   const filtered = trashItems.filter((it) => trashMatches(it, q));
   $("#tabtrashcount").textContent = String(trashItems.length);
-  const emptyBtn = $("#tabtrashempty");
-  emptyBtn.hidden = !trashItems.length;
-  if (!emptyBtn.dataset.armed) emptyBtn.textContent = trashHost ? `Empty ${hostLabel(trashHost)}` : "Empty trash";
   renderTrashHosts(hosts);
   if (!filtered.length) {
-    $("#tabtrashlist").replaceChildren(h("p", { class: "hint trashempty" }, trashItems.length ? "No matching trashed chats." : "Trash is empty."));
+    $("#tabtrashlist").replaceChildren(h("p", { class: "hint trashempty" }, trashItems.length ? "No matching archived chats." : "Archive is empty."));
     return;
   }
   $("#tabtrashlist").replaceChildren(...filtered.map(trashRow));
@@ -853,19 +850,6 @@ $("#tabtrashq").addEventListener("input", () => {
   trashQuery = $("#tabtrashq").value;
   renderTabTrash();
 });
-$("#tabtrashempty").addEventListener("click", () => void emptyTrash());
-async function emptyTrash() {
-  const btn = $("#tabtrashempty");
-  const targets = trashHost ? [trashHost] : [...new Set(trashItems.map((it) => it.host))];
-  if (!targets.length) return;
-  if (!confirmTwice(btn, trashHost ? `Empty ${hostLabel(trashHost)}?` : `Empty all (${trashItems.length})?`)) return;
-  btn.disabled = true;
-  try {
-    await Promise.all(targets.map((host) => limit(() => api("DELETE", `${hostBase(host)}/api/session-trash`))));
-    await loadTabTrash();
-  } catch (err) { toast(errText(err)); }
-  finally { btn.disabled = false; }
-}
 /** @param {string} host @returns {Promise<TrashItem[] | null>} */
 async function trashOf(host) {
   try {
@@ -884,10 +868,10 @@ async function loadTabTrash() {
   trashItems = lists.flatMap((l) => l ?? []).sort((a, b) => b.deleted - a.deleted);
   $("#tabtrash").hidden = !trashItems.length;
   const btn = $("#tabtrashbtn");
-  btn.title = `Closed chats trash (${trashItems.length})`;
+  btn.title = `Archived chats (${trashItems.length})`;
   btn.replaceChildren(
-    trashIcon(),
-    h("span", { class: "ttlabel" }, "Trash"),
+    archiveIcon(),
+    h("span", { class: "ttlabel" }, "Archive"),
     h("span", { class: "ttcount" }, String(trashItems.length)),
   );
   if ($("#tabtrashdlg").open) renderTabTrash();

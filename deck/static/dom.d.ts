@@ -317,7 +317,6 @@ type DeckIds = {
   "#scriptsempty": "p";
   "#tabtrashdlg": "dialog";
   "#tabtrashcount": "span";
-  "#tabtrashempty": "button";
   "#tabtrashq": "input";
   "#tabtrashhosts": "div";
   "#tabtrashlist": "div";

@@ -264,10 +264,10 @@
       <aside id="padcol" class="shut">
         <button type="button" id="padhead" class="colhead" aria-label="Show or hide the session column"><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
         <div id="chips" hidden></div>
-        <!-- Scripts button above Trash (04-pad.js): opens the Scripts modal (#scriptsdlg) -->
+        <!-- Scripts button above Archive (04-pad.js): opens the Scripts modal (#scriptsdlg) -->
         <div id="padscripts" hidden><button type="button" id="scriptsbtn" class="tabtrashbtn scriptsbtn" aria-label="Scripts" title="Scripts"><svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span class="ttlabel">Scripts</span><span id="scriptscount" class="ttcount" hidden>0</span></button></div>
-        <!-- Closed agent chats (05-tabs.js loadTabTrash): opens the Trash modal -->
-        <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Trash" title="Closed chats trash"></button></div>
+        <!-- Archived agent chats (05-tabs.js loadTabTrash): opens the Archive modal -->
+        <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Archive" title="Archived chats"></button></div>
       </aside>
       <!-- Review view (PC): a document from the shelf beside the chat (11-review.js) -->
       <section id="docpane" hidden>
@@ -947,12 +947,11 @@
 <dialog id="tabtrashdlg" class="trashdlg">
   <form method="dialog">
     <div class="trashhead">
-      <div class="trashtitle"><h2>Closed chats</h2><span id="tabtrashcount" class="trashbadge">0</span></div>
-      <button type="button" id="tabtrashempty" class="ghost small danger" hidden>Empty trash</button>
+      <div class="trashtitle"><h2>Archived chats</h2><span id="tabtrashcount" class="trashbadge">0</span></div>
     </div>
-    <p class="hint">Closed agent chats are kept for 30 days. Restore resumes the conversation.</p>
+    <p class="hint">Archived agent chats are kept for 30 days. Restore resumes the conversation.</p>
     <div class="trashbar">
-      <input id="tabtrashq" type="search" placeholder="Filter by title, folder, or agent…" autocomplete="off" aria-label="Filter trashed chats">
+      <input id="tabtrashq" type="search" placeholder="Filter by title, folder, or agent…" autocomplete="off" aria-label="Filter archived chats">
       <div id="tabtrashhosts" class="trashhosts" hidden></div>
     </div>
     <div id="tabtrashlist" class="trashlist"></div>

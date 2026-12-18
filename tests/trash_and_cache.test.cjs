@@ -10,14 +10,17 @@ const composerJs = fs.readFileSync(path.join(root, "deck/static/app/09-composer.
 const padJs = fs.readFileSync(path.join(root, "deck/static/app/04-pad.js"), "utf8");
 const chatJs = fs.readFileSync(path.join(root, "deck/static/app/07-chat.js"), "utf8");
 
-test("closed-chats trash uses modal dialog instead of inline details drawer", () => {
+test("closed-chats archive uses modal dialog without delete-all button", () => {
   assert.doesNotMatch(html, /<details id="tabtrash"/);
-  assert.match(html, /<button type="button" id="tabtrashbtn"/);
+  assert.match(html, /<button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Archive" title="Archived chats">/);
   assert.match(html, /<dialog id="tabtrashdlg" class="trashdlg">/);
+  assert.match(html, /<h2>Archived chats<\/h2>/);
   assert.match(html, /id="tabtrashq"/);
   assert.match(html, /id="tabtrashhosts"/);
-  assert.match(html, /id="tabtrashempty"/);
+  assert.doesNotMatch(html, /id="tabtrashempty"/);
+  assert.doesNotMatch(tabsJs, /function emptyTrash\(/);
   assert.match(tabsJs, /function renderTabTrash\(\)/);
+  assert.match(tabsJs, /archiveIcon\(\)/);
   assert.match(tabsJs, /\/api\/session-trash`?\)/);
 });
 

@@ -9,7 +9,7 @@ hidden or not installed until you turn it on. Settings are in the page (tap the 
 |---|---|---|---|
 | [Tailscale access](#tailscale-access) | Reach Deck from any browser on your tailnet | `tailscale serve` on the host | Off (the iroh tunnel is used) |
 | [Multi-host iroh](#multi-host-iroh) | Several PCs in one tab list over iroh without Tailscale | `iroh = "<key>"` in `inventory.toml` | Tailscale URL only |
-| [Machine notes](#machine-notes) | A shared git repository of notes every host and agent reads | `DECK_NOTES`, `inventory.toml`, `infra` | Synced via `infra` |
+| [Machine notes](#machine-notes) | A shared git repository of notes every host and agent reads | `DECK_NOTES`, `inventory.toml` | Off until configured |
 | [Phone alerts](#phone-alerts) | A notification when an agent finishes or asks a question | `DECK_NTFY` in `DATA/env` | Off |
 | [Extra agents](#extra-agents) | OpenCode and agy in the `+` picker | Install the agent | Hidden until installed |
 | [Default agent](#default-agent) | `+` starts your usual agent with no picker | Settings → General → New sessions | Off (the picker asks) |
@@ -18,7 +18,7 @@ hidden or not installed until you turn it on. Settings are in the page (tap the 
 | [Agents can see sessions](#agents-can-see-sessions) | Agents list, read and message your other sessions | Settings → General → Advanced → Agents can see sessions | Off |
 | [Agents read the shelf](#agents-read-the-shelf) | Agents read your saved items | The shelf's Agents box | Off |
 | [Screen tab](#screen-tab) | The host's desktop, streamed over VNC | `vnc.json` | Hidden |
-| [Agent browser](#agent-browser) | Headless Chrome for agents, with your logins | `agent-browser.sh` | Not installed |
+| [Agent browser](#agent-browser) | Headless Chrome for agents, with your logins | `~/.config/playwright-mcp.json` | Not installed |
 | [Host dictation](#host-dictation) | Speech-to-text on your own server instead of Google | `DECK_TRANSCRIBE_URL` | Off |
 | [OpenCode sampling](#opencode-sampling) | Sampling settings for OpenCode | Harness → Sampling | Off |
 | [Client-only PC](#client-only-pc) | A PC that controls others but runs no sessions | Settings → General → Advanced → Host sessions on this PC | Off (every PC hosts) |
@@ -44,7 +44,7 @@ Details: [Hosts](guide.md#hosts).
 
 ### Machine notes
 
-A git repository of notes (`infra`, synced via `infra/bin/fleet-sync.py` and `deploy/deck-notes`) that every host keeps (`~/infra` or `DECK_NOTES`). Agents started from Deck are pointed at its `AGENTS.md` and `hosts/<host>.md`, and its `inventory.toml` lists Deck hosts. Details: [Machine notes](guide.md#machine-notes).
+A git repository of notes (`DECK_NOTES`, default `~/deck-notes`, synced by `deploy/deck-notes` using `bin/fleet-sync.py` if present or `git pull --ff-only` otherwise). Agents started from Deck are pointed at its `AGENTS.md` and `hosts/<host>.md`, and its `inventory.toml` lists Deck hosts. Details: [Machine notes](guide.md#machine-notes).
 
 ## Agents
 
@@ -104,12 +104,7 @@ websockify bridge, then describe them in `DATA/vnc.json`. View-only unless Contr
 
 ### Agent browser
 
-Headless Chrome for agents through Playwright MCP (Model Context Protocol), with your site logins.
-
-- Linux: `bash deploy/agents/agent-browser.sh`.
-- Windows: `powershell -ExecutionPolicy Bypass -File deploy\agents\agent-browser.ps1`.
-
-Run `agent-chrome` to sign in to sites once; every agent context then loads those cookies.
+Headless Chrome for agents through Playwright MCP (Model Context Protocol) is configured outside Deck. OpenCode sessions automatically attach it when `~/.config/playwright-mcp.json` exists (pointing `url` at your MCP endpoint, default `http://127.0.0.1:8931/mcp`).
 Details: [Agent browser](guide.md#agent-browser).
 
 ### Host dictation

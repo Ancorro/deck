@@ -174,6 +174,7 @@ def test_bug_button_uses_default_agent_and_its_settings():
     settings.save_settings({"agent": "agy", "model": {"agy": "gemini-4-neon-high", "claude": "haiku"}, "effort": {"agy": "xhigh", "claude": "max"}})
     b = buttons.bug_button("  the Send button does nothing  ")
     assert b["type"] == "agy" and b["cwd"] == str(config.REPO) and b["yolo"] and "the Send button does nothing" in b["text"]
+    assert "repo-guard" not in b["text"] and "commit the fix locally" in b["text"]
     assert "model" not in b and "effort" not in b
     argv = agents.build_argv({**b, "chat": True, "session": "s"})
     assert argv[argv.index("--model") + 1] == "gemini-4-neon-xhigh"
@@ -183,6 +184,25 @@ def test_bug_button_uses_default_agent_and_its_settings():
     assert b_claude["type"] == "claude" and argv_c[argv_c.index("--model") + 1] == "haiku" and argv_c[argv_c.index("--effort") + 1] == "max"
     with pytest.raises(ValueError):
         buttons.bug_button(" ")
+
+
+def test_deck_pair_encodes_host_name_and_iroh_id(tmp_path, monkeypatch, capsys):
+    from deck import auth
+
+    iroh = tmp_path / "iroh.id"
+    iroh.write_text("a" * 64 + "\n", encoding="utf-8")
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(config, "IROH_ID", iroh)
+    monkeypatch.setattr(config, "HOST_NAME", "my pc & desk")
+    monkeypatch.setattr(auth, "_print_qr", lambda _link: None)
+    monkeypatch.setattr(auth, "pending", lambda _code: {"id": "d1", "name": "Phone"})
+    monkeypatch.setattr(auth, "decide", lambda _code, _by, _allow: None)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+
+    assert auth.main(["https://deck.example.com"]) == 0
+    out = capsys.readouterr().out
+    assert "iroh=" + "a" * 64 in out
+    assert "name=my%20pc%20%26%20desk" in out
 
 
 def test_reader_note_setting_defaults_on_and_saves_off():

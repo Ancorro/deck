@@ -3,6 +3,8 @@ Description=Deck over iroh (reach this Deck by its key, no Tailscale needed)
 After=network-online.target deck.service
 
 [Service]
+# Load per-host settings (e.g. DECK_DATA) if present.
+EnvironmentFile=-%h/.config/deck/env
 # Prints this host's key and saves it to ~/.config/deck/iroh.id (Deck's pairing QR carries it).
 ExecStart=%h/.local/bin/deck-iroh serve
 Restart=always

@@ -95,7 +95,7 @@ def _settings_payload() -> dict[str, Any]:
     return {**s, "fresh": not config.settings_path().exists(),
             "agents": agents.agents_installed(), "agent_specs": agents.client_specs(),
             "notesname": config.NOTES.name, "transcribe": bool(config.TRANSCRIBE_URL),
-            "computer": bool(agents.computer_config())}
+            "computer": bool(agents.computer_config()), "apk": (STATIC / "deck.apk").is_file()}
 
 
 async def all_models(request: web.Request) -> web.Response:

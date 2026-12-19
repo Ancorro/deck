@@ -18,7 +18,8 @@ PORT = os.environ.get("DECK_PORT", "8787")
 # Decks only take updates from the user's hosts
 HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
 failed = False
-for h in settings.hosts()["hosts"]:
+targets = settings.hosts()["hosts"] or [{"name": os.environ.get("DECK_HOST_NAME") or "local", "current": True, "url": ""}]
+for h in targets:
     # This host goes direct: its own tailnet name may not route back to itself (WSL behind Windows).
     url = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
     try:

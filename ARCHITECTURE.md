@@ -16,7 +16,7 @@ Today: one Python web server per host (the `deck` systemd user service on Linux,
 | Component | Runs on | Job | Status |
 |---|---|---|---|
 | Host server | each PC | Sessions, agents, keys, pairing, updates. `deck/server.py` with the API package `deck/api/` (aiohttp). Agent chats run as detached bridge processes (`deck/bridges.py`), outside tmux; terminals and script keys run in tmux on every operating system (an MSYS2 tmux on Windows). On Windows the terminal client and Claude's terminal inside its chat bridge run in a Windows pseudo console (ConPTY, via `pywinpty`). | **Built** |
-| PC app | Windows (supported target); Linux and macOS | `desktop/`, Go: keeps the server and `deck-iroh serve` running and restarts them; logon autostart (Windows only: the `HKEY_CURRENT_USER` (`HKCU`) Run value `Deck`). The user interface (UI) is the page at `http://127.0.0.1:8787/?pc`, in the Deck app window (Windows: `deck-app.exe`, a WebView2 window with a Start menu entry) or a browser; no tray. On Linux and macOS the binary builds and runs without autostart (macOS needs Homebrew's `tmux`); on Linux, `deploy/install.sh` sets up systemd services instead. | **Partial**: Windows only gets autostart and the bundled MSYS2 kit; continuous integration (CI) compiles Linux and macOS builds as a check and ships none; no installer, no code signing, no self-update of `deck.exe`/`deck-iroh.exe`. |
+| PC app | Windows (supported target); Linux and macOS | `desktop/`, Go: keeps the server and `deck-iroh serve` running and restarts them; logon autostart (Windows only: the `HKEY_CURRENT_USER` (`HKCU`) Run value `Deck`). The user interface (UI) is the page at `http://127.0.0.1:8787/?pc`, in the Deck app window (Windows: `deck-app.exe`, Chrome/Edge app mode with a Start menu entry) or a browser; no tray. On Linux and macOS the binary builds and runs without autostart (macOS needs Homebrew's `tmux`); on Linux, `deploy/install.sh` sets up systemd services instead. | **Partial**: Windows only gets autostart and the bundled MSYS2 kit; continuous integration (CI) compiles Linux and macOS builds as a check and ships none; no installer, no code signing, no self-update of `deck.exe`/`deck-iroh.exe`. |
 | Phone app, Android | Android | `app/` (Capacitor): host list (Settings → General → More → Hosts), pairing by Quick Response (QR) code, dictation, iroh tunnel. Host pages are each host's own Deck page. | **Built**, without agent sign-ins. |
 | Phone app, iOS | iOS | See [iOS](#ios). | **Not planned** |
 | Connectivity | host and phone | `tunnel/`: reach a host by its public key, direct when possible, relayed when not. | **Built** (iroh) |
@@ -63,7 +63,7 @@ Pairing stays mandatory, not a setting: the host gives a full shell, so the devi
 
 ## Machine notes
 
-Short, durable facts about the user's machines (what runs where, how to fix it, decisions), synced via the `infra` repository (`DECK_NOTES`, run by `infra/bin/fleet-sync.py` and `deploy/deck-notes`). Deck reads its host notes at server startup and passes `inventory.toml` routes; every host syncs cleanly through `origin`.
+Short, durable facts about the user's machines (what runs where, how to fix it, decisions), stored in an optional git repository (`DECK_NOTES`, synced with `deploy/deck-notes`, which runs `bin/fleet-sync.py` when present or falls back to `git pull --ff-only`). Deck reads its host notes at server startup and passes `inventory.toml` routes.
 
 ## Agent sign-ins
 

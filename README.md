@@ -33,7 +33,7 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
   OpenCode, Pi, Gemini (`agy`, Google's Antigravity CLI, command-line interface), and generic ACP (Agent Client
   Protocol) agents.
 - **Sessions that survive.** Close the phone, lose signal or restart Deck; the agent keeps going and the chat is
-  there when you come back. Closed chats wait in a Trash for 30 days.
+  there when you come back. Closed chats wait in **Archive** for 30 days.
 - **Code and Git beside the chat.** Edit project files on any host in Code view (CodeMirror 6), inspect changes in the
   **Files | Git** sidebar with an editable inline diff, stage/commit/pull/push/open PRs (pull requests), and optionally
   start sessions in Git worktrees or take automatic per-turn Git checkpoints.
@@ -64,8 +64,9 @@ bash ~/deck/deploy/install.sh
 The installer asks for sudo once, installs tmux, Claude Code, Codex, Pi and the tunnel, and starts Deck as a
 background service. Then sign in to `claude` and `codex` once.
 
-**Windows** (no WSL): download `deck-<version>-windows.zip` from the
-[latest release](https://github.com/Ancorro/deck/releases/latest) and follow
+**Windows** (no WSL): clone this repo into `%LOCALAPPDATA%\Deck\server` first, then unzip
+`deck-<version>-windows.zip` from the [latest release](https://github.com/Ancorro/deck/releases/latest) into
+`%LOCALAPPDATA%\Deck`, run `deck.exe install` and `deck.exe shortcut`, and follow
 [the PC app steps](docs/install.md#pc-app). The executable is not code-signed, so Windows may warn on first run.
 
 ### 2. Get the phone app
@@ -140,7 +141,7 @@ Deck builds on other people's work, each under its own license:
 - Tunnel: [iroh](https://github.com/n0-computer/iroh) by n0.
 - Phone app: [Capacitor](https://github.com/ionic-team/capacitor) and [jsQR](https://github.com/cozmo/jsQR)
   (bundled in `app/www/vendor/`).
-- Windows PC app and build: [go-webview2](https://github.com/jchv/go-webview2) and programs from
+- Windows PC app and build: Go standard library (Chrome/Edge app mode) and programs from
   [MSYS2](https://www.msys2.org).
 
 Licenses for each are in [NOTICE](NOTICE).

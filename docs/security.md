@@ -22,7 +22,7 @@ Deck binds `127.0.0.1` only (`DECK_HOST`, default `127.0.0.1`; the tunnel port i
 
 `auth_guard` in `deck/api/access.py` lets a request through when any of these holds:
 
-1. The path is open: `/`, `/sw.js`, `/api/me`, `/api/pair/claim`, `/api/link/claim`, `/api/link/wait`, or `/static/*` except `/static/deck.apk` (the page has to show the pairing screen; the APK, Android Package, carries the building host's host list), which also opens with a fresh app link's token (`?t=`, below).
+1. The path is open: `/`, `/sw.js`, `/api/me`, `/api/pair/claim`, or `/static/*` except `/static/deck.apk` (the page has to show the pairing screen; the APK, Android Package, carries the building host's host list), which also opens with a fresh app link's token (`?t=`, below).
 2. It carries the host key.
 3. It comes from the host's own browser (`is_local`): from `127.0.0.1` or `::1`, not on the tunnel port, and either with no `X-Forwarded-For` and no `Tailscale-User-Login` header, or with the last `X-Forwarded-For` entry in `DECK_LOCAL_IPS`.
 4. Pairing isn't enforced (`DECK_AUTH`, below) and the request isn't on the tunnel port.

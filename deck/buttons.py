@@ -230,7 +230,7 @@ BUG_PROMPT = """You are Deck's bug fixer, in Deck's own checkout. The user press
 {report}
 
 Read ./AGENTS.md first and follow it. Find the cause, fix it, add a regression test where practical, run the tests,
-check it on a test Deck, run the secret-check script (`repo-guard.sh`), then commit, push, and run `deploy/update-all`.
+check it on a test Deck, and commit the fix locally. Wait to push or run `deploy/update-all` until the user asks.
 If the report is
 unclear, ask one short question first. Reply at the end in a few lines: what was wrong and what changed."""
 

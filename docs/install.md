@@ -40,15 +40,15 @@ The installer is re-runnable. Installer environment variables:
 
 ### What `install.sh` does
 
-1. Checks for Python 3.11+.
-2. `apt-get install`: `git tmux python3-aiohttp python3-pytest python3-pytest-aiohttp python3-pytest-asyncio python3-qrcode nodejs npm build-essential`; `loginctl enable-linger $USER` (user services run without a login session).
-3. Updates the checkout (`git pull --ff-only`, if it is a git checkout) and sets `core.autocrlf false`. On WSL, reuses Windows' Git Credential Manager if no credential helper is set.
+1. Checks for Python 3.11+, `apt-get` (Ubuntu/Debian), and `systemctl` (systemd user services).
+2. `apt-get install`: `git tmux python3-aiohttp python3-pytest python3-pytest-aiohttp python3-pytest-asyncio python3-qrcode nodejs npm build-essential`; `loginctl enable-linger $USER` (warns instead of exiting if unavailable).
+3. Updates the checkout (`git pull --ff-only`, only when clean and tracking an upstream branch; warns otherwise) and sets `core.autocrlf false`. On WSL, reuses Windows' Git Credential Manager if no credential helper is set.
 4. Sets global git `user.name` / `user.email` to `$USER` / `$USER@<hostname>`, only if unset (Deck commits to the notes and key-builder repos).
-5. Installs agents if missing: Claude Code (`claude.ai/install.sh`), Codex (`npm install -g @openai/codex`, npm prefix set to `~/.local`), Pi (`pi.dev/install.sh`).
+5. Installs optional agents if missing (each warns and continues on failure): Claude Code (`claude.ai/install.sh`), Codex (`npm install -g @openai/codex`, npm prefix set to `~/.local`), Pi (`pi.dev/install.sh`).
 6. Creates `~/work` and the key-builder workspace `~/work/deck-keys` (a git repo), marks both trusted for the agents (`deploy/agents/trust.py`), and links `deck-key`, `deck-notes`, `deck-pair` into `~/.local/bin`.
 7. Writes `~/.config/deck/env`: `DECK_HOST_NAME` (if unset; from the URL's first label, else `hostname`), `DECK_ORIGINS` (the URL, if given), `DECK_NOTES` (see above). Other lines are kept.
-8. Turns Claude `spinnerTipsEnabled` off in `~/.claude/settings.json`. Agent skills, rules, status lines, and Playwright agent-browser live in `infra`.
-9. Installs, enables and restarts `deck.service`, then checks `http://127.0.0.1:8787/`.
+8. Turns Claude `spinnerTipsEnabled` off in `~/.claude/settings.json`.
+9. Installs, enables and restarts `deck.service`, then polls `http://127.0.0.1:${DECK_PORT:-8787}/` for up to 15 seconds.
 10. Installs `deck-iroh` to `~/.local/bin`: downloads `deck-iroh-linux-$(uname -m)` and `SHA256SUMS` from the latest published release and checks the hash; if that fails (no release, other architecture) or `DECK_BUILD_TUNNEL` is set, installs Rust (rustup, minimal profile) if missing and builds it. Then installs, enables and restarts `deck-iroh.service`.
 
 ### Services
@@ -58,7 +58,7 @@ Both are systemd user units in `~/.config/systemd/user/`.
 | Unit | Runs | Settings |
 |---|---|---|
 | `deck` | `/usr/bin/python3 -m deck.server` | `WorkingDirectory` = the checkout (rewritten by `install.sh`; default `%h/deck`); `EnvironmentFile=-%h/.config/deck/env`; `Restart=on-failure`; `KillMode=process` (a restart kills only Python, so tmux and its sessions survive; chat bridges run in their own session and survive anyway). |
-| `deck-iroh` | `%h/.local/bin/deck-iroh serve` | `After=deck.service`; `Restart=always`; `RestartSec=5`. |
+| `deck-iroh` | `%h/.local/bin/deck-iroh serve` | `After=deck.service`; `EnvironmentFile=-%h/.config/deck/env`; `Restart=always`; `RestartSec=5`. |
 
 ### Update
 
@@ -68,7 +68,7 @@ Both are systemd user units in `~/.config/systemd/user/`.
 | `deck-iroh` | Re-run `install.sh`, or `(cd ~/deck/tunnel && cargo build --release) && install -m 755 ~/deck/tunnel/target/release/deck-iroh ~/.local/bin/ && systemctl --user restart deck-iroh`. |
 | Every host | `~/deck/deploy/update-all` (below). |
 
-`deploy/update-all` sends `POST /api/update` with the host key (`Authorization: Bearer <host-key>`) to every host in the machine notes inventory (`inventory.toml` entries with `deck_url`) and every linked PC; this host goes direct to `http://127.0.0.1:$DECK_PORT`. Each host runs `git pull --ff-only` and restarts if its commit changed. Exit status is 1 if any host failed. No app build is needed for server or page changes.
+`deploy/update-all` sends `POST /api/update` with the host key (`Authorization: Bearer <host-key>`) to every host in the machine notes inventory (`inventory.toml` entries with `deck_url`), or just this host when no inventory hosts are configured; this host goes direct to `http://127.0.0.1:$DECK_PORT`. Each host runs `git pull --ff-only` and restarts if its commit changed. Exit status is 1 if any host failed. No app build is needed for server or page changes.
 
 `install.sh` downloads `deck-iroh` from `releases/latest`, which only resolves published releases; a draft release (see [Releases](#releases)) is skipped.
 
@@ -83,7 +83,7 @@ Agents in WSL use their own Linux Claude Code and Codex logins. Windows files ar
 
 ## PC app
 
-`deck.exe` (Go, `desktop/`) keeps this PC's Deck server and iroh tunnel running. The UI is Deck's page, `http://127.0.0.1:8787/?pc`, which this PC opens without pairing: in the Deck app window (`deck-app.exe`, Windows: Deck in a WebView2 window with its own taskbar button and Start menu entry) or in the default browser. Built for Windows; it also builds for Linux and macOS (browser only).
+`deck.exe` (Go, `desktop/`) keeps this PC's Deck server and iroh tunnel running. The UI is Deck's page, `http://127.0.0.1:8787/?pc`, which this PC opens without pairing: in the Deck Chrome app window (`deck-app.exe`, Windows: Chrome or Edge `--app=` mode with its own profile and Start menu entry) or in the default browser. Built for Windows; it also builds for Linux and macOS (browser only).
 
 ### Install on Windows
 
@@ -120,8 +120,8 @@ Layout of `%LOCALAPPDATA%\Deck`:
 | Command | Effect |
 |---|---|
 | `deck` / `deck open [fragment]` | Open Deck in the default browser, starting `deck run` first if Deck isn't up (waits up to 90 s). `deck open devices-pair` opens a new pairing code. |
-| `deck window [fragment]` / `deck-app [fragment]` | Windows: Deck in its app window (WebView2), starting `deck run` first if needed; the browser without the WebView2 runtime. Links to other sites open in the default browser (http and https only); the Web view's page is a browser laid over its pane, so every site loads with the window's own logins. The title bar follows the page's light or dark theme. |
-| `deck chrome [fragment]` | Deck in a Chrome app-mode window (no tabs or address bar; Edge if Chrome is missing, else the default browser), starting `deck run` first if needed. It uses its own Chrome profile (`%LOCALAPPDATA%\deck\chrome`) and opens a DevTools port on 127.0.0.1 for Playwright MCP: `DECK_CHROME_CDP_PORT`, default 9224, `off` to turn it off. It behaves like the browser: the Web pane uses frames and Deck's proxy. |
+| `deck window [fragment]` / `deck-app [fragment]` | Open Deck in a Chrome app-mode window (no tabs or address bar; Edge if Chrome is missing, else the default browser), starting `deck run` first if needed. It uses its own Chrome profile (`%LOCALAPPDATA%\deck\chrome`) and opens a loopback DevTools port for Playwright MCP and the embedded Chrome Web pane: `DECK_CHROME_CDP_PORT`, default 9224, `off` to turn it off. |
+| `deck chrome [fragment]` | Alias for `deck window`. |
 | `deck shortcut` | Windows: add the Start menu entry **Deck** for `deck-app.exe` (named **Deck app** when a `Deck.lnk` that isn't Deck's own is already there). |
 | `deck run` | Start and supervise the server and tunnel (what autostart runs). After a server start that fails fast, the next one runs offline from uv's cache, so Deck starts without a network once its packages are cached. |
 | `deck stop` | Stop `deck run`, the server, the tunnel and every chat bridge in `DATA/bridges`; on Windows also `tmux kill-server` (ends the sessions). |
@@ -171,7 +171,7 @@ The server stops itself when Windows' asyncio closes a listening socket after a 
 
 - No installer, no code signing, no self-update of `deck.exe` or `deck-iroh.exe`.
 - macOS: tmux isn't bundled; install Homebrew's `tmux`.
-- Windows: Claude's status chips (they find their pane through `/proc`), the key builder's `deck-key` tool, Phone screen (needs a WSL host, see [screen.md](screen.md#phone-screen-wsl-hosts)).
+- Windows: Claude's status chips (they find their pane through `/proc`), the key builder's `deck-key` tool, Phone screen (see [screen.md](screen.md#phone-screen-windows-and-wsl-hosts)).
 
 ### Testing next to a real install
 
@@ -265,7 +265,7 @@ A verified Android App Link on a public domain would skip the browser step; not 
 | 20000–39999 | Phone `127.0.0.1` | Phone app's per-host tunnel forwarder | Derived from the host key |
 | 5900 | `127.0.0.1` | VNC (Virtual Network Computing) server for the Screen tab (optional) | [screen.md](screen.md) |
 | 6080 | `127.0.0.1` | websockify bridge for the Screen tab (optional) | [screen.md](screen.md) |
-| 8931 | `127.0.0.1` | Playwright MCP for the agent browser (optional; managed in `infra`) | `infra` (`agent-browser-auth.py`) |
+| 8931 | `127.0.0.1` | Playwright MCP for the agent browser (optional; configured externally) | `~/.config/playwright-mcp.json` |
 
 ### Environment variables
 
@@ -284,7 +284,7 @@ Set per host in `~/.config/deck/env` (`KEY=VALUE` lines). The `deck` service loa
 | `DECK_NOTES` | `~/deck-notes` | Machine notes repo |
 | `DECK_INVENTORY` | `$DECK_NOTES/inventory.toml` | Host inventory |
 | `DECK_WORK` | `~/work` | Default folder for agent keys |
-| `DECK_SKILLS` | `$DECK_DATA/skills` | Shared skills folder (managed by `infra/bin/fleet-sync.py`) |
+| `DECK_SKILLS` | `$DECK_DATA/skills` | Shared skills folder (optional `bin/fleet-sync.py` runs if present; else `git` fetch/merge) |
 | `DECK_VNC_FILE` | `$DECK_DATA/vnc.json` | Screen tab config |
 | `DECK_IROH` | none | Path to `deck-iroh` for inventory host forwarders; otherwise `PATH`, `~/.local/bin`, and on Windows `%LOCALAPPDATA%\Deck\deck-iroh.exe` |
 | `DECK_NTFY` | none | ntfy topic URL for phone alerts |
@@ -331,7 +331,7 @@ Every run also runs `go vet` and `go test` on `desktop/` and checks it builds fo
 
 | Output | Command |
 |---|---|
-| `deck.exe` | `cd desktop && go build` (Go 1.22+, no cgo; one dependency, `github.com/jchv/go-webview2`, Windows only). Cross-compile: `GOOS=windows go build`. |
+| `deck.exe` | `cd desktop && go build` (Go 1.22+, standard library only, no cgo). Cross-compile: `GOOS=windows go build`. |
 | `deck-iroh.exe` | On Windows: `cd tunnel && cargo build --release --bin deck-iroh`. From Linux: `cargo xwin build --release --target x86_64-pc-windows-msvc --bin deck-iroh` (clang, lld, `cargo install cargo-xwin`). |
 | `deck-iroh` (Linux) | `cd tunnel && cargo build --release --bin deck-iroh` |
 | MSYS2 kit | In an MSYS2 shell: `bash desktop/msys-kit.sh [out dir]` (CI builds it on the Windows runner) |
@@ -354,7 +354,7 @@ Every run also runs `go vet` and `go test` on `desktop/` and checks it builds fo
 | Tailscale | any | Optional second way in (`tailscale serve`) |
 | pytest, pytest-aiohttp, pytest-asyncio | distribution packages | Tests |
 
-**Windows (PC app)**: `uv` fetches Python 3.12 with `aiohttp`, `qrcode` and `pywinpty`; Git for Windows; npm (optional, for Codex); the WebView2 runtime only for `deck window`.
+**Windows (PC app)**: `uv` fetches Python 3.12 with `aiohttp`, `qrcode` and `pywinpty`; Git for Windows; Node.js + npm (optional, for Codex); Chrome or Edge (optional, for `deck window` / `deck-app`).
 
 **Browser side** (loaded from CDNs, content delivery networks; nothing to install):
 

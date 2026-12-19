@@ -21,7 +21,7 @@ DATA = Path(os.environ.get("DECK_DATA", HOME / ".config" / "deck"))
 def _load_env_file() -> None:
     """The service gets ~/.config/deck/env from systemd; CLI tools (deck-notes, deck-key) read it here."""
     try:
-        lines = (DATA / "env").read_text().splitlines()
+        lines = (DATA / "env").read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return
     for line in lines:

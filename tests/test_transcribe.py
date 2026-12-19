@@ -152,3 +152,31 @@ async def test_transcribe_up_respects_lock_and_cooldown_on_failure(client, monke
     assert r1.status == 200 and (await r1.json())["reachable"] is False
     assert r2.status == 502
     assert spawns == 1
+
+
+async def test_transcribe_up_does_not_cooldown_on_fresh_boot_uptime(client, monkeypatch):
+    import types
+
+    port = _free_port()
+    monkeypatch.setattr(config, "TRANSCRIBE_URL", f"http://127.0.0.1:{port}/transcribe")
+    monkeypatch.setattr(config, "TRANSCRIBE_WS_URL", "")
+    monkeypatch.setattr(config, "TRANSCRIBE_CMD", "fake-stt")
+    monkeypatch.setattr(stt_api, "STT_START_POLL", 0.01)
+    monkeypatch.setattr(stt_api, "STT_START_WAIT", 0.03)
+    monkeypatch.setattr(stt_api, "STT_START_COOLDOWN", 60.0)
+    real_mono = stt_api.time.monotonic
+    t0 = real_mono()
+    monkeypatch.setattr(stt_api, "time", types.SimpleNamespace(monotonic=lambda: 1.0 + (real_mono() - t0)))
+    client.app["sttstate"]["started"] = None
+
+    spawns = 0
+
+    def fake_spawn():
+        nonlocal spawns
+        spawns += 1
+        return True
+
+    monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
+    r = await client.get("/api/transcribe/models")
+    assert r.status == 200 and (await r.json())["reachable"] is False
+    assert spawns == 1

@@ -59,7 +59,7 @@ The Android app (`app/`, see [Phone app](install.md#phone-app)) is downloadable 
 | View tabs | Chat; Review (native built-in Review + Shelf plugin); Code (PC only); Plugins ▾ dropdown (enabled external UI plugins); Stream (Desktop VNC and embedded native Browser modes); Board |
 | Readout | `NO LINK` when the host is unreachable. Hidden otherwise |
 | PC buttons | Layouts (UI size 75–150%, UI text 75–150% and Text size, then save the current layout as a button: the columns plus those three sizes, all restored by its button; each saved one has Edit: Rename, Save current layout here, Delete. Right-clicking a layout's button opens the same menu), Keys and message box (hides both; not shown in chats) |
-| Bug (top right) | Type what went wrong; a new Claude session (Opus, medium effort, YOLO) starts in Deck's checkout, fixes it, pushes, and runs `deploy/update-all` |
+| Bug (top right) | Type what went wrong; starts your Default agent (YOLO) in Deck's checkout to fix it and commit locally |
 
 Opening Deck always lands on Terminal. It restores the session last open on any device of the same class (phones share one, PCs another; phone app or browser), else the newest running session, else a new shell.
 
@@ -74,7 +74,7 @@ Contents, top to bottom:
 1. **`+`**: opens New session: Terminal and each agent set up on that host (Claude, Codex, OpenCode, Pi, Gemini (agy); `agents` in `GET /api/settings`, cached per remote host so repeat opens appear immediately while refreshing in the background). Picking an agent opens a local draft chat tab immediately (changing agent, model, effort, or folder on a draft stays local until the first message is sent, which spawns the host bridge). With Settings → General → New sessions → Choose agent each time off (`agentpick`), `+` skips the picker and opens Default agent (`agent`), falling back to the picker on a host where that agent is not set up. With Default agent set to **Last used** (`agentlast`), every agent session started (from `+` or the picker) saves its agent as `agent`, so the next `+` opens the agent used last. Holding `+` (or right-clicking it on a PC) always opens the picker.
 2. **Session tabs**, oldest first. With more than one host, tabs are grouped under each host's name (this host first, "offline" when unreachable), each group with its own `+`.
 3. **Scripts**: opens the **Scripts** modal (`#scriptsdlg`) with all script keys and **+ New script** (shown when Settings → General → Advanced → Scripts is on or any script exists; see [Scripts](#scripts)).
-4. **Trash**: closed agent chats (see [Closing a session](#closing-a-session)).
+4. **Archive**: closed agent chats (see [Closing a session](#closing-a-session)).
 
 Tab appearance:
 
@@ -134,7 +134,6 @@ A script hands files to the device that pressed its key through the folder in `$
 | Project | All | Sets the session's project (see [Projects](#projects)) |
 | Restart | Agents | Relaunches the agent in its folder with the same YOLO (skip permissions) setting, continuing its conversation (see [Restart](#restart)) |
 | Copy text | All | Last 2000 lines as plain text in a dialog: long-press to select; Copy all / Copy selection |
-| Save, Saves | Agents | See [Saves](#saves) |
 | Move host | Agent chats | See [Move host](#move-host) |
 
 **Scrolling**: swipe the terminal to browse history; it follows the finger and keeps going after a flick. Shells scroll tmux scrollback; full-screen apps such as Claude Code receive mouse-wheel events. Tapping the terminal does not open the keyboard (tap the message box). On touch screens taps and swipes never reach the program as mouse clicks. Scrolling to the bottom or typing resumes live output.
@@ -181,7 +180,7 @@ Finished runs and chats stay until killed (tmux's `remain-on-exit`; a chat's reg
 
 Right-click the tab (on a PC (personal computer)) or hold it without moving (on a touch screen) → **Close**; when closing the open tab, the tab below opens.
 
-A closed agent chat goes to the column's **Trash** for 30 days (`DATA/session-trash-local.json` on the host it ran on, `deck/session_trash.py`). Restore starts it again on its conversation as a new tab, with its own model and effort choices. Terminals, and agents outside chat view, are not kept.
+A closed agent chat goes to the column's **Archive** for 30 days (`DATA/session-trash-local.json` on the host it ran on, `deck/session_trash.py`). Restore starts it again on its conversation as a new tab, with its own model and effort choices. Terminals, and agents outside chat view, are not kept.
 
 ### Chat view
 
@@ -283,7 +282,7 @@ Off by default. Settings → General → New sessions → Skip permissions (YOLO
 
 Harness or a tab's menu (right-click on a PC, hold on touch) → Move host, in an agent chat (`deck/session_move.py`, `POST /api/sessions/{name}/move`). The chat continues on the chosen host on the same conversation, and the agent is told it moved. Supported: Claude, Codex, Pi, OpenCode.
 
-Deck carries the agent's conversation file (Claude's transcript, Codex's rollout, Pi's session file) or, for OpenCode, the export its bridge writes after each turn (`<session>.opencode.json`), which the other host's `opencode import` takes in. The tab here closes (not into the Trash), so the conversation runs in one place only; moving it back undoes the move. The receiving host takes at most 32 MB (megabytes).
+Deck carries the agent's conversation file (Claude's transcript, Codex's rollout, Pi's session file) or, for OpenCode, the export its bridge writes after each turn (`<session>.opencode.json`), which the other host's `opencode import` takes in. The tab here closes (not into **Archive**), so the conversation runs in one place only; moving it back undoes the move. The receiving host takes at most 32 MB (megabytes).
 
 ### One site on every node
 
@@ -421,7 +420,7 @@ Deck's agent routes answer only while the user allows it (the shelf's Agents box
 | OpenCode | `OPENCODE_CONFIG_CONTENT` with `instructions` pointing at `DATA/opencode-context.md` (rewritten at each start) |
 | agy | ACP `_meta.antigravity.systemPrompt.append` via `--deck-context DATA/agy-context.md` |
 
-Panes also get `DECK_SESSION=1` and `DECK_SESSION_NAME` (the session's name, used as the `from` of its messages). On machines configured with `infra`, `infra/bin/fleet-sync.py` installs agent rules, skill links, statuslines, and hooks (`deploy/deck-notes sync`).
+Panes also get `DECK_SESSION=1` and `DECK_SESSION_NAME` (the session's name, used as the `from` of its messages). If a machine notes repo contains `bin/fleet-sync.py`, `deploy/deck-notes sync` invokes it to sync notes and agent tooling; otherwise it runs `git pull --ff-only`.
 
 ## Board
 
@@ -640,14 +639,14 @@ The setting is per PC and does not sync.
 
 ## Skills
 
-One folder of skills for every agent (`DECK_SKILLS`, default `~/.config/deck/skills`, with per-agent linking and privacy rules managed by `infra/bin/fleet-sync.py`).
+One folder of skills for every agent (`DECK_SKILLS`, default `~/.config/deck/skills`; if a repo contains `bin/fleet-sync.py`, Deck invokes it, otherwise plain `git`).
 
-- When the PC app starts the server (`DECK_SUPERVISED`), Deck pulls that repo in the background via `infra/bin/fleet-sync.py --no-auth --json` (falling back to git fetch/merge when `fleet-sync.py` is absent). If git cannot merge, Deck undoes the merge and opens one Claude session in the repo to pull, resolve, commit and push.
+- When the PC app starts the server (`DECK_SUPERVISED`), Deck pulls that repo in the background via `bin/fleet-sync.py --no-auth --json` when present (falling back to git fetch/merge when absent). If git cannot merge, Deck undoes the merge and opens one Claude session in the repo to pull, resolve, commit and push.
 - The shelf's Deck files → Skills shows them ([Shelf](#shelf)).
 
 ## Machine notes
 
-A git repository (`infra`) every host keeps synced via `infra/bin/fleet-sync.py` and `deploy/deck-notes` (`sync`, `pull`, `push`, `status`). Location `DECK_NOTES` (default `~/deck-notes`); its `inventory.toml` lists the hosts.
+An optional git repository (`DECK_NOTES`, default `~/deck-notes`) synced via `deploy/deck-notes` (`sync`, `pull`, `push`, `status`), which runs `bin/fleet-sync.py` when present or `git pull --ff-only` otherwise. Its `inventory.toml` lists multi-host Deck entries.
 
 ## Phone app
 
@@ -691,7 +690,7 @@ Setup: [screen.md](screen.md).
 
 ### Phone screen (WSL hosts)
 
-With the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) installed on Windows ([setup](screen.md#phone-screen-wsl-hosts); its `C:\VirtualDisplayDriver\vdd_settings.xml` lists portrait modes, for example 1080×1620…2400), the Screen bar shows **Phone**:
+With the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) installed on Windows ([setup](screen.md#phone-screen-windows-and-wsl-hosts); its `C:\VirtualDisplayDriver\vdd_settings.xml` lists portrait modes, for example 1080×1620…2400), the Screen bar shows **Phone**:
 
 - On: attaches that monitor to the right of the others at the mode closest to the frame's shape, and zooms the stream to it at 250% scaling (phone-sized text). Off detaches it.
 - While on, **Windows** lists the desktop's app windows: tap one to move it onto the phone screen maximized, again to send it back. Elevated windows such as Task Manager cannot be moved.
@@ -720,7 +719,7 @@ A Computer session runs any installed agent with a host's desktop as MCP (Model 
 | `about` | One line telling Claude which desktop it drives |
 ## Agent browser
 
-Headless Chrome for agents through Playwright MCP (Model Context Protocol), provisioned and synced across hosts via `infra/bin/fleet-sync.py` and `infra/bin/agent-browser-auth.py` (state in `~/.config/agent-browser/state.json`).
+Headless Chrome for agents through Playwright MCP (Model Context Protocol), provisioned outside Deck. When `~/.config/playwright-mcp.json` exists, OpenCode sessions attach its `url` (default `http://127.0.0.1:8931/mcp`).
 
 ## Reference
 
@@ -799,7 +798,7 @@ All routes require a paired device, the host's own browser, or the host key, exc
 | GET | `/api/sessions/all` | Every host's sessions (others from a cache) |
 | GET (WebSocket) | `/api/sessions/stream` | The same, sent again each time any of it changes (the page's tab column) |
 | POST | `/api/sessions/peer` | Another host's session list, pushed when it changes (host key) |
-| DELETE | `/api/sessions/{name}` | Close a session (agent chats go to the Trash) |
+| DELETE | `/api/sessions/{name}` | Close a session (agent chats go to Archive) |
 | POST | `/api/sessions/{name}/restart` | Restart its agent |
 | POST | `/api/sessions/{name}/move` | Move host |
 | POST | `/api/sessions/{name}/rename` | Rename the tab (empty: back to the program's title) |

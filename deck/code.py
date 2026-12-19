@@ -184,6 +184,13 @@ def _is_utf8_text(resolved: Path, size: int, ctype: str) -> bool:
     return False
 
 
+def reveal_label() -> str:
+    """Platform-appropriate label for revealing a file in the host file manager."""
+    if config.WINDOWS:
+        return "Reveal in Explorer"
+    return "Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder"
+
+
 def resolve_file(path: str) -> tuple[Path, dict[str, Any]]:
     raw = str(path or "").strip()
     if not raw:
@@ -209,11 +216,8 @@ def resolve_file(path: str) -> tuple[Path, dict[str, Any]]:
         "path": resolved.as_posix(), "dir": resolved.parent.as_posix(), "name": resolved.name,
         "size": st.st_size, "type": ctype, "inline": is_safe_inline(ctype),
         "text": _is_utf8_text(resolved, st.st_size, ctype),
-        "can_reveal": _reveal_argv(resolved) is not None, "reveal_label": REVEAL_LABEL,
+        "can_reveal": _reveal_argv(resolved) is not None, "reveal_label": reveal_label(),
     }
-
-
-REVEAL_LABEL = "Reveal in Explorer" if config.WINDOWS else "Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder"
 
 
 def _reveal_argv(f: Path) -> list[str] | None:

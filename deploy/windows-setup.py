@@ -20,8 +20,18 @@ def step(text: str) -> None:
     print(f"STEP {text}", flush=True)
 
 
-def run(*args: str, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True, creationflags=NO_WINDOW, **kw)
+def warn(label: str, res: subprocess.CompletedProcess[str] | OSError) -> None:
+    if isinstance(res, OSError):
+        detail = str(res)
+    else:
+        raw = (res.stderr or res.stdout or "").strip().splitlines()
+        detail = f"exit {res.returncode}" + (f": {raw[-1]}" if raw else "")
+    print(f"WARN {label}: {detail}", flush=True)
+
+
+def run(*args: str, **kw) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          creationflags=NO_WINDOW, **kw)
 
 
 def find(exe: str, *extra: Path) -> str | None:
@@ -33,8 +43,10 @@ git = find("git", Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "G
 if not git:  # Claude Code needs Git Bash; the notes are a git repo
     step("Installing Git for Windows (approve the Windows prompt)")
     try:
-        run("winget", "install", "--id", "Git.Git", "-e", "--silent", "--accept-source-agreements",
-            "--accept-package-agreements")
+        r = run("winget", "install", "--id", "Git.Git", "-e", "--silent", "--accept-source-agreements",
+                "--accept-package-agreements")
+        if r.returncode != 0:
+            warn("Git for Windows install", r)
     except OSError:  # no winget: Deck still runs; Claude Code asks for Git itself
         step("Install Git for Windows (git-scm.com), then restart Deck")
     git = find("git", Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "cmd" / "git.exe")
@@ -49,25 +61,44 @@ if git:
 step("Setting up agents (Claude Code, Codex, Pi)")
 local_bin = HOME / ".local" / "bin"
 if not find("claude", local_bin / "claude.exe"):
-    run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-        "irm https://claude.ai/install.ps1 | iex")
+    try:
+        r = run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "irm https://claude.ai/install.ps1 | iex")
+        if r.returncode != 0:
+            warn("Claude Code install", r)
+    except OSError as e:
+        warn("Claude Code install", e)
 npm = find("npm")
-if npm and not find("codex", Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"):
-    run(npm, "install", "-g", "-s", "@openai/codex")
-if not (HOME / ".pi" / "agent" / "bin" / "pi.cmd").exists():
-    run("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-        "irm https://pi.dev/install.ps1 | iex")
+if not npm:
+    print("WARN Codex skipped: npm not found (install Node.js 20+ to add Codex)", flush=True)
+elif not find("codex", Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"):
+    try:
+        r = run(npm, "install", "-g", "-s", "@openai/codex")
+        if r.returncode != 0:
+            warn("Codex install", r)
+    except OSError as e:
+        warn("Codex install", e)
+if not find("pi", HOME / ".pi" / "agent" / "bin" / "pi.cmd", local_bin / "pi.cmd"):
+    try:
+        r = run("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                "irm https://pi.dev/install.ps1 | iex")
+        if r.returncode != 0:
+            warn("Pi install", r)
+    except OSError as e:
+        warn("Pi install", e)
 
 step("Settings")
 data = HOME / ".config" / "deck"
 data.mkdir(parents=True, exist_ok=True)
 env = data / "env"
 lines = env.read_text(encoding="utf-8").splitlines() if env.exists() else []
-if not any(l.startswith("DECK_HOST_NAME=") for l in lines):
+if not any(line.startswith("DECK_HOST_NAME=") for line in lines):
     env.write_text("\n".join(lines + [f"DECK_HOST_NAME={HOST_NAME}"]) + "\n", encoding="utf-8")
 (HOME / "work").mkdir(exist_ok=True)
 py = sys.executable
-run(py, str(DECK / "deploy" / "agents" / "trust.py"), str(HOME / "work"))
+r = run(py, str(DECK / "deploy" / "agents" / "trust.py"), str(HOME / "work"))
+if r.returncode != 0:
+    warn("folder trust setup", r)
 claude_cfg = HOME / ".claude" / "settings.json"
 claude_cfg.parent.mkdir(parents=True, exist_ok=True)
 try:

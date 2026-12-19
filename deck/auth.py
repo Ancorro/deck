@@ -18,6 +18,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote
 
 from . import config
 from . import store as jstore
@@ -216,7 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     # With deck-iroh running the link also carries the host's iroh key: the page's "Pair the Deck app instead" then
     # pairs the app over iroh.
     try:
-        link += f"&iroh={config.IROH_ID.read_text(encoding='utf-8').strip()}&name={config.HOST_NAME}"
+        iroh_key = config.IROH_ID.read_text(encoding="utf-8").strip()
+        if iroh_key:
+            link += f"&iroh={quote(iroh_key, safe='')}&name={quote(config.HOST_NAME, safe='')}"
     except OSError:
         pass
     _print_qr(link)

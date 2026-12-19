@@ -249,7 +249,10 @@ async function renderLogins(box, opts = {}) {
   const rows = list.map((t) => loginRow(t, { box, only }));
   const chrome = only ? null : await chromeRow(box);
   if (chrome) rows.push(chrome);
-  box.replaceChildren(...(rows.length ? rows : [h("small", { class: "sethint" }, "no agents or tools found on the hosts that answered")]));
+  const emptyMsg = only
+    ? "No agents installed yet. Install Claude Code, Codex, OpenCode, or Pi — or start a Terminal from + in the meantime."
+    : "No agents or tools found on the hosts that answered.";
+  box.replaceChildren(...(rows.length ? rows : [h("small", { class: "sethint" }, emptyMsg)]));
 }
 // The Deck Chrome window's own Chrome profile (deck chrome, deck/chrome_window.py): sign it in to Chrome for your
 // extensions, passwords and sync. Only on the PC itself (/api/chrome answers 403 elsewhere).
@@ -443,6 +446,7 @@ function openSettings() {
   void loadPlugins();
   void renderLogins($("#setlogins"));
   renderAccent();
+  updateApkLink();
   $("#settings").showModal();
 }
 
@@ -725,8 +729,11 @@ function renderAccent() {
     void saveSetting({ led: c, hostnames: { [me.name]: { alias: me.aka || "", led: c } } });
   };
 }
+function updateApkLink() {
+  $("#apkbtn").hidden = !!window.Capacitor || !/Android/i.test(navigator.userAgent) || S.prefs.apk === false;
+}
 $("#guidebtn").onclick = () => { $("#guide").showModal(); $("#guide").scrollTop = 0; };
-$("#apkbtn").hidden = !!window.Capacitor || !/Android/i.test(navigator.userAgent);
+updateApkLink();
 $("#appbtn").hidden = true;
 if (window.Capacitor) {
   void Promise.resolve()

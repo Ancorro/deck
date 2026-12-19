@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const defaultChromeCDPPort = "9224" // beside the WebView2 window's 9223, so both windows can be open at once
+const defaultChromeCDPPort = "9224" // loopback DevTools port for Playwright MCP and the embedded Chrome Web pane
 
 // chromePath: Chrome, else Edge; "" if neither is installed.
 func chromePath() string {

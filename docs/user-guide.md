@@ -20,7 +20,7 @@ Deck also has a built-in illustrated Guide: tap the Deck's name at the top to op
 - [Close a tab, and get it back](#close-a-tab-and-get-it-back)
 - [Organize tabs](#organize-tabs)
 - [Keep things on the shelf and read them in Review](#keep-things-on-the-shelf-and-read-them-in-review)
-- [Link a second PC](#link-a-second-pc)
+- [Multiple PCs](#multiple-pcs)
 - [Move a chat to another host](#move-a-chat-to-another-host)
 - [Get phone alerts](#get-phone-alerts)
 - [Remove a lost phone](#remove-a-lost-phone)
@@ -112,7 +112,7 @@ Hold a key and let go to edit it; hold and drag to move it. On a PC, right-click
 1. Right-click the tab on a PC (personal computer), or hold it without dragging on a touch screen.
 2. Tap **Close**. When closing the open tab, the tab below opens.
 
-A closed agent chat goes to **Trash** at the bottom of the tab column for 30 days. Restore it there to continue the conversation in a new tab. Terminals are not kept. Details: [Closing a session](guide.md#closing-a-session).
+A closed agent chat goes to **Archive** at the bottom of the tab column for 30 days. Restore it there to continue the conversation in a new tab. Terminals are not kept. Details: [Closing a session](guide.md#closing-a-session).
 
 ## Organize tabs
 

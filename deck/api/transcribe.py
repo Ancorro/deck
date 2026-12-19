@@ -85,7 +85,8 @@ async def transcribe_up(app: web.Application) -> bool:
         if await _transcribe_ready(app):
             return True
         now = time.monotonic()
-        if now - float(state.get("started", 0.0)) < STT_START_COOLDOWN:
+        last = state.get("started")
+        if last is not None and now - float(last) < STT_START_COOLDOWN:
             return await _transcribe_ready(app)
         state["started"] = now
         if not await asyncio.to_thread(_spawn_transcribe_cmd):

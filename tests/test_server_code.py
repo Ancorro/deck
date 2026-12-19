@@ -219,3 +219,9 @@ async def test_local_file_reveal(client, repo, monkeypatch):
 
     assert (await client.post("/api/file/reveal", json={"path": str(repo / "missing.pdf")})).status == 404
     assert (await client.post("/api/file/reveal", json={"path": str(repo)})).status == 403
+
+    monkeypatch.setattr(code.config, "WINDOWS", False)
+    monkeypatch.setattr(code.sys, "platform", "darwin")
+    assert code.reveal_label() == "Reveal in Finder"
+    monkeypatch.setattr(code.sys, "platform", "linux")
+    assert code.reveal_label() == "Reveal in folder"

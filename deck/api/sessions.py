@@ -1,7 +1,9 @@
 """Sessions, script keys, live session stream, and inter-agent session endpoints."""
 import asyncio
 import json
+import os
 import time
+from pathlib import Path
 from typing import Any, cast
 
 import aiohttp
@@ -302,6 +304,19 @@ async def new_agent(request: web.Request) -> web.Response:
         )
         if body.get("label"):
             b["label"] = str(body["label"]).strip()[:60] or b["label"]
+        if settings_file := _opt_str(body, "settings_file"):
+            p = Path(os.path.expanduser(settings_file))
+            if not p.is_file():
+                raise ValueError(f"settings_file not found: {settings_file}")
+            try:
+                raw_cfg = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise ValueError(f"invalid settings_file JSON: {e}") from None
+            if not isinstance(raw_cfg, dict):
+                raise ValueError("settings_file must contain a JSON object")
+            b["settings_file"] = str(p.resolve())
+        if system_prompt := _opt_str(body, "system_prompt"):
+            b["system_prompt"] = system_prompt
         if model_level:
             b["model_level"] = model_level
         if model:

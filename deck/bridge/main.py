@@ -32,7 +32,7 @@ LOCK_ENV = "DECK_BRIDGE_LOCK"  # deck/bridges.py: set when Deck runs the bridge 
 ADAPTERS: dict[str, type[Adapter]] = {
     "pi": Pi, "claude": Claude, "codex": Codex, "opencode": OpenCode, "agy": Agy, "acp": Acp,
 }
-_CONV_FLAGS = {"--deck-context", "--append-system-prompt-file", "--computer-mcp", "-e"}
+_CONV_FLAGS = {"--deck-context", "--append-system-prompt-file", "--computer-mcp", "--settings-file", "-e"}
 
 
 def _win_to_wsl(path: str) -> str:
@@ -89,8 +89,8 @@ def wsl_main(argv: list[str]) -> int:
     return r.returncode
 
 
-def _parse_bridge_flags(args: list[str]) -> tuple[bool, str, list[str]]:
-    clean, custom_bin, filtered = False, "", list[str]()
+def _parse_bridge_flags(args: list[str]) -> tuple[bool, str, str, list[str]]:
+    clean, custom_bin, settings_file, filtered = False, "", "", list[str]()
     i = 0
     while i < len(args):
         if args[i] == "--clean":
@@ -99,10 +99,13 @@ def _parse_bridge_flags(args: list[str]) -> tuple[bool, str, list[str]]:
         elif args[i] == "--bin" and i + 1 < len(args):
             custom_bin = args[i + 1]
             i += 2
+        elif args[i] == "--settings-file" and i + 1 < len(args):
+            settings_file = args[i + 1]
+            i += 2
         else:
             filtered.append(args[i])
             i += 1
-    return clean, custom_bin, filtered
+    return clean, custom_bin, settings_file, filtered
 
 
 
@@ -125,9 +128,9 @@ def main(argv: list[str]) -> int:
     os.environ.pop("MSYS", None)
     agent, folder, session, resume, first = argv[:5]
     raw_args = list(argv[argv.index("--") + 1:]) if "--" in argv else []
-    clean, custom_bin, args = _parse_bridge_flags(raw_args)
+    clean, custom_bin, settings_file, args = _parse_bridge_flags(raw_args)
     b = Bridge(folder, session)
-    b.clean, b.custom_bin = clean, custom_bin
+    b.clean, b.custom_bin, b.settings_file = clean, custom_bin, settings_file
     host = os.environ.get("DECK_HOST_NAME") or platform.node()  # as deck.config names this node (the bridge runs on its own)
     if clean:
         for k in [k for k in os.environ if k.startswith("DECK_")]:

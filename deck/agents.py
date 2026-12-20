@@ -527,11 +527,17 @@ def computer_args(kind: str) -> list[str]:
 
 # ---- how each agent is started ----
 
-def context_args(s: AgentSpec, session: str, *, computer: bool, wsl: bool = False) -> list[str]:
+def context_args(s: AgentSpec, session: str, *, computer: bool, wsl: bool = False,
+                 clean: bool = False, extra_prompt: str = "") -> list[str]:
     """Tell the agent it is in a Deck session (env vars alone are invisible to it)."""
     if s.context == "env":
         return []
-    note = _write_note(f"{session}-context.md", _context_text(s.id, computer=computer, wsl=wsl))
+    parts = [] if clean else [_context_text(s.id, computer=computer, wsl=wsl)]
+    if extra_prompt:
+        parts.append(extra_prompt)
+    if not parts:
+        return []
+    note = _write_note(f"{session}-context.md", "\n\n".join(parts))
     match s.context:
         case "deck-context":  # a file the app-server or ACP bridge reads: the context can outgrow a command line
             cmd = acp_command() if s.id == "acp" else ""
@@ -616,10 +622,13 @@ def build_argv(b: dict[str, Any]) -> list[str]:
     s = SPECS[kind]
     computer, clean = bool(b.get("computer")), bool(b.get("clean"))
     custom_bin = str(b.get("bin") or "").strip()
+    settings_file = str(b.get("settings_file") or "").strip()
+    extra_prompt = str(b.get("system_prompt") or "").strip()
     session = str(b.get("session") or b.get("id") or "session")
     wsl = bool(b.get("wsl")) and config.WINDOWS
     args = [*(["--clean"] if clean else []), *(["--bin", custom_bin] if custom_bin else []),
-            *([] if clean else context_args(s, session, computer=computer, wsl=wsl)),
+            *(["--settings-file", settings_file] if settings_file else []),
+            *context_args(s, session, computer=computer, wsl=wsl, clean=clean, extra_prompt=extra_prompt),
             *(["-e", str(PI_NAME)] if kind == "pi" and not clean else []),
             *(s.yolo if b.get("yolo") else ()), *_model_effort(s, b, clean=clean), *b.get("extra", []),
             *(computer_args(kind) if computer and not clean else [])]

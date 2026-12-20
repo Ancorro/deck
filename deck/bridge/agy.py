@@ -104,13 +104,29 @@ class Agy(Acp):
     def _read_base_settings(self) -> Json:
         return util.obj(util.read_json(self.APP_DATA / "settings.json"))
 
+    @staticmethod
+    def _deep_merge(base: Json, overlay: Json) -> Json:
+        out = dict(base)
+        for k, v in overlay.items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict):
+                out[k] = Agy._deep_merge(util.obj(out[k]), util.obj(v))
+            else:
+                out[k] = v
+        return out
+
     def _cli_dir_args(self) -> list[str]:
-        """When this session overrides Orchestrator planner/executor, write a per-session CLI settings overlay."""
-        if not self.orch_planner and not self.orch_executor:
+        """Write a per-session CLI settings overlay when orchestrator or a settings_file override is active."""
+        settings_file = getattr(self.b, "settings_file", "")
+        if not self.orch_planner and not self.orch_executor and not settings_file:
             return []
         cli_dir = f"deck-{re.sub(r'[^A-Za-z0-9_.-]+', '-', self.b.session).strip('-') or 'session'}"
         merged = self._read_base_settings()
-        merged["orchestrator"] = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
+        if settings_file:
+            overlay = util.obj(util.read_json(Path(settings_file)))
+            if overlay:
+                merged = self._deep_merge(merged, overlay)
+        if self.orch_planner or self.orch_executor:
+            merged["orchestrator"] = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
         try:
             util.write_atomic(self.APP_DATA / cli_dir / "settings.json",
                               json.dumps(merged, indent=2, ensure_ascii=False) + "\n")

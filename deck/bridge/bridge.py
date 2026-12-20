@@ -149,6 +149,7 @@ class Bridge:
         self.waiting: list[tuple[str, str]] = []  # messages typed while it works, not yet taken in (user() drops them)
         self.clean = False  # --clean: no Deck stamp or context, the agent as it comes
         self.custom_bin = ""  # --bin: the agent's program under another name (rv-claude)
+        self.settings_file = ""  # --settings-file: per-session JSON settings overlay (e.g. FlowSpec agy permissions)
         self._was_working = False
 
     def clear_waiting(self, ids: set[str] | None = None) -> list[tuple[str, str]]:

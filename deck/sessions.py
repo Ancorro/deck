@@ -119,6 +119,8 @@ def _bridge_button(m: dict[str, Any], agent: str, *, resume: bool, model: str = 
         **({"wsl": True, "wsl_cwd": m.get("wsl_cwd") or m.get("cwd") or "~"} if m.get("wsl") else {}),
         **({"bin": chosen_bin} if chosen_bin else {}),
         **({"bins": raw_bins} if isinstance(raw_bins, dict) and raw_bins else {}),
+        **({"settings_file": str(m["settings_file"])} if m.get("settings_file") else {}),
+        **({"system_prompt": str(m["system_prompt"])} if m.get("system_prompt") else {}),
         **({"model": model} if model else {}),
     }
 
@@ -135,6 +137,8 @@ def _start_chat(b: dict[str, Any], name: str, cwd: str, is_wsl: bool, wsl_cwd: s
         **({"wsl": True, **({"wsl_cwd": wsl_cwd} if wsl_cwd else {})} if b.get("wsl") else {}),
         **({"bin": b["bin"]} if b.get("bin") else {}),
         **({"bins": b["bins"]} if b.get("bins") else {}),
+        **({"settings_file": b["settings_file"]} if b.get("settings_file") else {}),
+        **({"system_prompt": b["system_prompt"]} if b.get("system_prompt") else {}),
     }
     bridges.start(name, agents.build_argv(b), cwd, label=b["label"], type=b["type"], button=b.get("id", ""),
                   computer=bool(b.get("computer")), yolo=bool(b.get("yolo")), **extra)

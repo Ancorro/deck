@@ -155,24 +155,59 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
-def run_key(body: Fields) -> dict[str, str]:
-    b = {**buttons.clean_button(body), "host": "", **buttons.run_arg(body)}
-    if b["type"] != "shell" and not b.get("bin") and (resolved := buttons.resolve_bin(b, str(b["type"]))):
-        b["bin"] = resolved
-    return {"session": sessions.start_run(b)}
+def _opt_str(body: dict[str, Any], key: str) -> str:
+    raw = body.get(key)
+    if raw is not None and not isinstance(raw, str):
+        raise ValueError(f"invalid {key}")
+    return (raw or "").strip()
 
 
-def _apply_agent_overrides(b: dict[str, Any], body: dict[str, Any]) -> None:
-    orig_type = str(b["type"])
-    if chosen := str(body.get("agent") or "").strip():
-        if chosen not in agents.AGENTS:
-            raise ValueError(f"unknown agent: {chosen}")
-        b["type"] = chosen
-    resolved_bin = buttons.resolve_bin(b, str(b["type"]), orig_type)
-    if resolved_bin:
-        b["bin"] = resolved_bin
-    else:
-        b.pop("bin", None)
+def _apply_model_level(b: dict[str, Any], level: str, *, explicit_agent: bool = False,
+                       explicit_model: bool = False, explicit_effort: bool = False) -> None:
+    if level not in settings.MODEL_LEVELS:
+        raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+    cfg = settings.resolve_model_level(level)
+    if not cfg:
+        return
+    target_agent = cfg.get("agent", "")
+    if not explicit_agent and target_agent:
+        b["type"] = target_agent
+    if not target_agent or b.get("type") == target_agent:
+        if cfg.get("model") and not explicit_model:
+            b["model"] = cfg["model"]
+        if cfg.get("effort") and not explicit_effort:
+            b["effort"] = cfg["effort"]
+
+
+def _validate_model_for(kind: str, model: str) -> None:
+    if not agents.valid_model(kind, model) or (
+        kind == "opencode" and ("/" not in model or not all(model.split("/", 1)))
+    ):
+        raise ValueError(f"invalid model for {kind}: {model}")
+
+
+def _apply_model_fields(b: dict[str, Any], body: dict[str, Any]) -> None:
+    if "model_level" in body:
+        body_level = _opt_str(body, "model_level")
+        if body_level and body_level not in settings.MODEL_LEVELS:
+            raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+        if body_level:
+            b["model_level"] = body_level
+            if "model" not in body:
+                b.pop("model", None)
+        else:
+            b.pop("model_level", None)
+    if "model" in body:
+        body_model = _opt_str(body, "model")
+        if body_model:
+            b["model"] = body_model
+            if "model_level" not in body:
+                b.pop("model_level", None)
+        else:
+            b.pop("model", None)
+
+
+def _apply_runtime_flags(b: dict[str, Any], body: dict[str, Any]) -> None:
     for k in ("yolo", "clean", "wsl"):
         if k in body:
             b[k] = bool(body[k])
@@ -184,6 +219,40 @@ def _apply_agent_overrides(b: dict[str, Any], body: dict[str, Any]) -> None:
             b["bin"] = custom_bin
         else:
             b.pop("bin", None)
+
+
+def run_key(body: Fields) -> dict[str, str]:
+    b = {**buttons.clean_button(body), "host": "", **buttons.run_arg(body)}
+    if b["type"] != "shell":
+        orig_type = str(b["type"])
+        if level := str(b.get("model_level") or "").strip():
+            _apply_model_level(b, level, explicit_model=bool(b.get("model")), explicit_effort=bool(b.get("effort")))
+        if not b.get("bin") and (resolved := buttons.resolve_bin(b, str(b["type"]), orig_type)):
+            b["bin"] = resolved
+    return {"session": sessions.start_run(b)}
+
+
+def _apply_agent_overrides(b: dict[str, Any], body: dict[str, Any]) -> None:
+    orig_type = str(b["type"])
+    explicit_agent = bool(chosen := str(body.get("agent") or "").strip())
+    if explicit_agent:
+        if chosen not in agents.AGENTS:
+            raise ValueError(f"unknown agent: {chosen}")
+        b["type"] = chosen
+        if b["type"] != orig_type and "model" not in body:
+            b.pop("model", None)
+    _apply_model_fields(b, body)
+    if level := str(b.get("model_level") or "").strip():
+        _apply_model_level(b, level, explicit_agent=explicit_agent,
+                           explicit_model=bool(b.get("model")), explicit_effort=bool(b.get("effort")))
+    if model := str(b.get("model") or "").strip():
+        _validate_model_for(str(b["type"]), model)
+    resolved_bin = buttons.resolve_bin(b, str(b["type"]), orig_type)
+    if resolved_bin:
+        b["bin"] = resolved_bin
+    else:
+        b.pop("bin", None)
+    _apply_runtime_flags(b, body)
 
 
 async def run_button(request: web.Request) -> web.Response:
@@ -205,10 +274,23 @@ async def run_button(request: web.Request) -> web.Response:
         return bad_request(e)
 
 
+def _resolve_new_agent_spec(body: dict[str, Any]) -> tuple[str, bool, str, str, str, dict[str, str] | None]:
+    explicit_agent = bool(raw_agent := _opt_str(body, "agent"))
+    agent = raw_agent or "claude"
+    model, effort, model_level = _opt_str(body, "model"), _opt_str(body, "effort"), _opt_str(body, "model_level")
+    if model_level and model_level not in settings.MODEL_LEVELS:
+        raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+    level_cfg = settings.resolve_model_level(model_level) if (model_level and not model) else None
+    if level_cfg and not explicit_agent and level_cfg.get("agent"):
+        agent = level_cfg["agent"]
+    return agent, explicit_agent, model, effort, model_level, level_cfg
+
+
 async def new_agent(request: web.Request) -> web.Response:
     body = await read_json_obj(request)
     try:
-        agent, cwd = str(body.get("agent", "claude")), str(body.get("cwd", "")).strip()
+        agent, explicit_agent, model, effort, model_level, level_cfg = _resolve_new_agent_spec(body)
+        cwd = str(body.get("cwd", "")).strip()
         worktree_info = None
         if body.get("worktree"):
             worktree_info = await asyncio.to_thread(git.create_worktree, cwd or settings.default_folder(), agent)
@@ -220,12 +302,16 @@ async def new_agent(request: web.Request) -> web.Response:
         )
         if body.get("label"):
             b["label"] = str(body["label"]).strip()[:60] or b["label"]
-        if model := str(body.get("model") or "").strip():
-            if not agents.valid_model(agent, model):
-                return bad_request(f"invalid model for {agent}: {model}")
+        if model_level:
+            b["model_level"] = model_level
+        if model:
+            _validate_model_for(agent, model)
             b["model"] = model
-        if (effort := str(body.get("effort") or "").strip()) and (s := agents.spec(agent)) and effort in s.efforts:
+        if effort and (s := agents.spec(agent)) and effort in s.efforts:
             b["effort"] = effort
+        if level_cfg:
+            _apply_model_level(b, model_level, explicit_agent=explicit_agent,
+                               explicit_model=bool(model), explicit_effort=bool(b.get("effort")))
         name = await asyncio.to_thread(sessions.start_run, b)
         poke(request.app)
         out: dict[str, Any] = {"session": name}

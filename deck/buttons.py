@@ -48,6 +48,8 @@ class AgentButton:
     pick_agent: bool = False
     agents: tuple[AgentKind, ...] = ()
     bins: tuple[tuple[AgentKind, str], ...] = ()
+    model_level: str = ""
+    model: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +61,8 @@ class AgentButton:
             **({"pick_agent": True} if self.pick_agent else {}),
             **({"agents": list(self.agents)} if self.agents else {}),
             **({"bins": dict(self.bins)} if self.bins else {}),
+            **({"model_level": self.model_level} if self.model_level else {}),
+            **({"model": self.model} if self.model else {}),
         }
 
 
@@ -135,6 +139,22 @@ def _parse_bins(raw: Any) -> tuple[tuple[AgentKind, str], ...]:
     return tuple(out)
 
 
+def _parse_model_fields(raw: dict[str, Any], kind: AgentKind) -> tuple[str, str]:
+    raw_level, raw_model = raw.get("model_level", ""), raw.get("model", "")
+    if (raw_level is not None and not isinstance(raw_level, str)) or (
+        raw_model is not None and not isinstance(raw_model, str)
+    ):
+        raise ValueError("invalid model_level or model")
+    model_level, model = (raw_level or "").strip(), (raw_model or "").strip()
+    if model_level and model_level not in settings.MODEL_LEVELS:
+        raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+    if model and (not agents.valid_model(kind, model)
+                  or (kind == "opencode" and ("/" not in model or not all(model.split("/", 1))))):
+        raise ValueError("OpenCode model must use provider/model" if kind == "opencode"
+                         else f"{kind} model must be a model ID or blank")
+    return model_level, model
+
+
 def parse_button(raw: dict[str, Any]) -> Button:
     """Validate user input into a typed ShellButton or AgentButton. Raises ValueError."""
     label = str(raw.get("label", "")).strip()
@@ -159,10 +179,11 @@ def parse_button(raw: dict[str, Any]) -> Button:
     bin_name = str(raw.get("bin", "")).strip()
     if not valid_bin(bin_name):
         raise ValueError("invalid bin")
+    model_level, model = _parse_model_fields(raw, kind)
     return AgentButton(id=bid, label=label, type=kind, cwd=cwd, text=text, yolo=_flag(raw, "yolo"),
                        host=host, clean=_flag(raw, "clean"), wsl=_flag(raw, "wsl"), bin=bin_name,
                        pick_agent=_flag(raw, "pick_agent"), agents=_parse_agents(raw.get("agents")),
-                       bins=_parse_bins(raw.get("bins")))
+                       bins=_parse_bins(raw.get("bins")), model_level=model_level, model=model)
 
 
 def clean_button(raw: dict[str, Any]) -> dict[str, Any]:

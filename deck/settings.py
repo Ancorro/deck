@@ -32,6 +32,7 @@ LAYOUT_SIZES: dict[str, tuple[int, int]] = {
 QUICK_KEYS = ("harness", "esc", "tab", "stab", "ctrlc", "up", "down", "left", "right", "enter")
 STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder", "host")
 STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
+MODEL_LEVELS = ("weak", "medium", "big")
 DEFAULTS: dict[str, Any] = {
     "agent": "claude", "agentlast": False, "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
     "theme": "system", "palette": "default", "font": 13, "pcfont": 13, "ui": 100, "pcui": 100, "uitext": 100,
@@ -52,7 +53,7 @@ def _known_layout(lay: Any) -> dict[str, Any]:
 def settings() -> dict[str, Any]:
     """All settings with defaults filled in."""
     s: dict[str, Any] = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, "plugins": {},
-                         "disabled_skills": [], **load_settings()}
+                         "disabled_skills": [], "model_levels": {}, **load_settings()}
     if "layout" in s:
         s["layout"] = _known_layout(s["layout"])
     if isinstance(s.get("layouts"), list):
@@ -242,6 +243,61 @@ def _merge_model(cur: dict[str, Any], v: Any) -> dict[str, str]:
     return models
 
 
+def _clean_model_level(level: str, raw_e: Any) -> dict[str, str] | None:
+    if raw_e is None:
+        return None
+    if not isinstance(raw_e, dict):
+        raise ValueError(f"{level} model level must be an object or null")
+    ed = cast(dict[str, Any], raw_e)
+    raw_agent, raw_model, raw_effort = ed.get("agent", ""), ed.get("model", ""), ed.get("effort", "")
+    if not all(x is None or isinstance(x, str) for x in (raw_agent, raw_model, raw_effort)):
+        raise ValueError(f"{level} model level fields must be strings")
+    agent, model, effort = (raw_agent or "").strip(), (raw_model or "").strip(), (raw_effort or "").strip()
+    if not agent and not model and not effort:
+        return None
+    if agent not in agents.AGENTS:
+        raise ValueError(f"{level} agent must be one of {agents.AGENTS}")
+    if model and (not agents.valid_model(agent, model)
+                  or (agent == "opencode" and ("/" not in model or not all(model.split("/", 1))))):
+        raise ValueError("OpenCode model must use provider/model" if agent == "opencode"
+                         else f"{level} model must be a model ID or blank")
+    if effort:
+        efforts = sp.efforts if (sp := agents.spec(agent)) else ()
+        if not efforts or effort not in efforts:
+            raise ValueError(f"{level} {agent} effort must be one of {efforts}")
+    return {"agent": agent, **({"model": model} if model else {}), **({"effort": effort} if effort else {})}
+
+
+def _merge_model_levels(cur: dict[str, Any], v: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(v, dict):
+        raise ValueError("model_levels must be an object of weak|medium|big: {agent, model, effort?}")
+    levels: dict[str, dict[str, str]] = {
+        k: dict(val) for k, val in cast(dict[str, Any], cur.get("model_levels") or {}).items()
+        if k in MODEL_LEVELS and isinstance(val, dict)
+    }
+    for level, raw_e in cast(dict[Any, Any], v).items():
+        if level not in MODEL_LEVELS:
+            raise ValueError(f"model level must be one of {MODEL_LEVELS}")
+        entry = _clean_model_level(str(level), raw_e)
+        if entry:
+            levels[str(level)] = entry
+        else:
+            levels.pop(str(level), None)
+    return levels
+
+
+def resolve_model_level(level: str) -> dict[str, str] | None:
+    """Saved {agent, model?, effort?} for a model level ('weak', 'medium', 'big'), or None if unset/invalid."""
+    if level not in MODEL_LEVELS:
+        return None
+    raw = load_settings().get("model_levels")
+    entry = raw.get(level) if isinstance(raw, dict) else None
+    try:
+        return _clean_model_level(level, entry)
+    except ValueError:
+        return None
+
+
 def _clean_samp(k: str, v: Any) -> int | float:
     lo, hi = SAMPLING[k]
     try:
@@ -304,7 +360,8 @@ FIELDS: dict[str, FieldValidator] = {
     "statusitems": _subset("statusitems", STATUS_ITEMS), "hidekeys": _subset("hidekeys", QUICK_KEYS, ordered=True),
     "disabled_skills": _disabled_skills, "layout": lambda _c, v: clean_layout(v),
     "layouts": _layouts, "tabfolders": _tabfolders, "hostnames": _merge_hostnames,
-    "effort": _merge_effort, "model": _merge_model, "sampling": _merge_sampling, "plugins": _merge_plugins,
+    "effort": _merge_effort, "model": _merge_model, "model_levels": _merge_model_levels,
+    "sampling": _merge_sampling, "plugins": _merge_plugins,
     "font": _int_range(10, 36, "font"), "pcfont": _int_range(10, 36, "font"),
     "ui": _int_range(75, 150, "UI size"), "pcui": _int_range(75, 150, "UI size"),
     "uitext": _int_range(75, 150, "UI text"), "pcuitext": _int_range(75, 150, "UI text"),

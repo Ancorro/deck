@@ -516,3 +516,67 @@ async def test_review_mode_shelf_images_docx_and_json_edit(client, tmp_path):
     assert json_f.read_text(encoding="utf-8") == '{"a": 2}\n'
     assert shelf.edit_local_linked(json_it["id"], '{"a": 3}\n') is not None
     assert json_f.read_text(encoding="utf-8") == '{"a": 3}\n'
+
+
+async def test_model_levels_settings_and_session_launch_endpoints(client, monkeypatch):
+    from deck import buttons, sessions
+
+    started = []
+    monkeypatch.setattr(sessions, "start_run", lambda b: (started.append(dict(b)), "deck-run-1")[1])
+
+    # Default empty map via GET /api/settings, then update and verify via PUT/GET.
+    r0 = await client.get("/api/settings")
+    assert r0.status == 200 and (await r0.json())["model_levels"] == {}
+
+    r_put = await client.put("/api/settings", json={"model_levels": {
+        "weak": {"agent": "claude", "model": "haiku"},
+        "big": {"agent": "codex", "model": "gpt-5-codex", "effort": "high"},
+    }})
+    assert r_put.status == 200
+    r_get = await client.get("/api/settings")
+    assert (await r_get.json())["model_levels"] == {
+        "weak": {"agent": "claude", "model": "haiku"},
+        "big": {"agent": "codex", "model": "gpt-5-codex", "effort": "high"},
+    }
+
+    # POST /api/agent resolves agent, model, and effort from model_level when omitted.
+    r1 = await client.post("/api/agent", json={"model_level": "big", "text": "deep dive"})
+    assert r1.status == 200
+    assert started[-1]["type"] == "codex"
+    assert started[-1]["model"] == "gpt-5-codex"
+    assert started[-1]["effort"] == "high"
+    assert started[-1]["model_level"] == "big"
+
+    # Explicit differing agent keeps the caller's agent without applying the other agent's model/effort.
+    r2 = await client.post("/api/agent", json={"agent": "claude", "model_level": "big", "text": "stay claude"})
+    assert r2.status == 200
+    assert started[-1]["type"] == "claude"
+    assert "model" not in started[-1] and "effort" not in started[-1]
+
+    # Explicit model skips model_level resolution; invalid model_level returns 400.
+    r3 = await client.post("/api/agent", json={"model_level": "big", "model": "sonnet", "text": "override"})
+    assert r3.status == 200
+    assert started[-1]["type"] == "claude" and started[-1]["model"] == "sonnet"
+    assert (await client.post("/api/agent", json={"model_level": "huge", "text": "bad"})).status == 400
+
+    # Saved button with model_level applies on POST /api/run/{id} and respects overrides.
+    saved_btn = buttons.upsert_button({"id": "mlbtn", "label": "Workflow", "type": "claude",
+                                       "text": "run", "model_level": "big", "bins": {"codex": "codex-custom"}})
+    assert saved_btn["model_level"] == "big"
+    assert (await client.post("/api/run/mlbtn", json={})).status == 200
+    assert started[-1]["type"] == "codex" and started[-1]["model"] == "gpt-5-codex"
+    assert started[-1]["effort"] == "high" and started[-1]["bin"] == "codex-custom"
+
+    # Override model_level in POST /api/run/{id} body.
+    assert (await client.post("/api/run/mlbtn", json={"model_level": "weak"})).status == 200
+    assert started[-1]["type"] == "claude" and started[-1]["model"] == "haiku"
+    assert "effort" not in started[-1] and "bin" not in started[-1]
+
+    # Override model directly in POST /api/run/{id} body.
+    assert (await client.post("/api/run/mlbtn", json={"model": "opus"})).status == 200
+    assert started[-1]["type"] == "claude" and started[-1]["model"] == "opus"
+
+    # Remote-style POST /api/run honors model_level too.
+    r_run = await client.post("/api/run", json={"label": "Remote", "type": "claude", "text": "go", "model_level": "weak"})
+    assert r_run.status == 200
+    assert started[-1]["type"] == "claude" and started[-1]["model"] == "haiku"

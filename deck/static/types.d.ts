@@ -64,9 +64,12 @@ type Session = {
 type HostSeen = { name: string; online: boolean | null; sessions: Session[] };
 type HostInfo = { name: string; aka?: string; led?: string; url?: string; web?: string; iroh?: string; current?: boolean; linked?: boolean; via?: string };
 type AgentSpec = { id: string; name: string; glyph: string; effort?: string[]; modelHint?: string; noYolo?: boolean; noModelList?: boolean };
+type ModelLevelKey = "weak" | "medium" | "big";
+type ModelLevelSpec = { agent?: string; model?: string; effort?: string };
 type ButtonItem = {
   id: string; label: string; type: string; text?: string; cwd?: string; host?: string; yolo?: boolean; fields?: string[];
   clean?: boolean; wsl?: boolean; bin?: string; pick_agent?: boolean; agents?: string[]; bins?: Record<string, string>;
+  model_level?: ModelLevelKey | ""; model?: string;
 };
 
 // ---- the side pane beside Chat (PC) or over it (phone): one at a time ----
@@ -89,7 +92,7 @@ type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
 type Prefs = {
   agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
   ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
-  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; agentlast?: boolean; acp_command?: string; model?: Record<string, string>; effort?: Record<string, string>;
+  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; agentlast?: boolean; acp_command?: string; model?: Record<string, string>; model_levels?: Partial<Record<ModelLevelKey, ModelLevelSpec>>; effort?: Record<string, string>;
   chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
   fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
   layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;

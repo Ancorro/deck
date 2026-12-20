@@ -235,3 +235,50 @@ test('a settings reload that lands while a save is out keeps the value being sav
   assert.equal(await saving, true);
   answer = () => undefined;
 });
+
+test('Model levels render weak/medium/big rows, reuse model fetches, save, and roll back on refusal', async () => {
+  answer = (m, url) => {
+    if (url === '/api/models/claude') return { data: [{ model: 'haiku', displayName: 'Haiku' }, { model: 'opus', displayName: 'Opus' }] };
+    if (url === '/api/models/codex') return { data: [{ model: 'gpt-5', displayName: 'GPT-5' }] };
+    if (url.startsWith('/api/models/')) return { data: [{ model: 'm1', displayName: 'M1' }] };
+    return undefined;
+  };
+  const from = window.fetches.length;
+  await openWith({ agents: ['claude', 'codex'], model_levels: { weak: { agent: 'claude', model: 'haiku' } } });
+  const names = document.querySelectorAll('#setlevels select').map((s) => s.name);
+  assert.deepEqual(names, [
+    'level-agent-weak', 'level-model-weak',
+    'level-agent-medium', 'level-model-medium',
+    'level-agent-big', 'level-model-big',
+  ]);
+  const asked = window.fetches.slice(from).filter((x) => x.url.startsWith('/api/models/')).map((x) => x.url);
+  assert.equal(asked.filter((u) => u === '/api/models/claude').length, 1, 'Model levels reuse /api/models/claude fetch');
+  assert.equal(el('#setform select[name=level-agent-weak]').value, 'claude');
+  assert.equal(el('#setform select[name=level-model-weak]').value, 'haiku');
+  assert.equal(el('#setform select[name=level-model-medium]').disabled, true);
+
+  // Switch weak agent to codex -> saves agent and refreshes model list from cached codex fetch.
+  const weakAgent = el('#setform select[name=level-agent-weak]');
+  weakAgent.value = 'codex';
+  change(weakAgent);
+  await tick(10);
+  assert.deepEqual(puts().at(-1), { model_levels: { weak: { agent: 'codex' } } });
+  assert.deepEqual(el('#setform select[name=level-model-weak]').children.map((o) => o.value), ['', 'gpt-5']);
+
+  // Pick a model for weak -> saves agent + model.
+  const weakModel = el('#setform select[name=level-model-weak]');
+  weakModel.value = 'gpt-5';
+  change(weakModel);
+  await tick(10);
+  assert.deepEqual(puts().at(-1), { model_levels: { weak: { agent: 'codex', model: 'gpt-5' } } });
+
+  // Refused clear rolls back both selects to the prior saved state.
+  answer = (m, url) => (m === 'PUT' && url === '/api/settings' ? { __status: 400, error: 'refused' } : undefined);
+  weakAgent.value = '';
+  change(weakAgent);
+  await tick(10);
+  assert.deepEqual(S.prefs.model_levels.weak, { agent: 'codex', model: 'gpt-5' });
+  assert.equal(el('#setform select[name=level-agent-weak]').value, 'codex');
+  assert.equal(el('#setform select[name=level-model-weak]').value, 'gpt-5');
+  answer = () => undefined;
+});

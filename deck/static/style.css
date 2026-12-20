@@ -1591,6 +1591,9 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
 #settings .setrow.stack > select { width: 100%; max-width: 100%; }
 #settings .setrow.stack > :is(.agentpick, .folderchips) { margin-bottom: 2px; }
 #settings .setrow.stack > input:not([type=range]) { width: 100%; max-width: 100%; min-width: 0; padding: 7px 10px; border-radius: var(--r-s); background: var(--frame-2); border: 1px solid var(--frame-line); }
+#settings .setrow.setlevel { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
+#settings .setlevel-picks { grid-column: 2; grid-row: 1; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; min-width: 0; }
+#settings .setlevel-picks > select { max-width: min(210px, calc(48vw / var(--uizoom, 1))); padding: 6px 10px; border-radius: var(--r-s); background: var(--frame-2); border: 1px solid var(--frame-line); color: var(--frame-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .setrow.link { cursor: pointer; }
 .setrow.link::after { content: "›"; grid-column: 2; grid-row: 1; justify-self: end; font: 400 var(--fs-lg)/1 var(--ui); color: var(--pane-text-3); }
 .setrow.link:has(.sethint)::after { grid-row: 1 / span 2; }

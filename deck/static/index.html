@@ -594,6 +594,8 @@
     <label class="setrow stack">Default folder<input name="folder" placeholder="~/work" autocomplete="off" autocapitalize="off"></label>
     <h4 class="setsub">Default model <small class="sethint">new sessions and restarts, every host; Model in a chat is that session only</small></h4>
     <div id="setmodels"></div>
+    <h4 class="setsub">Model levels <small class="sethint">default weak, medium, and big tiers for Deck workflows and FlowSpec</small></h4>
+    <div id="setlevels"></div>
     <h4 class="setsub">Default effort <small class="sethint">new sessions and restarts; /effort in a chat overrides it</small></h4>
     <div id="setefforts"></div>
     </section>
@@ -996,6 +998,7 @@
     <label id="editfields">Fields <input name="fields" maxlength="300" placeholder="e.g. Link, Size in MB: one box each when it runs, as $1, $2"></label>
     <label>Folder <input name="cwd" placeholder="~ (home)"></label>
     <label>Run on <select name="host"></select></label>
+    <label id="editmodelwrap">Model <select name="model_level" id="editmodel"></select></label>
     <label class="yolo" id="edityolo"><input type="checkbox" name="yolo"> Skip permissions (YOLO)</label>
     <p id="editerr" class="err"></p>
     <div class="row">

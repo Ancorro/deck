@@ -188,6 +188,7 @@ type DeckIds = {
   "#setagentwrap": "label";
   "#setagent": "select";
   "#setmodels": "div";
+  "#setlevels": "div";
   "#setefforts": "div";
   "#setaccentwheel": "span";
   "#setaccent": "input";
@@ -344,6 +345,8 @@ type DeckIds = {
   "#buildwith": "button";
   "#textlabel": "span";
   "#editfields": "label";
+  "#editmodelwrap": "label";
+  "#editmodel": "select";
   "#edityolo": "label";
   "#editerr": "p";
   "#del": "button";

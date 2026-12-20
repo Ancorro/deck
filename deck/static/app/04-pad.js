@@ -2,7 +2,7 @@
 // ---- Deck: pad ----
 import {
   $, AGENT_NAME, AGENTS, agentsOn, api, asksArg, clock, confirmTwice, errText, fullName, h, HOME_HOST, hostBase, ICON, icon,
-  field, poll, readJson, readKey, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide, writeJson, writeKey,
+  field, MODEL_LEVELS, poll, readJson, readKey, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide, writeJson, writeKey,
 } from "./01-core.js";
 import { scriptMenu } from "./05-tabs.js";
 import { openSession } from "./06-terminal.js";
@@ -164,6 +164,15 @@ async function press(b, el) {
 }
 
 /** @typedef {{ text?: string; cwd?: string; yolo?: boolean; worktree?: boolean; agent?: string; arg?: string; args?: string[] }} LaunchOpts */
+/** @param {ButtonItem} b @param {string} chosen @param {LaunchOpts} ov */
+function remoteKeyBody(b, chosen, ov) {
+  const bin = b.bins?.[chosen] || (chosen === b.type ? b.bin : "");
+  /** @type {Record<string, unknown>} */
+  const body = { ...b, type: chosen, bin: bin || "" };
+  if (chosen !== b.type) { delete body.model_level; delete body.model; }
+  for (const [k, v] of Object.entries(ov)) if (k !== "agent" && (k === "yolo" || v)) body[k] = v;
+  return body;
+}
 // A key on another host runs there by its whole definition; a key here by its id.
 /** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
 async function startKey(b, overrides) {
@@ -174,10 +183,8 @@ async function startKey(b, overrides) {
   }
   const ov = overrides || {};
   const chosen = ov.agent && b.type !== "shell" ? ov.agent : b.type;
-  const bin = b.bins?.[chosen] ?? (chosen === b.type ? b.bin : "");
-  const body = { ...b, type: chosen, ...(bin ? { bin } : { bin: "" }), ...Object.fromEntries(Object.entries(ov).filter(([k, v]) => k !== "agent" && (k === "yolo" || v))) };
   /** @type {{ session: string }} */
-  const r = await api("POST", `${hostBase(b.host)}/api/run`, body);
+  const r = await api("POST", `${hostBase(b.host)}/api/run`, remoteKeyBody(b, chosen, ov));
   return `${b.host}/${r.session}`;
 }
 /** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
@@ -501,14 +508,30 @@ function openEdit(b) {
   syncLabel();
   dlg.showModal();
 }
+/** @param {ModelLevelKey | ""} selected */
+function fillEditModelLevels(selected) {
+  const sel = f("model_level");
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const levels = S.prefs.model_levels || {};
+  sel.replaceChildren(
+    h("option", { value: "" }, "Agent default"),
+    ...MODEL_LEVELS.map(({ id, label }) => {
+      const cfg = levels[id];
+      const desc = cfg?.model || (cfg?.agent ? AGENT_NAME[cfg.agent] || cfg.agent : "");
+      return h("option", { value: id }, desc ? `${label} (${desc})` : label);
+    }),
+  );
+  sel.value = selected || "";
+}
 /** @param {ButtonItem} b */
-function fillEdit({ id, label, text = "", cwd = "", fields = [], host = "", type, yolo }) {
+function fillEdit({ id, label, text = "", cwd = "", fields = [], host = "", type, yolo, model_level = "" }) {
   f("id").value = id;
   f("label").value = label;
   f("text").value = text;
   f("cwd").value = cwd;
   f("fields").value = fields.join(", ");
   fillHosts(host);
+  fillEditModelLevels(model_level);
   const yoloBox = f("yolo");
   if (yoloBox instanceof HTMLInputElement) yoloBox.checked = yolo ?? S.prefs.yolo;
   const tRadio = form.querySelector(`input[name=type][value=${type}]`);
@@ -517,6 +540,7 @@ function fillEdit({ id, label, text = "", cwd = "", fields = [], host = "", type
 function syncLabel() {
   const type = checkedType();
   $("#textlabel").textContent = TEXT_LABEL[type] ?? "";
+  $("#editmodelwrap").hidden = type === "shell";
   $("#edityolo").hidden = ["shell", "pi"].includes(type);
   $("#editfields").hidden = type !== "shell";
 }
@@ -526,11 +550,13 @@ for (const r of form.querySelectorAll("input[name=type]")) {
 $("#editcancel").onclick = () => dlg.close();
 /** @param {Record<string, unknown>} data @param {ButtonItem | null} prev */
 function preserveHiddenFields(data, prev) {
-  if (!prev || data.type === "shell") return;
-  for (const k of /** @type {const} */ (["clean", "wsl", "pick_agent", "agents", "bins"])) {
-    if (prev[k]) data[k] = prev[k];
-  }
-  if (prev.bin && data.type === prev.type) data.bin = prev.bin;
+  if (data.type === "shell") { delete data.model_level; delete data.model; return; }
+  if (data.model_level) delete data.model;
+  if (!prev) return;
+  for (const k of /** @type {const} */ (["clean", "wsl", "pick_agent", "agents", "bins"])) if (prev[k]) data[k] = prev[k];
+  if (data.type !== prev.type) return;
+  if (prev.bin) data.bin = prev.bin;
+  if (!data.model_level && prev.model) data.model = prev.model;
 }
 form.onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();

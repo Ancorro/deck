@@ -2,7 +2,7 @@
 // ---- host switcher ----
 import {
   $, AGENT_NAME, AGENTS, agentsOn, api, copyText, errText, field, font, fontKey, fullName, h, HOME_HOST, hostBase,
-  isRecord, poll, readJson, readKey, S, toast, tryCapture, tryGet, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
+  isRecord, MODEL_LEVELS, poll, readJson, readKey, S, toast, tryCapture, tryGet, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
   writeKey,
 } from "./01-core.js";
 import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
@@ -323,12 +323,23 @@ const COMPUTER = { id: "computer", name: "Computer", hint: "Claude Computer sess
 const MODEL_LIST = { computer: "claude" };
 /** @returns {ModelEntry[]} */
 const modelEntries = () => [...AGENTS.filter((a) => !a.noModelList).map((a) => ({ id: a.id, name: a.name, hint: a.modelHint })), COMPUTER];
+const levelAgents = () => AGENTS.filter((a) => !a.noModelList);
+/** @type {Map<string, Promise<ModelRow[] | null>>} */
+let levelModelsCache = new Map();
 function renderAgentDefaults() {
   $("#setmodels").replaceChildren(...modelEntries().map((a) => h("label", { class: "setrow" },
     a.name,
     a.hint ? h("small", { class: "sethint" }, a.hint) : null,
     h("select", { name: `model-${a.id}`, "aria-label": `${a.name}${a.id === "computer" ? " session" : ""} default model` },
       h("option", { value: "" }, a.blank || "Agent default")))));
+  $("#setlevels").replaceChildren(...MODEL_LEVELS.map((lvl) => h("div", { class: "setrow setlevel" },
+    h("span", {}, lvl.label),
+    h("div", { class: "setlevel-picks" },
+      h("select", { name: `level-agent-${lvl.id}`, "aria-label": `${lvl.label} agent` },
+        h("option", { value: "" }, "Unset"),
+        ...levelAgents().map((a) => h("option", { value: a.id }, a.name))),
+      h("select", { name: `level-model-${lvl.id}`, "aria-label": `${lvl.label} model` },
+        h("option", { value: "" }, "Agent default"))))));
   $("#setefforts").replaceChildren(...AGENTS.flatMap((a) => (a.effort ? [h("label", { class: "setrow" },
     a.name,
     h("select", { name: `effort-${a.id}`, "aria-label": `${a.name} default effort` },
@@ -371,6 +382,39 @@ async function loadModelDefaults(kind, sharedFetch = null) {
   if (!models) $("#seterr").textContent = `Could not load ${AGENT_NAME[list] || list} models on any host.`;
   select.disabled = false;
 }
+/** @param {HTMLSelectElement} select @param {string} current @param {ModelRow[] | null} models @param {string} first */
+function fillLevelModels(select, current, models, first) {
+  const rows = models || [];
+  select.replaceChildren(h("option", { value: "" }, first),
+    ...rows.map((m) => h("option", { value: m.model }, m.displayName || m.model)));
+  if (current && !rows.some((m) => m.model === current)) select.append(h("option", { value: current }, current));
+  select.value = current;
+}
+/** @param {string} agent */
+function cachedLevelModels(agent) {
+  const hit = levelModelsCache.get(agent);
+  if (hit) return hit;
+  const req = api("GET", `/api/models/${agent}`);
+  req.catch(() => undefined);
+  const loaded = modelsOf(req);
+  levelModelsCache.set(agent, loaded);
+  return loaded;
+}
+/** @param {ModelLevelKey} lvlId */
+async function loadLevelModels(lvlId) {
+  const seq = settingsOpenSeq;
+  const select = optField(`level-model-${lvlId}`);
+  const agent = S.prefs.model_levels?.[lvlId]?.agent;
+  if (!(select instanceof HTMLSelectElement)) return;
+  if (!agent) { fillLevelModels(select, "", [], "Select agent…"); select.disabled = true; return; }
+  fillLevelModels(select, "", [], "Loading…");
+  select.disabled = true;
+  const models = await cachedLevelModels(agent);
+  const latest = S.prefs.model_levels?.[lvlId];
+  if (seq !== settingsOpenSeq || !latest || latest.agent !== agent) return;
+  fillLevelModels(select, latest.model || "", models, "Agent default");
+  select.disabled = false;
+}
 
 // ---- opening Settings: every control shows the current setting ----
 const CHECKS_ON = ["chatjump", "chattools", "composer", "statusbar", "agentpick", "hosting"]; // on unless turned off
@@ -403,6 +447,7 @@ function fillAgentControls() {
   $("#setagentwrap").hidden = S.prefs.agentpick !== false;
   for (const a of AGENTS) if (a.effort) f(`effort-${a.id}`).value = S.prefs.effort?.[a.id] || "";
   for (const a of modelEntries()) f(`model-${a.id}`).value = S.prefs.model?.[a.id] || "";
+  showModelLevels();
 }
 /** @param {number} seq */
 function fillStt(seq) {
@@ -439,7 +484,17 @@ function openSettings() {
   /** @type {ModelsAnswer} */
   const claudeModels = api("GET", "/api/models/claude");
   claudeModels.catch(() => undefined); // each row reports its own failure
-  for (const a of modelEntries()) void loadModelDefaults(a.id, (a.id === "claude" || a.id === "computer") ? claudeModels : null);
+  levelModelsCache = new Map([["claude", modelsOf(claudeModels)]]);
+  for (const a of modelEntries()) {
+    const shared = (a.id === "claude" || a.id === "computer") ? claudeModels : null;
+    const answer = shared || api("GET", `/api/models/${a.id}`);
+    if (!shared) {
+      answer.catch(() => undefined);
+      levelModelsCache.set(a.id, modelsOf(answer));
+    }
+    void loadModelDefaults(a.id, answer);
+  }
+  for (const lvl of MODEL_LEVELS) void loadLevelModels(lvl.id);
   renderStatusChips();
   renderKeyChips();
   renderProjects();
@@ -525,11 +580,30 @@ const showUi = () => { f("ui").value = String(Math.round(uiZoom() * 100)); };
 const showUiText = () => { f("uitext").value = String(Math.round(uiText() * 100)); };
 /** @param {string} k @returns {(v: unknown) => void} */
 const showMap = (k) => (v) => { if (isRecord(v)) for (const [m, mv] of Object.entries(v)) syncValue(`${k}-${m}`, mv); };
+/** @param {ModelLevelKey} lvlId @param {ModelLevelSpec | undefined} entry */
+function syncLevelRow(lvlId, entry) {
+  const agent = typeof entry?.agent === "string" ? entry.agent : "";
+  const model = typeof entry?.model === "string" ? entry.model : "";
+  syncValue(`level-agent-${lvlId}`, agent);
+  const mSel = optField(`level-model-${lvlId}`);
+  if (!(mSel instanceof HTMLSelectElement)) return;
+  if (!agent) {
+    fillLevelModels(mSel, "", [], "Select agent…");
+    mSel.disabled = true;
+    return;
+  }
+  if (model && ![...mSel.options].some((o) => o.value === model)) mSel.append(h("option", { value: model }, model));
+  mSel.value = model;
+  mSel.disabled = false;
+}
+function showModelLevels() {
+  for (const lvl of MODEL_LEVELS) syncLevelRow(lvl.id, S.prefs.model_levels?.[lvl.id]);
+}
 // Settings whose control is not simply the input of that name.
 /** @type {Map<string, (v: unknown) => void>} */
 const SHOW = new Map([
   ["font", showFont], ["pcfont", showFont], ["ui", showUi], ["pcui", showUi], ["uitext", showUiText], ["pcuitext", showUiText],
-  ["statusitems", renderStatusChips], ["model", showMap("model")], ["effort", showMap("effort")],
+  ["statusitems", renderStatusChips], ["model", showMap("model")], ["model_levels", showModelLevels], ["effort", showMap("effort")],
   ["agent", () => {}], ["stt_model", (v) => { f("stt_model").value = text(v) || "auto"; updateSttHint(); }],
 ]);
 /** @param {string} k @param {unknown} v */
@@ -565,7 +639,7 @@ function syncSettingControls(fields) {
   if ("agentpick" in fields) $("#setagentwrap").hidden = !!S.prefs.agentpick;
 }
 // Objects merge key by key on the host, so the page merges them the same way.
-const MERGED = new Set(["hostnames", "model", "effort"]);
+const MERGED = new Set(["hostnames", "model", "model_levels", "effort"]);
 /** @param {Record<string, unknown>} fields */
 function applyLocally(fields) {
   // copies, so the rollback is not changed by the merge below
@@ -629,6 +703,29 @@ function saveDefault(key, kind, value) {
   if (value) map[kind] = value; else delete map[kind];
   return saveSetting({ [key]: { ...map, [kind]: value } });
 }
+/** @param {ModelLevelSpec | undefined} cur @param {string} agent */
+function nextLevelAgent(cur, agent) {
+  if (!agent) return null;
+  return cur?.effort && agent === cur.agent ? { agent, effort: cur.effort } : { agent };
+}
+/** @param {ModelLevelSpec | undefined} cur @param {string} fallbackAgent @param {string} model @returns {ModelLevelSpec | undefined} */
+function nextLevelModel(cur, fallbackAgent, model) {
+  const agent = cur?.agent || fallbackAgent;
+  if (!agent) return undefined;
+  return { agent, ...(model ? { model } : {}), ...(cur?.effort ? { effort: cur.effort } : {}) };
+}
+/** @param {ModelLevelKey} lvlId @param {"agent" | "model"} part @param {string} value */
+async function saveLevel(lvlId, part, value) {
+  const cur = S.prefs.model_levels?.[lvlId];
+  const isAgent = part === "agent";
+  const next = isAgent ? nextLevelAgent(cur, value) : nextLevelModel(cur, optField(`level-agent-${lvlId}`)?.value || "", value);
+  if (next === undefined) return false;
+  const saving = saveSetting({ model_levels: { [lvlId]: next } });
+  if (isAgent) void loadLevelModels(lvlId);
+  const ok = await saving;
+  if (isAgent && !ok) void loadLevelModels(lvlId);
+  return ok;
+}
 /** @param {HTMLInputElement | HTMLSelectElement} el */
 function controlValue(el) {
   if (el instanceof HTMLInputElement && el.type === "checkbox") return el.checked;
@@ -647,6 +744,11 @@ function prefKey(name) {
 }
 /** @param {HTMLInputElement | HTMLSelectElement} el */
 function saveControl(el) {
+  const ml = /^level-(agent|model)-(weak|medium|big)$/.exec(el.name);
+  if (ml) {
+    const lvl = MODEL_LEVELS.find((x) => x.id === ml[2]);
+    if (lvl) return saveLevel(lvl.id, ml[1] === "agent" ? "agent" : "model", el.value);
+  }
   const m = /^(model|effort)-(.+)$/.exec(el.name);
   if (m?.[1] === "model") el.value = el.value.trim();
   if (m) return saveDefault(m[1] === "model" ? "model" : "effort", m[2], el.value);

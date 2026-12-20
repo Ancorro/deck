@@ -264,6 +264,8 @@ Settings → General → New sessions. Applied to new sessions and restarts, syn
 
 Pick a model in Settings → General → New sessions → Default model for each agent: each menu lists what that agent offers, the same list on every host: the longest any host has; Agent default uses its own default. **Computer** is the model a Claude [Computer session](#computer-sessions) starts on (Claude's list; blank, it uses Claude's row); other agents in Computer mode use their own Default model row. A chat's Model pick overrides its default and survives Restart. Model IDs must be available to that agent on the host running it. On `agy` Orchestrator presets, the chat bar shows **Planner** and **Executor** pickers (`/planner`, `/executor`) to override each role's model and reasoning effort independently per session.
 
+Under Settings → General → New sessions → Model levels (`model_levels`), you can map three reusable tiers (**Default weak**, **Default medium**, **Default big**, stored as `weak`, `medium`, `big`) to an agent, optional model, and optional effort. Agent script keys and API launches (`POST /api/agent`, `POST /api/run/{id}`, `POST /api/run`) accept `model_level` (and optional `model`) to pick that tier automatically; explicit `agent` or `model` overrides win.
+
 Claude Code saves a `/model` or `/effort` pick as its own default in `~/.claude/settings.json` (`model`, and `effortLevel` or per model under `modelSettings`); the bridge restores the host's previous values once Claude confirms the pick, and the running chat keeps it.
 
 ### Skip permissions (YOLO, "you only live once")
@@ -514,6 +516,7 @@ Sections not marked (tab) are in General, in this order on a PC; on a phone Gene
 | New sessions | Skip permissions (YOLO) by default | `yolo` |
 | New sessions | Default folder (replaces `~/work` for agent sessions) | `folder` |
 | New sessions | Default model (every agent, and Computer sessions) | `model` |
+| New sessions | Model levels (`weak`, `medium`, `big` tiers for scripts and workflows) | `model_levels` |
 | New sessions | Default effort (Claude, Codex, Pi, agy) | `effort` |
 | Chat | Jump to newest replies | `chatjump` |
 | Appearance (tab) | Accent colour: this PC's colour (the same as its row in Hosts) | `led`, `hostnames` |
@@ -557,6 +560,7 @@ Settings → General → Logins lists the shared sign-in state across Deck's hos
 | `folder` | Existing folder | `""` (`$DECK_WORK`) | Per host |
 | `yolo` | Boolean | `false` | Shared |
 | `model` | `{agent: alias}`; merged; `""` clears | — | Shared |
+| `model_levels` | `{weak\|medium\|big: {agent, model?, effort?}}`; merged; `null`, `{}` or blank fields clear | `{}` | Shared |
 | `effort` | `{agent: level}`; merged; `""` clears | — | Shared |
 | `chattools` | Boolean | `true` | Shared |
 | `thinkopen` | Boolean | `false` | Shared |
@@ -782,9 +786,9 @@ All routes require a paired device, the host's own browser, or the host key, exc
 | GET | `/api/buttons` | List keys |
 | POST | `/api/buttons` | Create or update a key |
 | DELETE | `/api/buttons/{id}` | Delete a key |
-| POST | `/api/run/{id}` | Run a saved key |
+| POST | `/api/run/{id}` | Run a saved key (optional `model_level`, `model`, `agent`, `text`, `cwd`, `yolo` overrides) |
 | POST | `/api/run` | Run a key sent whole (another host's "Run on") |
-| POST | `/api/agent` | Start an agent session `{agent, text, cwd, yolo}` |
+| POST | `/api/agent` | Start an agent session `{agent, text, cwd, yolo, model, effort, model_level}` |
 | POST | `/api/shell` | Open a terminal (`{new: true}` for another) |
 | POST | `/api/build` | Start the key builder `{request, agent}` |
 | POST | `/api/bug` | Start the bug fixer `{report, agent}`: runs the Default agent (with its default model/effort) in Deck's checkout |

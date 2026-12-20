@@ -483,3 +483,76 @@ def test_deck_context_uses_powershell_on_windows_and_curl_on_posix(monkeypatch, 
     agents.build_argv({**b_win, "session": "deck-win-1"})
     win_note = (config.DATA / "deck-win-1-context.md").read_text(encoding="utf-8")
     assert "irm -Method Post http://127.0.0.1:8787/api/agent/sessions/NAME/send" in win_note
+
+
+def test_model_levels_validation_merge_clear_and_resolve():
+    assert settings.settings()["model_levels"] == {}
+    assert settings.resolve_model_level("weak") is None
+    assert settings.resolve_model_level("huge") is None
+
+    saved = settings.save_settings({"model_levels": {
+        "weak": {"agent": "claude", "model": "haiku"},
+        "medium": {"agent": "codex", "model": "gpt-test", "effort": "medium"},
+        "big": {"agent": "opencode", "model": "openrouter/vendor/model"},
+    }})
+    assert saved["model_levels"]["weak"] == {"agent": "claude", "model": "haiku"}
+    assert saved["model_levels"]["medium"] == {"agent": "codex", "model": "gpt-test", "effort": "medium"}
+    assert saved["model_levels"]["big"] == {"agent": "opencode", "model": "openrouter/vendor/model"}
+    assert settings.resolve_model_level("medium") == {"agent": "codex", "model": "gpt-test", "effort": "medium"}
+
+    # Partial merge preserves untouched levels; None, {}, and blank agent/model remove entries.
+    saved = settings.save_settings({"model_levels": {"weak": None}})
+    assert "weak" not in saved["model_levels"] and "medium" in saved["model_levels"]
+    saved = settings.save_settings({"model_levels": {"medium": {}}})
+    assert "medium" not in saved["model_levels"] and "big" in saved["model_levels"]
+    saved = settings.save_settings({"model_levels": {"big": {"agent": "", "model": ""}}})
+    assert "model_levels" not in saved and settings.settings()["model_levels"] == {}
+
+    # Agent with blank model is allowed (uses agent's own default model).
+    saved = settings.save_settings({"model_levels": {"weak": {"agent": "claude", "model": ""}}})
+    assert saved["model_levels"]["weak"] == {"agent": "claude"}
+    assert settings.resolve_model_level("weak") == {"agent": "claude"}
+    settings.save_settings({"model_levels": {"weak": None}})
+
+    bad_payloads = [
+        "weak",
+        {"huge": {"agent": "claude"}},
+        {"weak": "claude"},
+        {"weak": {"agent": "unknown"}},
+        {"weak": {"agent": "", "model": "haiku"}},
+        {"weak": {"agent": "claude", "model": "--bad flag"}},
+        {"weak": {"agent": "claude", "model": 123}},
+        {"weak": {"agent": "opencode", "model": "noslash"}},
+        {"weak": {"agent": "opencode", "model": "openrouter/"}},
+        {"weak": {"agent": "claude", "effort": "bogus"}},
+        {"weak": {"agent": "opencode", "effort": "high"}},
+    ]
+    for bad in bad_payloads:
+        with pytest.raises(ValueError):
+            settings.save_settings({"model_levels": bad})
+
+
+def test_buttons_model_level_and_model_fields():
+    plain = buttons.clean_button({"label": "x", "type": "claude", "text": "hi"})
+    assert "model_level" not in plain and "model" not in plain
+
+    with_level = buttons.clean_button({"label": "w", "type": "claude", "text": "hi", "model_level": "big"})
+    assert with_level["model_level"] == "big" and "model" not in with_level
+
+    with_model = buttons.clean_button({"label": "m", "type": "claude", "text": "hi", "model": "opus"})
+    assert with_model["model"] == "opus" and "model_level" not in with_model
+
+    cleared = buttons.clean_button({"label": "c", "type": "claude", "text": "hi", "model_level": "", "model": ""})
+    assert "model_level" not in cleared and "model" not in cleared
+
+    shell = buttons.clean_button({"label": "s", "type": "shell", "text": "echo ok", "model_level": "big", "model": "opus"})
+    assert "model_level" not in shell and "model" not in shell
+
+    for bad in (
+        {"label": "b1", "type": "claude", "text": "hi", "model_level": "huge"},
+        {"label": "b2", "type": "claude", "text": "hi", "model_level": 42},
+        {"label": "b3", "type": "claude", "text": "hi", "model": "--bad"},
+        {"label": "b4", "type": "opencode", "text": "hi", "model": "noslash"},
+    ):
+        with pytest.raises(ValueError):
+            buttons.clean_button(bad)

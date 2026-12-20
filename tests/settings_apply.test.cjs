@@ -59,7 +59,7 @@ test('Default agent offers every agent, Gemini included, even where it is not in
   const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
   const fn = js.slice(js.indexOf('const lastAgentLabel'), js.indexOf('\n}\n', js.indexOf('function fillAgentControls(')) + 2);
   const select = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
-  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [],
+  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [], showModelLevels: () => {},
     f: (name) => (name === 'agent' ? select : {}), $: (s) => (s === '#setagent' ? select : {}),
     h: (_t, a, text) => ({ value: a.value, text }), agentsOn: (s) => s.agents };
   vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${fn}\nfillAgentControls();`, ctx);

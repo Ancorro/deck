@@ -26,6 +26,12 @@ const TEXT_LABEL = { shell: "Command", ...Object.fromEntries(AGENTS.map((a) => [
 const ICON = { shell: "›_", ...Object.fromEntries(AGENTS.map((a) => [a.id, a.glyph])), terminal: "$", computer: "▭" };
 /** @type {string[]} */
 const AGENT_TYPES = AGENTS.map((a) => a.id);
+/** @type {{ id: ModelLevelKey; label: string }[]} */
+const MODEL_LEVELS = [
+  { id: "weak", label: "Default weak" },
+  { id: "medium", label: "Default medium" },
+  { id: "big", label: "Default big" },
+];
 
 /** @param {ButtonItem | null | undefined} b */
 const asksArg = (b) => b?.type === "shell" && (!!b.fields?.length || /\$(\d|\{\d\}|@)/.test(b.text || ""));
@@ -844,7 +850,7 @@ function render() {
 }
 
 export {
-  $, KEYS, AGENT_NAME, AGENTS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
+  $, KEYS, AGENT_NAME, AGENTS, MODEL_LEVELS, TEXT_LABEL, ICON, asksArg, agentsOn, icon, tint, AGENT_TYPES, applyAgentSpecs,
   S, onEvent, emitEvent, closestEl, errText, isRecord, readJson, writeJson, readKey, writeKey, closeSocket, fmtSize,
   wide, sysDark, shownTheme, fontKey, font, uiKey, uiZoom, uiTextKey, uiText, termFont,
   listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, archiveIcon, reloadWhenIdle,

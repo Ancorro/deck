@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
+import os
+from pathlib import Path
 from typing import Any, cast
 
 from aiohttp import web
@@ -10,6 +13,58 @@ from aiohttp import web
 from .. import plugins as mod
 from .. import settings
 from . import bad_request, read_json_obj
+
+
+def _flowspec_workflows_dir() -> Path | None:
+    env_dir = os.environ.get("FLOWSPEC_DIR", "").strip()
+    candidates = ([Path(os.path.expanduser(env_dir))] if env_dir else []) + [
+        Path.home() / "Desktop" / "projects" / "agent-workflow-viewer",
+        Path.home() / "src" / "agent-workflow-viewer",
+        Path.home() / "projects" / "agent-workflow-viewer",
+    ]
+    for root in candidates:
+        wf = root / "workflows"
+        if wf.is_dir():
+            return wf
+    return None
+
+
+def _read_flowspec_workflows() -> list[dict[str, Any]]:
+    wf_dir = _flowspec_workflows_dir()
+    if wf_dir is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for f in sorted(wf_dir.glob("*.json")):
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        d = cast(dict[str, Any], doc)
+        wid = str(d.get("id") or f.stem).strip()
+        if not wid:
+            continue
+        nodes = cast(list[Any], d.get("nodes") or []) if isinstance(d.get("nodes"), list) else []
+        edges = cast(list[Any], d.get("edges") or []) if isinstance(d.get("edges"), list) else []
+        comp = sum(1 for n in nodes if isinstance(n, dict) and cast(dict[str, Any], n).get("type") == "workflowNode")
+        out.append({
+            "id": wid,
+            "name": str(d.get("name") or wid),
+            "description": str(d.get("description") or ""),
+            "category": str(d.get("category") or "general"),
+            "version": str(d.get("version") or ""),
+            "nodeCount": comp,
+            "edgeCount": len(edges),
+            "file": f.as_posix(),
+        })
+    out.sort(key=lambda w: str(w["name"]).lower())
+    return out
+
+
+async def list_flowspec_workflows(_request: web.Request) -> web.Response:
+    items = await asyncio.to_thread(_read_flowspec_workflows)
+    return web.json_response({"workflows": items})
 
 
 async def list_plugins(_request: web.Request) -> web.Response:
@@ -112,4 +167,5 @@ def routes() -> list[web.RouteDef]:
         web.get("/api/plugins/{id}/ui", plugin_ui),
         web.post("/api/plugins/{id}/rpc", plugin_rpc),
         web.post("/api/plugins/{id}/stop", stop_plugin_route),
+        web.get("/api/flowspec/workflows", list_flowspec_workflows),
     ]

@@ -1059,6 +1059,14 @@ const SLASH_COMMANDS = [
   { name: "planner", desc: "Choose Orchestrator planner model", agents: ["agy"], menu: true },
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
 ];
+const SLASH_WORKFLOWS_KEY = "deck-slash-workflows";
+/** @typedef {{ id: string; name: string; description?: string; category?: string; nodeCount?: number; edgeCount?: number; file?: string }} FlowSpecWorkflow */
+/** @type {FlowSpecWorkflow[]} */
+let slashWorkflows = readJson(SLASH_WORKFLOWS_KEY, /** @type {FlowSpecWorkflow[]} */ ([]));
+if (!Array.isArray(slashWorkflows)) slashWorkflows = [];
+let slashWorkflowsLoadedAt = 0;
+/** @type {Promise<void> | null} */
+let slashWorkflowsInflight = null;
 /** @type {SlashItem[]} */
 let slashSkills = readJson(SLASH_SKILLS_KEY, /** @type {SlashItem[]} */ ([]));
 if (!Array.isArray(slashSkills)) slashSkills = [];
@@ -1073,12 +1081,28 @@ const emptyPalette = () => ({ mode: "", items: [], idx: 0, range: null });
 const paletteState = { main: emptyPalette(), chat2: emptyPalette() };
 function invalidateSlashSkills() {
   slashLoadedAt = 0;
-  try { localStorage.removeItem(SLASH_SKILLS_KEY); } catch { return; } // a private window keeps none
+  slashWorkflowsLoadedAt = 0;
+  try { localStorage.removeItem(SLASH_SKILLS_KEY); localStorage.removeItem(SLASH_WORKFLOWS_KEY); } catch { return; } // a private window keeps none
 }
 /** @param {ComposerKey} key */
 function paletteWanted(key) {
   const box = boxOf(key);
-  return !$(PANES[key].slash)?.hidden || (document.activeElement === box && Boolean(box?.value.startsWith("/")));
+  return !$(PANES[key].slash)?.hidden || (document.activeElement === box && /(?:^|[\s(\[])\/[a-z0-9_-]*$/i.test(box?.value || ""));
+}
+async function loadSlashWorkflows() {
+  try {
+    /** @type {{ workflows?: FlowSpecWorkflow[] }} */
+    const res = await apiAs("GET", "/api/flowspec/workflows");
+    if (!Array.isArray(res.workflows)) return;
+    slashWorkflows = res.workflows;
+    slashWorkflowsLoadedAt = Date.now();
+    writeJson(SLASH_WORKFLOWS_KEY, slashWorkflows);
+    for (const key of COMPOSER_KEYS) if (paletteWanted(key)) updatePalette(key);
+  } catch { return; }
+}
+function refreshSlashWorkflows() {
+  if (slashWorkflowsInflight || Date.now() - slashWorkflowsLoadedAt < 60e3) return;
+  slashWorkflowsInflight = loadSlashWorkflows().finally(() => { slashWorkflowsInflight = null; });
 }
 async function loadSlashSkills() {
   try {
@@ -1194,7 +1218,36 @@ function mentionNote(token, s, curHost) {
   const routes = s.type === "terminal" ? `read GET ${apiPath}` : `read GET ${apiPath}, send POST ${apiPath}/send`;
   return `@${token} -> "${title}" (${s.type}, ${sessionState(s)}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
 }
-// @session mentions in a message get a note telling the agent which sessions they are and how to reach them.
+/** @param {string} text @returns {Map<string, string>} */
+function workflowTagNotes(text) {
+  /** @type {Map<string, string>} */
+  const wfNotes = new Map();
+  if (!slashWorkflows.length) return wfNotes;
+  for (const m of text.matchAll(/(?:^|[\s(\[])\/([a-z0-9_-]+)/gi)) {
+    const tok = m[1].toLowerCase();
+    const wf = slashWorkflows.find((w) => w.id.toLowerCase() === tok);
+    if (!wf || wfNotes.has(wf.id)) continue;
+    const meta = [
+      wf.nodeCount != null ? `${wf.nodeCount} roles` : "",
+      wf.edgeCount != null ? `${wf.edgeCount} edges` : "",
+      wf.file || "",
+      `API http://127.0.0.1:4173/api/workflows/${wf.id}/summary`,
+    ].filter(Boolean).join(", ");
+    wfNotes.set(wf.id, `/${wf.id} -> "${wf.name}" (${meta})`);
+  }
+  return wfNotes;
+}
+/** @param {Map<string, string>} notes @param {Map<string, string>} wfNotes @param {string} text */
+function appendMentionNotes(text, notes, wfNotes) {
+  const extra = [];
+  if (notes.size) {
+    const gate = S.prefs.sessionagents ? "" : '; note: "Agents can see sessions" is off in Deck Settings';
+    extra.push(`[Deck: mentioned sessions: ${[...notes.values()].join("; ")}${gate}]`);
+  }
+  if (wfNotes.size) extra.push(`[Deck: tagged workflows: ${[...wfNotes.values()].join("; ")}]`);
+  return extra.length ? `${text.trim()}\n\n${extra.join("\n")}` : text;
+}
+// @session mentions and /workflow tags in a message get a note telling the agent what they refer to.
 /** @param {string} text @param {string | null} targetSession */
 function withMentions(text, targetSession) {
   if (!text.trim() || !targetSession || NO_MENTION_CMDS.test(text.trim())) return text;
@@ -1206,9 +1259,7 @@ function withMentions(text, targetSession) {
     const hit = findMentioned(pool, m[1], curHost);
     if (hit && !notes.has(hit.name)) notes.set(hit.name, mentionNote(m[1], hit, curHost));
   }
-  if (!notes.size) return text;
-  const gate = S.prefs.sessionagents ? "" : '; note: "Agents can see sessions" is off in Deck Settings';
-  return `${text.trim()}\n\n[Deck: mentioned sessions: ${[...notes.values()].join("; ")}${gate}]`;
+  return appendMentionNotes(text, notes, workflowTagNotes(text));
 }
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {string} value @param {number} caret */
 function setBoxText(key, box, value, caret) {
@@ -1225,6 +1276,16 @@ function boxChanged(key, box) {
   resetHistoryNav(key);
   keepComposerDraft(key);
 }
+/** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {SlashItem} item @param {MentionRange | null} range */
+function insertSlashToken(key, box, item, range) {
+  if (range) {
+    const before = box.value.slice(0, range.start), after = box.value.slice(range.end);
+    setBoxText(key, box, `${before}/${item.name}${after.startsWith(" ") ? "" : " "}${after}`, before.length + 1 + item.name.length + 1);
+    return;
+  }
+  const rest = box.value.replace(/^\/[^\s]*/, "");
+  setBoxText(key, box, `/${item.name}${rest.startsWith(" ") ? rest : ` ${rest.trimStart()}`}`, item.name.length + 2);
+}
 /** @param {ComposerKey} key @param {PaletteItem | undefined} item @param {{ openPop?: boolean }} [opts] */
 function applyPaletteItem(key, item, { openPop = false } = {}) {
   const box = boxOf(key), range = paletteState[key].range;
@@ -1232,8 +1293,7 @@ function applyPaletteItem(key, item, { openPop = false } = {}) {
   if (!item || !box) return;
   if (item.kind === "session") { if (range) insertMention(key, box, item, range); return; }
   if (openPop && openSlashMenu(key, box, item)) return;
-  const rest = box.value.replace(/^\/[^\s]*/, "");
-  setBoxText(key, box, `/${item.name}${rest.startsWith(" ") ? rest : ` ${rest.trimStart()}`}`, item.name.length + 2);
+  insertSlashToken(key, box, item, range);
 }
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {MentionItem} item @param {MentionRange} range */
 function insertMention(key, box, item, range) {
@@ -1289,28 +1349,47 @@ function updatePalette(key) {
   const box = boxOf(key), pane = paneOf(key);
   if (!box || !pane.view) { closePalette(key); return; }
   const val = box.value, caret = box.selectionStart ?? val.length;
-  const sm = /^\/([a-z0-9_-]*)$/i.exec(val.slice(0, caret));
-  const mm = sm ? null : findMentionQuery(val, caret);
+  const head = val.slice(0, caret);
+  const smStart = /^\/([a-z0-9_-]*)$/i.exec(head);
+  const smMid = smStart ? null : /(?:^|[\s(\[])\/([a-z0-9_-]*)$/i.exec(head);
+  const mm = smStart || smMid ? null : findMentionQuery(val, caret);
   paletteState[key].idx = 0;
-  if (sm) renderPalette(key, slashGroups(pane.targetName(), sm[1].toLowerCase()), "slash", null);
+  if (smStart) renderPalette(key, slashGroups(pane.targetName(), smStart[1].toLowerCase(), false), "slash", null);
+  else if (smMid) renderPalette(key, slashGroups(pane.targetName(), smMid[1].toLowerCase(), true), "slash", { q: smMid[1], start: caret - smMid[1].length - 1, end: caret });
   else if (mm) renderPalette(key, [{ label: "Sessions", list: mentionCandidates(pane.targetName(), mm.q), prefix: "@" }], "mention", mm);
   else closePalette(key);
 }
-/** @param {string | null} target @param {string} q @returns {PaletteGroup[]} */
-function slashGroups(target, q) {
+/** @param {string | null} target @param {string} q @param {boolean} inline @returns {PaletteGroup[]} */
+function slashGroups(target, q, inline = false) {
   refreshSlashSkills();
+  refreshSlashWorkflows();
   const curType = S.sessions.find((x) => x.name === target)?.type || "";
   /** @param {SlashItem} it */
   const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
   /** @param {SlashItem} a @param {SlashItem} b */
   const order = (a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name);
-  const cmds = SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c)).sort(order);
+  const cmds = inline ? [] : SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c)).sort(order);
   const disabled = new Set(S.prefs.disabled_skills || []);
   const skills = slashSkills
     .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && match(s))
     .sort(order)
     .slice(0, 24);
-  return [{ label: "Commands", list: cmds, prefix: "/" }, { label: "Skills", list: skills, prefix: "/" }];
+  /** @type {SlashItem[]} */
+  const workflows = slashWorkflows
+    .map((w) => ({
+      name: w.id,
+      desc: `${w.name}${w.nodeCount != null ? ` · ${w.nodeCount} roles` : ""}`,
+      description: w.description || "",
+      source: "FlowSpec",
+    }))
+    .filter((w) => match(w))
+    .sort(order)
+    .slice(0, 24);
+  return [
+    { label: "Commands", list: cmds, prefix: "/" },
+    { label: "Workflows", list: workflows, prefix: "/" },
+    { label: "Skills", list: skills, prefix: "/" },
+  ];
 }
 /** @param {ComposerKey} key @param {KeyboardEvent} ev */
 function handlePaletteKey(key, ev) {

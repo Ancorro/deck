@@ -69,6 +69,7 @@ function turnText(n, kind, v) {
 /** @param {number} n @param {string} kind @param {EventTarget | null} btn @param {ChatView} v */
 async function saveTurn(n, kind, btn, v) {
   if (!(btn instanceof HTMLElement)) return;
+  if (!wide.matches && !confirmTwice(btn)) return;
   const { text, title } = turnText(n, kind, v);
   const model = (v === S.chatView ? $("#agentbar").dataset.model || $("#agentbar .model")?.textContent : v.lastStatus?.parts[0]) || "";
   try {

@@ -73,6 +73,36 @@ test('saving a turn sends its prompt, replies and tool calls, past a debug block
   assert.equal(asked('POST', /^\/api\/shelf$/).at(-1).body.text, 'Answer text');
 });
 
+test('on a phone, saving a turn or messages asks for a second tap before posting to the shelf', async () => {
+  await ready;
+  const box = document.createElement('div');
+  const user = document.createElement('div');
+  user.className = 'cmsg user';
+  user.append(Object.assign(document.createElement('span'), { textContent: 'Phone prompt' }));
+  const bar = Object.assign(document.createElement('button'), { className: 'cturn' });
+  bar.setAttribute('data-for', '1');
+  const reply = document.createElement('div');
+  reply.setAttribute('data-turn', '1');
+  reply.blocks = [{ kind: 'text', text: 'Phone reply' }];
+  box.append(user, bar, reply);
+  const v = { name: 'home/deck-1', box, tools: new Map(), lastStatus: { t: 'status', parts: ['opus'] } };
+  window.localStorage.setItem('deck-pc', '0');
+  try {
+    for (const [kind, label] of [['turn', 'Save turn'], ['nl', 'Save messages']]) {
+      const btn = Object.assign(document.createElement('button'), { textContent: label });
+      const before = asked('POST', /^\/api\/shelf$/).length;
+      await shelf.saveTurn(1, kind, btn, v);
+      assert.equal(asked('POST', /^\/api\/shelf$/).length, before);
+      assert.equal(btn.textContent, 'Tap again');
+      await shelf.saveTurn(1, kind, btn, v);
+      assert.equal(asked('POST', /^\/api\/shelf$/).length, before + 1);
+      assert.equal(btn.textContent, 'Saved ✓');
+    }
+  } finally {
+    window.localStorage.removeItem('deck-pc');
+  }
+});
+
 test('an opened card has its Copy row above its text, and a cut card is asked for whole', async () => {
   await ready;
   await showShelf([NOTE, CUT]);

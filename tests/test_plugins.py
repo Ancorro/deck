@@ -1,4 +1,3 @@
-"""Tests for Antigravity-compatible plugin discovery, MCP Apps stdio bridge, API routes, and sendmode setting."""
 import json
 import sys
 from pathlib import Path
@@ -147,7 +146,6 @@ def test_plugin_discovery_and_enabled_precedence(tmp_path, monkeypatch):
     assert found["alpha"]["hasHooks"] is True
     assert found["beta"]["enabled"] is False
 
-    # Settings override beats plugin.json's disabled flag
     settings.save_settings({"plugins": {"beta": {"enabled": True}, "alpha": {"enabled": False}}})
     found2 = {p["id"]: p for p in plugins.discover()}
     assert found2["alpha"]["enabled"] is False
@@ -174,7 +172,6 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
 
     app = make_app()
     async with TestClient(TestServer(app)) as client:
-        # List (built-in shelf + demo-plugin)
         r = await client.get("/api/plugins")
         assert r.status == 200
         body = await r.json()
@@ -182,12 +179,10 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
         assert set(by_id) == {"shelf", "demo-plugin"}
         assert "_dir" not in by_id["demo-plugin"]
 
-        # Logo
         r = await client.get("/api/plugins/demo-plugin/logo")
         assert r.status == 200
         assert "<svg" in await r.text()
 
-        # Open MCP App
         r = await client.post("/api/plugins/demo-plugin/open", json={})
         assert r.status == 200
         opened = await r.json()
@@ -196,14 +191,12 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
         assert opened["resourceUri"] == "ui://demo/app.html"
         assert opened["toolResult"]["structuredContent"] == {"ok": True}
 
-        # UI HTML resource (same-origin frameable inside Deck, not blocked by frame-ancestors 'none')
         r = await client.get("/api/plugins/demo-plugin/ui?server=demo&uri=ui://demo/app.html")
         assert r.status == 200
         assert r.headers.get("X-Frame-Options") == "SAMEORIGIN"
         assert "frame-ancestors 'self'" in r.headers.get("Content-Security-Policy", "")
         assert "demo-ui" in await r.text()
 
-        # RPC tools/call
         r = await client.post("/api/plugins/demo-plugin/rpc", json={
             "server": "demo",
             "method": "tools/call",
@@ -213,11 +206,9 @@ async def test_plugin_api_lifecycle(tmp_path, monkeypatch):
         rpc = await r.json()
         assert rpc["result"]["structuredContent"] == {"v": "hello"}
 
-        # Disallowed RPC method
         r = await client.post("/api/plugins/demo-plugin/rpc", json={"method": "shutdown"})
         assert r.status == 400
 
-        # Disable stops the server and blocks open
         r = await client.post("/api/plugins/demo-plugin/toggle", json={"enabled": False})
         assert r.status == 200
         assert (await r.json())["plugin"]["enabled"] is False
@@ -257,20 +248,109 @@ async def test_all_models_endpoint(tmp_path, monkeypatch):
         assert any(m["model"] == "opus" for m in body["providers"][0]["models"])
         assert calls == 1
 
-        # Second call hits memory cache without re-running CLI
         r2 = await client.get("/api/models")
         assert r2.status == 200
         assert calls == 1
 
-        # Simulate server restart: clear in-memory cache, disk cache still serves immediately
         agents._models_cache.clear()
         agents._models_disk_loaded = None
         r3 = await client.get("/api/models")
         assert r3.status == 200
         assert calls == 1
 
-        # ?fresh=1 forces refresh
         r4 = await client.get("/api/models?fresh=1")
         assert r4.status == 200
         assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_flowspec_workflows_local_and_peer_aggregation(tmp_path, monkeypatch):
+    from aiohttp import web
+
+    from deck import auth
+    from deck.api import plugins as plugins_api
+
+    monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setattr(config, "HOST_NAME", "hub")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("FLOWSPEC_DIR", raising=False)
+    monkeypatch.setattr(auth, "host_key", lambda: "test-host-key")
+
+    peer_wf_dir = tmp_path / "peer-repo" / "workflows"
+    peer_wf_dir.mkdir(parents=True)
+    (peer_wf_dir / "dual-pool.json").write_text(json.dumps({
+        "id": "dual-pool-auditor-workflow",
+        "name": "Research & Audit",
+        "description": "Dual-pool research workflow",
+        "category": "research",
+        "version": "1.0",
+        "nodes": [{"id": "n1", "type": "workflowNode"}, {"id": "g1", "type": "groupNode"}],
+        "edges": [{"id": "e1"}],
+    }), encoding="utf-8")
+    (peer_wf_dir / "shared.json").write_text(json.dumps({
+        "id": "shared-wf",
+        "name": "Peer Shared",
+        "nodes": [{"id": "n1", "type": "workflowNode"}],
+        "edges": [],
+    }), encoding="utf-8")
+
+    peer_seen_queries: list[str] = []
+
+    async def peer_handler(request: web.Request) -> web.Response:
+        peer_seen_queries.append(request.query_string)
+        assert request.headers.get("Authorization") == "Bearer test-host-key"
+        prev = config.HOST_NAME
+        monkeypatch.setattr(config, "HOST_NAME", "workstation")
+        monkeypatch.setenv("FLOWSPEC_DIR", str(tmp_path / "peer-repo"))
+        items = plugins_api._read_flowspec_workflows()
+        monkeypatch.setattr(config, "HOST_NAME", prev)
+        monkeypatch.delenv("FLOWSPEC_DIR", raising=False)
+        return web.json_response({"workflows": items})
+
+    peer_app = web.Application()
+    peer_app.router.add_get("/api/flowspec/workflows", peer_handler)
+    async with TestServer(peer_app) as peer_srv:
+        peer_url = str(peer_srv.make_url("")).rstrip("/")
+        monkeypatch.setattr(settings, "peers", lambda: [{"name": "workstation", "url": peer_url}])
+        app = make_app()
+        async with TestClient(TestServer(app)) as client:
+            r_local = await client.get("/api/flowspec/workflows?local=1")
+            assert r_local.status == 200
+            assert (await r_local.json())["workflows"] == []
+            assert peer_seen_queries == []
+
+            r_all = await client.get("/api/flowspec/workflows")
+            assert r_all.status == 200
+            wfs = (await r_all.json())["workflows"]
+            assert [w["id"] for w in wfs] == ["shared-wf", "dual-pool-auditor-workflow"]
+            assert all(w["host"] == "workstation" for w in wfs)
+            assert peer_seen_queries == ["local=1"]
+
+            local_wf_dir = tmp_path / "local-repo" / "workflows"
+            local_wf_dir.mkdir(parents=True)
+            (local_wf_dir / "shared.json").write_text(json.dumps({
+                "id": "shared-wf",
+                "name": "Local Shared",
+                "nodes": [],
+                "edges": [],
+            }), encoding="utf-8")
+            monkeypatch.setenv("FLOWSPEC_DIR", str(tmp_path / "local-repo"))
+
+            r_merged = await client.get("/api/flowspec/workflows")
+            assert r_merged.status == 200
+            merged = {w["id"]: w for w in (await r_merged.json())["workflows"]}
+            assert merged["shared-wf"]["name"] == "Local Shared"
+            assert merged["shared-wf"]["host"] == "hub"
+            assert merged["dual-pool-auditor-workflow"]["host"] == "workstation"
+
+            monkeypatch.setattr(settings, "inventory", lambda: {"workstation": {}, "hub": {}})
+            settings.save_settings({"workflow_hosts": {"shared-wf": "workstation"}})
+            chosen = await client.get("/api/flowspec/workflows")
+            row = next(w for w in (await chosen.json())["workflows"] if w["id"] == "shared-wf")
+            assert row["host"] == row["runHost"] == "workstation"
+            with pytest.raises(ValueError):
+                settings.save_settings({"workflow_hosts": {"shared-wf": "not-a-host"}})
+            settings.save_settings({"workflow_hosts": {"shared-wf": None}})
+            assert not settings.load_settings().get("workflow_hosts")
+            assert (await client.post("/api/flowspec/init", json={})).status == 403
 

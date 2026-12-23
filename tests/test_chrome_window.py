@@ -1,15 +1,13 @@
-"""The Chrome row in Settings → General → Logins (deck/chrome_window.py): the Deck Chrome window's own profile, signed in to Chrome from
-Deck's settings (user 2026-12-10: "let me connect by the deck settings"). Only this PC may see or start it."""
 import json
 
 import pytest
 
-from deck import chrome_pane, chrome_window, server
+from deck import chrome_window, server
 from deck.api import access
 
 
 def test_account_comes_from_the_profile_preferences(tmp_path):
-    assert chrome_window.signed_in_account(tmp_path) == ""  # no profile yet
+    assert chrome_window.signed_in_account(tmp_path) == ""
     prefs = tmp_path / "Default" / "Preferences"
     prefs.parent.mkdir()
     prefs.write_text(json.dumps({"account_info": []}))
@@ -32,7 +30,7 @@ def test_signin_opens_a_tab_in_the_open_window(monkeypatch):
     monkeypatch.setattr(chrome_window, "_new_tab", lambda port, url: tabs.append((port, url)) or True)
     monkeypatch.setattr(chrome_window.subprocess, "Popen", lambda *a, **k: started.append(a))
     chrome_window.open_signin()
-    assert tabs == [(9224, chrome_window.SIGNIN_PAGE)] and not started  # the window was open: no new Chrome
+    assert tabs == [(9224, chrome_window.SIGNIN_PAGE)] and not started
 
 
 def test_signin_starts_the_window_when_it_is_closed(monkeypatch, tmp_path):
@@ -47,6 +45,7 @@ def test_signin_starts_the_window_when_it_is_closed(monkeypatch, tmp_path):
     chrome_window.open_signin()
     argv = started[0]
     assert argv[0] == "chrome.exe" and f"--user-data-dir={tmp_path}" in argv
+    assert any(a.startswith("--app=http://127.0.0.1:") and a.endswith("/?pc") for a in argv)
     assert "--remote-debugging-port=9224" in argv and "--remote-debugging-address=127.0.0.1" in argv
 
 
@@ -65,7 +64,7 @@ async def test_routes_answer_only_this_pc(client, monkeypatch):
     opened = []
     monkeypatch.setattr(chrome_window, "status", lambda: {"installed": True, "account": ""})
     monkeypatch.setattr(chrome_window, "open_signin", lambda: opened.append(1))
-    monkeypatch.setattr(access, "is_local", lambda r: False)  # a phone or another host
+    monkeypatch.setattr(access, "is_local", lambda r: False)
     assert (await client.get("/api/chrome")).status in (401, 403)
     assert (await client.post("/api/chrome/signin")).status in (401, 403)
     assert not opened
@@ -83,20 +82,3 @@ async def test_signin_route_reports_a_failure(client, monkeypatch):
     monkeypatch.setattr(chrome_window, "open_signin", fail)
     r = await client.post("/api/chrome/signin")
     assert r.status == 400 and "isn't installed" in (await r.json())["error"]
-
-
-async def test_pane_route_is_local_only_and_validates_url(client, monkeypatch):
-    monkeypatch.setattr(access, "is_local", lambda r: False)
-    assert (await client.post("/api/chrome/pane", json={"t": "hide"})).status in (401, 403)
-    monkeypatch.setattr(access, "is_local", lambda r: True)
-
-    async def fake_handle(msg):
-        if msg.get("url") and not chrome_pane.valid_url(msg["url"]):
-            raise ValueError("only http(s) URLs are allowed")
-        return {"ok": True, "got": msg.get("t")}
-
-    monkeypatch.setattr(chrome_pane, "handle", fake_handle)
-    r = await client.post("/api/chrome/pane", json={"t": "web", "url": "javascript:alert(1)"})
-    assert r.status == 400
-    r = await client.post("/api/chrome/pane", json={"t": "web", "url": "https://www.google.com/"})
-    assert r.status == 200 and await r.json() == {"ok": True, "got": "web"}

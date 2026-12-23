@@ -21,7 +21,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
   const worktreeBox = { checked: false };
   let seq = 0;
   const ctx = {
-    HOME_HOST: 'cloud', S: { prefs }, ICON: { computer: '▭' },
+    HOME_HOST: 'cloud', S: { prefs }, ICON: { computer: '▭' }, setTimeout, clearTimeout,
     readJson: (k, fallback) => store.has(k) ? JSON.parse(store.get(k)) : fallback,
     writeJson: (k, v) => store.set(k, JSON.stringify(v)),
     errText: (e) => e instanceof Error ? e.message : String(e),
@@ -73,7 +73,6 @@ test('remote host picker renders immediately from cache on repeat opens while re
   });
   await ctx.openNew('desk');
   dialog.close();
-  // Second open must populate immediately without waiting for the second network call.
   const second = ctx.openNew('desk');
   assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Gemini']);
   assert.equal(fetches, 2);
@@ -209,17 +208,13 @@ test('openNew with pane=chat2 and choose-each-time off opens default agent direc
   assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
 });
 
-test('Default agent "Last used": the agent a session starts with becomes the next default', async () => {
-  // user 2026-12-11: "each new session Previous agent used Not the set default"
-  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude', agentlast: true };
+test('Default model "Last used": draft creation keeps the fixed default agent until a model is used', async () => {
+  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude', modellast: true };
   const { ctx, calls, list } = picker(null, prefs);
-  await ctx.openNew('', true);  // hold +: choose Codex this time
+  await ctx.openNew('', true);
   await list.children.find((row) => row.children[1].children[0] === 'Codex').onclick();
-  assert.deepEqual({ ...calls.find((c) => c.saved).saved }, { agent: 'codex' });
-  calls.length = 0;
-  await ctx.openNew();  // a plain + now starts Codex
+  assert.ok(!calls.some((c) => c.saved));
   assert.equal(calls[0].draft.type, 'codex');
-  assert.ok(!calls.some((c) => c.saved));  // same agent: nothing to save
 });
 
 test('a fixed Default agent never follows the last session', async () => {

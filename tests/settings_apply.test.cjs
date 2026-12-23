@@ -3,11 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// A setting shows the moment it's changed (user: "changing light/dark is laggy"): the page applies it, then tells
-// the host; a host a tunnel away must not be waited on, and a theme change must not re-measure every chat reply.
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-
 
 test('a theme change does not re-measure the chat; a font or chat-shape change does', () => {
   const js = read('deck/static/app/02-prefs.js');
@@ -30,12 +27,11 @@ test('a reload from the host keeps the settings this page is still saving', () =
   const ctx = { Date, Map, Infinity, Object, SAVE_SETTLE_MS: 8000, savingPrefs: new Map() };
   vm.runInNewContext(`${js.slice(holdStart, end)}; this.holdPrefs = holdPrefs; this.withSaving = withSaving;`, ctx);
   const done = ctx.holdPrefs({ look: 'zine', theme: 'light' });
-  // the sync poll's reload lands before the follower has the save: the page keeps its own values
   assert.deepEqual({ ...ctx.withSaving({ look: 'pad', theme: 'dark', font: 14 }) }, { look: 'zine', theme: 'light', font: 14 });
-  done(true); // saved: still kept a while, until the host surely has it
+  done(true);
   assert.equal(ctx.withSaving({ look: 'pad' }).look, 'zine');
   const refused = ctx.holdPrefs({ font: 20 });
-  refused(false); // the host refused it: the host's value wins again
+  refused(false);
   assert.equal(ctx.withSaving({ font: 14 }).font, 14);
   assert.match(js.slice(end), /S\.prefs = withSaving\(.*await api\("GET", "\/api\/settings"\)/);
 });
@@ -57,9 +53,10 @@ test('Default agent offers every agent, Gemini included, even where it is not in
   const core = read('deck/static/app/01-core.js');
   const vm = require('node:vm');
   const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
-  const fn = js.slice(js.indexOf('const lastAgentLabel'), js.indexOf('\n}\n', js.indexOf('function fillAgentControls(')) + 2);
+  const fn = js.slice(js.indexOf('function defaultAgentValue('), js.indexOf('\n}\n', js.indexOf('function fillAgentControls(')) + 2);
   const select = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
-  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [], showModelLevels: () => {},
+  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [],
+    syncModelLastHint: () => {}, showModelLevels: () => {},
     f: (name) => (name === 'agent' ? select : {}), $: (s) => (s === '#setagent' ? select : {}),
     h: (_t, a, text) => ({ value: a.value, text }), agentsOn: (s) => s.agents };
   vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${fn}\nfillAgentControls();`, ctx);
@@ -69,38 +66,47 @@ test('Default agent offers every agent, Gemini included, even where it is not in
   assert.equal(select.value, 'agy');
 });
 
-test('syncSettingControls keeps Default agent select and Last used label in sync with agent/agentlast', () => {
+test('syncSettingControls keeps Default agent select, models, efforts, and modellast hint in sync', () => {
   const js = read('deck/static/app/13-settings.js');
   const core = read('deck/static/app/01-core.js');
   const vm = require('node:vm');
   const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
-  const labelFn = js.slice(js.indexOf('const lastAgentLabel'), js.indexOf('\n', js.indexOf('const lastAgentLabel')));
+  const hintFn = js.slice(js.indexOf('function modelLastText('), js.indexOf('\n}\n', js.indexOf('function syncModelLastHint(')) + 2);
   const block = js.slice(js.indexOf('function refreshThinkBlocks('), js.indexOf('\n}\n', js.indexOf('function syncSettingControls(')) + 2);
-  const lastOpt = { value: 'last', textContent: 'Last used (now Gemini)' };
-  const agentSel = { value: 'last', querySelector: (s) => (s === 'option[value="last"]' ? lastOpt : null) };
+  const agentSel = { value: 'claude' };
+  const modelSel = { value: '', options: [{ value: 'opus' }], append(o) { this.options.push(o); } };
+  const effortSel = { value: '' };
+  const hintEl = { textContent: '' };
   const ctx = {
-    S: { prefs: { agent: 'codex', agentlast: true } },
-    syncControl: () => {}, optField: (name) => (name === 'agent' ? agentSel : undefined),
-    $: () => ({}), document: { querySelectorAll: () => [] }, thinkBlock: () => {},
+    S: { prefs: { agent: 'codex', modellast: true, model: { codex: 'gpt-6-luna' }, effort: { codex: 'high' } } },
+    HTMLSelectElement: class {},
+    modelEntries: () => [{ id: 'codex' }],
+    h: (_t, a) => ({ value: a.value }),
+    syncControl: () => {},
+    optField: (name) => ({ agent: agentSel, 'model-codex': modelSel, 'effort-codex': effortSel })[name],
+    $: (s) => (s === '#setmodellasthint' ? hintEl : {}),
+    document: { querySelectorAll: () => [] }, thinkBlock: () => {},
   };
-  vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${labelFn}\n${block}\nthis.syncSettingControls = syncSettingControls;`, ctx);
-  ctx.syncSettingControls({ agent: 'codex' });
-  assert.equal(agentSel.value, 'last');
-  assert.equal(lastOpt.textContent, 'Last used (now Codex)');
-  ctx.S.prefs.agentlast = false;
-  ctx.syncSettingControls({ agentlast: false });
+  Object.setPrototypeOf(modelSel, ctx.HTMLSelectElement.prototype);
+  vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${hintFn}\n${block}\nthis.syncSettingControls = syncSettingControls;`, ctx);
+  ctx.syncSettingControls({ agent: 'codex', model: { codex: 'gpt-6-luna' }, effort: { codex: 'high' } });
   assert.equal(agentSel.value, 'codex');
+  assert.equal(modelSel.value, 'gpt-6-luna');
+  assert.equal(effortSel.value, 'high');
+  assert.equal(hintEl.textContent, 'now: Codex · gpt-6-luna · high');
+  ctx.S.prefs.modellast = false;
+  ctx.syncSettingControls({ modellast: false });
+  assert.equal(hintEl.textContent, 'on: + starts the last agent, model, and effort you picked');
 });
 
-test('Default agent "Last used" follows draft agent switches, materializeDraft, and session swap', () => {
+test('model picks, typed /model or /effort, /effort menu, and commitDraft route through recordModelUse/recordEffortUse', () => {
   const composer = read('deck/static/app/09-composer.js');
   const tabs = read('deck/static/app/05-tabs.js');
-  const remFn = composer.slice(composer.indexOf('const rememberLastAgent'), composer.indexOf('\n/** @param {string} target', composer.indexOf('const rememberLastAgent')));
-  const draftFn = composer.slice(composer.indexOf('function pickDraftModel('), composer.indexOf('async function swapAgent('));
-  const swapFn = composer.slice(composer.indexOf('async function swapAgent('), composer.indexOf('function showPaneStatus('));
-  assert.match(remFn, /if \(S\.prefs\.agentlast && type && type !== S\.prefs\.agent\) void saveSetting\(\{ agent: type \}\)/);
-  assert.match(draftFn, /rememberLastAgent\(prov\.id\)/);
-  assert.match(swapFn, /\/swap`[\s\S]*if \(res\.row\) upsertSession\(res\.row, host\);[\s\S]*rememberLastAgent\(prov\.id\)/);
-  const matFn = tabs.slice(tabs.indexOf('async function materializeDraft('), tabs.indexOf('async function newShell('));
-  assert.match(matFn, /if \(S\.prefs\.agentlast && draft\.type && draft\.type !== S\.prefs\.agent\) void saveSetting\(\{ agent: draft\.type \}\)/);
+  const settings = read('deck/static/app/13-settings.js');
+  assert.match(composer, /void recordModelUse\(prov\.id, modelId, drop\)/);
+  assert.match(composer, /recordTypedModel\(name, clean\)/);
+  assert.match(composer, /void recordEffortUse\(sess\.type, eff\)/);
+  assert.match(composer, /recordMenuEffort\(req, o\)/);
+  assert.match(tabs, /if \(draft\.type && \(usedModel \|\| usedEffort\)\) void recordModelUse\(draft\.type, usedModel, null, usedEffort\)/);
+  assert.match(settings, /api\("POST", "\/api\/models\/recent", payload\)/);
 });

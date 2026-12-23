@@ -4,8 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// Pasting images and files into a chat uploads them like the + button (user 2026-11-15: "let me past images and files
-// into deck chat")
 const src = fs.readFileSync(path.join(__dirname, '../deck/static/app/09-composer.js'), 'utf8');
 const start = src.indexOf('function pastedFiles('), end = src.indexOf('document.addEventListener("paste"', start);
 assert.ok(start >= 0 && end > start, 'pastedFiles and the paste handler remain');
@@ -25,4 +23,3 @@ test('a pasted screenshot gets a timestamped name; a copied file keeps its own',
 test('no files pasted, nothing renamed', () => {
   assert.equal(ctx.pastedFiles({ files: [] }).length, 0);
 });
-// Uploading what is pasted into a chat, and leaving plain text alone, is driven on the page in composer_send.test.cjs.

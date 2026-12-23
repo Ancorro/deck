@@ -3,12 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Settings → General → Logins and the setup's login step (user 2026-11-08: "part of a set up sequence, not a script", "also in settings").
 const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
 const settings = fs.readFileSync(path.join(__dirname, '../deck/static/app/13-settings.js'), 'utf8');
 const start = fs.readFileSync(path.join(__dirname, '../deck/static/app/14-start.js'), 'utf8');
 
-// Opening Settings fills the list, Log in goes to the host that lacks it: tests/settings_page.test.cjs
 test('Settings has a Logins section', () => {
   assert.match(html, /<section class="setsec" data-sec="logins"[^>]*>\s*<h3 class="setgroup">Logins<\/h3>[\s\S]*?<div id="setlogins"/);
 });
@@ -24,21 +22,19 @@ test('the setup asks for logins after choosing to host sessions, not for a clien
   assert.match(start, /if \(!hosting\) \{[^}]*return; \}[\s\S]*?\$\("#loginask"\)\.showModal\(\);[\s\S]*?renderLogins\(\$\("#loginasklist"\), \{ fresh: true, only: HOME_HOST \}\)/);
 });
 
-test('Log in goes to the host that runs the tool and opens its tab once the column lists it', () => {
+test('Log in opens inline auth panel targeting the host that lacks it, with Switch account and fleet sync', () => {
   const core = fs.readFileSync(path.join(__dirname, '../deck/static/app/01-core.js'), 'utf8');
-  assert.match(settings, /api\("POST", `\$\{hostBase\(host\)\}\/api\/logins\/\$\{t\.tool\}\$\{switching \? "\?switch=1" : ""\}`\)/);
-  // Switch account (user 2026-12-11: "switch accounts", "all"): on the host the row is for, over a working login
-  assert.match(settings, /startLogin\(list\.only \|\| HOME_HOST, t, list, \{ btn: sw, switching: true \}\)/);
+  assert.match(settings, /api\("POST", `\$\{hostBase\(target\)\}\/api\/logins\/\$\{t\.tool\}\/flow`, \{ switch: switching \}\)/);
+  assert.match(settings, /openAuthPanel\(t, list, panel, \{ switching: true, target: list\.only \|\| HOME_HOST \}\)/);
   assert.match(settings, /"Switch account"/);
+  assert.match(settings, /"Sync all hosts"/);
   assert.match(core, /const hostBase = \(host\) => \(!host \|\| host === HOME_HOST \? "" : `\/peer\/\$\{encodeURIComponent\(host\)\}`\);/);
-  assert.match(settings, /!S\.sessions\.some\(\(s\) => s\.name === fullName\(name\)\)[\s\S]*?openSession\(name\);/);
 });
 
 test('Settings tabs: Appearance first and opened by default; each tab shows only its own sections (user 2026-11-08)', () => {
   const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
   assert.match(html, /<div id="settabs" class="settabs" role="tablist">\s*<button[^>]*data-tab="look"[^>]*>Appearance<\/button>\s*<button[^>]*data-tab="general"[^>]*>General<\/button>/);
   assert.match(css, /#setform\[data-tab=general\] \.setsec:is\(\[data-sec=look\], \[data-sec=plugins\], \[data-sec=hosts\]\),\s*#setform\[data-tab=look\] \.setsec:not\(\[data-sec=look\]\),\s*#setform\[data-tab=plugins\] \.setsec:not\(\[data-sec=plugins\]\)/);
-  // Appearance on first open, the last tab after: tests/settings_page.test.cjs
 });
 
 test('Hosts holds only multi-host settings; with one host it is greyed out and nothing is lost (user 2026-11-08)', () => {
@@ -46,11 +42,21 @@ test('Hosts holds only multi-host settings; with one host it is greyed out and n
   const from = html.indexOf('data-sec="hosts"'), hosts = html.slice(from, html.indexOf('</section>', from));
   for (const id of ['id="sethosts"', 'id="setorder"', 'name="appfailover"', 'id="sethostsone"'])
     assert.ok(hosts.includes(id), id);
-  // what a one-host Deck uses lives outside the Hosts tab
   for (const id of ['name="hosting"', 'name="sessionagents"', 'id="devbtn"']) assert.ok(!hosts.includes(id), id);
   const look = html.slice(html.indexOf('data-sec="look"'), html.indexOf('</section>', html.indexOf('data-sec="look"')));
   assert.ok(look.includes('id="setaccent"'));
   const more = html.slice(html.indexOf('data-sec="more"'), html.indexOf('</section>', html.indexOf('data-sec="more"')));
   assert.ok(more.includes('id="devbtn"'));
-  // greyed out with one host, and the accent saving `led`: tests/settings_page.test.cjs
+});
+
+test('mobile hides top bar bug button after base rule and exposes mobile top-bar tab toggles', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../deck/static/style.css'), 'utf8');
+  const baseIdx = css.indexOf('.bugbtn { display: grid;');
+  const hideIdx = css.indexOf(':where(html:not(.pc)) { .bugbtn { display: none; } }');
+  assert.ok(baseIdx > 0 && hideIdx > baseIdx, 'mobile .bugbtn hide rule must come after base .bugbtn rule');
+  assert.ok(html.includes('id="setmobiletabs"'));
+  assert.ok(html.includes('id="setmobilebar"'));
+  assert.ok(settings.includes('hidemobiletabs'));
+  assert.ok(settings.includes('hidemobilebar'));
+  assert.ok(css.includes('.tabbar button.mobhide, #msgbar button.mobhide { display: none !important; }'));
 });

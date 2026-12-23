@@ -1,5 +1,4 @@
 // @ts-check
-// ---- Code (PC): the chat on the left, a code editor on the right, and a file tree in the shelf's place ----
 import {
   $, api, closestEl, confirmTwice, errText, fmtSize, h, HOME_HOST, hostBase, hostOf, readJson, readKey, S, shownTheme,
   toast, writeJson, writeKey,
@@ -78,7 +77,6 @@ function setCode(on) {
   else if (S.pane.k === "code") setPane({ k: "none" });
 }
 
-// ---- the tree ----
 let codeTreeFor = "";
 function attachedRoot() {
   if (!S.attached) return null;
@@ -160,7 +158,7 @@ function showTreeHead(host, root) {
   const head = $("#codetreepath");
   head.value = host === HOME_HOST ? root : `${host}: ${root}`;
   head.title = head.value;
-  requestAnimationFrame(() => { if (document.activeElement !== head) head.scrollLeft = head.scrollWidth; }); // a long path shows its end
+  requestAnimationFrame(() => { if (document.activeElement !== head) head.scrollLeft = head.scrollWidth; });
 }
 /** @param {string} rootKey */
 function clearCachedRoot(rootKey) {
@@ -234,7 +232,6 @@ $("#codetreeup").onclick = () => {
   void refreshGit(true);
 };
 
-// ---- the editor ----
 /** @returns {Promise<CmLib>} */
 function loadCodeMirror() {
   cmLib ||= Promise.all([
@@ -434,7 +431,6 @@ function markDirty(t) {
   const dirty = t.state && cmView && cmShownKey === t.key ? cmView.state.doc.toString() !== t.saved : t.dirty;
   if (dirty === t.dirty) return;
   t.dirty = dirty;
-  syncCodeDirty();
   renderCodeTabs();
 }
 
@@ -521,7 +517,6 @@ async function showCodeTab(key, line = 0) {
   if (mine !== showSeq) return;
   mountEditorView(t, L, line);
 }
-// Stash cmView state strictly into cmShownKey (never codeShown, which may point to a different closing/opening tab).
 function stashShown() {
   if (!cmShownKey) return;
   const t = codeTabs.find((x) => x.key === cmShownKey);
@@ -563,6 +558,7 @@ function syncDiffButtons(t) {
   $("#codediffprev").hidden = $("#codediffnext").hidden = !canDiff || !diffOn;
 }
 function renderCodeTabs() {
+  syncCodeDirty();
   const box = $("#codetabs");
   box.replaceChildren(...codeTabs.map((t) => h("div", { class: `doctab codetab${t.key === codeShown ? " on" : ""}${t.dirty ? " dirty" : ""}`, title: `${t.host !== HOME_HOST ? `${t.host}: ` : ""}${t.root}/${t.path}` },
     h("button", { type: "button", class: "doctabname", onclick: () => void showCodeTab(t.key), onauxclick: (/** @type {MouseEvent} */ e) => { if (e.button === 1) closeCodeTab(t.key); } }, t.name),
@@ -779,7 +775,6 @@ function quoteCodeSelection(e) {
 }
 $("#codebody").addEventListener("pointerup", (e) => setTimeout(() => quoteCodeSelection(e), 0));
 
-// ---- Git panel and editable @codemirror/merge diff (Phases 1-4) ----
 /** @type {GitStatus | null} */
 let gitState = null;
 /** @type {"files" | "git"} */
@@ -869,14 +864,12 @@ function applyMergeEffects(t, L, deleted) {
   const c = compartments(L);
   const effects = [c.merge.reconfigure(mergeExt(L, t))];
   if (deleted) effects.push(c.readOnly.reconfigure(readOnlyExt(L, true)));
-  if (cmView && cmShownKey === t.key) {
-    const clear = deleted && cmView.state.doc.length ? { changes: { from: 0, to: cmView.state.doc.length, insert: "" } } : {};
-    cmView.dispatch({ ...clear, effects });
-    t.state = cmView.state;
-  } else if (t.state) {
-    const clear = deleted && t.state.doc.length ? { changes: { from: 0, to: t.state.doc.length, insert: "" } } : {};
-    t.state = t.state.update({ ...clear, effects }).state;
-  }
+  const live = cmView && cmShownKey === t.key ? cmView : null;
+  const st = live ? live.state : t.state;
+  if (!st) return;
+  const clear = deleted && st.doc.length ? { changes: { from: 0, to: st.doc.length, insert: "" } } : {};
+  if (live) { live.dispatch({ ...clear, effects }); t.state = live.state; }
+  else t.state = st.update({ ...clear, effects }).state;
 }
 /** @param {CodeTab} t @param {GitDiffRes} d @param {number} req @param {{ staged: boolean; quiet: boolean }} opts */
 async function applyDiffResult(t, d, req, { staged, quiet }) {
@@ -885,7 +878,8 @@ async function applyDiffResult(t, d, req, { staged, quiet }) {
   const L = await loadCodeMirror();
   if (req !== t.diffReq) return;
   applyMergeEffects(t, L, d.deleted);
-  if (codeShown === t.key) codeStatus(t);
+  if (d.deleted) renderCodeTabs();
+  else if (codeShown === t.key) codeStatus(t);
   if (!quiet && !d.deleted && tabDocText(t) === t.diffBase) toast(`No Git changes for ${t.name}`);
 }
 /** @param {CodeTab} t @param {boolean} on @param {{ staged?: boolean; quiet?: boolean }} [opts] */

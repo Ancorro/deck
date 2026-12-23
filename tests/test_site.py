@@ -1,4 +1,3 @@
-"""One site on every node (deck/site.py): revisioned snapshot sync, deletion replication, and writer handover."""
 import io
 import json
 import tarfile
@@ -10,7 +9,6 @@ from deck import auth, config, settings, site, store
 
 @pytest.fixture
 def nodes(tmp_path, monkeypatch):
-    """Two data folders; `on(name)` switches which one deck.config and deck.site see, with its own site state."""
     dirs = {n: tmp_path / n for n in ("a", "b")}
     states = {n: {"role": "follower", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {},
                   "caught_up": False, "synced_from": ""} for n in dirs}
@@ -41,7 +39,7 @@ def test_order_is_the_setting_then_the_inventory(nodes):
     (d / "settings.json").write_text(json.dumps({"order": ["b"]}))
     assert site.order() == ["b", "a"] and site.above() == []
     nodes("a")
-    assert site.above() == []  # no setting on a: inventory order, a first
+    assert site.above() == []
 
 
 def test_rev_persists_across_restarts_and_ignores_non_shared_files(nodes):
@@ -52,9 +50,8 @@ def test_rev_persists_across_restarts_and_ignores_non_shared_files(nodes):
     assert site.bump("buttons.json") == 1
     site.scan(True)
     (a / "env").write_text("X=1")
-    assert site.scan() == 0  # non-shared files never advance rev
+    assert site.scan() == 0
     assert store.read_json(a / "site-rev.json", {}) == {"rev": 1}
-    # Simulate process restart: in-memory state resets to 0, persisted site-rev.json keeps monotonic rev.
     site._state["rev"] = 0
     site._state["role"] = "follower"
     site.become_writer()
@@ -64,7 +61,6 @@ def test_rev_persists_across_restarts_and_ignores_non_shared_files(nodes):
 
 
 def test_chats_stay_on_their_node(nodes):
-    """Chats are per-node: never scanned, snapshotted, or replayed."""
     a = nodes("a")
     site.become_writer()
     site.scan(True)
@@ -104,7 +100,7 @@ def test_snapshot_restores_shared_files_deletes_stale_dirs_files_and_keeps_per_n
     assert (b / "shelf.json").read_text() == "[1]"
     assert (b / "shelf-files" / "x.txt").read_text() == "doc"
     assert not (b / "shelf-files" / ".part.tmp").exists()
-    assert not (b / "shelf-files" / "gone.txt").exists()  # DIRS deletion replicated
+    assert not (b / "shelf-files" / "gone.txt").exists()
     assert (b / "shelf-files" / ".local.tmp").exists()
     assert not (b / "env").exists()
     s = json.loads((b / "settings.json").read_text())
@@ -150,7 +146,6 @@ def test_writer_and_follower_roles_and_standalone_without_host_key(nodes, monkey
     assert site.role() == "writer" and site.writer()["name"] == "b" and site.status()["ready"]
     site.become_follower("a")
     assert site.role() == "follower" and site.status()["ready"] is False
-    # In loop when auth.host_key() is empty, node becomes writer immediately despite above() being non-empty.
     monkeypatch.setattr(asyncio, "sleep", lambda _s: (_ for _ in ()).throw(asyncio.CancelledError()))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(site.loop({}))
@@ -182,7 +177,7 @@ def test_an_empty_settings_copy_never_wipes_a_follower(nodes):
     site.become_writer()
     (a / "settings.json").write_text("")
     site.scan()
-    assert site.rev() == 0  # 0-byte settings.json ignored
+    assert site.rev() == 0
     (a / "settings.json").write_text(json.dumps({"alias": "Deck"}))
     snap = site.snapshot()
     b = nodes("b")
@@ -193,7 +188,7 @@ def test_an_empty_settings_copy_never_wipes_a_follower(nodes):
         info.size = 0
         tar.addfile(info, io.BytesIO(b""))
     assert site.replay_tar(buf.getvalue()) == 0
-    assert json.loads((b / "settings.json").read_text())["theme"] == "dark"  # untouched by empty payload
+    assert json.loads((b / "settings.json").read_text())["theme"] == "dark"
     site.restore(snap)
     s = json.loads((b / "settings.json").read_text())
     assert s["alias"] == "Deck" and s["order"] == ["a", "b"]
@@ -286,7 +281,6 @@ def test_handover_failure_retries_before_stepping_down(nodes, monkeypatch):
         asyncio.run(site.tick(Http()))
         assert site.role() == "writer" and site._state["handover_fails"] == i + 1
 
-    # 6th failure allows stepping down so a partition cannot lock forever.
     async def noop_pull(*_a):
         return None
     monkeypatch.setattr(site, "_pull", noop_pull)
@@ -303,7 +297,6 @@ def test_restore_and_replay_tar_are_atomic_on_corrupt_or_oversized_archive(nodes
     (b / "settings.json").write_text('{"alias": "Keep"}', encoding="utf-8")
     site.scan(True)
 
-    # Corrupt tar after valid first member must not overwrite existing settings.json.
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         data = b'{"alias": "Replaced"}'
@@ -317,7 +310,6 @@ def test_restore_and_replay_tar_are_atomic_on_corrupt_or_oversized_archive(nodes
         site.restore(truncated)
     assert json.loads((b / "settings.json").read_text())["alias"] == "Keep"
 
-    # Archive exceeding MAX_RESTORE_BYTES must fail before writing any member.
     monkeypatch.setattr(site, "MAX_RESTORE_BYTES", 5)
     with pytest.raises(ValueError):
         site.replay_tar(valid_bytes)

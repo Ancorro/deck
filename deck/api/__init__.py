@@ -1,14 +1,14 @@
-"""Deck's web API: shared HTTP helpers for the route modules (the application itself is deck/api/app.py)."""
 import asyncio
 import json
 from collections.abc import Callable
 from typing import Any, cast
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from .. import auth
 
-type Fields = dict[str, Any]  # a request's query, JSON body and path fields (a later one wins a clash)
+type Fields = dict[str, Any]
 
 
 def bad_request(e: Exception | str) -> web.Response:
@@ -16,7 +16,6 @@ def bad_request(e: Exception | str) -> web.Response:
 
 
 def error_response(e: OSError | ValueError | RuntimeError) -> web.Response:
-    """An expected failure as {"error"}: a missing file 404, a refused path 403, anything else 400."""
     match e:
         case FileNotFoundError():
             return web.json_response({"error": str(e)}, status=404)
@@ -27,7 +26,6 @@ def error_response(e: OSError | ValueError | RuntimeError) -> web.Response:
 
 
 async def answer[**P](fn: Callable[P, Any], *args: P.args, **kwargs: P.kwargs) -> web.Response:
-    """Run a blocking call in a thread and answer its result as JSON ({"ok": true} for None)."""
     try:
         out = await asyncio.to_thread(fn, *args, **kwargs)
     except (OSError, ValueError, RuntimeError) as e:
@@ -36,7 +34,6 @@ async def answer[**P](fn: Callable[P, Any], *args: P.args, **kwargs: P.kwargs) -
 
 
 def json_route(method: str, path: str, fn: Callable[[Fields], Any]) -> web.RouteDef:
-    """A route answered by answer(fn, fields): fn reads the query, the JSON body (POST, PUT) and the path's fields."""
     async def handler(request: web.Request) -> web.Response:
         body = await read_json_obj(request, optional=True) if request.method in ("POST", "PUT") else {}
         return await answer(fn, {**request.query, **body, **request.match_info})
@@ -61,6 +58,12 @@ async def read_json_obj(request: web.Request, *, optional: bool = False) -> dict
 def host_only(request: web.Request) -> None:
     if request.headers.get("X-Deck-Proxy") or not auth.is_host(request.headers.get("Authorization")):
         raise web.HTTPForbidden()
+
+
+def ws_close_timeout(seconds: float) -> Any:
+    """ws_connect's timeout argument; aiohttp before 3.11 takes a plain number."""
+    kind = getattr(aiohttp, "ClientWSTimeout", None)
+    return kind(ws_close=seconds) if kind else seconds
 
 
 async def ws_pipe(ws: web.WebSocketResponse, up: Any) -> web.WebSocketResponse:

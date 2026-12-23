@@ -1,16 +1,20 @@
-"""Shared JSON/bytes atomic persistence, stat-signature file cache, path guards, process kill, and soft-delete trash."""
+import copy
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict, cast
+from urllib.parse import urlsplit
 
 KEEP_DELETED = 30 * 86400
+_HTTP_URL = re.compile(r"https?://[^\s/]+\S*")
 
 
 class _AclKw(TypedDict, total=False):
@@ -20,8 +24,19 @@ class _AclKw(TypedDict, total=False):
 _ACL_KW: _AclKw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
 
+def new_id(length: int = 10) -> str:
+    return uuid.uuid4().hex[:length]
+
+
+def valid_http_url(url: str, max_len: int = 2000) -> bool:
+    return bool(url) and len(url) <= max_len and bool(_HTTP_URL.fullmatch(url))
+
+
+def url_host(url: str) -> str:
+    return urlsplit(url).hostname or ""
+
+
 def restrict_windows_acl(path: Path) -> None:
-    """Best-effort restrict a sensitive file's Windows ACL to the current user."""
     if sys.platform != "win32":
         return
     user = os.environ.get("USERNAME", "").strip()
@@ -35,7 +50,6 @@ def restrict_windows_acl(path: Path) -> None:
 
 
 def stat_sig(path: Path) -> tuple[str, int, int]:
-    """(path, mtime_ns, size) signature for detecting on-disk changes without reading the file."""
     try:
         st = path.stat()
         return (str(path), st.st_mtime_ns, st.st_size)
@@ -44,10 +58,8 @@ def stat_sig(path: Path) -> tuple[str, int, int]:
 
 
 class FileCache[T]:
-    """Thread-safe stat-signature cache for a single file on disk."""
-
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._sig: tuple[str, int, int] | None = None
         self._val: T | None = None
 
@@ -62,11 +74,12 @@ class FileCache[T]:
     def get(self, path: Path, load: Callable[[Path], T], *,
             valid: Callable[[T], bool] | None = None,
             clone: Callable[[T], T] | None = None) -> T:
-        if (hit := self.peek(path, valid=valid, clone=clone)) is not None:
-            return hit
-        val = load(path)
-        self.set(path, val, clone=clone)
-        return val
+        with self._lock:
+            if (hit := self.peek(path, valid=valid, clone=clone)) is not None:
+                return hit
+            val = load(path)
+            self.set(path, val, clone=clone)
+            return val
 
     def set(self, path: Path, val: T, *, clone: Callable[[T], T] | None = None) -> None:
         with self._lock:
@@ -79,9 +92,37 @@ class FileCache[T]:
             self._val = None
 
 
+class PathCache[T]:
+    def __init__(self, max_entries: int = 512) -> None:
+        self._lock = threading.Lock()
+        self._max = max_entries
+        self._entries: dict[str, tuple[tuple[str, int, int], T]] = {}
+
+    def get(self, path: Path, load: Callable[[Path], T], *, clone: Callable[[T], T] | None = None) -> T:
+        key = str(path)
+        sig = stat_sig(path)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry[0] == sig:
+                return clone(entry[1]) if clone else entry[1]
+        val = load(path)
+        self.set(path, val, clone=clone)
+        return val
+
+    def set(self, path: Path, val: T, *, clone: Callable[[T], T] | None = None) -> None:
+        key = str(path)
+        sig = stat_sig(path)
+        with self._lock:
+            if key not in self._entries and len(self._entries) >= self._max:
+                self._entries.pop(next(iter(self._entries)))
+            self._entries[key] = (sig, clone(val) if clone else val)
+
+    def invalidate(self, path: Path) -> None:
+        with self._lock:
+            self._entries.pop(str(path), None)
+
+
 def safe_join(root: Path, rel: str) -> Path | None:
-    """root/rel when rel is a plain relative path that stays inside root (no "..", drive, backslash, NUL or leading
-    slash), else None."""
     p = PurePosixPath(rel)
     if not rel or p.is_absolute() or ".." in p.parts or any(c in rel for c in ":\\\x00"):
         return None
@@ -89,7 +130,6 @@ def safe_join(root: Path, rel: str) -> Path | None:
 
 
 def under_root(root: Path, rel: str, *, strip_leading: bool = False) -> Path | None:
-    """Resolve root/rel (following symlinks) and return it only if it stays inside root, else None."""
     try:
         base = root.resolve()
         if not rel:
@@ -102,7 +142,6 @@ def under_root(root: Path, rel: str, *, strip_leading: bool = False) -> Path | N
 
 
 def kill_tree(pid: int, *, still_alive: Callable[[], bool] | None = None) -> None:
-    """Terminate a process group / tree by PID (taskkill /T /F on Windows, SIGTERM then SIGKILL on POSIX)."""
     if pid <= 0:
         return
     check = still_alive or (lambda: True)
@@ -125,21 +164,46 @@ def kill_tree(pid: int, *, still_alive: Callable[[], bool] | None = None) -> Non
             break
 
 
+def _clone_default(default: Any) -> Any:
+    if isinstance(default, dict):
+        return cast(dict[str, Any], default).copy()
+    if isinstance(default, list):
+        return cast(list[Any], default).copy()
+    return default
+
+
 def read_json(path: Path, default: Any = None) -> Any:
-    """Load UTF-8 JSON from path, returning a fresh default copy when missing or unreadable."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        if isinstance(default, dict):
-            return cast(dict[str, Any], default).copy()
-        if isinstance(default, list):
-            return cast(list[Any], default).copy()
-        return default
+        return _clone_default(default)
+
+
+def read_json_strict(path: Path, default: Any = None) -> Any:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _clone_default(default)
+    if not raw.strip():
+        return _clone_default(default)
+    return json.loads(raw)
+
+
+def read_dict(path: Path) -> dict[str, Any]:
+    raw = read_json(path)
+    return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+
+
+def dict_list(raw: Any) -> list[dict[str, Any]]:
+    return [cast(dict[str, Any], x) for x in cast(list[Any], raw) if isinstance(x, dict)] if isinstance(raw, list) else []
+
+
+def _read_dict_list(path: Path) -> list[dict[str, Any]]:
+    return dict_list(read_json(path))
 
 
 def write_bytes(path: Path, data: bytes, *, mode: int | None = None,
                 tmp_name: str | None = None) -> None:
-    """Atomically write bytes to path via a PID/thread-scoped temp file with Windows PermissionError retry."""
     path.parent.mkdir(parents=True, exist_ok=True)
     name = tmp_name or f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     tmp = path.with_name(name)
@@ -171,29 +235,87 @@ def write_bytes(path: Path, data: bytes, *, mode: int | None = None,
 
 def write_json(path: Path, data: Any, *, indent: int | None = 2, ensure_ascii: bool = False,
                mode: int | None = None, trailing_newline: bool = True) -> None:
-    """Atomically write UTF-8 JSON to path."""
     body = json.dumps(data, indent=indent, ensure_ascii=ensure_ascii) + ("\n" if trailing_newline else "")
     write_bytes(path, body.encode("utf-8"), mode=mode)
 
 
-class TrashStore:
-    """A JSON list of {"id", ...} items under a lock; items marked "deleted" (a time) drop out after KEEP_DELETED. An
-    all-trash store (every item marked) passes all_trash=True: an item missing the mark then counts as expired."""
+def read_tail(path: Path, limit: int) -> str | None:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - limit))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
 
-    def __init__(self, path_fn: Callable[[], Path], *, all_trash: bool = False) -> None:
+
+def write_text_preserving_eol(path: Path, text: str) -> None:
+    with path.open("rb") as fh:
+        crlf = b"\r\n" in fh.read(65536)
+    body = text.replace("\r\n", "\n")
+    write_bytes(path, (body.replace("\n", "\r\n") if crlf else body).encode("utf-8"))
+
+
+def is_junction(path: Path) -> bool:
+    fn = getattr(path, "is_junction", None)
+    return bool(fn and fn())
+
+
+def safe_filename(name: str, limit: int = 150) -> str:
+    return re.sub(r"[^\w .,()+-]", "_", name)[:limit].strip(" .") or "file"
+
+
+class TrashStore:
+    def __init__(self, path_fn: Callable[[], Path], *, all_trash: bool = False,
+                 on_save: Callable[[], Any] | None = None) -> None:
         self.path_fn = path_fn
         self.all_trash = all_trash
+        self.on_save = on_save
         self.lock = threading.RLock()
+        self._cache: FileCache[list[dict[str, Any]]] = FileCache()
+
+    def _filter(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        now = time.time()
+        unmarked = 0.0 if self.all_trash else now
+        return [d for d in items if now - float(d.get("deleted", unmarked)) < KEEP_DELETED]
 
     def load(self) -> list[dict[str, Any]]:
         with self.lock:
-            items = read_json(self.path_fn(), [])
-            now = time.time()
-            unmarked = 0.0 if self.all_trash else now
-            return [d for x in cast(list[Any], items) if isinstance(x, dict)
-                    and now - float((d := cast(dict[str, Any], x)).get("deleted", unmarked)) < KEEP_DELETED] \
-                if isinstance(items, list) else []
+            return self._filter(self._cache.get(self.path_fn(), _read_dict_list, clone=copy.deepcopy))
+
+    def load_readonly(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return self._filter(self._cache.get(self.path_fn(), _read_dict_list))
+
+    def load_for_write(self) -> list[dict[str, Any]]:
+        p = self.path_fn()
+        with self.lock:
+            if (hit := self._cache.peek(p, clone=copy.deepcopy)) is not None:
+                return self._filter(hit)
+            raw = read_json_strict(p, [])
+            if not isinstance(raw, list):
+                raise ValueError(f"{p.name} must contain a JSON list")
+            items = dict_list(raw)
+            self._cache.set(p, items, clone=copy.deepcopy)
+            return self._filter(items)
 
     def save(self, items: list[dict[str, Any]]) -> None:
+        p = self.path_fn()
         with self.lock:
-            write_json(self.path_fn(), items, indent=1)
+            write_json(p, items, indent=1)
+            self._cache.set(p, items, clone=copy.deepcopy)
+        if self.on_save is not None:
+            self.on_save()
+
+    def delete_item(self, item_id: str, *, forever: bool = False) -> None:
+        with self.lock:
+            items, now = self.load_for_write(), time.time()
+            self.save([x for x in items if x.get("id") != item_id] if forever
+                      else [{**x, "deleted": now} if x.get("id") == item_id else x for x in items])
+
+    def restore_item(self, item_id: str) -> None:
+        with self.lock:
+            items = self.load_for_write()
+            for x in items:
+                if x.get("id") == item_id:
+                    x.pop("deleted", None)
+            self.save(items)

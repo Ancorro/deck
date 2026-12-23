@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""Integrity hashes for the libraries the page loads from CDNs (deck/static/index.html, app/*.js, screen.js). Run it after
-changing a library's version and paste what it prints over the old hashes:
-
-    deploy/cdn-sri                  # every CDN URL the page names: classic files, then the import map
-
-A classic file (a <script src> or stylesheet) gets one sha384. A module gets one for itself and for every module it
-imports, followed through relative imports, since the import map must list each URL the browser fetches. TipTap
-(esm.sh) is left out: esm.sh builds per browser, so a fixed hash would break.
-
-The Code view's editor (CodeMirror 6, deck/static/app/12-code.js) imports by bare package names (@codemirror/state),
-which the import map's "imports" block points at one pinned jsDelivr file each, so every package loads once (two copies
-of @codemirror/state break the editor). BARE lists the packages and the version each is pinned at; their imports are
-followed the same way, bare ones through BARE (a package missing there is an error), and every file gets its hash.
-"""
 import base64
 import hashlib
 import json
@@ -24,9 +10,7 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent.parent / "deck" / "static"
 CLASSIC = re.compile(r"""https://(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^"'`\s]+\.(?:js|css)(?=["'`])""")
-MODULES = ["https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/rfb.js"]  # screen.js
-# The Code view's editor: package -> (version, its ES module entry). One version each, checked against every dependent's
-# range when they were picked (2026-11-14, npm latest).
+MODULES = ["https://cdn.jsdelivr.net/npm/@novnc/novnc@1.7.0/core/rfb.js"]
 BARE = {
     "@codemirror/state": ("6.7.6", "dist/index.js"), "@codemirror/view": ("6.43.15", "dist/index.js"),
     "@codemirror/commands": ("6.11.1", "dist/index.js"), "@codemirror/language": ("6.13.1", "dist/index.js"),
@@ -51,14 +35,14 @@ BARE = {
     "@marijn/find-cluster-break": ("1.0.4", "src/index.js"), "style-mod": ("4.1.4", "src/style-mod.js"),
     "w3c-keyname": ("2.2.8", "index.js"), "crelt": ("1.0.7", "index.js"),
 }
-# What 12-code.js imports by name: the packages above, and these legacy language modes (by subpath)
 LEGACY_MODES = ["shell", "toml", "stex", "powershell", "dockerfile", "lua", "properties", "diff", "julia", "r", "ruby",
                 "swift", "clike", "octave", "cmake", "protobuf"]
 PKG = re.compile(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(/[A-Za-z0-9._/-]+)?$")
+IMPORT = re.compile(r"""(?:\bimport\s*(?:[\w*{}\s,$]+\s*from\s*)?|\bexport\s*(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*"""
+                    r"""|\bimport\s*\(\s*)(["'])([^"'\n]+)\1""")
 
 
 def bare_url(spec: str) -> str:
-    """A bare import's file: its package's pinned version, and the entry, or the subpath given (.js added)."""
     parts = spec.split("/")
     name, sub = ("/".join(parts[:2]), "/".join(parts[2:])) if spec.startswith("@") else (parts[0], "/".join(parts[1:]))
     if name not in BARE:
@@ -68,44 +52,24 @@ def bare_url(spec: str) -> str:
     return f"https://cdn.jsdelivr.net/npm/{name}@{v}/{path}"
 
 
-def bare_graph(roots: list[str]) -> tuple[dict, dict]:
-    """The import map's "imports" (each bare name the page or a module asks for -> its file) and every file's hash."""
-    imports, hashes = {}, {}
-
-    def walk(url: str) -> None:
-        if url in hashes:
-            return
-        hashes[url], body = sri(url)
-        for _, spec in IMPORT.findall(body.decode("utf-8", "replace")):
-            if spec.startswith((".", "/")):
-                walk(urllib.parse.urljoin(url, spec))
-            elif PKG.match(spec):
-                imports.setdefault(spec, bare_url(spec))
-                walk(imports[spec])
-    for r in roots:
-        imports.setdefault(r, bare_url(r))
-        walk(imports[r])
-    return dict(sorted(imports.items())), hashes
-IMPORT = re.compile(r"""(?:\bimport\s*(?:[\w*{}\s,$]+\s*from\s*)?|\bexport\s*(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*"""
-                    r"""|\bimport\s*\(\s*)(["'])([^"'\n]+)\1""")
-
-
 def sri(url: str) -> tuple[str, bytes]:
     body = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "deck-cdn-sri"}), timeout=30).read()
     return "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode(), body
 
 
-def graph(url: str, out: dict) -> None:
-    if url in out:
+def walk(url: str, hashes: dict, imports: dict | None = None) -> None:
+    if url in hashes:
         return
-    out[url], body = sri(url)
+    hashes[url], body = sri(url)
     for _, spec in IMPORT.findall(body.decode("utf-8", "replace")):
         if spec.startswith((".", "/")):
-            graph(urllib.parse.urljoin(url, spec), out)
+            walk(urllib.parse.urljoin(url, spec), hashes, imports)
+        elif imports is not None and PKG.match(spec):
+            walk(imports.setdefault(spec, bare_url(spec)), hashes, imports)
 
 
 def main() -> int:
-    pages = [STATIC / "index.html", *sorted((STATIC / "app").glob("*.js"))]  # the page and its modules (app/)
+    pages = [STATIC / "index.html", *sorted((STATIC / "app").glob("*.js"))]
     names = sorted({u for f in pages for u in CLASSIC.findall(f.read_text(encoding="utf-8"))}
                    - set(MODULES))
     print("Classic files (integrity=... crossorigin=\"anonymous\"):")
@@ -113,9 +77,12 @@ def main() -> int:
         print(f"  {sri(u)[0]}  {u}")
     mods = {}
     for u in MODULES:
-        graph(u, mods)
+        walk(u, mods)
     roots = [n for n in BARE if BARE[n][1]] + [f"@codemirror/legacy-modes/mode/{m}" for m in LEGACY_MODES]
-    imports, code = bare_graph(roots)
+    imports, code = {}, {}
+    for r in roots:
+        walk(imports.setdefault(r, bare_url(r)), code, imports)
+    imports = dict(sorted(imports.items()))
     mods.update(code)
     print(f"Import map (index.html, {len(imports)} bare names, {len(mods)} modules):")
     print(json.dumps({"imports": imports, "integrity": mods}, indent=2))

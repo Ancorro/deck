@@ -67,7 +67,6 @@ test('09-composer.js exposes /btw in SLASH_COMMANDS, handles empty /btw reopen, 
   const js = read('deck/static/app/09-composer.js');
   assert.match(js, /\{\s*name:\s*"btw",\s*desc:\s*"Ask a quick side question without adding to chat history"\s*\}/);
   assert.match(js, /if\s*\(hasOpenBtw\(\)\)\s*\{\s*dismissOpenBtw\(\);\s*\}/);
-  // Empty /btw and /btw on a draft are driven on the page in composer_send.test.cjs.
 });
 
 test('07-chat.js renders streaming /btw overlay, supports history paging, stop, copy, dismiss, and reopen without polluting main chat', () => {
@@ -95,42 +94,36 @@ test('07-chat.js renders streaming /btw overlay, supports history paging, stop, 
   vm.createContext(ctx);
   vm.runInContext(`${slice}\nthis.renderBtw = renderBtw; this.dismissBtw = dismissBtw; this.reopenBtw = reopenBtw; this.hasOpenBtw = hasOpenBtw; this.dismissOpenBtw = dismissOpenBtw;`, ctx);
 
-  // Start a working /btw
   v.btws.push({ id: 'btw-1', q: 'What port?', text: '', status: 'working', dismissed: false });
   v.btwIdx = 0;
   ctx.renderBtw(v);
   assert.equal(v.btwEl.hidden, false);
   assert.equal(ctx.hasOpenBtw(), true);
   assert.ok(v.btwEl.querySelector('.btwwait'));
-  // Stop sends btw_abort
   const stopBtn = v.btwEl.querySelector('.btwstop');
   assert.ok(stopBtn);
   stopBtn.click();
   assert.deepEqual(sentWs.pop(), { t: 'btw_abort', id: 'btw-1' });
 
-  // Stream text and finish
   v.btws[0].text = 'Port **8787**';
   v.btws[0].status = 'done';
   ctx.renderBtw(v);
   assert.equal(v.btwEl.querySelector('.cprose').innerHTML, '<md>Port **8787**</md>');
 
-  // Add a second /btw and verify pager
   v.btws.push({ id: 'btw-2', q: 'Second?', text: 'Yes', status: 'done', dismissed: false });
   v.btwIdx = 1;
   ctx.renderBtw(v);
   assert.equal(v.btwEl.querySelector('.btwcount').textContent, '2/2');
   const navBtns = v.btwEl.findAll('btwnavbtn');
-  navBtns[0].click(); // Previous
+  navBtns[0].click();
   assert.equal(v.btwIdx, 0);
   assert.equal(v.btwEl.querySelector('.btwcount').textContent, '1/2');
 
-  // Dismiss via Escape helper sends btw_dismiss and hides overlay
   assert.equal(ctx.dismissOpenBtw(), true);
   assert.equal(v.btwEl.hidden, true);
   assert.equal(ctx.hasOpenBtw(), false);
   assert.deepEqual(sentWs.pop(), { t: 'btw_dismiss', id: 'btw-1' });
 
-  // Reopen brings back the latest /btw
   assert.equal(ctx.reopenBtw(v), true);
   assert.equal(v.btwIdx, 1);
   assert.equal(v.btwEl.hidden, false);
@@ -141,7 +134,6 @@ test('07-chat.js Split Chat right pane handles /btw without setting optimistic w
   const submit = js.slice(js.indexOf('function submitChat2Btw('), js.indexOf('const setChatShell'));
   assert.match(submit, /btwMatch\s*=\s*\/\^\\\/btw/);
   assert.match(submit, /if\s*\(!reopenBtw\(v\)\)\s*toast\("Usage: \/btw <question>"\)/);
-  // /btw branch returns before setOptimisticWorking(v, true)
   const btwIdx = submit.indexOf('submitChat2Btw(v, inp, rawVal, typed)');
   const optIdx = submit.indexOf('setOptimisticWorking(v, true)', btwIdx);
   assert.ok(btwIdx > 0 && optIdx > btwIdx);

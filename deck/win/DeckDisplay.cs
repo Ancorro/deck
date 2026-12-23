@@ -1,5 +1,3 @@
-// The phone screen: the Virtual Display Driver monitor, turned on (extend) / off like Settings → Display, sized to fit
-// the phone. Used by phonescreen.ps1. No admin needed.
 using System; using System.Linq; using System.Runtime.InteropServices;
 public static class DeckDisplay {
   [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint Low; public int High; }
@@ -39,7 +37,6 @@ public static class DeckDisplay {
     for (int i = 0; ; i++) { var dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd); if (!EnumDisplayDevices(null, i, ref dd, 0)) yield break; yield return dd; } }
   static string VddDevice() { return Devices().First(d => d.DeviceString.Contains("Virtual Display")).DeviceName; }
 
-  // Size the (attached) virtual monitor and put it just right of the others, top-aligned. Physical pixels.
   public static int Size(int w, int h) {
     string dev = VddDevice(); int right = 0;
     foreach (var d in Devices()) {
@@ -48,15 +45,14 @@ public static class DeckDisplay {
     var m = Mode(); bool found = false;
     for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++, m = Mode()) if (m.dmPelsWidth == w && m.dmPelsHeight == h) { found = true; break; }
     if (!found) throw new Exception("no " + w + "x" + h + " mode");
-    m.dmFields |= 0x20; m.dmPositionX = right; m.dmPositionY = 0;  // DM_POSITION
-    return ChangeDisplaySettingsEx(dev, ref m, IntPtr.Zero, 1, IntPtr.Zero);  // CDS_UPDATEREGISTRY
+    m.dmFields |= 0x20; m.dmPositionX = right; m.dmPositionY = 0;
+    return ChangeDisplaySettingsEx(dev, ref m, IntPtr.Zero, 1, IntPtr.Zero);
   }
   public static string Status() {
     string dev = VddDevice(); var c = Mode();
     bool on = (Devices().First(d => d.DeviceName == dev).StateFlags & 1) != 0 && EnumDisplaySettings(dev, -1, ref c);
     var modes = new System.Collections.Generic.List<string>(); var m = Mode();
     for (int i = 0; EnumDisplaySettings(dev, i, ref m); i++, m = Mode()) { var s = m.dmPelsWidth + "x" + m.dmPelsHeight; if (!modes.Contains(s)) modes.Add(s); }
-    // ox/oy: the desktop's top-left corner, which is (0, 0) of the VNC framebuffer.
     return "{\"on\":" + (on ? "true" : "false") + ",\"ox\":" + GetSystemMetrics(76) + ",\"oy\":" + GetSystemMetrics(77) + ",\"x\":" + c.dmPositionX + ",\"y\":" + c.dmPositionY + ",\"w\":" + c.dmPelsWidth
       + ",\"h\":" + c.dmPelsHeight + ",\"modes\":[" + string.Join(",", modes.Select(x => "\"" + x + "\"")) + "]}";
   }
@@ -80,7 +76,6 @@ public static class DeckDisplay {
       .Select(x => ((x.flags & ACTIVE) != 0 ? "ACTIVE " : "       ") + "src " + x.sourceInfo.id + " tgt " + x.targetInfo.id + " " + Name(x.targetInfo)).Distinct());
   }
   static bool IsVdd(TARGET t) { var n = Name(t); return n.IndexOf("MTT", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("VDD", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0; }
-  // on = keep every active path and add one path to the virtual monitor; off = keep every active path but its.
   public static int Set(bool on) {
     PATH[] p; MODE[] m; Query(out p, out m);
     var keep = p.Where(x => (x.flags & ACTIVE) != 0 && !IsVdd(x.targetInfo)).ToList();
@@ -93,13 +88,11 @@ public static class DeckDisplay {
     return SetDisplayConfig((uint)keep.Count, keep.ToArray(), (uint)m.Length, m, APPLY | SUPPLIED | ALLOW_CHANGES | SAVE);
   }
 
-  // ---- scaling: Windows' per-monitor "Scale" (undocumented DisplayConfig types -3 get / -4 set, as Settings uses) ----
   [StructLayout(LayoutKind.Sequential)] public struct DPI_GET { public int type, size; public LUID adapterId; public uint id; public int min, cur, max; }
   [StructLayout(LayoutKind.Sequential)] public struct DPI_SET { public int type, size; public LUID adapterId; public uint id; public int rel; }
   [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DPI_GET r);
   [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(ref DPI_SET r);
   static readonly int[] SCALES = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
-  // Set the attached virtual monitor's scale to the nearest step at or below pct (Windows caps it per resolution).
   public static int Scale(int pct) {
     PATH[] p; MODE[] m; Query(out p, out m);
     var v = p.First(x => (x.flags & ACTIVE) != 0 && IsVdd(x.targetInfo));
@@ -111,7 +104,6 @@ public static class DeckDisplay {
     return DisplayConfigSetDeviceInfo(ref s);
   }
 
-  // ---- windows: list the desktop's app windows and move one onto the phone monitor (maximized) or back ----
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
   [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int size; public RECT mon, work; public uint flags; }
   delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -151,12 +143,11 @@ public static class DeckDisplay {
     return sb.ToString();
   }
 
-  // Alt-tab-able windows, front to back: [{hwnd, title, app, phone}].
   public static string Windows() {
     var ph = PhoneRect(); var rows = new System.Collections.Generic.List<string>();
     EnumWindows((h, l) => {
-      if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero || (GetWindowLong(h, -20) & 0x80) != 0) return true;  // owned / tool windows
-      int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;  // other virtual desktops, UWP ghosts
+      if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero || (GetWindowLong(h, -20) & 0x80) != 0) return true;
+      int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
       var t = new System.Text.StringBuilder(256); GetWindowText(h, t, 256); if (t.Length == 0) return true;
       uint pid; GetWindowThreadProcessId(h, out pid); string app = "";
       try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) { app = p.ProcessName; } } catch { }
@@ -167,14 +158,13 @@ public static class DeckDisplay {
       return true; }, IntPtr.Zero);
     return "[" + string.Join(",", rows) + "]";
   }
-  // Move a window onto the phone monitor (maximized) or back to the primary one, and bring it to the front.
   public static void Move(long hwnd, bool toPhone) {
     var h = new IntPtr(hwnd);
     RECT w; if (toPhone) { var ph = PhoneRect(); w = Work(ph.l + 1, ph.t + 1); } else w = Work(1, 1);
-    ShowWindow(h, 9);  // SW_RESTORE: a maximized window won't move
-    SetWindowPos(h, IntPtr.Zero, w.l, w.t, (w.r - w.l) * 9 / 10, (w.b - w.t) * 9 / 10, 0x4 | 0x10);  // NOZORDER | NOACTIVATE
-    if (toPhone) ShowWindow(h, 3);  // SW_MAXIMIZE
-    keybd_event(0x12, 0, 0, IntPtr.Zero); keybd_event(0x12, 0, 2, IntPtr.Zero);  // a tap of Alt lets a background process take focus
+    ShowWindow(h, 9);
+    SetWindowPos(h, IntPtr.Zero, w.l, w.t, (w.r - w.l) * 9 / 10, (w.b - w.t) * 9 / 10, 0x4 | 0x10);
+    if (toPhone) ShowWindow(h, 3);
+    keybd_event(0x12, 0, 0, IntPtr.Zero); keybd_event(0x12, 0, 2, IntPtr.Zero);
     SetForegroundWindow(h);
   }
 }

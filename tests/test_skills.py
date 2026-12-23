@@ -1,4 +1,3 @@
-"""deck/skills.py: Shelf skill listing/editor and startup pull delegating to infra/bin/fleet-sync.py."""
 import os
 import subprocess
 import sys
@@ -30,7 +29,7 @@ def test_listing_reads_descriptions_and_text_files(tmp_path):
     (d / "logo.png").write_bytes(b"\x89PNG")
     (d / ".cache").mkdir()
     (d / ".cache" / "x.md").write_text("x")
-    (src / "loose").mkdir()  # no SKILL.md: not a skill
+    (src / "loose").mkdir()
     out = skills.listing(src)
     assert out["path"] == str(src)
     assert out["skills"] == [{"name": "reports", "description": "Write reports and papers.", "files": ["SKILL.md", "refs/a.md"]}]
@@ -80,7 +79,7 @@ def test_a_linked_skill_reads_and_saves_keeping_line_ends(tmp_path):
     src.mkdir()
     _skill(tmp_path, "repo")
     (elsewhere / "SKILL.md").write_bytes(b"---\r\nname: repo\r\n---\r\nold\r\n")
-    _link(src / "repo", elsewhere)  # a skill linked in from another folder (a junction on Windows)
+    _link(src / "repo", elsewhere)
     assert skills.read("repo/SKILL.md", src) == "---\r\nname: repo\r\n---\r\nold\r\n"
     skills.write("repo/SKILL.md", "---\nname: repo\n---\nnew é\n", src)
     assert (elsewhere / "SKILL.md").read_bytes() == "---\r\nname: repo\r\n---\r\nnew é\r\n".encode()

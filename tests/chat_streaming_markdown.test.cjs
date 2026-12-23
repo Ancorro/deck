@@ -172,6 +172,7 @@ function loadChatBatchEnv(chatMarkdown) {
     chatFile: () => makeNode('div', { class: 'cfile' }),
     stepsWidget: () => makeNode('details', { class: 'csteps' }),
     saveTurn: () => {},
+    copyTurn: () => {},
     foldTurn: () => {},
     cleanHistoryText: (t) => t,
     stripMentionNote: (t) => t,
@@ -234,7 +235,6 @@ test('streaming text deltas render Markdown immediately without waiting for msg'
   const acts = box.querySelector('.cturnacts[data-acts="1"]');
   assert.equal(acts.hidden, false, 'turn controls unhide on first streaming text delta');
 
-  // A subsequent delta appends to raw text and re-renders Markdown
   drawChatBatch(chatView, JSON.stringify([
     { t: 'delta', m: 'm1', i: 0, kind: 'text', d: '\n- item two' },
   ]), true);
@@ -255,7 +255,6 @@ test('streaming think deltas stay plain text and msg replaces live blocks withou
   assert.equal(thinkBlk.textContent, '**not bold**');
   assert.equal(thinkBlk.innerHTML, '');
 
-  // Delta followed by final msg in the same batch skips redundant live render
   drawChatBatch(chatView, JSON.stringify([
     { t: 'delta', m: 'm3', i: 0, kind: 'text', d: '**done**' },
     { t: 'msg', m: 'm3', blocks: [{ kind: 'text', text: '**done**' }] },
@@ -339,7 +338,6 @@ test('local file links open the confirmation dialog before any download', async 
   assert.equal($('#filedlgreveal').hidden, false);
   assert.equal($('#filedlgdl').hidden, false);
   assert.equal($('#filedlgopen').hidden, false);
-  // only the info request: nothing is downloaded until the dialog's button is pressed
   assert.deepEqual(window.fetches.filter((f) => f.url.includes('/api/file')).map((f) => f.url), ['/api/file/info?path=%2Fw%2Fa.pdf']);
 });
 
@@ -365,7 +363,6 @@ test('plain local file paths in inline code and prose become clickable file dial
   assert.match(barePosix, /data-file-path="~\/Desktop\/notes\.md"/);
   assert.match(barePosix, /data-file-path="\/home\/alice\/out\.png"/);
 
-  // Non-file paths, folders, commands, and URLs must not be turned into file links
   const notFiles = md('Run `git -C C:\\Users\\alice\\repo status`, check `C:\\Users\\alice\\work\\`, or visit https://example.com/home/alice/report.pdf.');
   assert.doesNotMatch(notFiles, /cfilelink/);
   assert.match(notFiles, /<a href="https:\/\/example\.com\/home\/alice\/report\.pdf"/);

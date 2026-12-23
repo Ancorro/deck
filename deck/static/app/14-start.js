@@ -1,5 +1,4 @@
 // @ts-check
-// ---- start: what runs once the whole script is in ----
 import {
   $, api, clock, closeSocket, connectLive, copyText, dropLive, errText, fmtSize, fullName, HOME_HOST, hostBase, hostOf,
   h, liveOn, onEvent, poll, S, toast, wide,
@@ -10,17 +9,19 @@ import { loadButtons, renderPad } from "./04-pad.js";
 import { renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
 import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies, sidePane, syncChat2Picker } from "./07-chat.js";
-import { preloadModels, useDraft } from "./09-composer.js";
+import { preloadModels, refreshSlashWorkflows, useDraft } from "./09-composer.js";
 import { loadBoard, loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
 import { codeFollow, openCodeFile } from "./12-code.js";
 import { loadHosts, renderLogins, saveSetting } from "./13-settings.js";
 import { loadPlugins } from "./13-plugins.js";
+import "./15-mobile.js";
 
 /** @type {string | null} */
 let boardSeq = null;
 let wantChat2 = false;
 onEvent("sync", () => {
   void loadPrefs(); void loadButtons(); void loadHosts();
+  refreshSlashWorkflows();
   if (shelfOpen || chatShell) void loadShelf();
 });
 onEvent("sessions", ({ rev }) => {
@@ -28,6 +29,7 @@ onEvent("sessions", ({ rev }) => {
   noteChats(S.sessions);
   renderProjBar();
   syncChat2Picker();
+  refreshSlashWorkflows();
   if (wantChat2 && wide.matches && S.pane.k !== "chat2" && S.sessions.some((s) => s.chat && !s.draft)) {
     wantChat2 = false;
     setPane({ k: "chat2" });
@@ -45,7 +47,6 @@ onEvent("render", () => {
 
 applyPrefs();
 
-// ---- phone app: carries host list (deck.json) and failover setting (app.json) ----
 const Fs = window.Capacitor?.Plugins.Filesystem;
 /** @param {CapacitorPlugin} fs @param {string} path @returns {Promise<Record<string, unknown>>} */
 async function fsReadJson(fs, path) {
@@ -74,7 +75,7 @@ async function carryDeck(fs) {
     return url ? [{ name: x.name, url, ...(x.iroh ? { key: x.iroh } : {}) }] : [];
   });
   /** @type {{ order?: string[] }} */
-  const site = await api("GET", "/api/site").catch(() => ({})); // an older host has no /api/site
+  const site = await api("GET", "/api/site").catch(() => ({}));
   await fsWriteJson(fs, "deck.json", { name: info.alias || info.current, hosts, order: site.order || [] });
 }
 if (Fs) {
@@ -88,11 +89,11 @@ if (Fs) {
   carryDeck(Fs).catch((e) => console.warn("deck carry: the app keeps its last host list", e));
 }
 
-// ---- boot: the host's data, then the saved session ----
 void loadButtons();
 const hostsReady = loadHosts();
 void loadPlugins();
 preloadModels();
+refreshSlashWorkflows();
 const prefsReady = loadPrefs();
 void prefsReady.then(async () => {
   if (!S.prefs.fresh) return;
@@ -113,7 +114,6 @@ $("#hostaskno").onclick = () => answerHosting(false);
 $("#loginaskdone").onclick = () => $("#loginask").close();
 $("#hostask").addEventListener("cancel", (e) => e.preventDefault());
 
-// ---- local file links (file://): always ask in a modal dialog before opening or downloading ----
 /** @typedef {{ path: string; dir: string; name: string; size: number; type: string; inline: boolean; text: boolean; can_reveal: boolean; reveal_label: string }} FileInfo */
 /** @typedef {{ host: string; line: number; folder: string }} FileAt */
 let fileDlgSeq = 0;
@@ -157,7 +157,6 @@ function offerReveal(info, host) {
     }
   };
 }
-// Open in Code: under the session's folder when the file is inside it, else in the file's own folder.
 /** @param {FileInfo} info @param {FileAt} at */
 function openInCode(info, { host, line, folder }) {
   $("#filedlg").close();
@@ -229,7 +228,6 @@ async function openFileDialog(path, at) {
   }
 }
 $("#filedlg").addEventListener("click", (e) => { if (e.target === $("#filedlg")) $("#filedlg").close(); });
-// A file link in a chat names a path on the host of the chat it sits in.
 /** @param {HTMLElement} btn @returns {FileAt} */
 function linkAt(btn) {
   const line = parseInt(btn.dataset.fileLine || "0", 10) || 0;
@@ -253,7 +251,6 @@ setInterval(() => {
   }
 }, 1000);
 let startingTerminal = true, lastResume = 0;
-// Back on screen: reconnect what is open, since a hidden page's sockets were closed.
 function reconnectOpen() {
   if (S.view !== "term") return;
   if (S.attached && S.chatView?.name === S.attached) {
@@ -296,7 +293,7 @@ function restorePane(p) {
   } else if (p.k === "chat2" && wide.matches) {
     wantChat2 = true;
   } else if (p.k !== "none" && (wide.matches || (p.k === "review" && p.shelf))) {
-    setPane(p, { sync: false });
+    setPane(p);
   }
 }
 void prefsReady.then(() => {

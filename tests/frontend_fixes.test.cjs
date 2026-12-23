@@ -49,7 +49,6 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.match(css, /#toasts \{[^}]*z-index: 70;[^}]*margin: 0; padding: 0; border: none; background: transparent;/);
   assert.match(css, /#toasts\[popover\]:not\(:popover-open\) \{ display: none; \}/);
   assert.match(css, /\.chatlog:not\(:has\(> :not\(\.cdebug\)\)\)::before/);
-  // Plain look layout/component rules stay folded into style.css
   assert.match(css, /\.top \{[^}]*border-bottom: 1px solid var\(--frame-line\);/);
   assert.match(css, /#padcol \{[^}]*box-shadow: inset -1px 0 0 var\(--frame-line\);/);
   assert.match(css, /#shelf \{[^}]*box-shadow: inset 1px 0 0 var\(--frame-line\);/);
@@ -57,7 +56,6 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.match(css, /\.cmsg\.agent > \.cprose \{[^}]*background: none;/);
   assert.match(css, /\.composer button\[type=submit\][^{]*\{[^}]*border-radius: var\(--r-pill\);[^}]*background: var\(--ink\);/);
   assert.match(css, /\.shelfitem \{[^}]*border-bottom: 1px solid var\(--pane-line\);/);
-  // Strict 3-step UI typography scale (--fs-sm / --fs / --fs-lg) + proportional chat scale: no stray calcs, removed tokens, or ad-hoc weights
   const afterRoot = css.slice(css.indexOf('/* ---- base ---- */'));
   assert.doesNotMatch(afterRoot, /calc\(\d+px \* var\(--uitext/);
   assert.doesNotMatch(css, /--fs-(?:xs|md)\b/);
@@ -194,7 +192,7 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
     requestAnimationFrame: () => 0,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${statusFns}\n${paneCls}\nthis.renderStatusBar = renderStatusBar;`, ctx);
+  vm.runInContext(`${statusFns}\n${paneCls}\nthis.renderStatusBar = (ev) => mainPane.renderStatus(ev);`, ctx);
   const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', 'wk 30%', '$0.42'], mode: 'bypassPermissions' };
 
   ctx.renderStatusBar(ev);
@@ -203,7 +201,6 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
   assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12% used', 'Weekly 30% used', 'deck', 'desktop']);
 
-  // Newer quota limits from a sibling session of the same agent/pool supersede stale cached limits
   ctx.sessions.push(
     { name: 'workstation/g1', host: 'workstation', type: 'agy', project: '/p/a' },
     { name: 'workstation/g2', host: 'workstation', type: 'agy', project: '/p/b' },
@@ -214,7 +211,6 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   ctx.attached = 'workstation/g2';
   ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['orchestrator-neon', 'Context 30% used', '5h 15%', 'wk 71%'], mode: 'yolo' });
   assert.deepEqual(bar.kids.map((k) => k.text), ['orchestrator-neon', 'Context 30% used', '5-hour 23% used', 'Weekly 73% used', 'b', 'desktop']);
-  // Separate 3P Claude/GPT quota pool in agy is not overwritten by Gemini limits
   ctx.attached = 'workstation/c1';
   ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['claude-opus-5-5', 'Context 5% used', '5h 0% used', 'wk 10% used'], mode: 'yolo' });
   assert.deepEqual(bar.kids.map((k) => k.text), ['claude-opus-5-5', 'Context 5% used', '5-hour 0% used', 'Weekly 10% used', 'c', 'desktop']);
@@ -228,10 +224,40 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   ctx.prefs.statusbar = false;
   ctx.renderStatusBar(ev);
   assert.equal(bar.hidden, true);
-  assert.equal(ring.hidden, true);
+  assert.equal(ring.hidden, false, 'usage ring stays available when the extra bottom status line is off');
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
-});
 
+  // Desktop chats omit status line items that are already shown on visible #msgbar buttons.
+  ctx.prefs.statusbar = true;
+  ctx.prefs.statusfmt = '';
+  ctx.prefs.statusitems = ['model', 'context', 'limits', 'cost', 'mode', 'folder', 'host', 'other'];
+  const shownBtn = () => ({ hidden: false, classList: { contains: () => false }, dataset: {} });
+  const msgbar = {
+    querySelector: (sel) => ({
+      'button[data-cmd="/model"]': shownBtn(),
+      'button[data-cmd="/mode"]': shownBtn(),
+      '.folderbtn': shownBtn(),
+      'button[data-cmd="/effort"]': shownBtn(),
+      'button[data-cmd="/planner"]': shownBtn(),
+      'button[data-cmd="/executor"]': shownBtn(),
+    })[sel] || null,
+  };
+  ctx.$ = (s) => ({ '#agentbar': bar, '#term': term, '#say': say, '#statusring': ring, '#msgbar': msgbar })[s] || null;
+  ctx.attached = 'workstation/g1';
+  ctx.renderStatusBar({
+    t: 'status',
+    ts: 3000,
+    parts: ['gemini-pro-orchestrator-neon', 'plan: Neon (XHigh)', 'exec: Helium (High)', 'high', 'Context 18% used', '5h 23% used', 'wk 73% used', '$0.42', 'custom-note'],
+    mode: 'yolo',
+    orchestrator: true,
+  });
+  assert.equal(bar.hidden, false);
+  assert.deepEqual(
+    bar.kids.map((k) => k.text),
+    ['Context 18% used', '5-hour 23% used', 'Weekly 73% used', '$0.42', 'desktop', 'custom-note'],
+    'desktop status line omits model, mode, folder, effort, planner, and executor already on #msgbar',
+  );
+});
 
 test('11-review.js names an AGENTS note without its @notes/ prefix', () => {
   const review = read('deck/static/app/11-review.js');
@@ -331,7 +357,7 @@ test('single-pane PC chat view centers the chat column in the window instead of 
 
   assert.match(css, /#app:not\(\.review\) \.termwrap \{ --padw: 54px; --railw: 30px; \}/);
   assert.match(css, /#app:not\(\.review\)\.padfullshut \.termwrap:has\(> #padcol\.shut\) \{ --padw: 16px; \}/);
-  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 200px; \}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: var\(--padcolw, 200px\); \}/);
   assert.match(css, /#app:not\(\.review\) #term\.chat \{[\s\S]*--chatshift: calc\(\(var\(--padw\) - var\(--railw\)\) \/ 2\);[\s\S]*--gutter-l: clamp\(28px, calc\(50% - 410px - var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);[\s\S]*--gutter-r: clamp\(28px, calc\(50% - 410px \+ var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);/);
   assert.match(css, /\.chatlog \{[^}]*padding: 12px var\(--gutter-r, var\(--gutter\)\) 12px var\(--gutter-l, var\(--gutter\)\);/);
   assert.match(css, /\.tolatest \{[^}]*margin: 0 var\(--gutter-r, var\(--gutter\)\) 10px var\(--gutter-l, var\(--gutter\)\);/);
@@ -356,8 +382,196 @@ test('PC Two-chat view lets users start a new chat in an empty second pane and m
 
 test('expanded PC session column is 200px wide (~80% of 252px) with matching narrow breakpoint and chat centering --padw', () => {
   const css = read('deck/static/style.css');
-  assert.match(css, /#padcol:not\(\.shut\) \{ position: relative; inset: auto; width: 200px; margin: 0; box-shadow: inset -1px 0 0 var\(--frame-line\); \}/);
-  assert.match(css, /@media \(max-width: 820px\) \{\s*#padcol:not\(\.shut\) \{ width: min\(200px, 34vw\); \}\s*\}/);
-  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: 200px; \}/);
-  assert.match(css, /@media \(max-width: 820px\) \{[\s\S]*?#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: min\(200px, 34vw\); \}/);
+  assert.match(css, /#padcol:not\(\.shut\) \{ position: relative; inset: auto; width: var\(--padcolw, 200px\); margin: 0; box-shadow: inset -1px 0 0 var\(--frame-line\); \}/);
+  assert.match(css, /@media \(max-width: 820px\) \{\s*#padcol:not\(\.shut\) \{ width: min\(var\(--padcolw, 200px\), 34vw\); \}\s*\}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: var\(--padcolw, 200px\); \}/);
+  assert.match(css, /@media \(max-width: 820px\) \{[\s\S]*?#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: min\(var\(--padcolw, 200px\), 34vw\); \}/);
+});
+
+test('07-chat.js renders Deck auto-concatenated notes visibly inside user bubbles for both old and new headers', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const css = read('deck/static/style.css');
+  const slice = js.slice(js.indexOf('const DECK_ATTACHED_NOTE ='), js.indexOf('/** @param {number} n @param {ChatView | null} [v] */'));
+  const h = (tag, attrs, ...kids) => ({ tag, attrs: attrs || {}, kids });
+  const ctx = { h };
+  vm.createContext(ctx);
+  vm.runInContext(`${slice}\nthis.parseConcatNotes = parseConcatNotes; this.concatFold = concatFold;`, ctx);
+
+  const oldRaw = 'explain this\n\n[Deck: attached note from agent in infra-hook/h1]\nInfra rules updated\n[/Deck: attached note]';
+  const newRaw = 'explain this\n\n[Deck: attached note (auto-concatenated by Deck, separate from user message) from agent in infra-hook/h1]\ndiff line\n[/Deck: attached note]';
+  assert.deepEqual(plain(ctx.parseConcatNotes(oldRaw)), [{ label: 'agent in infra-hook/h1', text: 'Infra rules updated' }]);
+  assert.deepEqual(plain(ctx.parseConcatNotes(newRaw)), [{ label: 'agent in infra-hook/h1', text: 'diff line' }]);
+
+  const el = ctx.concatFold(newRaw);
+  assert.equal(el.tag, 'details');
+  assert.equal(el.attrs.class, 'cattached cconcat');
+  assert.equal(el.kids[0].kids[0], 'Concatenated by Deck (1): agent in infra-hook/h1');
+  assert.equal(el.kids[1].kids[0], 'diff line');
+  assert.match(css, /\.cmsg\.user > details\.cconcat \{/);
+  assert.match(js, /userBubble\(ev\.text, ev\.ts, peerFrom, ev\.raw \|\| ""\)/);
+});
+
+test('A2A outgoing, incoming, and queued messages render Markdown while human prompts stay plain text', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const mdSrc = read('deck/static/app/08-markdown.js')
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '')
+    .replace(/^export\s+\{[^}]*\};\s*$/gm, '');
+  const shelfJs = read('deck/static/app/10-shelf.js');
+
+  const mdCtx = { window: {} };
+  vm.createContext(mdCtx);
+  vm.runInContext(`${mdSrc}\nthis.chatMarkdown = chatMarkdown;`, mdCtx);
+
+  const h = (tag, attrs = {}, ...kids) => {
+    const dataset = {};
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k.startsWith('data-') && v != null) dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
+    const classes = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean));
+    const el = {
+      tag, attrs, dataset, innerHTML: '',
+      kids: kids.flat().filter((x) => x !== '' && x != null && x !== false),
+      classList: {
+        contains: (c) => classes.has(c),
+        add: (c) => { classes.add(c); },
+        remove: (c) => { classes.delete(c); },
+        toggle: (c, on) => { const next = on ?? !classes.has(c); if (next) classes.add(c); else classes.delete(c); return next; },
+      },
+      removeAttribute(k) { delete attrs[k]; },
+      querySelector(sel) {
+        if (sel === '.cout') return this.kids.find((k) => k?.attrs?.class === 'cout') || null;
+        if (sel === 'span') return this.kids.find((k) => k?.tag === 'span') || null;
+        if (sel === '.cfrom') return this.kids.find((k) => k?.attrs?.class === 'cfrom') || null;
+        return null;
+      },
+    };
+    return el;
+  };
+
+  const proseSlice = js.slice(js.indexOf('function proseEl('), js.indexOf('function askDone('));
+  const queueSlice = js.slice(js.indexOf('const flatText ='), js.indexOf('function dropMatchingSending('));
+  const peerSlice = js.slice(js.indexOf('const AGENT_FROM ='), js.indexOf('function foldable('))
+    + '\n' + js.slice(js.indexOf('const DECK_MENTION_NOTE ='), js.indexOf('/** @param {number} n @param {ChatView | null} [v] */'));
+
+  const ctx = {
+    h,
+    CSS: { escape: (s) => s },
+    Element: class FakeElement {},
+    HTMLElement: class FakeHTMLElement {},
+    S: { prefs: {}, sessions: [] },
+    HOME_HOST: 'home',
+    chatBatch: false,
+    sendNowNext: null,
+    sidePane: { view: null },
+    chatMarkdown: mdCtx.chatMarkdown,
+    hostOf: () => 'home',
+    hostLabel: (x) => x,
+    cmdOf: (a) => (typeof a.command === 'string' ? a.command : ''),
+    notesChange: () => false,
+    restoreToolOutput: () => {},
+    toolDetailsEl: (n) => h('details', { class: 'ctool' }, n),
+    thinkBlock: (t) => h('div', { class: 'cthink' }, t),
+    chatFile: () => h('div', { class: 'cfile' }),
+    stepsWidget: () => h('details', { class: 'csteps' }),
+    openSession: () => {},
+    stampTime: () => '12:00 PM',
+    getSelection: () => ({ isCollapsed: true }),
+    foldable: () => true,
+    copyText: async () => {},
+    toast: () => {},
+    editInBox: () => {},
+    $: () => null,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${proseSlice}\n${queueSlice}\n${peerSlice}\nthis.toolBlock = toolBlock; this.userBubble = userBubble; this.handleQueued = handleQueued; this.sentTo = sentTo;`, ctx);
+
+  // 1. Outgoing A2A (.csent) renders Markdown in .cprose, while empty text stays a fallback span
+  const view = { name: 'home/s1', tools: new Map(), box: { querySelectorAll: () => [], append(el) { (this.items ||= []).push(el); } } };
+  const mdText = '## Handoff\n- **Status**: `ready`\n- Check https://example.com';
+  const sentEl = ctx.toolBlock(view, {
+    kind: 'tool', id: 't1', name: 'Bash',
+    args: { command: `curl -s http://127.0.0.1:8787/api/agent/sessions/s2/send -d '${JSON.stringify({ text: mdText, from: 'home/s1' })}'` },
+  });
+  assert.equal(sentEl.attrs.class, 'csent');
+  assert.equal(sentEl.kids[1].attrs.class, 'cprose');
+  assert.match(sentEl.kids[1].innerHTML, /<span class="chd chd-2">Handoff<\/span>/);
+  assert.match(sentEl.kids[1].innerHTML, /<b>Status<\/b>: <code>ready<\/code>/);
+  assert.match(sentEl.kids[1].innerHTML, /<a href="https:\/\/example\.com"/);
+
+  const fallbackSent = ctx.toolBlock(view, {
+    kind: 'tool', id: 't2', name: 'Bash',
+    args: { command: 'curl -s http://127.0.0.1:8787/api/agent/sessions/s2/send -d "$PAYLOAD"' },
+  });
+  assert.equal(fallbackSent.kids[1].tag, 'span');
+  assert.equal(fallbackSent.kids[1].kids[0], '(message in the command)');
+
+  // Multi-line heredoc JSON in sentTo preserves newlines and unescapes quotes
+  const heredocParsed = ctx.sentTo({
+    command: 'curl /api/agent/sessions/s2/send -d \'{\n"text": "**hi** \\"there\\"\\nnext",\n"from": "home/s1"\n}\'',
+  }, 'home');
+  assert.equal(heredocParsed.text, '**hi** "there"\nnext');
+
+  // 2. Incoming A2A (.cpeer) renders Markdown in .cprose and preserves raw data-said, while human prompts stay plain span
+  const peerEl = ctx.userBubble(mdText, 1700000000, 'agent in home/s0', '');
+  assert.equal(peerEl.attrs.class, 'cmsg user cpeer');
+  assert.equal(peerEl.dataset.said, mdText);
+  assert.equal(peerEl.kids[0].attrs.class, 'cprose');
+  assert.match(peerEl.kids[0].innerHTML, /<b>Status<\/b>/);
+
+  // Clicking a link or button inside .cpeer does not toggle .open
+  const fakeLink = Object.assign(new ctx.Element(), { closest: (sel) => (sel.includes('a') ? {} : null) });
+  peerEl.attrs.onclick({ target: fakeLink });
+  assert.equal(peerEl.classList.contains('open'), false);
+  peerEl.attrs.onclick({ target: null });
+  assert.equal(peerEl.classList.contains('open'), true);
+
+  const humanEl = ctx.userBubble('**not bold** <tag>', 1700000000, '', '');
+  assert.equal(humanEl.attrs.class, 'cmsg user');
+  assert.equal(humanEl.kids[0].tag, 'span');
+  assert.equal(humanEl.kids[0].kids[0], '**not bold** <tag>');
+
+  // 3. Queued incoming A2A renders Markdown in .cprose, while queued user message stays span
+  ctx.handleQueued(view, { t: 'queued', id: 'q1', text: '**queued md**', keys: [], from: 'agent in home/s0' });
+  ctx.handleQueued(view, { t: 'queued', id: 'q2', text: '**queued plain**', keys: [] });
+  assert.equal(view.box.items[0].kids[0].attrs.class, 'cprose');
+  assert.match(view.box.items[0].kids[0].innerHTML, /<b>queued md<\/b>/);
+  assert.equal(view.box.items[1].kids[0].tag, 'span');
+  assert.equal(view.box.items[1].kids[0].kids[0], '**queued plain**');
+
+  // 4. turnText in 10-shelf.js uses dataset.said so Copy/Save turn preserves full A2A Markdown
+  assert.match(shelfJs, /head\.dataset\.said/);
+});
+
+test('every agent uses an SVG symbol logo from index.html and has a .t-<id> tint rule', () => {
+  const html = fs.readFileSync(path.join(root, 'deck/static/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'deck/static/style.css'), 'utf8');
+  const core = fs.readFileSync(path.join(root, 'deck/static/app/01-core.js'), 'utf8');
+  const agents = ['claude', 'codex', 'opencode', 'pi', 'agy', 'acp'];
+  const nodes = [];
+  const doc = {
+    createElementNS: (ns, tag) => {
+      const attrs = {};
+      const el = {
+        ns, tag, attrs, children: [],
+        setAttribute: (k, v) => { attrs[k] = v; },
+        append: (...kids) => { el.children.push(...kids); },
+      };
+      nodes.push(el);
+      return el;
+    },
+  };
+  const fnSrc = core.slice(core.indexOf('function icon('), core.indexOf('const TINTS ='));
+  const icon = vm.runInNewContext(`(document, ICON) => {\n${fnSrc}\nreturn icon;\n}`)(doc, { shell: '›_', terminal: '$', computer: '▭' });
+
+  for (const id of agents) {
+    assert.match(html, new RegExp(`<symbol id="logo-${id}" viewBox="[^"]+">`), `missing #logo-${id}`);
+    assert.match(css, new RegExp(`\\.t-${id}\\b`), `missing .t-${id} in style.css`);
+    const el = icon(id);
+    assert.equal(el.tag, 'svg', `${id} should render an svg`);
+    assert.equal(el.attrs.class, 'logo');
+    assert.equal(el.children[0].tag, 'use');
+    assert.equal(el.children[0].attrs.href, `#logo-${id}`);
+  }
+  assert.equal(icon('shell'), '›_');
+  assert.equal(icon('terminal'), '$');
 });

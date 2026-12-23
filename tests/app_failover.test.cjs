@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// The phone app's host list: a host that doesn't answer hands over to the next (user: no main host).
 const page = fs.readFileSync(path.join(__dirname, '../app/www/index.html'), 'utf8');
 const start = page.indexOf('const WAIT =');
 const end = page.indexOf('function render()', start);
@@ -20,11 +19,10 @@ function run(hosts, upUrls, h, pair, setting, deck = null) {
     fetch: async (url) => { if (!upUrls.some((u) => url.startsWith(u))) throw new Error('down'); return {}; },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${page.slice(start, end)}\nthis.go = open; this.rows = rows; this.merge = mergeDeck; deck = ${JSON.stringify(deck)}; appPrefs = ${JSON.stringify(setting === 'off' ? { failover: false } : {})};`, ctx); // the setting: app.json, not localStorage
+  vm.runInContext(`${page.slice(start, end)}\nthis.go = open; this.rows = rows; this.merge = mergeDeck; deck = ${JSON.stringify(deck)}; appPrefs = ${JSON.stringify(setting === 'off' ? { failover: false } : {})};`, ctx);
   return ctx.go(h, pair).then(() => ({ href: ctx.location.href, msg, hosts: JSON.parse(stored), rows: ctx.rows, merge: ctx.merge }));
 }
 
-// Pairing with no Tailscale (emulator test 2026-10-22: the QR's ts.net page can't load there)
 test('a host with an address and an iroh key falls back to the tunnel when the address is down', async () => {
   const h = { name: 'cloud', url: 'https://cloud', key: 'K', used: 3 };
   const ctxHosts = [h];
@@ -82,7 +80,7 @@ test('a newer host tap cancels an earlier in-flight open() via openSeq', async (
 
 test('addHost rejects plaintext http:// addresses', () => {
   const from = page.indexOf('function addHost');
-  const endAdd = page.indexOf('document.getElementById("addform")', from);
+  const endAdd = page.indexOf('$("addform")', from);
   const msg = { className: '', textContent: '' };
   let saved = false;
   const ctx = {
@@ -91,7 +89,7 @@ test('addHost rejects plaintext http:// addresses', () => {
     pairingLink: () => null, nameOf: (u) => new URL(u).hostname.split('.')[0],
   };
   vm.createContext(ctx);
-  vm.runInContext(`${page.slice(from, endAdd)}\nthis.addHost = addHost;`, ctx);
+  vm.runInContext(`${page.match(/^const say = .*$/m)[0]}\n${page.slice(from, endAdd)}\nthis.addHost = addHost;`, ctx);
   assert.equal(ctx.addHost('http://desk.x.ts.net'), false);
   assert.equal(msg.className, 'err');
   assert.equal(saved, false);
@@ -144,7 +142,7 @@ test('the whole host list script runs to the end on load', async () => {
 
 test("the app's own QR reader decodes a host's pairing code (no Play Services needed)", () => {
   const jsQR = require('../app/www/vendor/jsQR.js');
-  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'pair_qr.json'), 'utf8')); // qrcode's modules, 1 = dark
+  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'pair_qr.json'), 'utf8'));
   const k = 6, n = rows.length * k, px = new Uint8ClampedArray(n * n * 4);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const v = rows[Math.floor(y / k)][Math.floor(x / k)] === '1' ? 0 : 255;
@@ -159,7 +157,6 @@ test('the host list asks in its own dialog, never the system confirm', () => {
   assert.match(page, /<dialog id="ask">/);
 });
 
-// The Deck as one entry (user: no separate host sites)
 const deck = { name: 'cloud', hosts: [{ name: 'cloud', url: 'https://cloud' }, { name: 'desk', url: 'https://desk' }] };
 
 test('the Deck\'s hosts show as one row named after the Deck; other hosts keep their own', async () => {

@@ -1,5 +1,3 @@
-//! deck-iroh serve [--key FILE] [--to ADDR] [--id-file FILE]: put this host's Deck on iroh (prints its key).
-//! deck-iroh connect HOSTKEY: listen on 127.0.0.1 and forward to that host (testing; the app does this itself).
 
 use std::path::PathBuf;
 

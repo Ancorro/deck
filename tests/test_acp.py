@@ -1,4 +1,3 @@
-"""Tests for the generic ACP (Agent Client Protocol) stdio adapter (deck/bridge/acp.py)."""
 import json
 import sys
 from pathlib import Path
@@ -14,7 +13,6 @@ def _events(b: Bridge) -> list[dict]:
 
 
 def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
-    """Drive Acp with a fake JSON-RPC stdio server and verify handshake, streaming, plan, fs, and permissions."""
     b = Bridge(str(tmp_path / "chat"), "acp-test")
     (tmp_path / "sample.txt").write_text("hello world\n", encoding="utf-8")
 
@@ -22,7 +20,6 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     sent = []
     a.send = lambda obj: sent.append(obj)
 
-    # Simulate initialize -> session/new -> ready
     a.request("initialize", {"protocolVersion": 1}, a._on_init, a._on_init_err)
     init_id = sent[-1]["id"]
     a.event({"jsonrpc": "2.0", "id": init_id, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
@@ -40,27 +37,23 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     assert a.session_id == "acp-sess-42"
     assert a.ready
 
-    # User sends prompt
     a.command(Say("Inspect sample.txt"))
     prompt_req = sent[-1]
     assert prompt_req["method"] == "session/prompt"
     assert prompt_req["params"]["sessionId"] == "acp-sess-42"
 
-    # Server requests fs/read_text_file inside workspace and outside workspace
     a.event({"jsonrpc": "2.0", "id": "fs1", "method": "fs/read_text_file", "params": {"path": "sample.txt"}})
     assert sent[-1] == {"jsonrpc": "2.0", "id": "fs1", "result": {"content": "hello world\n"}}
 
     a.event({"jsonrpc": "2.0", "id": "fs2", "method": "fs/read_text_file", "params": {"path": "../escape.txt"}})
     assert "error" in sent[-1]
 
-    # Server requests permission in YOLO mode -> auto-selected
     a.event({
         "jsonrpc": "2.0", "id": "p1", "method": "session/request_permission",
         "params": {"toolCall": {"title": "Run tests"}, "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"}]},
     })
     assert sent[-1]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow_once"}
 
-    # Streaming thought, plan checklist, tool call, message chunk, and prompt completion
     a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking file"}}}})
     a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "plan", "entries": [{"content": "Read file", "status": "completed"}, {"content": "Reply", "status": "in_progress"}]}}})
     a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read", "rawInput": {"path": "sample.txt"}}}})
@@ -73,7 +66,6 @@ def test_acp_full_protocol_turn_tools_plan_permission_fs(tmp_path):
     assert any(e.get("t") == "tool_end" and e.get("id") == "t1" and e.get("out") == "hello world" for e in evs)
     assert any(e.get("t") == "msg" and any(blk.get("text") == "All good." for blk in e.get("blocks", [])) for e in evs)
 
-    # Abort emits session/cancel notification
     a.command(Abort())
     assert sent[-1] == {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "acp-sess-42"}}
 
@@ -97,7 +89,6 @@ def test_acp_interactive_permission_card_and_binary_discovery(tmp_path, monkeypa
     assert sent[-1] == {"jsonrpc": "2.0", "id": "p2", "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
     assert a.asking() is False
 
-    # Binary discovery stays hidden until acp_command is configured
     monkeypatch.setattr(settings, "load_settings", dict)
     monkeypatch.delenv("DECK_ACP_CMD", raising=False)
     assert agents.find_binary("acp") == ""
@@ -111,17 +102,19 @@ def test_acp_slash_mode_clears_yolo_and_allow_all(tmp_path):
     a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--yolo"], False, str(tmp_path))
     sent = []
     a.send = lambda obj: sent.append(obj)
-    a.session_id = "acp-sess-99"
+    a.session_id, a.ready = "acp-sess-99", True
     a.available_modes = [("Ask", "ask"), ("Plan", "plan")]
     a.allow_all = True
     assert a.yolo is True
 
-    # Switching to a stricter mode must disable yolo and allow_all so subsequent requests prompt.
     a.slash_mode("plan")
-    assert a.yolo is False and a.allow_all is False and a.mode == "plan"
-    assert b.prefs["mode"] == "plan" and b.prefs["yolo"] is False
     assert sent[-1]["method"] == "session/set_mode"
     assert sent[-1]["params"] == {"sessionId": "acp-sess-99", "modeId": "plan"}
+    # Before confirmation, permissions are not falsely shown as downgraded.
+    assert a.yolo is True
+    a.event({"jsonrpc": "2.0", "id": sent[-1]["id"], "result": {}})
+    assert a.yolo is False and a.allow_all is False and a.mode == "plan" and a.current_mode == "plan"
+    assert b.prefs["mode"] == "plan" and b.prefs["yolo"] is False
 
     a.event({
         "jsonrpc": "2.0", "id": "p3", "method": "session/request_permission",
@@ -129,7 +122,203 @@ def test_acp_slash_mode_clears_yolo_and_allow_all(tmp_path):
     })
     assert a.asking() is True
 
-    # Switching back to YOLO re-enables auto-approval.
     a.slash_mode("yolo")
     assert a.yolo is True and a.mode == "yolo" and b.prefs["yolo"] is True
+
+    # Rejected mode switch keeps actual full-access mode and reports error.
+    a.slash_mode("plan")
+    rid = sent[-1]["id"]
+    a.event({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "denied"}})
+    assert a.yolo is True and a.mode == "yolo" and b.prefs["yolo"] is True
+    assert [e for e in _events(b) if e.get("t") == "status"][-1]["mode"] == "yolo"
+    assert any(e.get("t") == "note" and e.get("err") and "denied" in e.get("text", "") for e in _events(b))
+    b.out.close()
+
+
+def test_acp_failed_resume_does_not_start_fresh_or_send_queued_prompts(tmp_path):
+    b = Bridge(str(tmp_path / "chat-resume"), "acp-resume")
+    b.save(resume="old-sess")
+    b.out.close()
+    b = Bridge(str(tmp_path / "chat-resume"), "acp-resume")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], True, str(tmp_path))
+    sent = []
+    a.send = sent.append
+    a.queue.append("continue where we left off")
+
+    a._on_init({"agentCapabilities": {"loadSession": True}})
+    assert sent[-1]["method"] == "session/load"
+    a.event({"jsonrpc": "2.0", "id": sent[-1]["id"], "error": {"message": "session missing"}})
+
+    # Must NOT auto-open session/new or send queued instructions without context.
+    assert [m["method"] for m in sent] == ["session/load"]
+    assert a.queue == [] and not a.ready and a._resume_failed
+    assert b.status["resume"] == "old-sess"
+    evs = _events(b)
+    assert any(e.get("t") == "note" and e.get("err") and "session missing" in e.get("text", "")
+               and "1 queued message" in e.get("text", "") for e in evs)
+    ask = [e for e in evs if e.get("t") == "ask"][-1]
+    assert ask["options"] == ["Retry resume", "Start new conversation"]
+
+    # Sending a message while resume is unresolved refuses instead of silently queueing.
+    a.command(Say("do something"))
+    assert [m["method"] for m in sent] == ["session/load"]
+
+    # Choosing Retry resume retries session/load with the original session id.
+    a.handle(Answer(ask["id"], "Retry resume"))
+    assert sent[-1]["method"] == "session/load" and sent[-1]["params"]["sessionId"] == "old-sess"
+    a.event({"jsonrpc": "2.0", "id": sent[-1]["id"], "error": {"message": "still gone"}})
+    ask2 = [e for e in _events(b) if e.get("t") == "ask"][-1]
+
+    # Choosing Start new conversation opens session/new without sending the dropped prompt.
+    a.handle(Answer(ask2["id"], "Start new conversation"))
+    assert sent[-1]["method"] == "session/new"
+    a.event({"jsonrpc": "2.0", "id": sent[-1]["id"], "result": {"sessionId": "fresh-1"}})
+    assert a.session_id == "fresh-1" and a.ready
+    assert not any(m.get("method") == "session/prompt" for m in sent)
+    b.out.close()
+
+
+def test_acp_resume_without_load_capability_does_not_silently_start_new(tmp_path):
+    b = Bridge(str(tmp_path / "chat-nocap"), "acp-nocap")
+    b.save(resume="old-sess")
+    b.out.close()
+    b = Bridge(str(tmp_path / "chat-nocap"), "acp-nocap")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], True, str(tmp_path))
+    sent = []
+    a.send = sent.append
+    a.queue.append("continue")
+
+    a._on_init({"agentCapabilities": {"loadSession": False}})
+    assert sent == []
+    assert a.queue == [] and a._resume_failed
+    ask = [e for e in _events(b) if e.get("t") == "ask"][-1]
+    assert ask["options"] == ["Start new conversation"]
+    b.out.close()
+
+
+def test_acp_usage_update_shows_context_and_cost_and_loads_mcp_config(tmp_path):
+    mcp_file = tmp_path / "deck-mcp.json"
+    mcp_file.write_text(json.dumps({"mcpServers": {"deck": {"command": sys.executable, "args": ["deck_mcp.py"]}}}), encoding="utf-8")
+    b = Bridge(str(tmp_path / "chat4"), "acp-usage")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--mcp-config", str(mcp_file)], False, str(tmp_path))
+    a.model = "demo-model"
+    assert a.mcp_servers == [{"name": "deck", "command": sys.executable, "args": ["deck_mcp.py"], "env": []}]
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "usage_update", "used": 25_000, "size": 100_000, "cost": {"amount": 0.123, "currency": "USD"},
+    }}})
+    status = [e for e in _events(b) if e.get("t") == "status"][-1]
+    assert status["parts"] == ["demo-model", "Context 25% used", "$0.12"]
+    b.out.close()
+
+
+def test_acp_compaction_notice_and_goal_updates(tmp_path):
+    b = Bridge(str(tmp_path / "chat5"), "acp-meta")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], False, str(tmp_path))
+    a.model = "demo-model"
+
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "compaction_update", "status": "completed",
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "compaction_update", "status": "failed", "error": "Too large",
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "notice", "severity": "error", "title": "Auth", "description": "Expired",
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "session_info_update",
+        "_meta": {"jetbrains": {"air": {"goal": {"objective": "finish migration", "status": "active"}}}},
+    }}})
+    evs = _events(b)
+    assert any(e.get("t") == "note" and e.get("text") == "Conversation compacted" for e in evs)
+    assert any(e.get("t") == "note" and e.get("err") and e.get("text") == "Too large" for e in evs)
+    assert any(e.get("t") == "note" and e.get("err") and e.get("text") == "Auth: Expired" for e in evs)
+    assert "Goal: finish migration" in [e for e in evs if e.get("t") == "status"][-1]["parts"]
+
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "session_info_update",
+        "_meta": {"jetbrains": {"air": {"goal": {"objective": "finish migration", "status": "complete"}}}},
+    }}})
+    evs = _events(b)
+    assert any(e.get("t") == "note" and e.get("text") == "Goal met" for e in evs)
+    assert a.goal == ""
+    assert "Goal: finish migration" not in [e for e in evs if e.get("t") == "status"][-1]["parts"]
+    b.out.close()
+
+
+def test_acp_mid_turn_steering_and_fallbacks(tmp_path):
+    b = Bridge(str(tmp_path / "chat6"), "acp-steer")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], False, str(tmp_path))
+    sent = []
+    a.send = sent.append
+    a.session_id, a.ready = "s-steer", True
+
+    a._on_init({"agentCapabilities": {"loadSession": True}, "_meta": {"steering": {"supported": True}}})
+    assert a.steering_supported is True
+
+    a.command(Say("first"))
+    assert sent[-1]["method"] == "session/prompt"
+    assert a.active_turns == 1
+
+    # Injected mid-turn steer does not increment active_turns.
+    a.command(Say("nudge"))
+    steer_req = sent[-1]
+    assert steer_req["method"] == "_session/steering"
+    assert steer_req["params"]["_meta"] == {"steering": {"idleBehavior": "promptRequired"}}
+    a.event({"jsonrpc": "2.0", "id": steer_req["id"], "result": {"outcome": "injected"}})
+    assert a.active_turns == 1
+    assert len([m for m in sent if m.get("method") == "session/prompt"]) == 1
+
+    # promptRequired / failed / RPC error fall back to session/prompt without duplicate b.user().
+    for reply in ({"result": {"outcome": "promptRequired"}}, {"result": {"outcome": "failed"}},
+                  {"error": {"code": -32601, "message": "nope"}}):
+        users_before = sum(1 for e in _events(b) if e.get("t") == "user")
+        prompts_before = sum(1 for m in sent if m.get("method") == "session/prompt")
+        a.command(Say("follow-up"))
+        rid = sent[-1]["id"]
+        assert sent[-1]["method"] == "_session/steering"
+        a.event({"jsonrpc": "2.0", "id": rid, **reply})
+        assert sum(1 for e in _events(b) if e.get("t") == "user") == users_before + 1
+        assert sum(1 for m in sent if m.get("method") == "session/prompt") == prompts_before + 1
+    b.out.close()
+
+
+def test_acp_terminal_output_meta_and_air_elicitation_note(tmp_path):
+    from deck.bridge.acp import _parse_elicitation
+
+    b = Bridge(str(tmp_path / "chat7"), "acp-meta2")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], False, str(tmp_path))
+
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call", "toolCallId": "cmd1", "title": "echo",
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "cmd1",
+        "_meta": {"terminal_output_delta": {"data": "hello "}},
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "cmd1",
+        "_meta": {"terminal_output_delta": {"data": "world"}},
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call_update", "toolCallId": "cmd1", "status": "completed",
+    }}})
+    a.event({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+        "sessionUpdate": "tool_call", "toolCallId": "cmd2", "title": "ls", "status": "completed",
+        "_meta": {"terminal_output": {"data": "a.py\nb.py"}},
+    }}})
+    tool_ends = [e for e in _events(b) if e.get("t") == "tool_end"]
+    assert any(e.get("id") == "cmd1" and e.get("out") == "hello world" for e in tool_ends)
+    assert any(e.get("id") == "cmd2" and e.get("out") == "a.py\nb.py" for e in tool_ends)
+
+    specs = _parse_elicitation({
+        "type": "object",
+        "properties": {
+            "choice": {"title": "Pick", "type": "string", "oneOf": [{"const": "a", "title": "A"}]},
+            "choice_note": {"title": "Additional answer or note", "type": "string",
+                            "_meta": {"jetbrains": {"air": {"customAnswer": True}}}},
+        },
+    })
+    assert len(specs) == 1
+    assert specs[0]["key"] == "choice" and specs[0]["other_key"] == "choice_note" and specs[0]["other"] is True
     b.out.close()

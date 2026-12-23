@@ -1,13 +1,11 @@
 // @ts-check
-// ---- Plugins: Antigravity-compatible plugin discovery, per-plugin view tabs, built-in Shelf plugin, and MCP Apps host ----
 import {
-  $, api, errText, h, HOME_HOST, hostBase, isRecord, limit, popMenu, S, shownTheme, toast, wide,
+  $, api, errText, h, HOME_HOST, hostBase, isRecord, limit, popMenu, S, shownTheme, toast, wide, writeKey,
 } from "./01-core.js";
-import { setPane, show } from "./02-prefs.js";
+import { applyMobileTabs, setPane, show } from "./02-prefs.js";
 import { editInBox } from "./09-composer.js";
 import { openLink } from "./11-review.js";
 
-// One entry of GET /api/plugins (deck/plugins.py), and the page's copy with the host it came from.
 /** @typedef {{ id: string; name: string; displayName: string; version: string; description: string; enabled: boolean; builtin?: boolean; hasLogo: boolean; hasMcp: boolean; hasUi: boolean; hasHooks: boolean; running: boolean; skills: string[]; rules: string[] }} PluginInfo */
 /** @typedef {PluginInfo & { host: string; key: string }} Plugin */
 /** @typedef {{ server?: string; resourceUri?: string; toolResult?: unknown }} OpenAnswer */
@@ -126,7 +124,6 @@ function placeAppMessage(content) {
 }
 
 /** @typedef {(params: Record<string, unknown>) => unknown} HostMethod */
-// What the host answers itself, by method; the rest go to the plugin's MCP server (PROXIED_METHODS).
 /** @type {Record<string, HostMethod>} */
 const HOST_METHODS = {
   "ui/initialize": () => ({
@@ -165,7 +162,6 @@ async function proxyRpc(method, params, ans) {
   }
 }
 
-// A JSON-RPC call from the open plugin's iframe (MCP Apps); null for anything else.
 /** @param {MessageEvent} ev */
 function readAppCall(ev) {
   if (!frame || ev.source !== frame.el.contentWindow) return null;
@@ -217,19 +213,34 @@ function hidePlugin() {
   show("term");
 }
 
+/** @param {Plugin} p */
+function pluginSubtitle(p) {
+  return [!p.enabled && "off", ...pluginBadges(p)].filter(Boolean).join(" · ");
+}
+
+function openPluginsSettings() {
+  writeKey("deck-settab", "plugins");
+  $("#hostbtn")?.click();
+}
+
 /** @param {HTMLElement} btn */
 function openPluginsMenu(btn) {
   const ext = extUiPlugins();
-  if (!ext.length) return;
+  const list = ext.length ? ext : pluginList.filter((p) => !p.builtin);
+  if (!list.length) return;
   const r = btn.getBoundingClientRect();
-  popMenu(r.left, r.bottom + 4, (item) => ext.map((p) => {
-    const isOn = S.pane.k === "plugin" && S.view === "term" && activePluginId === p.key;
-    const el = item("", () => showPlugin(p.key));
+  popMenu(r.left, r.bottom + 4, (item) => list.map((p) => {
+    const isUi = isExtUi(p);
+    const isOn = isUi && S.pane.k === "plugin" && S.view === "term" && activePluginId === p.key;
+    const el = item("", () => (isUi ? showPlugin(p.key) : openPluginsSettings()));
     el.className = `pluginmenuitem${isOn ? " on" : ""}`;
+    let meta = "";
+    if (p.host !== HOME_HOST) meta = p.host;
+    else if (!isUi) meta = pluginSubtitle(p);
     el.replaceChildren(
       pluginLogo(p, "plugintabicon"),
       h("span", { class: "pluginmenuname" }, p.displayName),
-      hostTag(p, "pluginmenuhost"),
+      meta ? h("span", { class: "pluginmenuhost" }, meta) : "",
       isOn ? h("span", { class: "pluginmenucheck", "aria-hidden": "true" }, "✓") : "");
     return el;
   }), btn);
@@ -248,7 +259,6 @@ function nativeTab(p) {
   }, h("span", { class: "tl" }, p.displayName));
 }
 
-// Built-in plugins (the Shelf) get a tab before Code; the others share one Plugins menu before Web.
 function renderPluginViewTabs() {
   const nav = $(".tabbar");
   if (!nav) return;
@@ -256,7 +266,7 @@ function renderPluginViewTabs() {
   const uiPlugins = pluginList.filter((p) => p.enabled && p.hasUi);
   const nativePlugins = uiPlugins.filter((p) => p.builtin);
   for (const p of nativePlugins) nav.insertBefore(nativeTab(p), $("#codetab"));
-  if (uiPlugins.some((p) => !p.builtin)) {
+  if (pluginList.some((p) => !p.builtin)) {
     const drop = h("button", {
       type: "button", id: "plugindropbtn", class: "plugindropbtn", "aria-haspopup": "menu", title: "Plugins",
     }, h("span", { class: "tl" }, "Plugins"), h("span", { class: "plugindropcaret", "aria-hidden": "true" }, "▾"));
@@ -264,6 +274,7 @@ function renderPluginViewTabs() {
     nav.insertBefore(drop, $("#webtab"));
   }
   syncPluginTabs();
+  applyMobileTabs();
 }
 
 /** @param {string} pid */
@@ -279,11 +290,13 @@ function enterPlugin(pid) {
   $("#pluginpane").hidden = false;
   if (frame?.key !== activePluginId) void mountPluginApp(activePluginId);
   syncPluginTabs();
+  applyMobileTabs();
 }
 function leavePlugin() {
   $("#app").classList.remove("plugging");
   $("#pluginpane").hidden = true;
   syncPluginTabs();
+  applyMobileTabs();
 }
 
 /** @param {number} n @param {string} word */
@@ -314,7 +327,6 @@ function showAppFrame(p, res) {
   $("#pluginbody").replaceChildren(el);
 }
 
-// Start the plugin's MCP server (restart: stop it first) and show its app.
 /** @param {string} key @param {boolean} [restart] */
 async function mountPluginApp(key, restart = false) {
   const p = findPlugin(key);
@@ -328,7 +340,7 @@ async function mountPluginApp(key, restart = false) {
   const body = $("#pluginbody");
   body.replaceChildren(h("div", { class: "pluginloading" }, `Starting ${p.displayName}…`));
   try {
-    if (restart) await api("POST", pluginUrl(p, "stop")).catch(() => undefined); // a server that is not running is fine
+    if (restart) await api("POST", pluginUrl(p, "stop")).catch(() => undefined);
     /** @type {OpenAnswer} */
     const res = await api("POST", pluginUrl(p, "open"), {});
     if (seq === activeOpenSeq) showAppFrame(p, res);
@@ -389,8 +401,7 @@ function renderSettingsPlugins() {
   }));
 }
 
-// Each online host's plugins, in host order (this host first); a host's list shows as soon as it answers.
-/** @param {string[] | null} [hostNames] the configured hosts, remembered for later calls */
+/** @param {string[] | null} [hostNames] */
 async function loadPlugins(hostNames = null) {
   if (hostNames) knownPluginHosts = hostNames.filter(Boolean);
   const offline = new Set(S.hostsSeen.filter((x) => x.online === false).map((x) => x.name));
@@ -429,7 +440,7 @@ $("#pluginstop").addEventListener("click", () => void stopActivePlugin());
 async function stopActivePlugin() {
   if (!activePluginId) return;
   const p = findPlugin(activePluginId);
-  if (p) await api("POST", pluginUrl(p, "stop")).catch(() => undefined); // already stopped is fine
+  if (p) await api("POST", pluginUrl(p, "stop")).catch(() => undefined);
   forgetActive();
   hidePlugin();
   await loadPlugins();

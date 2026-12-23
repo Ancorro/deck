@@ -40,7 +40,6 @@ test('side chat (#chat2say) has slash/skills menu, msgmenu, attach, voice mic, h
   assert.match(chat2Say, /data-cmd="\/effort"/);
   assert.match(chat2Say, /data-cmd="\/mode"/);
   assert.match(chat2Say, /id="chat2statusring"/);
-  // Main chat's .msgbar carries #msgbar so querySelector('.msgbar') never grabs #chat2say's toolbar first.
   assert.match(html, /<div id="msgbar" class="msgbar">/);
   const prefsJs = read('deck/static/app/02-prefs.js');
   assert.doesNotMatch(prefsJs, /\$\("\.msgbar"\)/);
@@ -64,6 +63,7 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
     HOME_HOST: 'cloud',
     AGENT_NAME: { claude: 'Claude', codex: 'Codex', agy: 'Gemini' },
     S: { sessions, prefs: { sessionagents: true } },
+    slashWorkflows: [],
     isDraft: (n) => n.includes('draft-'),
     realName: (n) => (n.includes('/') ? n.split('/').slice(1).join('/') : n),
     hostOf: (n) => (n.includes('/') ? n.split('/')[0] : 'cloud'),
@@ -73,13 +73,11 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
   vm.runInContext(`${block}\nthis.out = { findMentionQuery, mentionHandle, mentionCandidates, withMentions };`, ctx);
   const { findMentionQuery, mentionCandidates, withMentions } = ctx.out;
 
-  // Caret detection
   assert.deepEqual({ ...findMentionQuery('@ml', 3) }, { q: 'ml', start: 0, end: 3 });
   assert.deepEqual({ ...findMentionQuery('check @bug', 10) }, { q: 'bug', start: 6, end: 10 });
   assert.equal(findMentionQuery('user@example.com', 16), null, 'must not trigger inside email addresses');
   assert.equal(findMentionQuery('@ml done', 8), null, 'must close after whitespace');
 
-  // Candidates exclude self and drafts, search by title/host/name, qualify remote host
   const all = mentionCandidates('cloud/current', '');
   assert.deepEqual([...all.map((x) => x.handle)], ['ml-run', 'desk/bug-fix', 'term-1']);
   const byTitle = mentionCandidates('cloud/current', 'training');
@@ -87,7 +85,6 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
   const byRemote = mentionCandidates('cloud/current', 'workstation');
   assert.deepEqual([...byRemote.map((x) => x.handle)], ['desk/bug-fix']);
 
-  // withMentions appends structured Deck context for local and remote sessions
   const out = withMentions('Ask @ml-run and @desk/bug-fix about @term-1', 'cloud/current');
   assert.match(out, /^Ask @ml-run and @desk\/bug-fix about @term-1\n\n\[Deck: mentioned sessions: /);
   assert.match(out, /@ml-run -> "ML Training Run" \(claude, working, host cloud, folder \/home\/deck\/ml, read GET \/api\/agent\/sessions\/ml-run, send POST \/api\/agent\/sessions\/ml-run\/send\)/);
@@ -95,11 +92,9 @@ test('findMentionQuery, mentionCandidates, and withMentions resolve same-host an
   assert.match(out, /@term-1 -> "Shell" \(terminal, idle, host cloud, read GET \/api\/agent\/sessions\/term-1\)/);
   assert.doesNotMatch(out, /\/term-1\/send/, 'terminals are read-only for agents');
 
-  // Slash commands and unknown handles pass through unchanged
   assert.equal(withMentions('/btw @ml-run', 'cloud/current'), '/btw @ml-run');
   assert.equal(withMentions('email foo@bar.com', 'cloud/current'), 'email foo@bar.com');
 
-  // Note when sessionagents is off
   ctx.S.prefs.sessionagents = false;
   const offOut = withMentions('check @ml-run', 'cloud/current');
   assert.match(offOut, /"Agents can see sessions" is off in Deck Settings/);
@@ -109,7 +104,6 @@ test('07-chat.js strips trailing [Deck: mentioned sessions: ...] from displayed 
   const chatJs = read('deck/static/app/07-chat.js');
   assert.match(chatJs, /const DECK_MENTION_NOTE = /);
   assert.match(chatJs, /splitAttached\(stripMentionNote\(text\)\)/);
-  // Test the regex directly
   const re = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
   const raw = 'Compare with @ml-run\n\n[Deck: mentioned sessions: @ml-run -> "ML" (claude, working, host cloud, read GET /api/agent/sessions/ml-run, send POST /api/agent/sessions/ml-run/send)]';
   assert.equal(raw.replace(re, ''), 'Compare with @ml-run');
@@ -131,7 +125,6 @@ test('Skill shelf (#skillshelf) supports drag-to-chat insertion and double-click
   assert.match(css, /#skillshelf:not\(\[hidden\]\)/);
   assert.match(css, /\.doceditor\s*\{/);
   assert.match(prefsJs, /const sk = \$\("#skillshelf"\);/);
-  // the shelf's drag and double-click: shelf_page.test.cjs
   assert.match(reviewJs, /function openSkillReview\(path\)/);
   assert.match(reviewJs, /api\("PUT", "\/api\/skills\/file"/);
   assert.match(composerJs, /function insertSkillIntoChat\(skillName, pane = "main"\)/);
@@ -151,6 +144,5 @@ test('chat drafts save and restore in both main chat and side chat (#chat2msg)',
 
 test('Skill shelf items have right-click menu with Disable/Enable support', () => {
   const composerJs = read('deck/static/app/09-composer.js');
-  // the menu itself: shelf_page.test.cjs
   assert.match(composerJs, /const disabled = new Set\(S\.prefs\.disabled_skills \|\| \[\]\);/);
 });

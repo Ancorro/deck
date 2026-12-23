@@ -1,4 +1,3 @@
-"""The site's routes on a running server: snapshots, deprecated journal 410, handover replay, and follower forwarding."""
 import asyncio
 import json
 import time
@@ -39,7 +38,6 @@ async def test_snapshot_pull_and_push(node):
     assert r.status == 200 and r.headers["Content-Type"].startswith("application/gzip")
     snap = await r.read()
 
-    # A push from a writer overwrites follower state via POST /api/site/snapshot.
     (data / "shelf-files").mkdir()
     (data / "shelf-files" / "stale.txt").write_text("old")
     r = await client.post("/api/site/snapshot", data=snap, headers=HOST)
@@ -97,7 +95,6 @@ async def test_a_follower_forwards_a_clients_write_to_the_writer(node, monkeypat
     assert not (data / "settings.json").exists()
     assert (await client.get("/api/sessions")).status == 200 and len(forwarded) == 1
 
-    # Locked API contract: shelf-arrange, pair/claim, pair/decide forward to writer on followers.
     await client.post("/api/shelf-arrange", json={})
     await client.post("/api/pair/claim", json={"code": "1234", "name": "Phone"})
     await client.post("/api/pair/decide", json={"code": "1234", "allow": True})
@@ -290,7 +287,6 @@ async def test_pair_claim_sets_secure_cookie_from_forwarded_client_host(node, mo
     assert captured["headers"]["X-Deck-Client-Host"] == "me.ts.net"
     assert captured["headers"]["X-Forwarded-Proto"] == "https"
 
-    # On the writer receiving the forwarded request from a follower, Secure uses the forwarded client host/proto.
     site.become_writer()
     code = auth.new_code("host")["code"]
     r2 = await client.post("/api/pair/claim", json={"code": code, "name": "Phone"},
@@ -338,7 +334,6 @@ async def test_follower_forwards_pair_start_and_plugin_toggle(node, monkeypatch)
     rt = await client.post("/api/plugins/alpha/toggle", json={"enabled": False})
     assert rt.status == 200
     assert any(u == "http://w/api/plugins/alpha/toggle" for _, u, _ in seen_req)
-
 
 
 async def test_corrupt_snapshot_or_replay_tar_returns_400(node):

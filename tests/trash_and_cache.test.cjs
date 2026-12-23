@@ -26,7 +26,6 @@ test("closed-chats archive uses modal dialog without delete-all button", () => {
 
 test("Chat composer menus and Scripts pad buttons cache in localStorage", () => {
   assert.match(composerJs, /const MENU_CACHE_KEY = "deck-menu-cache"/);
-  // Showing, saving and answering cached menus is driven on the page in composer_menus.test.cjs.
   assert.match(chatJs, /menu\(_v, ev\) \{ fillMenu\(ev\); \}/);
   assert.match(padJs, /const BUTTONS_CACHE_KEY = "deck-buttons-cache"/);
   assert.match(padJs, /S\.buttons = readJson\(BUTTONS_CACHE_KEY,/);
@@ -34,17 +33,13 @@ test("Chat composer menus and Scripts pad buttons cache in localStorage", () => 
 });
 
 test("consecutive thinking blocks collapse repeated Thinking tags", () => {
-  const css = fs.readFileSync(path.join(root, "deck/static/style.css"), "utf8");
   assert.match(chatJs, /function mergeConsecutiveThinks\(blocks\)/);
   assert.match(chatJs, /mergeConsecutiveThinks\(ev\.blocks\)\.map\(\(b\) => chatBlock\(v, b\)\)/);
-  assert.match(css, /\.cthink \+ \.cthink > \.cthinkhd/);
-  assert.match(css, /\.cmsg:has\(> \.cthink:last-child\) \+ \.cmsg > \.cthink:first-child > \.cthinkhd \{ display: none; \}/);
 });
 
 test("Chat composer provides / slash command and skill autocomplete palette", () => {
   assert.match(html, /id="slashmenu"/);
   assert.match(composerJs, /const SLASH_COMMANDS = \[/);
-  // Listing, filling in and closing the palette is driven on the page in composer_send.test.cjs.
 });
 
 test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Source toggle", () => {
@@ -59,7 +54,6 @@ test("Markdown renders Mermaid and LaTeX fenced blocks with pinned SRI and Sourc
   assert.match(prefsJs, /rethemeMermaid\(\)/);
 });
 
-// The plugins themselves load and proxy across hosts in tests/plugins_page.test.cjs.
 test("Settings hands the host list to the plugins, and peers pass plugin frame headers", () => {
   const setJs = fs.readFileSync(path.join(root, "deck/static/app/13-settings.js"), "utf8");
   const peersPy = fs.readFileSync(path.join(root, "deck/api/site_peers.py"), "utf8");

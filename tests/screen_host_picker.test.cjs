@@ -4,11 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const NodeEvent = Event; // setupDom puts the stand-in DOM's Event in its place
+const NodeEvent = Event;
 const { setupDom, load, tick } = require('./frontend_dom.cjs');
 
-// The Stream tab's host picker (screen.js), on the page. Each case loads screen.js afresh (a new ?case= address) over
-// one shared page; `screens` is what each host's /api/screen says, `kept` the host chosen last time.
 let screens = {};
 const { document, window } = setupDom({
   fetch: (m, url) => {
@@ -65,10 +63,9 @@ test('no VNC screen anywhere: Stream tab stays hidden', async () => {
   assert.equal(tab.hidden, true);
 });
 
-// noVNC comes from the CDN, so this runs screen.js's connection steps in a VM with a stand-in RFB.
 test('Stop shows OFF: the closing connection is no longer current, so its own event is ignored', () => {
   const source = fs.readFileSync(path.join(__dirname, '../deck/static/screen.js'), 'utf8');
-  const src = source.slice(source.indexOf('/** @param {string} text */\nfunction status('), source.indexOf('// Stream start and stop'));
+  const src = source.slice(source.indexOf('/** @param {string} text */\nfunction status('), source.indexOf('async function startStream('));
   const els = { '#screenstatus': { textContent: 'LIVE' }, '#screencontrol': { checked: false } };
   class FakeRfb extends EventTarget { disconnect() { this.closed = true; } }
   const ctx = { $: (s) => els[s], inner: {}, location: { protocol: 'https:', host: 'deck.test' }, at: (p) => p,

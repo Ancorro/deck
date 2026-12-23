@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Size, branch and lint counts for the de-slop work: Python and JS line counts, total McCabe complexity, and issue counts
-# from ruff (ruff.toml), pyright (pyrightconfig.json), tsc --checkJs (tsconfig.json) and eslint (eslint.config.mjs).
 cd "$(dirname "$0")/.."
 uv=$(command -v uv || echo "$(cd .. && pwd)/uv.exe")
 ruff=("$uv" run --no-project --python 3.12 --with ruff ruff)

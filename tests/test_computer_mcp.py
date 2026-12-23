@@ -1,4 +1,3 @@
-"""deck/computer_mcp.py: the MCP protocol and the tools, over a fake desktop (no screen is touched)."""
 import json
 
 import pytest

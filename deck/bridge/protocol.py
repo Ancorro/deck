@@ -1,15 +1,12 @@
-"""The chat's wire protocol: commands from <session>.in.jsonl and events to <session>.jsonl.
-JSON is decoded once (decode_command) and encoded once (encode); everything in between is these types."""
 import dataclasses
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, NotRequired, TypedDict
 
-type Json = dict[str, Any]  # a record in an agent's own protocol
-type AskId = str | int  # a question card's id, sent back by the page as it got it
+type Json = dict[str, Any]
+type AskId = str | int
 
-# ---- message blocks (inside a msg event) ----
 
 class TextBlock(TypedDict):
     kind: Literal["text", "think"]
@@ -53,14 +50,12 @@ def tool_block(id_: Any, name: Any, args: Any) -> ToolBlock:
     return {"kind": "tool", "id": id_, "name": name, "args": args}
 
 
-# ---- commands (page -> bridge) ----
-
 @dataclass(frozen=True, slots=True)
 class Say:
     t: ClassVar[Literal["say"]] = "say"
     text: str
-    src: str = ""  # who sent it ("from": the stamp's source)
-    now: bool = False  # steer at once instead of waiting for the turn to end
+    src: str = ""
+    now: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,14 +66,14 @@ class Abort:
 @dataclass(frozen=True, slots=True)
 class Quit:
     t: ClassVar[Literal["quit"]] = "quit"
-    pid: int | None = None  # the bridge it is for: a restart's new bridge ignores the old one's
+    pid: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Answer:
     t: ClassVar[Literal["answer"]] = "answer"
     id: AskId
-    value: Any = None  # a label, a list of labels, {"other": text}, or None for Skip
+    value: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +111,14 @@ class Rename:
     title: str
 
 
-type Command = Say | Abort | Quit | Answer | SendNow | Unhold | Menu | BtwAbort | BtwDismiss | Rename
+@dataclass(frozen=True, slots=True)
+class Attach:
+    t: ClassVar[Literal["attach"]] = "attach"
+    text: str
+    src: str = ""
+
+
+type Command = Say | Abort | Quit | Answer | SendNow | Unhold | Menu | BtwAbort | BtwDismiss | Rename | Attach
 
 _DECODERS: dict[str, Callable[[Json], Command]] = {
     "say": lambda d: Say(str(d.get("text") or ""), str(d.get("from") or ""), bool(d.get("now"))),
@@ -129,17 +131,14 @@ _DECODERS: dict[str, Callable[[Json], Command]] = {
     "btw_abort": lambda d: BtwAbort(str(d.get("id") or "")),
     "btw_dismiss": lambda d: BtwDismiss(str(d.get("id") or "")),
     "rename": lambda d: Rename(str(d.get("title") or "")),
+    "attach": lambda d: Attach(str(d.get("text") or ""), str(d.get("from") or "")),
 }
 
 
 def decode_command(d: Json) -> Command | None:
-    """A line of <session>.in.jsonl; None for anything else."""
     fn = _DECODERS.get(str(d.get("t") or ""))
     return fn(d) if fn else None
 
-
-# ---- events (bridge -> page) ----
-# encode() writes "t" first, then the fields in order; a field whose default is None is left out while None.
 
 @dataclass(frozen=True, slots=True)
 class Clear:
@@ -298,7 +297,6 @@ type ChatEvent = (Clear | User | Hidden | Delta | Msg | ToolEnd | State | Note |
 
 
 def encode(ev: ChatEvent, ts: int) -> str:
-    """One line of <session>.jsonl; ts (when it happened) unless the event has its own."""
     out: Json = {"t": ev.T}
     for f in dataclasses.fields(ev):
         v = getattr(ev, f.name)

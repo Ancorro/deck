@@ -1,6 +1,3 @@
-"""The inventory's hosts over iroh (deck/links.py routes, settings.hosts): a host with an `iroh` key is reached through
-its forwarder while that answers, else its deck_url; browsers and the phone app always get the deck_url (user
-2026-11-08: "move off the ts deck? to iroh")."""
 import os
 import subprocess
 import sys
@@ -42,17 +39,15 @@ def test_a_host_goes_over_iroh_after_answers_in_a_row_and_back_at_the_first_miss
     assert (h["x"]["url"], h["x"]["via"], h["x"]["iroh"]) == ("https://x.x.ts.net", "tailscale", KX)
     for _ in range(links.ROUTE_OK - 1):
         links.record(KX, True)
-    assert by_name()["x"]["via"] == "tailscale"  # not yet: one answer could be luck
+    assert by_name()["x"]["via"] == "tailscale"
     links.record(KX, True)
     h = by_name()
     assert (h["x"]["url"], h["x"]["via"], h["x"]["web"]) == ("http://127.0.0.1:20001", "iroh", "https://x.x.ts.net")
-    links.record(KX, False)  # one miss: back to its address at once
+    links.record(KX, False)
     assert by_name()["x"]["url"] == "https://x.x.ts.net"
 
 
 def test_the_switch_back_beats_the_sites_takeover():
-    """A dead route must be off within the time a follower waits before it takes over as writer (deck/site.py), or two
-    nodes would write: one wait between checks plus one timed-out check."""
     from deck import site
     assert links.ROUTE_POLL * 2 < site.POLL * site.MISSES / 2
 
@@ -69,8 +64,8 @@ def test_the_page_and_phone_get_the_hosts_own_address():
     root = Path(__file__).resolve().parent.parent
     start = (root / "deck/static/app/14-start.js").read_text(encoding="utf-8")
     assert "const web = x.web || x.url || \"\";" in start and "new URL(web).origin" in start
-    site_py = (root / "deck/site.py").read_text(encoding="utf-8")
-    assert '"writer_url": w.get("web") or w.get("url", "")' in site_py
+    site_peers_py = (root / "deck/api/site_peers.py").read_text(encoding="utf-8")
+    assert '"writer_url": w.get("web") or w.get("url", "")' in site_peers_py
 
 
 async def test_a_failed_check_counts_as_a_miss(inv, aiohttp_client):
@@ -90,14 +85,13 @@ async def test_a_failed_check_counts_as_a_miss(inv, aiohttp_client):
         for _ in range(links.ROUTE_OK):
             await links.check(http, "x", KX)
         assert by_name()["x"]["via"] == "iroh"
-        links._fwd[KX]["url"] = "http://127.0.0.1:9"  # nothing listens: refused
+        links._fwd[KX]["url"] = "http://127.0.0.1:9"
         await links.check(http, "x", KX)
     assert by_name()["x"]["via"] == "tailscale"
 
 
 @pytest.mark.skipif(not (sys.platform == "win32" or sys.platform.startswith("linux")), reason="Windows and Linux only")
 def test_a_forwarder_ends_when_its_server_is_killed(tmp_path):
-    """The server is killed with no cleanup (taskkill /F, SIGKILL): its forwarder must not keep running."""
     child = tmp_path / "child.pid"
     code = f"""
 import asyncio, sys

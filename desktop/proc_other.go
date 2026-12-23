@@ -12,7 +12,6 @@ import (
 	"syscall"
 )
 
-// hide starts c in its own process group, so killTree reaches what it starts (uv's Python).
 func hide(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
@@ -60,7 +59,6 @@ func isFileLocked(path string) bool {
 	return false
 }
 
-// isPython: pid runs a Python (a chat bridge; deck/bridges.py starts them on the server's Python).
 func isPython(pid int) bool {
 	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 	return err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "python")

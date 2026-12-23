@@ -1,4 +1,3 @@
-"""Git integration endpoints for the Code view (status, diff, stage, commit, pull, push, PR, checkpoints)."""
 from typing import Any, cast
 
 from aiohttp import web

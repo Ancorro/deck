@@ -1,5 +1,3 @@
-// Sending from the two message boxes (main Chat #msg and split chat #chat2msg), driven on the real page
-// (frontend_dom.cjs): live and draft chats, /btw, Ctrl+Enter, the / and @ palette, Up/Down history, drafts and paste.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { setupDom, load, tick, Ev } = require("./frontend_dom.cjs");
@@ -22,7 +20,6 @@ const lastToast = () => [...document.querySelectorAll("#toasts .toast")].at(-1)?
 const fakeSocket = () => ({ readyState: 1, sent: [], send(d) { this.sent.push(JSON.parse(d)); }, close() {} });
 const row = (name, extra = {}) => ({ name, host: name.split("/")[0], type: "claude", label: "Claude", chat: true, running: true, created: 1, ...extra });
 
-// Main chat on `name` (live, socket open) and, with `side`, split chat on `side`.
 async function chats(name = "home/deck-claude-1", { side = "", sessions = [] } = {}) {
   const p = await boot();
   p.S.sessions = [row(name), ...(side ? [row(side, { created: 2 })] : []), ...sessions];
@@ -75,8 +72,6 @@ test("main chat: files still uploading hold the send", async () => {
   p.sessionAttaches.delete("home/deck-claude-1");
 });
 
-// Ctrl+Enter sends the waiting messages now, as Send now does (user 2026-11-22: "let me ctrl enter to send the waiting
-// msges"); a message typed with it gets its Send now once it shows as waiting.
 test("Ctrl+Enter sends a typed message now, or the waiting messages when the box is empty", async () => {
   const { main } = await chats();
   type(msg(), "go");
@@ -223,7 +218,6 @@ test("Up and Down recall sent messages per box and bring back what was being typ
   key(msg2(), "ArrowDown");
   assert.equal(msg2().value, "");
 
-  // Inside multi-line text the caret moves; on the first or last line, Up/Down recalls.
   type(msg(), "line 1\nline 2");
   msg().setSelectionRange(8, 8);
   assert.equal(key(msg(), "ArrowUp").defaultPrevented, false);
@@ -242,7 +236,6 @@ test("editing or moving to the last line of a recalled message still allows Down
   main.userHistory = ["first", "line 1\nline 2\nline 3"];
   right.userHistory = ["side old"];
 
-  // Editing a recalled message in main chat preserves the edit across Up/Down and still returns to the saved draft
   type(msg(), "my wip draft");
   assert.equal(key(msg(), "ArrowUp").defaultPrevented, true);
   assert.equal(msg().value, "line 1\nline 2\nline 3");
@@ -255,7 +248,6 @@ test("editing or moving to the last line of a recalled message still allows Down
   assert.equal(msg().value, "my wip draft");
   assert.equal(key(msg(), "ArrowDown").defaultPrevented, false);
 
-  // Moving the caret inside a recalled multi-line message exits pristine; reaching the last line (not only end) returns to draft
   assert.equal(key(msg(), "ArrowUp").defaultPrevented, true);
   assert.equal(msg().value, "line 1\nline 2\nline 3");
   msg().dispatchEvent(new Ev("pointerdown"));
@@ -266,7 +258,6 @@ test("editing or moving to the last line of a recalled message still allows Down
   assert.equal(key(msg(), "ArrowDown").defaultPrevented, true);
   assert.equal(msg().value, "my wip draft");
 
-  // Soft-wrapped single paragraph draft with caret not at 0 is not hijacked
   p.resetHistoryNav("main");
   type(msg(), "a very long soft-wrapped line without any explicit newline characters at all");
   msg().offsetHeight = 64;
@@ -276,7 +267,6 @@ test("editing or moving to the last line of a recalled message still allows Down
   msg().offsetHeight = 0;
   msg().scrollHeight = 0;
 
-  // Same for split chat (#chat2msg)
   type(msg2(), "side draft");
   assert.equal(key(msg2(), "ArrowUp").defaultPrevented, true);
   assert.equal(msg2().value, "side old");
@@ -324,8 +314,6 @@ test("each session keeps its own unsent text in both boxes", async () => {
   msg2().dispatchEvent(new Ev("blur", { bubbles: false }));
 });
 
-// Pasting images and files into a chat uploads them like the + button (user 2026-11-15: "let me past images and files
-// into deck chat")
 test("pasted files upload to the chat they are pasted in; plain text is left to the browser", async () => {
   const { p } = await chats("home/up1");
   const seen = [];
@@ -340,8 +328,76 @@ test("pasted files upload to the chat they are pasted in; plain text is left to 
   msg().dispatchEvent(ev);
   assert.equal(ev.defaultPrevented, true);
   await tick(5);
-  // The harness page has no home host name, so api() routes "home/..." through /peer/home.
   assert.match(seen[0], /\/peer\/home\/api\/sessions\/up1\/upload\?name=pasted-[\d-]+\.png$/);
   assert.equal(p.sessionAttaches.get("home/up1")[0].text, "Uploaded to home: /tmp/pasted.png (2 KB)");
   p.sessionAttaches.delete("home/up1");
+});
+
+test("FlowSpec workflows load from peers, match /flowspec and /workflow, and attach workflow tag notes", async () => {
+  const { p, main } = await chats("workstation/deck-agy-1");
+  p.S.hostsSeen = [{ name: "home", online: true, sessions: [] }, { name: "workstation", online: true, sessions: [] }];
+  p.invalidateSlashSkills();
+  const wfRows = [
+    {
+      id: "dual-pool-auditor-workflow",
+      name: "Research & Audit",
+      runHost: "workstation",
+      description: "Dual-pool workflow with workers and auditors",
+      category: "research",
+      nodeCount: 9,
+      edgeCount: 18,
+      file: "/tmp/agent-workflow-viewer/workflows/dual-pool-auditor-workflow.json",
+    },
+    {
+      id: "model-specializer",
+      name: "Model Specializer",
+      description: "Domain model adaptation pipeline",
+      category: "research",
+      nodeCount: 10,
+      edgeCount: 16,
+      file: "/tmp/agent-workflow-viewer/workflows/model-specializer.json",
+    },
+  ];
+  const seen = [];
+  const origShift = p.answers.shift.bind(p.answers);
+  p.answers.shift = () => (m, url) => {
+    seen.push(url);
+    if (url.startsWith("/api/skills")) return { skills: [] };
+    if (url === "/api/flowspec/workflows") return { workflows: [] };
+    if (url === "/peer/workstation/api/flowspec/workflows?local=1") return { workflows: wfRows };
+    return undefined;
+  };
+  try {
+    msg().focus();
+    type(msg(), "/flow");
+    msg().setSelectionRange(5, 5);
+    msg().dispatchEvent(new Ev("input"));
+    await tick(10);
+    const pop = document.getElementById("slashmenu");
+    assert.equal(pop.hidden, false);
+    assert.ok(seen.includes("/peer/workstation/api/flowspec/workflows?local=1"));
+    const flowCmds = [...pop.querySelectorAll(".slashcmd")].map((x) => x.textContent);
+    assert.ok(flowCmds.includes("/research-and-audit"), "matches FlowSpec source");
+    assert.ok(flowCmds.includes("/model-specializer"), "matches all FlowSpec workflows on /flow");
+
+    type(msg(), "/workflow");
+    msg().setSelectionRange(9, 9);
+    msg().dispatchEvent(new Ev("input"));
+    const wfCmds = [...pop.querySelectorAll(".slashcmd")].map((x) => x.textContent);
+    assert.ok(wfCmds.includes("/model-specializer"), "matches workflows keyword even when id omits workflow");
+
+    type(msg(), "/research-and-audit run this");
+    submitMain();
+    const sentLocal = main.socket.sent.at(-1).d;
+    assert.match(sentLocal, /\[Deck: tagged workflows: \/research-and-audit -> "Research & Audit" \(9 roles, 18 edges,/);
+    assert.match(sentLocal, /API http:\/\/127\.0\.0\.1:4173\/api\/workflows\/dual-pool-auditor-workflow\/summary\)\]/);
+
+    const remoteNote = p.withMentions("/dual-pool-auditor-workflow check", "home/deck-claude-1");
+    assert.match(remoteNote, /definition host workstation/);
+    assert.match(remoteNote, /run on workstation/);
+    assert.doesNotMatch(remoteNote, /127\.0\.0\.1:4173/);
+  } finally {
+    p.answers.shift = origShift;
+    type(msg(), "");
+  }
 });

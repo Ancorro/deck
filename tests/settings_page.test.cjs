@@ -2,9 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setupDom, load, tick, Ev } = require('./frontend_dom.cjs');
 
-// Settings (13-settings.js), driven through the page: the header's host, what opening Settings shows, how a change
-// saves (applied first, rolled back if the host refuses, once more when the host is busy), the default model and
-// effort rows, logins, and the voice model list.
 const TWO_HOSTS = {
   current: 'cloud-node', alias: 'cloud', led: '#558fec', palette: [], pad: [],
   hosts: [
@@ -14,8 +11,6 @@ const TWO_HOSTS = {
 };
 const ONE_HOST = { current: 'home', hosts: [{ name: 'home', current: true }] };
 
-// The page modules load once per process, so the tests share one page; `answer` is what the hosts say now
-// (undefined: a quiet host). /api/hosts waits until the first test lets it through.
 let answer = () => undefined;
 let letHostsAnswer;
 const hostsHeld = new Promise((r) => { letHostsAnswer = r; });
@@ -34,7 +29,6 @@ const ready = (async () => {
 const el = (sel) => document.querySelector(sel);
 const change = (target) => target.dispatchEvent(new Ev('change'));
 const puts = () => window.fetches.filter((x) => x.method === 'PUT' && x.url === '/api/settings').map((x) => x.body);
-// Open Settings afresh with these settings (as /api/settings gave them) and hosts.
 async function openWith(prefs, hosts = ONE_HOST) {
   await ready;
   const before = answer;
@@ -50,7 +44,7 @@ async function openWith(prefs, hosts = ONE_HOST) {
 test('a new page shows the remembered Deck name before the host answers', async () => {
   await ready;
   assert.equal(el('#hostname').textContent, 'mine');
-  assert.equal(document.documentElement.style.getPropertyValue('--on-accent'), '#121311'); // light colour: dark text
+  assert.equal(document.documentElement.style.getPropertyValue('--on-accent'), '#121311');
 });
 
 test('the header names the host serving the site, in its colour, and remembers it for the next load', async () => {
@@ -93,7 +87,6 @@ test('one host: the Hosts tab is greyed out and opens nothing; two hosts: it ope
   tab.click();
   assert.notEqual(el('#setform').dataset.tab, 'hosts');
   assert.match(el('#toasts').textContent, /Hosts applies once/);
-  // one host: the page's colour comes from `led` (settings.hosts lists no hosts), so the accent saves it too
   el('#setaccent').value = '#123456';
   el('#setaccent').onchange();
   await tick(5);
@@ -137,7 +130,7 @@ test('a host busy syncing (503, retry) gets the save once more', async () => {
   let n = 0;
   answer = (m, url) => (m === 'PUT' && url === '/api/settings' && n++ === 0 ? { __status: 503, error: 'busy', retry: true } : undefined);
   const from = puts().length;
-  const [ok] = await Promise.all([settings.saveSetting({ debug: true }), tick(800)]); // the retry waits 700 ms
+  const [ok] = await Promise.all([settings.saveSetting({ debug: true }), tick(800)]);
   assert.equal(ok, true);
   assert.deepEqual(puts().slice(from), [{ debug: true }, { debug: true }]);
   answer = () => undefined;
@@ -175,23 +168,25 @@ test('editing default models and efforts keeps the other choices and sends a cle
   assert.deepEqual(await pick('effort-codex', ''), { effort: { claude: 'high', codex: '' } });
 });
 
-test('Logins: one list for the Deck; Log in goes to a host that lacks it; the setup asks one host', async () => {
+test('Logins: one list for the Deck; inline Log in targets missing host; the setup asks one host', async () => {
   answer = (m, url) => {
     if (url === '/api/logins') return [
       { tool: 'claude', name: 'Claude', what: 'agent', signedin: false, hosts: ['cloud-node', 'desk-node'], missing: ['desk-node'] },
       { tool: 'gh', name: 'GitHub', what: 'git', signedin: true, hosts: ['cloud-node'], missing: [] },
     ];
     if (url === '/peer/desk-node/api/logins?here=1&fresh=1') return [{ tool: 'gh', name: 'GitHub', what: 'git', optional: true, signedin: false }];
-    if (url === '/peer/desk-node/api/logins/claude') return { session: 'login-1' };
+    if (url === '/peer/desk-node/api/logins/claude/flow') return { id: 'f1', tool: 'claude', name: 'Claude', status: 'waiting', url: 'https://claude.ai/oauth/test' };
     return undefined;
   };
   await openWith({}, TWO_HOSTS);
   const rows = document.querySelectorAll('#setlogins .setlogin');
-  assert.deepEqual(rows.map((r) => r.querySelector('.loginwhat').textContent), ['agent · sign in on desktop', 'git']);
+  assert.deepEqual(rows.map((r) => r.querySelector('.loginwhat').textContent), ['agent · missing on desktop', 'git']);
   assert.ok(!document.querySelector('#setlogins .loginhost'));
-  rows[0].querySelector('button').click();
+  rows[0].querySelector('.setlogin-head button').click();
+  await tick(2);
+  rows[0].querySelector('.loginflow-actions button').click();
   await tick(10);
-  assert.ok(window.fetches.some((x) => x.method === 'POST' && x.url === '/peer/desk-node/api/logins/claude'));
+  assert.ok(window.fetches.some((x) => x.method === 'POST' && x.url === '/peer/desk-node/api/logins/claude/flow'));
   const box = document.createElement('div');
   await settings.renderLogins(box, { fresh: true, only: 'desk-node' });
   assert.equal(box.querySelector('.loginwhat').textContent, 'git (optional)');
@@ -236,49 +231,7 @@ test('a settings reload that lands while a save is out keeps the value being sav
   answer = () => undefined;
 });
 
-test('Model levels render weak/medium/big rows, reuse model fetches, save, and roll back on refusal', async () => {
-  answer = (m, url) => {
-    if (url === '/api/models/claude') return { data: [{ model: 'haiku', displayName: 'Haiku' }, { model: 'opus', displayName: 'Opus' }] };
-    if (url === '/api/models/codex') return { data: [{ model: 'gpt-5', displayName: 'GPT-5' }] };
-    if (url.startsWith('/api/models/')) return { data: [{ model: 'm1', displayName: 'M1' }] };
-    return undefined;
-  };
-  const from = window.fetches.length;
-  await openWith({ agents: ['claude', 'codex'], model_levels: { weak: { agent: 'claude', model: 'haiku' } } });
-  const names = document.querySelectorAll('#setlevels select').map((s) => s.name);
-  assert.deepEqual(names, [
-    'level-agent-weak', 'level-model-weak',
-    'level-agent-medium', 'level-model-medium',
-    'level-agent-big', 'level-model-big',
-  ]);
-  const asked = window.fetches.slice(from).filter((x) => x.url.startsWith('/api/models/')).map((x) => x.url);
-  assert.equal(asked.filter((u) => u === '/api/models/claude').length, 1, 'Model levels reuse /api/models/claude fetch');
-  assert.equal(el('#setform select[name=level-agent-weak]').value, 'claude');
-  assert.equal(el('#setform select[name=level-model-weak]').value, 'haiku');
-  assert.equal(el('#setform select[name=level-model-medium]').disabled, true);
-
-  // Switch weak agent to codex -> saves agent and refreshes model list from cached codex fetch.
-  const weakAgent = el('#setform select[name=level-agent-weak]');
-  weakAgent.value = 'codex';
-  change(weakAgent);
-  await tick(10);
-  assert.deepEqual(puts().at(-1), { model_levels: { weak: { agent: 'codex' } } });
-  assert.deepEqual(el('#setform select[name=level-model-weak]').children.map((o) => o.value), ['', 'gpt-5']);
-
-  // Pick a model for weak -> saves agent + model.
-  const weakModel = el('#setform select[name=level-model-weak]');
-  weakModel.value = 'gpt-5';
-  change(weakModel);
-  await tick(10);
-  assert.deepEqual(puts().at(-1), { model_levels: { weak: { agent: 'codex', model: 'gpt-5' } } });
-
-  // Refused clear rolls back both selects to the prior saved state.
-  answer = (m, url) => (m === 'PUT' && url === '/api/settings' ? { __status: 400, error: 'refused' } : undefined);
-  weakAgent.value = '';
-  change(weakAgent);
-  await tick(10);
-  assert.deepEqual(S.prefs.model_levels.weak, { agent: 'codex', model: 'gpt-5' });
-  assert.equal(el('#setform select[name=level-agent-weak]').value, 'codex');
-  assert.equal(el('#setform select[name=level-model-weak]').value, 'gpt-5');
-  answer = () => undefined;
+test('Settings has no model level rows', async () => {
+  await openWith({ agents: ['claude'], model_levels: { weak: { agent: 'claude', model: 'haiku' } } });
+  assert.equal(document.querySelectorAll('#setform select').filter((x) => x.name.startsWith('level-')).length, 0);
 });

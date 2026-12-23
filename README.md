@@ -33,7 +33,7 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
   OpenCode, Pi, Gemini (`agy`, Google's Antigravity CLI, command-line interface), and generic ACP (Agent Client
   Protocol) agents.
 - **Sessions that survive.** Close the phone, lose signal or restart Deck; the agent keeps going and the chat is
-  there when you come back. Closed chats wait in **Archive** for 30 days.
+  there when you come back. Closed chats wait in a Trash for 30 days.
 - **Code and Git beside the chat.** Edit project files on any host in Code view (CodeMirror 6), inspect changes in the
   **Files | Git** sidebar with an editable inline diff, stage/commit/pull/push/open PRs (pull requests), and optionally
   start sessions in Git worktrees or take automatic per-turn Git checkpoints.
@@ -49,8 +49,8 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
 
 ## Get started
 
-You need a PC to run Deck (Linux, Windows Subsystem for Linux (WSL) or Windows) and an Android phone or any phone
-browser.
+You need a computer to run Deck (Linux, Windows Subsystem for Linux (WSL), macOS or Windows) and an Android phone or any
+phone browser.
 
 ### 1. Install Deck on a PC
 
@@ -64,16 +64,26 @@ bash ~/deck/deploy/install.sh
 The installer asks for sudo once, installs tmux, Claude Code, Codex, Pi and the tunnel, and starts Deck as a
 background service. Then sign in to `claude` and `codex` once.
 
-**Windows** (no WSL): clone this repo into `%LOCALAPPDATA%\Deck\server` first, then unzip
-`deck-<version>-windows.zip` from the [latest release](https://github.com/Ancorro/deck/releases/latest) into
-`%LOCALAPPDATA%\Deck`, run `deck.exe install` and `deck.exe shortcut`, and follow
-[the PC app steps](docs/install.md#pc-app). The executable is not code-signed, so Windows may warn on first run.
+**macOS** (experimental, needs [Homebrew](https://brew.sh)): run the same two commands. The installer adds tmux, Node.js,
+the agents and the tunnel, and starts Deck when you log in. No sudo.
+
+**Windows** (no WSL): install [Git](https://git-scm.com), then get the server code:
+
+```bat
+git clone https://github.com/Ancorro/deck %LOCALAPPDATA%\Deck\server
+```
+
+Download `deck-<version>-windows.zip` from the [latest release](https://github.com/Ancorro/deck/releases/latest), unzip
+it into `%LOCALAPPDATA%\Deck`, and run `deck-app.exe`. The executable is not code-signed, so Windows may warn on first
+run.
+
+Updates, start at logon and settings: [docs/install.md](docs/install.md).
 
 ### 2. Get the phone app
 
 Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck/releases/latest), or
 use any phone browser and "Add to Home screen". The app is needed for the no-account tunnel; a browser works over
-[Tailscale](docs/optional-features.md#tailscale-access).
+Tailscale.
 
 ### 3. Pair the phone
 
@@ -82,11 +92,11 @@ use any phone browser and "Add to Home screen". The app is needed for the no-acc
 2. In the app, tap **Scan a pairing code** and scan the QR code.
 3. Approve the phone on the PC.
 
-That's it: tap `+` to start an agent. The [user guide](docs/user-guide.md) walks through everyday tasks.
+That's it: tap `+` to start an agent.
 
 ## Optional features
 
-Off or hidden until you set them up. Details and steps: [docs/optional-features.md](docs/optional-features.md).
+Off or hidden until you set them up.
 
 | Feature | What it adds |
 |---|---|
@@ -102,30 +112,22 @@ Off or hidden until you set them up. Details and steps: [docs/optional-features.
 | Agent browser | Headless Chrome for agents, signed in to your sites |
 | More agents | OpenCode, Gemini (`agy`), and any ACP (Agent Client Protocol) agent via `DECK_ACP_CMD` |
 
-## Guides
+## Contributing
 
-| For | Read |
-|---|---|
-| Everyday use | [User guide](docs/user-guide.md), and the in-app Guide (Settings → General → More → Guide) |
-| Turning features on | [Optional features](docs/optional-features.md) |
-| Every screen, setting and route | [Reference](docs/guide.md) |
-| Installing, updating, ports and environment variables | [Install guide](docs/install.md) |
-| Who can get in, and how | [Security](docs/security.md) |
-| Coding agents working on or inside Deck | [Agent guide](AGENTS.md) |
-| Contributors | [Development](docs/development.md), [Contributing](CONTRIBUTING.md), [Architecture](ARCHITECTURE.md) |
-| What changed | [Changelog](CHANGELOG.md) |
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 
 Deck gives whoever gets in a shell on your PC, so it is locked down by default: it binds to the PC's loopback address
-only, the tunnel always requires a paired device, and agents ask before running commands unless you turn on YOLO.
-Never point a reverse proxy at port 8787. Read [docs/security.md](docs/security.md) before exposing Deck any other
-way. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+only, the tunnel always requires a paired device, and agents other than Pi ask before
+running commands unless you turn on YOLO.
+Never point a reverse proxy at port 8787. Details: [docs/security.md](docs/security.md). Report vulnerabilities
+privately: [SECURITY.md](SECURITY.md). Phone app privacy: [docs/privacy-policy.md](docs/privacy-policy.md).
 
 ## Status
 
 Deck is young and changes often. It is used daily on Linux (including WSL) and Windows with Android phones. Not
-supported yet: an iOS app, a bundled tmux for macOS, a Windows installer and a code-signed Windows
+supported yet: an iOS app, a macOS app window, a Windows installer and a code-signed Windows
 executable. Features marked experimental may change or be removed.
 
 ## Sources and attribution
@@ -141,7 +143,7 @@ Deck builds on other people's work, each under its own license:
 - Tunnel: [iroh](https://github.com/n0-computer/iroh) by n0.
 - Phone app: [Capacitor](https://github.com/ionic-team/capacitor) and [jsQR](https://github.com/cozmo/jsQR)
   (bundled in `app/www/vendor/`).
-- Windows PC app and build: Go standard library (Chrome/Edge app mode) and programs from
+- Windows PC app and build: [go-webview2](https://github.com/jchv/go-webview2) and programs from
   [MSYS2](https://www.msys2.org).
 
 Licenses for each are in [NOTICE](NOTICE).

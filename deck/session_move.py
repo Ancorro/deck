@@ -1,10 +1,3 @@
-"""Move host (Harness): an agent chat carries on on another Deck host. This host packs the session (what starts it
-again, as session_trash keeps it, and the agent's own conversation file: agents.conversation_files) and posts it to the
-other host's /api/move-in with the host key. That host puts the file where its agent looks, starts the chat on that
-conversation as a new tab, and tells the agent it has moved (MOVE_PROMPT, its first message). Only then does this host
-close its tab, not into the trash: the conversation runs in one place only (user); moving it back undoes a move.
-Codex is resumed by its rollout's path since its own index hasn't seen it, Pi by its session file's path, and OpenCode,
-whose sessions live in its database, through `opencode import` of the export its bridge writes after each turn."""
 import asyncio
 import io
 import json
@@ -18,26 +11,21 @@ from typing import IO, Any, cast
 
 import aiohttp
 
-from . import agents, auth, buttons, config, sessions, settings, store
+from . import agents, auth, buttons, config, prompts, sessions, settings, store
 
-MAX = 30 * 1024 * 1024  # the other host takes at most 32 MB (server client_max_size)
+MAX = 30 * 1024 * 1024
 MAX_EXTRACT = 64 * 1024 * 1024
-MOVE_PROMPT = (
-    "[Deck] This conversation was just moved from host {src} to host {dst} ({when}). You are now running on {dst}, "
-    "in {folder}.{fallback} Files, processes, servers and tools from {src} are not here unless synced; check paths "
-    "before relying on them, and use {dst}'s machine notes. Reply in one short line that you're on {dst}, then wait "
-    "for the user.")
 
 
 def item_of(name: str) -> dict[str, Any]:
-    """What starts the chat `name` again on another host. ValueError: it can't move."""
-    if not sessions.is_chat(name):
+    found = sessions.resumable_chat(name)
+    if found is None:
         raise ValueError("Move host works in chat sessions")
-    st, meta = sessions.chat_state(name), sessions.session_meta(name)
+    st, meta, _ = found
     kind = meta.get("agent")
     if not (s := agents.spec(kind)) or not s.movable:
         raise ValueError("Move host works in agent chats")
-    if st.get("state") == "working":  # its conversation file is still being written
+    if st.get("state") == "working":
         raise ValueError("Wait for the agent to finish (or Stop it), then move")
     if not (conv := st.get("resume")):
         raise ValueError("Nothing to move yet: say something first")
@@ -59,10 +47,9 @@ def _tar(item: dict[str, Any], files: dict[str, Path]) -> bytes:
 
 
 def pack(name: str) -> tuple[dict[str, Any], bytes]:
-    """The session as its item and a gzipped tar of item.json and files/<path>. ValueError: it can't move."""
     item = item_of(name)
     files = agents.conversation_files(item["type"], name, item["state"]["resume"])
-    first = next(iter(files))  # the conversation itself; Claude's sidecar is dropped if it won't fit
+    first = next(iter(files))
     for keep in (files, {first: files[first]}):
         if len(body := _tar(item, keep)) <= MAX:
             return item, body
@@ -82,7 +69,7 @@ def _conversation_id(item: dict[str, Any]) -> tuple[str, str]:
     raw_state = item.get("state")
     state = cast(dict[str, Any], raw_state) if isinstance(raw_state, dict) else {}
     kind, conv = item.get("type"), str(state.get("resume") or "")
-    if kind == "pi":  # its session file's path on the other host: here it goes under this folder's
+    if kind == "pi":
         conv = conv.replace("\\", "/").rsplit("/", 1)[-1]
     s = agents.spec(kind)
     if not s or not s.movable or conv in (".", "..") or not re.fullmatch(r"[\w.-]+" if kind == "pi" else r"[\w-]+", conv):
@@ -91,7 +78,6 @@ def _conversation_id(item: dict[str, Any]) -> tuple[str, str]:
 
 
 def _arrival_folder(given: str) -> tuple[str, str]:
-    """The folder it runs in here, and a warning when its own isn't on this host."""
     expanded = (str(config.HOME) + given[1:]) if (given == "~" or given.startswith(("~/", "~\\"))) else given
     if os.path.isdir(folder := os.path.normpath(expanded)):
         return folder, ""
@@ -113,8 +99,6 @@ def _extract(tar: tarfile.TarFile, root: Path, budget: int) -> list[Path]:
 
 
 def receive(body: bytes) -> dict[str, Any]:
-    """On the host a chat moves to: its files placed, the chat started on its conversation. {session, folder,
-    warning}; ValueError for a bad package."""
     try:
         with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
             raw = _read(tar.extractfile("item.json"), MAX_EXTRACT)
@@ -143,15 +127,16 @@ def receive(body: bytes) -> dict[str, Any]:
         case _:
             pass
     src = str(item.get("from") or "another host")
-    fallback = f" Its folder on {src}, {item.get('folder')}, isn't on this host." if warning else ""
-    note = MOVE_PROMPT.format(src=src, dst=config.HOST_NAME, folder=folder,
-                              when=f"{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}", fallback=fallback)
+    fallback = (" " + prompts.prompt("move_fallback").format(src=src, orig_folder=item.get("folder"))) if warning else ""
+    note = prompts.prompt("move_prompt").format(
+        src=src, dst=config.HOST_NAME, folder=folder,
+        when=f"{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}", fallback=fallback,
+    )
     name = sessions.start_run(buttons.new_agent_button(kind, note, folder, bool(item.get("yolo"))), state=state)
     return {"session": name, "folder": folder, "warning": warning}
 
 
 def refolder_pi(f: Path, folder: str) -> None:
-    """A moved Pi session file: its header names the folder it now runs in."""
     lines = f.read_text(encoding="utf-8").split("\n")
     try:
         head = json.loads(lines[0])
@@ -163,7 +148,6 @@ def refolder_pi(f: Path, folder: str) -> None:
 
 
 def import_opencode(f: Path, folder: str) -> None:
-    """A moved OpenCode export into this host's OpenCode, its session now in `folder` (OpenCode lists sessions by it)."""
     d = json.loads(f.read_text(encoding="utf-8"))
     d["info"] = {**d.get("info", {}), "directory": folder, "path": folder.lstrip("/\\")}
     store.write_bytes(f, json.dumps(d).encode("utf-8"))
@@ -193,18 +177,16 @@ async def _post(url: str, body: bytes, host: str) -> dict[str, Any]:
 
 
 async def send(name: str, host: str) -> dict[str, Any]:
-    """Move this host's session `name` to `host`: {host, session, warning}. ValueError: why it didn't move."""
-    peer = next((h for h in settings.hosts()["hosts"] if h["name"] == host), None)
+    hosts_info = await asyncio.to_thread(settings.hosts)
+    peer = next((h for h in hosts_info["hosts"] if h["name"] == host), None)
     if not peer:
         raise ValueError(f"No Deck host named {host}")
-    if not auth.host_key():
+    if not await asyncio.to_thread(auth.host_key):
         raise ValueError("This host has no host key")
     _, body = await asyncio.to_thread(pack, name)
     try:
         res = await _post(settings.peer_url(peer, "/api/move-in"), body, host)
     except (TimeoutError, aiohttp.ClientError, OSError) as e:
         raise ValueError(f"Couldn't reach {host} ({e.__class__.__name__}): is it online?") from e
-    # It runs there now: this tab closes, and not into the trash: restoring it would run the conversation twice
-    # (user). Moving it back undoes a move.
     await asyncio.to_thread(sessions.kill_session, name)
     return {"host": host, "session": res.get("session", ""), "warning": res.get("warning", "")}

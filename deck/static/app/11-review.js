@@ -1,5 +1,4 @@
 // @ts-check
-// ---- Web (PC): tabbed web viewer beside the chat, with embedded Google and expand mode ----
 import {
   $, api, confirmTwice, errText, h, HOME_HOST, hostBase, isRecord, readJson, readKey, S, toast, tryGet, wide, writeJson, writeKey,
 } from "./01-core.js";
@@ -14,21 +13,10 @@ import { DOCX, addDoc, downloadItem, fullItem, loadShelf, shelfLive, shelfOpen }
 const WEB_TABS_KEY = "deck-web-tabs";
 const WEB_ACTIVE_KEY = "deck-web-active";
 const WEB_WIDE_KEY = "deck-web-wide";
-const GOOGLE_URL = "https://www.google.com/";
 const GOOGLE_EMBED_URL = "https://www.google.com/webhp?igu=1";
-const isLocalHost = typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
-// The Deck Chrome app window (deck chrome) shows the Web pane as a real Chrome window over this box (deck/chrome_pane.py).
-const isChromeApp = isLocalHost && (
-  window.matchMedia?.("(display-mode: standalone)")?.matches
-  || new URLSearchParams(location.search).get("chrome") === "1"
-);
-/** @type {((msg: Record<string, unknown>) => Promise<unknown>) | null} */
-const deckHost = isChromeApp ? (msg) => api("POST", "/api/chrome/pane", msg) : null;
-const googleHomeUrl = () => (deckHost ? GOOGLE_URL : GOOGLE_EMBED_URL);
 
 /** @type {HTMLIFrameElement | null} */
 let webFrame = null;
-let webUrl = "", pendingHostUrl = "";
 const isWebOn = () => S.pane.k === "web";
 /** @type {WebTab[]} */
 const webTabs = [];
@@ -36,14 +24,12 @@ let webActiveId = "", webTabSeq = 0;
 let webWide = readKey(WEB_WIDE_KEY) === "1";
 
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".ts.net"];
-// An IPv4 address on this machine or a private network: first octet, and the range the second may take.
 const PRIVATE_IPV4 = [[10, 0, 255], [127, 0, 255], [192, 168, 168], [172, 16, 31], [100, 64, 127], [169, 254, 254]];
 /** @param {string} host */
 function isPrivateIp(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
   return !!m && PRIVATE_IPV4.some(([a, lo, hi]) => +m[1] === a && +m[2] >= lo && +m[2] <= hi);
 }
-// Local addresses frame directly; the probe could not reach them.
 /** @param {string} raw */
 function isLocalWebUrl(raw) {
   if (!URL.canParse(raw)) return false;
@@ -66,7 +52,6 @@ const ADDRESS = [
 ];
 /** @param {string} raw */
 const looksLikeAddress = (raw) => !/\s/.test(raw) && ADDRESS.some((re) => re.test(raw));
-// What the address bar's text means: an address (http for local ones), a search, or nothing (another scheme).
 /** @param {string} s */
 function addressOf(s) {
   if (/^https?:\/\//i.test(s)) return s;
@@ -75,11 +60,8 @@ function addressOf(s) {
     return `${localScheme ? "http" : "https"}://${s}`;
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return "";
-  return deckHost
-    ? `https://www.google.com/search?q=${encodeURIComponent(s)}`
-    : `https://www.google.com/search?igu=1&q=${encodeURIComponent(s)}`;
+  return `https://www.google.com/search?igu=1&q=${encodeURIComponent(s)}`;
 }
-// Google allows framing only with igu=1, on its home and search pages.
 /** @param {URL} u */
 function embedGoogle(u) {
   if (u.pathname === "/" || u.pathname === "/webhp") u.pathname = "/webhp";
@@ -94,7 +76,7 @@ function normalizeWebUrl(raw) {
   if (!url || !URL.canParse(url)) return "";
   const u = new URL(url);
   if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-  if (!deckHost && isGoogleHost(u.hostname.toLowerCase())) embedGoogle(u);
+  if (isGoogleHost(u.hostname.toLowerCase())) embedGoogle(u);
   return u.href;
 }
 /** @param {string} url */
@@ -140,64 +122,12 @@ function syncWebWide() {
   $("#webwide").setAttribute("aria-pressed", String(webWide));
   $("#webwide").title = webWide ? "Show chat beside viewer" : "Expand viewer (hide chat)";
 }
-// The address bar and the "open outside" link show the active tab's address.
 /** @param {string} url */
 function showAddress(url) {
-  webUrl = url;
   $("#webaddr").value = url;
   $("#webout").href = url;
 }
 
-// ---- the Chrome app's pane: a real Chrome window kept over #webbody, hidden while the pane is covered ----
-let lastHostKey = "";
-function hostCovered() {
-  const r = $("#webbody").getBoundingClientRect();
-  return !isWebOn() || !webUrl || r.width < 40 || r.height < 40 || Boolean(document.querySelector("dialog[open], #tabmenu"));
-}
-// Hidden while covered; an address asked for meanwhile opens when it shows again.
-/** @param {(msg: Record<string, unknown>) => Promise<unknown>} send @param {string} url */
-function hideHost(send, url) {
-  if (url) pendingHostUrl = url;
-  if (lastHostKey === "hide") return;
-  lastHostKey = "hide";
-  send({ t: "hide" }).catch(() => undefined); // the next sync tries again
-}
-/** @param {string} [url] @param {{ open?: boolean }} [opts] */
-function syncHost(url = "", opts = {}) {
-  if (!deckHost) return;
-  const asked = opts.open ? url : "";
-  if (hostCovered()) { hideHost(deckHost, asked); return; }
-  const sendUrl = asked || pendingHostUrl;
-  pendingHostUrl = "";
-  const box = hostBox();
-  const key = [box.x, box.y, box.w, box.h].map(Math.round).concat(box.iw, box.ih, box.dpr).join();
-  if (!sendUrl && key === lastHostKey) return;
-  lastHostKey = key;
-  deckHost({ t: sendUrl ? "open" : "bounds", url: sendUrl, ...box }).catch(() => undefined); // the next sync tries again
-}
-// Where the web pane sits in the window, for the app to lay its own view over.
-function hostBox() {
-  const r = $("#webbody").getBoundingClientRect();
-  return { x: r.left, y: r.top, w: r.width, h: r.height, iw: window.innerWidth, ih: window.innerHeight, dpr: devicePixelRatio };
-}
-if (deckHost) {
-  $("#webpane").classList.add("chrome-pane");
-  let queued = 0;
-  const later = () => {
-    if (!isWebOn() || queued) return;
-    queued = requestAnimationFrame(() => { queued = 0; syncHost(); });
-  };
-  new ResizeObserver(later).observe($("#webbody"));
-  window.addEventListener("resize", later);
-  const dlgObs = new MutationObserver(later);
-  for (const d of document.querySelectorAll("dialog")) dlgObs.observe(d, { attributes: true, attributeFilter: ["open"] });
-  new MutationObserver(later).observe(document.body, { childList: true });
-  window.addEventListener("pagehide", () => {
-    navigator.sendBeacon?.("/api/chrome/pane", new Blob([JSON.stringify({ t: "hide" })], { type: "application/json" }));
-  });
-}
-
-// A middle click closes a tab.
 /** @param {MouseEvent} e @param {string} id */
 function closeOnMiddle(e, id) {
   if (e.button !== 1) return;
@@ -220,12 +150,9 @@ function showWebEmpty() {
   $("#webbody").replaceChildren(
     h("div", { class: "hint" },
       h("p", {}, "Click a link in the chat, search above, or open Google."),
-      h("button", { type: "button", class: "ghost small", onclick: () => void openWeb(googleHomeUrl(), { newTab: true, fresh: true }) }, "Open Google")));
-  syncHost();
+      h("button", { type: "button", class: "ghost small", onclick: () => void openWeb(GOOGLE_EMBED_URL, { newTab: true, fresh: true }) }, "Open Google")));
 }
-// Each tab keeps its own frame; only the active one shows.
 function syncWebSlots() {
-  if (deckHost) return;
   if (!webTabs.length) { showWebEmpty(); return; }
   for (const el of [...$("#webbody").children]) if (!el.classList.contains("webtabbody")) el.remove();
   for (const t of webTabs) if (t.slot) t.slot.hidden = t.id !== webActiveId;
@@ -236,7 +163,6 @@ function directWebFrame(url) {
     sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
     allow: "clipboard-write; fullscreen" });
 }
-// A site that refuses framing shows through /api/web/proxy, sandboxed with an opaque origin.
 /** @param {string} url */
 function proxiedWebFrame(url) {
   const frame = h("iframe", {
@@ -266,17 +192,10 @@ function setTabUrl(tab, url) {
   renderWebTabs();
   saveWebTabs();
 }
-// Local pages and Google frame directly; any other site is probed first and proxied if it refuses framing.
-/** @param {WebTab} tab @param {string} url @param {{ open?: boolean }} [opts] */
-async function loadWebTab(tab, url, { open = false } = {}) {
+/** @param {WebTab} tab @param {string} url */
+async function loadWebTab(tab, url) {
   tab.loaded = true;
   setTabUrl(tab, url);
-  if (deckHost) {
-    webFrame = null;
-    $("#webbody").replaceChildren();
-    if (tab.id === webActiveId) requestAnimationFrame(() => syncHost(url, { open }));
-    return;
-  }
   if (!tab.slot) $("#webbody").append(tab.slot = h("div", { class: "webtabbody" }));
   syncWebSlots();
   const seq = ++tab.req;
@@ -312,15 +231,9 @@ function activateWebTab(id, { reload = false } = {}) {
   showAddress(tab.url);
   renderWebTabs();
   saveWebTabs();
-  if (deckHost) {
-    $("#webbody").replaceChildren();
-    requestAnimationFrame(() => syncHost(tab.url));
-    return;
-  }
   if (!tab.loaded || reload || !tab.slot) void loadWebTab(tab, tab.url);
   else syncWebSlots();
 }
-// Closing the active tab opens its right neighbour, else its left.
 /** @param {string} id */
 function closeWebTab(id) {
   const idx = webTabs.findIndex((t) => t.id === id);
@@ -336,40 +249,35 @@ function closeWebTab(id) {
   renderWebTabs();
   saveWebTabs();
 }
-/** @param {{ sync?: boolean }} [opts] */
-function enterWeb({ sync = true } = {}) {
+function enterWeb() {
   $("#webpane").hidden = false;
+  $("#app").classList.toggle("plugging", !wide.matches);
   syncWebWide();
-  const cur = activeWebTab() || newWebTab(googleHomeUrl());
+  const cur = activeWebTab() || newWebTab(GOOGLE_EMBED_URL);
   webActiveId = cur.id;
   showAddress(cur.url);
   renderWebTabs();
-  if (!deckHost && !cur.loaded) void loadWebTab(cur, cur.url);
+  if (!cur.loaded) void loadWebTab(cur, cur.url);
   else syncWebSlots();
   saveWebTabs();
-  if (sync) syncHost("");
 }
 function leaveWeb() {
   $("#webpane").hidden = true;
-  $("#app").classList.remove("webwide");
+  $("#app").classList.remove("webwide", "plugging");
   saveWebTabs();
-  syncHost("");
 }
-/** @param {boolean} on @param {{ sync?: boolean }} [opts] */
-function setWeb(on, { sync = true } = {}) {
-  if (on) setPane({ k: "web" }, { sync });
+/** @param {boolean} on */
+function setWeb(on) {
+  if (on) setPane({ k: "web" });
   else if (isWebOn()) setPane({ k: "none" });
 }
 function showBadAddress() {
   const cur = activeWebTab();
-  webUrl = "";
   webFrame = null;
   const msg = h("p", { class: "hint" }, "Invalid address.");
-  if (cur?.slot && !deckHost) cur.slot.replaceChildren(msg);
+  if (cur?.slot) cur.slot.replaceChildren(msg);
   else $("#webbody").replaceChildren(msg);
-  syncHost();
 }
-// The tab an address opens in: a named one, else (newTab) one already showing it or a new one, else the active one.
 /** @param {string} url @param {{ newTab: boolean; fresh: boolean; tabId: string }} opts */
 function tabFor(url, { newTab, fresh, tabId }) {
   const named = tabId ? webTabs.find((t) => t.id === tabId) : null;
@@ -378,13 +286,12 @@ function tabFor(url, { newTab, fresh, tabId }) {
   if (showing) return showing;
   return (newTab ? null : activeWebTab()) || newWebTab(url);
 }
-// A tab already showing this address in its own frame is shown again, not loaded again.
 /** @param {WebTab} tab @param {string} url */
-const showsAlready = (tab, url) => !deckHost && tab.loaded && tab.url === url && !!tab.slot;
+const showsAlready = (tab, url) => tab.loaded && tab.url === url && !!tab.slot;
 /** @param {boolean} showTerm */
 function showWebPane(showTerm) {
   const wasOn = isWebOn();
-  setPane({ k: "web" }, { sync: false });
+  setPane({ k: "web" });
   if (showTerm && (!wasOn || S.view !== "term")) show("term");
 }
 /** @param {string} raw @param {{ showTerm?: boolean; newTab?: boolean; fresh?: boolean; tabId?: string }} [opts] */
@@ -397,9 +304,8 @@ async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, ta
   const reuse = newTab && !fresh && showsAlready(tab, url);
   showWebPane(showTerm);
   if (reuse) activateWebTab(tab.id);
-  else await loadWebTab(tab, url, { open: newTab });
+  else await loadWebTab(tab, url);
 }
-// A proxied page's links come back as messages (deck/api/web_proxy.py) and open in the same tab.
 window.addEventListener("message", (e) => {
   if (!webFrame || e.source !== webFrame.contentWindow) return;
   const data = /** @type {unknown} */ (e.data);
@@ -408,18 +314,16 @@ window.addEventListener("message", (e) => {
   if (u.protocol === "http:" || u.protocol === "https:") void openWeb(u.href);
 });
 $("#webform").onsubmit = (e) => { e.preventDefault(); if ($("#webaddr").value.trim()) void openWeb($("#webaddr").value.trim()); };
-$("#webnew").addEventListener("click", () => void openWeb(googleHomeUrl(), { newTab: true, fresh: true }));
-$("#webgoogle").addEventListener("click", (e) => void openWeb(googleHomeUrl(), { newTab: e.ctrlKey || e.metaKey, fresh: e.ctrlKey || e.metaKey }));
+$("#webnew").addEventListener("click", () => void openWeb(GOOGLE_EMBED_URL, { newTab: true, fresh: true }));
+$("#webgoogle").addEventListener("click", (e) => void openWeb(GOOGLE_EMBED_URL, { newTab: e.ctrlKey || e.metaKey, fresh: e.ctrlKey || e.metaKey }));
 $("#webwide").addEventListener("click", () => {
   webWide = !webWide;
   syncWebWide();
   saveWebTabs();
   S.fit?.fit();
-  syncHost();
 });
 $("#docreload").onclick = () => { if (reviewDoc) void openDoc(reviewDoc, true); };
 $("#webreload").onclick = () => { const cur = activeWebTab(); if (cur) void loadWebTab(cur, cur.url); };
-// While the Web pane is open, a plain click on an outside link opens it there.
 /** @param {MouseEvent} e */
 const plainClick = (e) => !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0;
 /** @param {MouseEvent} e */
@@ -438,17 +342,13 @@ document.addEventListener("click", (e) => {
 /** @param {string} url */
 const openLink = (url) => (isWebOn() ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener"));
 
-// ---- Review (PC): document view beside the chat ----
-// A Review tab's document: a shelf item, or a skill file ("skill:<path>") shaped like one.
 /** @typedef {ShelfItem & { text?: string }} Doc */
 let reviewDoc = "", docBodyDoc = "", docRender = 0;
 /** @type {string[]} */
 let docTabs = [];
 /** @type {Doc | null} */
 let reviewCur = null;
-let docEditing = false, docDirty = false;
-const syncDocDirty = () => { S.docDirty = docEditing && docDirty; };
-// Saved as {tabs, doc}; an older page saved the tab list alone.
+let docEditing = false;
 {
   const saved = readJson("deck-review-tabs", /** @type {string[] | { tabs?: string[]; doc?: string }} */ ([]));
   if (Array.isArray(saved)) docTabs = saved;
@@ -477,8 +377,7 @@ function enterReview(withShelf = true) {
 }
 function leaveReview() {
   docEditing = false;
-  docDirty = false;
-  syncDocDirty();
+  S.docDirty = false;
   $("#docpane").hidden = true;
   $("#shelf").hidden = true;
   $("#app").classList.remove("plugging");
@@ -497,7 +396,6 @@ function openSkillReview(path) {
   return openDoc(`skill:${path}`, true);
 }
 
-// Skill files ("skill:<skill>/<path>") as read-only Review tabs.
 /** @type {Map<string, Doc>} */
 const skillDocs = new Map();
 /** @param {string} id */
@@ -519,7 +417,6 @@ async function skillDoc(id, fresh = false) {
 /** @param {Doc} it */
 const docFileUrl = (it) => `${hostBase(it.file?.host)}/api/shelf/${it.id}/file`;
 
-// With no document open the bar shows only the zoom, and the body says how to open one.
 function resetDocBar() {
   docRender++;
   reviewCur = null;
@@ -527,16 +424,16 @@ function resetDocBar() {
   clearDocWatch();
   for (const id of /** @type {const} */ (["#docdl", "#docreload", "#docsrc", "#docedit", "#docsave"])) $(id).hidden = true;
   docEditing = false;
-  docDirty = false;
+  S.docDirty = false;
   $("#docbody").replaceChildren(h("p", { class: "hint" }, "Drag something from the shelf here, or drop a PDF or text file."));
 }
 /** @param {string} id @param {Doc | undefined} it */
 function docTab(id, it) {
   const name = h("button", { type: "button", class: "doctabname" }, docTitle(it));
   name.onclick = () => {
-    if (id !== reviewDoc && docEditing && docDirty) {
+    if (id !== reviewDoc && docEditing && S.docDirty) {
       if (!confirmTwice(name, "Discard?")) return;
-      docDirty = false;
+      S.docDirty = false;
     }
     void openDoc(id);
   };
@@ -544,7 +441,6 @@ function docTab(id, it) {
   x.onclick = () => closeDoc(id, x);
   return h("div", { class: `doctab${id === reviewDoc ? " on" : ""}`, title: docTitle(it) }, name, x);
 }
-// The shelf's documents (fresh: asked again) and the open skill files; null when the shelf does not answer.
 /** @param {boolean} fresh @returns {Promise<Doc[] | null>} */
 async function docItems(fresh) {
   /** @type {ShelfItem[] | null} */
@@ -553,7 +449,7 @@ async function docItems(fresh) {
   /** @type {Doc[]} */
   const items = fetched.filter((x) => !x.deleted && x.kind !== "folder");
   for (const id of docTabs.filter(isSkillId)) {
-    const sd = await skillDoc(id).catch(() => null); // a skill file that is gone drops its tab
+    const sd = await skillDoc(id).catch(() => null);
     if (sd) items.push(sd);
   }
   return items;
@@ -569,14 +465,13 @@ async function docTabsRender(fresh = true) {
   if (!reviewDoc) resetDocBar();
   return items;
 }
-// Closing the last tab of a Review opened for one file goes back to the pane before it.
 /** @param {string} id @param {HTMLElement} btn */
 function closeDoc(id, btn) {
-  if (reviewDoc === id && docEditing && docDirty && !confirmTwice(btn, "Discard?")) return;
+  if (reviewDoc === id && docEditing && S.docDirty && !confirmTwice(btn, "Discard?")) return;
   docTabs = docTabs.filter((x) => x !== id);
   if (reviewDoc === id) {
     docEditing = false;
-    docDirty = false;
+    S.docDirty = false;
     reviewDoc = docTabs.at(-1) || "";
     if (reviewDoc) { void openDoc(reviewDoc); return; }
     if (S.pane.k === "review" && !S.pane.shelf) {
@@ -622,7 +517,6 @@ const frontMatterAsCode = (t) => t.replace(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)
 /** @param {Doc | undefined} it */
 const isBinary = (it) => it?.file?.type === "application/pdf" || it?.file?.type === DOCX;
 
-// The document whole: a linked file (or any, fresh) asked of its host again; PDF and Word as listed.
 /** @param {string} id @param {Doc | undefined} found @param {boolean} fresh @returns {Promise<Doc | undefined>} */
 async function wholeDoc(id, found, fresh) {
   if (!found || isBinary(found)) return found;
@@ -630,10 +524,8 @@ async function wholeDoc(id, found, fresh) {
   return tryGet(`${hostBase(found.file?.host)}/api/shelf/${id}`, found);
 }
 
-// The open document unsaved edits would be lost to: one more tap on reload confirms.
 /** @param {string} id @param {boolean} fresh */
-const keepsEdits = (id, fresh) => docEditing && docDirty && (fresh || id !== reviewDoc) && !confirmTwice($("#docreload"), "Discard?");
-// A newer openDoc started meanwhile wins; null when this one lost or the document is gone.
+const keepsEdits = (id, fresh) => docEditing && S.docDirty && (fresh || id !== reviewDoc) && !confirmTwice($("#docreload"), "Discard?");
 /** @param {string} id @param {boolean} fresh @param {number} mine */
 async function fetchDoc(id, fresh, mine) {
   if (isSkillId(id)) await skillDoc(id, true).catch((e) => toast(errText(e)));
@@ -655,13 +547,11 @@ async function openDoc(id, fresh = false) {
   docBodyDoc = id;
   reviewCur = it;
   docEditing = false;
-  docDirty = false;
+  S.docDirty = false;
   watchLinked(it);
   showDoc(it, switching);
 }
 
-// A text document: kind "doc" with no file (a note) or a text file; saved by the shelf's text route on the host that
-// keeps its file (deck/shelf.py edit_text).
 /** @param {Doc | null | undefined} it */
 const isTextDoc = (it) => it?.kind === "doc" && !it.skill && (!it.file || String(it.file.type || "").startsWith("text/"));
 /** @param {Doc} it @param {string} text */
@@ -669,15 +559,12 @@ const saveDocText = (it, text) => api("PUT", `${hostBase(it.file?.host)}/api/she
 /** @param {Doc | null | undefined} it */
 const isEditable = (it) => Boolean(it?.skill || isTextDoc(it));
 let editNext = "";
-// Open a document in the reader with its editor open (+ Note on the shelf).
 /** @param {string} id */
 function editDoc(id) {
   editNext = id;
   return openDoc(id);
 }
 
-// ---- one open document: its bar, its body as text, Markdown or a file card, and editing a text/skill file ----
-// 08-markdown.js is not type-checked yet.
 const markdown = /** @type {(text: string) => string} */ (chatMarkdown);
 /** @param {Doc} it */
 const isMarkdown = (it) => it.kind !== "doc" || /\.(md|markdown)$/i.test(it.title || "") || it.file?.type === "text/markdown";
@@ -685,7 +572,7 @@ const isMarkdown = (it) => it.kind !== "doc" || /\.(md|markdown)$/i.test(it.titl
 function showText(it, switching) {
   const body = $("#docbody"), md = isMarkdown(it);
   docEditing = false;
-  docDirty = false;
+  S.docDirty = false;
   $("#docsrc").hidden = !md;
   $("#docedit").hidden = !isEditable(it);
   $("#docedit").textContent = "Edit";
@@ -709,8 +596,7 @@ async function saveDocFile(it, ta) {
       await saveDocText(it, ta.value);
     }
     it.text = ta.value;
-    docDirty = false;
-    syncDocDirty();
+    S.docDirty = false;
     toast("Saved");
   } catch (err) {
     saveBtn.disabled = false;
@@ -722,7 +608,7 @@ function enterEdit(it) {
   if (!isEditable(it)) return;
   clearDocWatch();
   docEditing = true;
-  docDirty = false;
+  S.docDirty = false;
   $("#docsrc").hidden = true;
   $("#docedit").hidden = false;
   $("#docedit").textContent = "Preview";
@@ -732,9 +618,8 @@ function enterEdit(it) {
   $("#docsave").disabled = true;
   $("#docsave").onclick = () => void saveDocFile(it, ta);
   ta.addEventListener("input", () => {
-    docDirty = ta.value !== (it.text || "");
-    syncDocDirty();
-    $("#docsave").disabled = !docDirty;
+    S.docDirty = ta.value !== (it.text || "");
+    $("#docsave").disabled = !S.docDirty;
   });
   ta.addEventListener("keydown", (e) => {
     if (!((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s")) return;
@@ -762,7 +647,7 @@ function showDoc(it, switching) {
   editBtn.onclick = () => {
     if (!editable) return;
     if (!docEditing) { enterEdit(it); return; }
-    if (docDirty && !confirmTwice(editBtn, "Discard?")) return;
+    if (S.docDirty && !confirmTwice(editBtn, "Discard?")) return;
     showText(it, false);
     watchLinked(it);
   };
@@ -793,7 +678,6 @@ function showDoc(it, switching) {
   if (editNext === it.id) { editNext = ""; enterEdit(it); }
 }
 
-// ---- the open document follows its file: a linked file, a shelf text document or a skill file ----
 let linkBusy = false;
 /** @param {Doc} it @returns {Promise<string>} */
 async function docVersion(it) {
@@ -820,7 +704,7 @@ function watchLinked(it) {
 }
 /** @param {Doc} it @param {{ seen: string | null }} st */
 async function checkDoc(it, st) {
-  const key = await docVersion(it).catch(() => null); // a host that does not answer: ask again next time
+  const key = await docVersion(it).catch(() => null);
   if (key === null || !watching(it)) return;
   if (st.seen !== null && key !== st.seen) {
     const keep = $("#docbody").scrollTop;
@@ -836,7 +720,6 @@ for (const [btn, by] of /** @type {const} */ ([["#doczoomout", -1], ["#doczoomin
   $("#doczoomval").textContent = `${Math.round(docZoom * 100)}%`;
   $("#docbody").style.setProperty("--doczoom", String(docZoom));
 };
-// Selected text in the reader becomes a quote attached to the next message.
 function selectedQuote() {
   const sel = getSelection(), q = sel?.toString().trim() ?? "";
   return !docEditing && q.length >= 3 && $("#docbody").contains(sel?.anchorNode ?? null) ? q : "";

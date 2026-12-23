@@ -1,12 +1,9 @@
-// The message box's menus and dialogs, driven on the real page (frontend_dom.cjs): option menus the agent answers,
-// their cache, draft chats, placement on a narrow key row, and the Harness dialogs.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { setupDom, load, tick } = require("./frontend_dom.cjs");
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
-// One page per file: modules load once, so each test resets what it uses.
 let page;
 async function boot() {
   if (page) return page;
@@ -19,7 +16,6 @@ async function boot() {
   return page;
 }
 
-// A live chat in the main pane with its socket open.
 async function liveChat(name = "home/deck-claude-1", type = "claude") {
   const p = await boot();
   p.S.sessions = [{ name, host: "home", type, label: "Claude", chat: true, running: true, created: 1 }];
@@ -84,7 +80,6 @@ test("the Harness and a key-row menu never show together", async () => {
   assert.equal(document.getElementById("harness").hidden, true, "Escape shuts the Harness");
 });
 
-// A draft chat in the main pane: nothing started on the host yet.
 async function draftChat() {
   const p = await boot();
   const draft = p.createDraft({ type: "claude" });
@@ -179,7 +174,202 @@ test("Project saves a folder or a project name, with the session name encoded", 
   dlg.querySelector('[name="project"]').value = "~/code/proj";
   document.getElementById("projform").dispatchEvent(new Event("submit"));
   await tick(5);
-  // api() sends a host/name route to that host's /peer path, with the name still encoded.
   assert.deepEqual(plain(seen), [{ m: "PUT", url: "/peer/desk/api/sessions/repo%20name%231/project", body: { folder: "~/code/proj" } }]);
   assert.equal(dlg.open, false);
+});
+
+const SAMPLE_PROVIDERS = [
+  {
+    id: "claude",
+    name: "Claude",
+    models: [
+      { model: "claude-sonnet-4-5-low", displayName: "Sonnet 4.5 (low)" },
+      { model: "claude-sonnet-4-5-med", displayName: "Sonnet 4.5 (medium)" },
+      { model: "claude-sonnet-4-5-high", displayName: "Sonnet 4.5 (high)" },
+      { model: "claude-opus-4-6", displayName: "Opus 4.6" },
+      { model: "claude-haiku-4-5", displayName: "Haiku 4.5" },
+    ],
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    models: [
+      { model: "gpt-5", displayName: "GPT-5" },
+      { model: "gpt-5-mini", displayName: "GPT-5 Mini" },
+      { model: "o3-pro", displayName: "o3 Pro" },
+      { model: "o4-mini", displayName: "o4 Mini" },
+    ],
+  },
+];
+
+async function openModels(name = "home/deck-claude-1", providers = SAMPLE_PROVIDERS, curModel = "", type = "claude") {
+  const ctx = await liveChat(name, type);
+  ctx.p.S.ws = null;
+  document.getElementById("agentbar").dataset.model = "";
+  const modelKey = key("/model");
+  modelKey.dataset.raw = curModel;
+  ctx.p.answers.length = 0;
+  ctx.p.answers.push((m, url) => (url.endsWith("/api/models") ? { providers } : undefined));
+  modelKey.click();
+  await tick(10);
+  ctx.p.answers.length = 0;
+  return { ...ctx, pop: document.getElementById("msgmenu"), modelKey };
+}
+
+test("model picker defaults to Recently used, shows note or current model, and Browse all switches to All", async () => {
+  const p0 = await boot();
+  delete p0.S.prefs.recent_models;
+  localStorage.removeItem("deck-recent-models");
+  const { p, pop } = await openModels("home/deck-claude-1");
+  const railBtns = [...pop.querySelectorAll(".mprailbtn")];
+  assert.equal(railBtns[0].getAttribute("aria-label"), "Recently used");
+  assert.equal(railBtns[0].classList.contains("on"), true);
+  assert.equal(railBtns[1].getAttribute("aria-label"), "All providers");
+  assert.equal(pop.querySelector(".mpgtitle").textContent, "Recently used");
+  assert.equal(pop.querySelector(".mmnote").textContent, "Models you pick appear here.");
+
+  const browse = pop.querySelector(".mpmore");
+  assert.equal(browse.textContent, "Browse all models ›");
+  browse.click();
+  const afterBtns = [...pop.querySelectorAll(".mprailbtn")];
+  assert.equal(afterBtns[1].classList.contains("on"), true, "Browse all models switches to All providers tab");
+  assert.deepEqual([...pop.querySelectorAll(".mpgroup .mpgtitle")].map((el) => el.textContent), ["Claude", "Codex"]);
+  p.closeMenu();
+
+  await openModels("home/deck-claude-1", SAMPLE_PROVIDERS, "claude-opus-4-6");
+  assert.deepEqual([...pop.querySelectorAll(".mprow .mpname")].map((el) => el.textContent), ["Opus 4.6"]);
+  key("/model").dataset.raw = "";
+  p.closeMenu();
+});
+
+test("model picker records recent picks, deduplicates grouped variants, orders newest-first, and caps display at 5", async () => {
+  const p0 = await boot();
+  delete p0.S.prefs.recent_models;
+  localStorage.removeItem("deck-recent-models");
+  const { p, sock, pop } = await openModels("home/deck-claude-1");
+
+  const pickFromAll = async (provLabel, modelTitle, effortText = null) => {
+    pop.querySelector(`.mprailbtn[aria-label="${provLabel}"]`).click();
+    const row = [...pop.querySelectorAll(".mprow")].find((r) => r.querySelector(".mpname").textContent === modelTitle);
+    assert.ok(row, `expected row ${modelTitle}`);
+    if (effortText) [...row.querySelectorAll(".mpeff")].find((b) => b.textContent === effortText).click();
+    else row.querySelector(".mprowmain").click();
+    await tick(5);
+  };
+
+  await pickFromAll("Claude", "Sonnet 4.5", "H");
+  assert.equal(sock.sent.at(-1).d, "/model claude-sonnet-4-5-high");
+
+  for (const [prov, name] of [
+    ["Claude", "Opus 4.6"],
+    ["Claude", "Haiku 4.5"],
+    ["Codex", "GPT-5"],
+    ["Codex", "GPT-5 Mini"],
+    ["Codex", "o3 Pro"],
+    ["Codex", "o4 Mini"],
+  ]) {
+    await openModels("home/deck-claude-1");
+    await pickFromAll(prov, name);
+  }
+
+  await openModels("home/deck-claude-1");
+  await pickFromAll("Claude", "Sonnet 4.5", "L");
+
+  const stored = JSON.parse(localStorage.getItem("deck-recent-models"));
+  assert.equal(stored.length, 7, "stores all distinct picks up to 12");
+  assert.deepEqual(stored[0], { p: "claude", m: "claude-sonnet-4-5-low" });
+  assert.equal(stored.filter((x) => x.p === "claude" && x.m.startsWith("claude-sonnet-4-5")).length, 1, "effort variants deduplicate");
+
+  const reopened = await openModels("home/deck-claude-1");
+  const recentNames = [...pop.querySelectorAll(".mprow .mpname")].map((el) => el.textContent);
+  assert.deepEqual(recentNames, ["Sonnet 4.5", "o4 Mini", "o3 Pro", "GPT-5 Mini", "GPT-5"], "caps Recent display at 5 newest-first");
+  assert.equal(pop.querySelectorAll(".mprow .mpprovtag").length, 5, "recent rows show provider tags");
+  const sonnetSaved = pop.querySelector('.mprow .mpeff.saved');
+  assert.equal(sonnetSaved?.textContent, "L", "inactive recent row highlights saved effort variant");
+
+  pop.querySelector(".mprow .mprowmain").click();
+  assert.equal(reopened.sock.sent.at(-1).d, "/model claude-sonnet-4-5-low");
+  assert.ok(page.dom.window.fetches.some((f) => f.method === "POST" && f.url.endsWith("/api/models/recent")), "posts model use to server");
+  p.closeMenu();
+
+  await openModels("desk/deck-claude-1", [SAMPLE_PROVIDERS[0]]);
+  assert.deepEqual(
+    [...pop.querySelectorAll(".mprow .mpname")].map((el) => el.textContent),
+    ["Sonnet 4.5", "Haiku 4.5", "Opus 4.6"],
+  );
+  p.closeMenu();
+});
+
+test("typing in the search box from the default Recently used tab searches across all providers", async () => {
+  const p0 = await boot();
+  delete p0.S.prefs.recent_models;
+  localStorage.removeItem("deck-recent-models");
+  const { p, pop } = await openModels("home/deck-claude-1");
+  assert.equal(pop.querySelector('.mprailbtn[aria-label="Recently used"]').classList.contains("on"), true);
+  const search = pop.querySelector(".mpsearch");
+  search.value = "gpt-5";
+  search.dispatchEvent(new Event("input"));
+  assert.deepEqual([...pop.querySelectorAll(".mprow .mpname")].map((el) => el.textContent), ["GPT-5", "GPT-5 Mini"]);
+  assert.deepEqual([...pop.querySelectorAll(".mpgroup .mpgtitle")].map((el) => el.textContent), ["Codex"]);
+  p.closeMenu();
+});
+
+test("empty draft provider name does not falsely match a model, and typing /model records recent use", async () => {
+  const p = await boot();
+  p.S.prefs.recent_models = [];
+  const agyProviders = [
+    {
+      id: "agy", name: "Gemini",
+      models: [
+        { model: "gemini-4-neon-medium", displayName: "Gemini Neon (Medium)" },
+        { model: "gemini-helium-xhigh", displayName: "Gemini Helium (XHigh)" },
+      ],
+    },
+  ];
+  const { p: p2, pop } = await openModels("home/deck-agy-1", agyProviders, "Gemini", "agy");
+  assert.equal(pop.querySelectorAll(".mprow").length, 0, "bare provider name must not match Gemini Neon");
+  p2.closeMenu();
+  p.recordSentMessage("home/deck-agy-1", "/model gemini-helium-xhigh");
+  assert.deepEqual(plain(p.S.prefs.recent_models), [{ p: "agy", m: "gemini-helium-xhigh" }]);
+});
+
+test("composer status buttons split hyphenated effort, show orchestrator planner/executor, and show draft defaults", async () => {
+  const { p, v } = await liveChat("home/deck-agy-status", "agy");
+  v.orchestrator = false;
+  p.mainPane.renderStatus({ t: "status", parts: ["gemini-4-neon-high", "Context 10% used"], mode: "yolo", ts: 1 });
+  assert.equal(key("/model").textContent, "Gemini 4 Neon");
+  assert.equal(key("/effort").textContent, "High");
+
+  v.orchestrator = true;
+  p.mainPane.renderStatus({
+    t: "status",
+    parts: ["gemini-pro-orchestrator-neon", "plan: Neon (High)", "exec: Helium (Medium)"],
+    mode: "yolo",
+    orchestrator: true,
+    ts: 2,
+  });
+  assert.equal(key("/model").textContent, "Orchestrator Neon");
+  assert.equal(key("/model").title, "Model: gemini-pro-orchestrator-neon");
+  assert.equal(key("/planner").textContent, "Plan: Neon (High)");
+  assert.equal(key("/executor").textContent, "Exec: Helium (Medium)");
+
+  p.mainPane.renderStatus({ t: "status", parts: ["gemini-pro-orchestrator-neon"], mode: "yolo", orchestrator: true, ts: 3 });
+  assert.equal(key("/planner").textContent, "Plan: Default");
+  assert.equal(key("/executor").textContent, "Exec: Default");
+
+  p.S.prefs.model = { agy: "gemini-4-neon-medium" };
+  p.S.prefs.effort = { agy: "low" };
+  const draft = p.createDraft({ host: "home", type: "agy" });
+  p.S.attached = draft.name;
+  p.attachChat(draft.name);
+  p.renderDraftStatus(draft.name);
+  assert.equal(key("/model").textContent, "Gemini 4 Neon");
+  assert.equal(key("/effort").textContent, "Medium");
+
+  p.S.prefs.model = { agy: "gemini-pro-orchestrator-neon" };
+  p.renderDraftStatus(draft.name);
+  assert.equal(key("/model").textContent, "Orchestrator Neon");
+  assert.equal(key("/planner").textContent, "Plan: Default");
+  assert.equal(key("/executor").textContent, "Exec: Default");
+  p.dropDraft(draft.name);
 });

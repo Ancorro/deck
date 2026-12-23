@@ -1,4 +1,3 @@
-"""Phone alerts: when an agent session stops after working a while (your turn or needs you), post to ntfy."""
 import asyncio
 import logging
 import os
@@ -12,14 +11,13 @@ from aiohttp import web
 from . import agents, config, settings
 
 URL = os.environ.get("DECK_NTFY", "").strip()
-POLL = 10  # seconds between looks at the sessions
-WORKED = 20  # seconds of work before its end is worth a ping (skips quick blips)
+POLL = 10
+WORKED = 20
 WORDS = {"your_turn": "your turn", "needs_you": "needs you"}
 log = logging.getLogger(__name__)
 
 
 def changes(seen: dict[str, tuple[str, float]], sessions: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
-    """Agent sessions that just went waiting, updating seen ({name: (state, since)}). The first look only records."""
     first = not seen
     out: list[dict[str, Any]] = []
     for s in sessions:
@@ -36,7 +34,6 @@ def changes(seen: dict[str, tuple[str, float]], sessions: list[dict[str, Any]], 
 
 
 def message(s: dict[str, Any], host: str, click: str | None) -> dict[str, Any]:
-    """The ntfy JSON publish body for session s."""
     parts = urlsplit(URL)
     body: dict[str, Any] = {
         "topic": parts.path.strip("/"),
@@ -51,7 +48,6 @@ def message(s: dict[str, Any], host: str, click: str | None) -> dict[str, Any]:
 
 
 async def watch(app: web.Application) -> None:
-    """Runs for the server's life (started in make_app) when DECK_NTFY is set."""
     if not URL:
         return
     loop = asyncio.get_running_loop()

@@ -1,27 +1,3 @@
-// Deck PC app: keeps this PC's Deck and its iroh tunnel running in the background, and opens Deck's page: in the Deck
-// Chrome app window (chrome.go) or in the default browser (http://127.0.0.1:8787/?pc).
-//
-// The same program builds twice on Windows: deck.exe (a console program: run, stop, install, open) and deck-app.exe
-// (-ldflags "-H windowsgui": no console window; with no command it opens the Deck Chrome window). The Start menu's Deck
-// entry starts deck-app.exe (user 2026-11-14: "make a deck native app again").
-//
-//	deck [open [#fragment]]  open Deck in the default browser (starting `deck run` first if Deck isn't up)
-//	deck window [#fragment]  open Deck in the Chrome app window (chrome.go; Edge if no Chrome, else the browser)
-//	deck chrome [#fragment]  alias for `deck window`
-//	deck-app [#fragment]     the Chrome app window, as `deck window` (what the Start menu entry runs)
-//	deck shortcut            add (or update) the Start menu entry for the app window (Windows)
-//	deck run                 start Deck and the tunnel, and restart them when they exit (what logon autostart runs)
-//	deck stop                stop them, then (Windows) tmux and the agents in it
-//	deck install|uninstall   start `deck run` at logon, or not (Windows: HKCU Run value "Deck")
-//
-// How `run` runs Deck:
-//   - Deck already answering (e.g. the `deck` service from install.sh): it leaves that one alone, and takes over if it
-//     stops.
-//   - Otherwise it starts the Deck server in server/ next to this program (a git checkout: /api/update pulls it and, as
-//     DECK_SUPERVISED tells it, just stops; this app starts it again) with `uv`, which brings its own Python and the
-//     server's packages, and runs `deck-iroh serve` (tunnel/, same key files).
-//   - Windows: no WSL. Sessions run in the MSYS2 tmux in server/msys (msys-kit.sh), and deploy/windows-setup.py sets
-//     this user up (Git, Claude Code, Codex) on first run and after app updates.
 package main
 
 import (
@@ -43,10 +19,8 @@ import (
 	"time"
 )
 
-// version stamps ~/.config/deck/app-version: deploy/windows-setup.py runs again when it changes.
 const version = "0.6.0"
 
-// Deck's port (DECK_PORT overrides it, e.g. to test next to a running Deck); the tunnel port is the next one.
 func port() int {
 	if p, err := strconv.Atoi(os.Getenv("DECK_PORT")); err == nil {
 		return p
@@ -62,16 +36,13 @@ func deckUp() bool {
 	return err == nil
 }
 
-// The user's home: %USERPROFILE% on Windows, like the server's Path.home() (a shell's HOME may be an MSYS path).
 func home() string {
 	h, _ := os.UserHomeDir()
 	return h
 }
 
-// Deck's settings and keys live in ~/.config/deck on every OS (the same place the server and deck-iroh use).
 func configDir() string { return filepath.Join(home(), ".config", "deck") }
 
-// This app's log and pid file: %LOCALAPPDATA%\deck on Windows, beside tmux's sockets (deck/config.py).
 func stateDir() string {
 	d, err := os.UserCacheDir()
 	if err != nil {
@@ -85,24 +56,22 @@ func exeDir() string {
 	return filepath.Dir(exe)
 }
 
-// The Deck server code: server/ next to this program, or this repo when run from desktop/.
 func serverRoot() (string, error) {
 	for _, d := range []string{filepath.Join(exeDir(), "server"), filepath.Dir(exeDir())} {
-		if _, err := os.Stat(filepath.Join(d, "deck", "server.py")); err == nil {
+		if fileExists(filepath.Join(d, "deck", "server.py")) {
 			return d, nil
 		}
 	}
 	return "", fmt.Errorf("Deck server files not found (%s)", filepath.Join(exeDir(), "server"))
 }
 
-// A program next to this one, else in its default install folders or on PATH; "" if none.
 func findExe(name string) string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
 	for _, p := range []string{filepath.Join(exeDir(), name), filepath.Join(home(), ".local", "bin", name),
 		filepath.Join(home(), ".cargo", "bin", name)} {
-		if _, err := os.Stat(p); err == nil {
+		if fileExists(p) {
 			return p
 		}
 	}
@@ -110,7 +79,6 @@ func findExe(name string) string {
 	return p
 }
 
-// KEY=VALUE lines of ~/.config/deck/env (what the systemd unit loads).
 func deckEnv() []string {
 	text, _ := os.ReadFile(filepath.Join(configDir(), "env"))
 	var env []string
@@ -123,8 +91,6 @@ func deckEnv() []string {
 	return env
 }
 
-// This environment for the programs the app starts, minus a Deck pane's markers (started from a pane, they would
-// point tmux at that pane's server and leak into new sessions), plus ~/.config/deck/env.
 func childEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -135,11 +101,20 @@ func childEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return append(append(env, "PYTHONUTF8=1"), deckEnv()...) // UTF-8 files, not the Windows code page
+	return append(append(env, "PYTHONUTF8=1"), deckEnv()...)
 }
 
-// `python` with the server's packages, run by uv in the server folder. uv asks the package index for them on every
-// run; offline, it takes them from its cache instead (needs an earlier run to have cached them).
+// childVar is the value the server gets: in a list with repeats, the last one wins.
+func childVar(name string) string {
+	value := ""
+	for _, kv := range childEnv() {
+		if k, v, _ := strings.Cut(kv, "="); strings.EqualFold(k, name) {
+			value = v
+		}
+	}
+	return value
+}
+
 func python(root string, offline bool, args ...string) *exec.Cmd {
 	uv := findExe("uv")
 	if uv == "" {
@@ -158,8 +133,6 @@ func python(root string, offline bool, args ...string) *exec.Cmd {
 	return c
 }
 
-// Windows: set this user up for Deck (deploy/windows-setup.py) once per app version. On failure Deck starts anyway,
-// and the next start tries again.
 func setup(root string, out io.Writer) {
 	stamp := filepath.Join(configDir(), "app-version")
 	if b, _ := os.ReadFile(stamp); runtime.GOOS != "windows" || strings.TrimSpace(string(b)) == version {
@@ -182,7 +155,6 @@ func setup(root string, out io.Writer) {
 
 func pidFile() string { return filepath.Join(stateDir(), "deck.pid") }
 
-// The running `deck run` (0 if none): the pid file's process, if it is still this program.
 func supervisor() int {
 	b, _ := os.ReadFile(pidFile())
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
@@ -192,11 +164,8 @@ func supervisor() int {
 	return pid
 }
 
-// Programs `run` keeps going, so a stop signal can take them down too.
-var children sync.Map // pid -> struct{}
+var children sync.Map
 
-// keep runs what start makes, again whenever it exits: after a second if it ran a while, backing off to a minute if
-// it keeps failing fast. start gets how many starts in a row have failed fast (0 after one that ran a while).
 func keep(name string, out io.Writer, start func(fails int) *exec.Cmd) {
 	wait, fails := time.Second, 0
 	for {
@@ -219,8 +188,6 @@ func keep(name string, out io.Writer, start func(fails int) *exec.Cmd) {
 	}
 }
 
-// waitForPort returns at once if nothing answers on Deck's port, else once nothing has for five seconds in a row (a
-// Deck restarting itself is back sooner than that).
 func waitForPort() {
 	if !deckUp() {
 		return
@@ -295,21 +262,17 @@ func run() error {
 	}
 	os.MkdirAll(stateDir(), 0o755)
 	lock, err := acquireLock(pidFile() + ".lock")
-	if err != nil {
-		if pid := supervisor(); pid != 0 {
-			fmt.Printf("Deck is already running (deck run, pid %d)\n", pid)
-		} else {
-			fmt.Println("Deck is already running (deck run)")
-		}
-		return nil
+	if err == nil {
+		defer lock.Close()
 	}
-	defer lock.Close()
 	if pid := supervisor(); pid != 0 {
 		fmt.Printf("Deck is already running (deck run, pid %d)\n", pid)
 		return nil
+	} else if err != nil {
+		fmt.Println("Deck is already running (deck run)")
+		return nil
 	}
-	logPath := filepath.Join(stateDir(), "server.log")
-	out, err := newRotatingWriter(logPath, 10<<20)
+	out, err := newRotatingWriter(filepath.Join(stateDir(), "server.log"), 10<<20)
 	if err != nil {
 		return err
 	}
@@ -336,11 +299,10 @@ func run() error {
 	waitForPort()
 	setup(root, out)
 	if iroh := findExe("deck-iroh"); iroh != "" {
-		// The iroh tunnel: phones reach this Deck by its key on any network (see tunnel/ and docs/install.md).
 		go keep("deck-iroh", out, func(int) *exec.Cmd {
 			c := exec.Command(iroh, "serve", "--key", filepath.Join(configDir(), "iroh.key"),
 				"--to", fmt.Sprintf("127.0.0.1:%d", port()+1), "--id-file", filepath.Join(configDir(), "iroh.id"))
-			c.Env = append(childEnv(), "HOME="+home()) // deck-iroh reads HOME, which Windows doesn't set
+			c.Env = append(childEnv(), "HOME="+home())
 			hide(c)
 			return c
 		})
@@ -348,9 +310,7 @@ func run() error {
 		log.Print("deck-iroh not found: no iroh tunnel")
 	}
 	keep("Deck server", out, func(fails int) *exec.Cmd {
-		waitForPort() // another Deck took the port: let it be until it stops
-		// Every other start after one that failed fast runs offline: with no DNS after a logon, uv could not reach the
-		// package index and every start failed for 48 minutes (2026-11-19), though the packages were cached.
+		waitForPort()
 		c := python(root, fails%2 == 1, "-m", "deck.server")
 		c.Env = append(c.Env, fmt.Sprintf("DECK_PORT=%d", port()), fmt.Sprintf("DECK_TUNNEL_PORT=%d", port()+1),
 			"DECK_SUPERVISED=1")
@@ -359,13 +319,9 @@ func run() error {
 	return nil
 }
 
-// Open Deck's page (`?pc`: no handset frame), starting `deck run` first if Deck isn't up: in the default browser or in
-// the Deck Chrome app window (how "window" or "chrome").
 func openDeck(fragment, how string) error {
 	if !deckUp() && supervisor() == 0 {
 		exe, _ := os.Executable()
-		// deck-app.exe hands `run` to deck.exe beside it: one program supervises and stamps the app version, so
-		// opening the window never runs first-run setup again on its own (deploy/windows-setup.py, once per version)
 		if d := filepath.Join(filepath.Dir(exe), "deck.exe"); appBuild() && fileExists(d) {
 			exe = d
 		}
@@ -383,11 +339,8 @@ func openDeck(fragment, how string) error {
 		}
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/?pc", port())
-	if how == "window" || how == "chrome" {
-		url += "&chrome=1"
-	}
 	if fragment = strings.TrimPrefix(fragment, "#"); fragment != "" {
-		url += "#" + fragment // e.g. devices-pair: straight to a new pairing code
+		url += "#" + fragment
 	}
 	if how == "window" || how == "chrome" {
 		if err := openChrome(url); err == nil {
@@ -412,8 +365,6 @@ func browse(url string) error {
 	return exec.Command("xdg-open", url).Start()
 }
 
-// Stop `deck run`, the server and the tunnel. Windows: then tmux and the agents in it, and the chats' detached
-// bridges, which aren't in the server's process tree (and a running tmux.exe would keep an update from replacing the kit).
 func stopDeck() error {
 	pid := supervisor()
 	if pid == 0 {
@@ -422,7 +373,7 @@ func stopDeck() error {
 	if runtime.GOOS == "windows" {
 		killTree(pid)
 	} else if p, err := os.FindProcess(pid); err == nil {
-		p.Signal(syscall.SIGTERM) // it stops its children
+		p.Signal(syscall.SIGTERM)
 	}
 	os.Remove(pidFile())
 	stopBridges(dataDir())
@@ -433,31 +384,24 @@ func stopDeck() error {
 	if err != nil {
 		return err
 	}
-	msys := filepath.Join(root, "msys")
-	for _, kv := range childEnv() {
-		if k, v, _ := strings.Cut(kv, "="); strings.EqualFold(k, "DECK_MSYS") {
-			msys = v
-		}
+	msys := childVar("DECK_MSYS")
+	if msys == "" {
+		msys = filepath.Join(root, "msys")
 	}
 	c := exec.Command(filepath.Join(msys, "usr", "bin", "tmux.exe"), "kill-server")
-	c.Env = append(childEnv(), "TMUX_TMPDIR="+filepath.Join(stateDir(), "tmux")) // as deck/config.py sets it
+	c.Env = append(childEnv(), "TMUX_TMPDIR="+filepath.Join(stateDir(), "tmux"))
 	hide(c)
 	c.Run()
 	return nil
 }
 
-// Deck's data folder (deck/config.py DATA): DECK_DATA in the server's environment, else the config folder.
 func dataDir() string {
-	for _, kv := range childEnv() {
-		if k, v, _ := strings.Cut(kv, "="); strings.EqualFold(k, "DECK_DATA") && v != "" {
-			return v
-		}
+	if d := childVar("DECK_DATA"); d != "" {
+		return d
 	}
 	return configDir()
 }
 
-// stopBridges ends the agent chats' bridges (deck/bridges.py), which run detached from the server and outlive it.
-// Each registry entry names its bridge's pid; a pid taken over by another program since (a reboot) is left alone.
 func stopBridges(data string) {
 	files, _ := filepath.Glob(filepath.Join(data, "bridges", "*.json"))
 	for _, f := range files {
@@ -467,12 +411,8 @@ func stopBridges(data string) {
 	}
 }
 
-// bridgePid reads "pid" from a registry entry; 0 if none.
 func bridgePid(file string) int {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return 0
-	}
+	b, _ := os.ReadFile(file)
 	var m struct {
 		Pid int `json:"pid"`
 	}
@@ -482,7 +422,6 @@ func bridgePid(file string) int {
 	return m.Pid
 }
 
-// appBuild: this is deck-app.exe (the GUI build): with no command, or only a #fragment, it opens the app window.
 func appBuild() bool {
 	exe, _ := os.Executable()
 	return strings.EqualFold(strings.TrimSuffix(filepath.Base(exe), ".exe"), "deck-app")
@@ -513,7 +452,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil && appBuild() {
-		alert(err.Error()) // the GUI build has no console to print to
+		alert(err.Error())
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "deck:", err)

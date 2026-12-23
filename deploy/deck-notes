@@ -1,5 +1,4 @@
 #!/bin/sh
-# Sync, push, or inspect the machine notes repo (uses bin/fleet-sync.py when present, else git pull --ff-only).
 [ -z "${DECK_NOTES:-}" ] && [ -f "$HOME/.config/deck/env" ] && { set -a; . "$HOME/.config/deck/env"; set +a; }
 NOTES="${DECK_NOTES:-$HOME/deck-notes}"
 PY=""; for c in python3 python; do command -v "$c" >/dev/null 2>&1 && "$c" -c "import sys" 2>/dev/null && { PY="$c"; break; }; done
@@ -19,16 +18,8 @@ else
 fi
 QUIET=0; [ "${1:-}" = "-q" ] && QUIET=1 && shift
 case "${1:-sync}" in
-  sync|pull)
-    if [ -f "$NOTES/bin/fleet-sync.py" ]; then
-      out=$("$PY" "$NOTES/bin/fleet-sync.py" $SYNC_FLAGS 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-      [ "$QUIET" = 1 ] || printf '%s\n' "$out"
-    elif [ -d "$REAL_NOTES/.git" ]; then
-      out=$("$GIT" -C "$GIT_NOTES" pull --ff-only 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
-      [ "$QUIET" = 1 ] || printf '%s\n' "$out"
-    else
-      echo "deck-notes: no git repo at $NOTES (set DECK_NOTES in ~/.config/deck/env)" >&2; exit 1
-    fi ;;
+  sync|pull) out=$("$PY" "$NOTES/bin/fleet-sync.py" $SYNC_FLAGS 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
+             [ "$QUIET" = 1 ] || printf '%s\n' "$out" ;;
   push) "$GIT" -C "$GIT_NOTES" push --quiet origin main ;;
   status) "$GIT" -C "$GIT_NOTES" status -sb ;;
   *) echo "usage: deck-notes [-q] [sync|pull|push|status]" >&2; exit 2 ;;

@@ -1,4 +1,3 @@
-"""Phone alerts: a question gets the same alert as any other stop (user 2026-11-18: "remove deck special notify on quesionts")."""
 from deck import alerts
 
 
@@ -7,7 +6,6 @@ def s(state, name="t1"):
 
 
 def run(steps):
-    """steps: (time, state) looks at one agent session; returns the alerts each look gave."""
     seen = {}
     return [alerts.changes(seen, [s(state)], now) for now, state in steps]
 

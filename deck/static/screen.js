@@ -1,14 +1,11 @@
 // @ts-check
-// Screen tab: the host's desktop over VNC (noVNC). Only connected while the tab is open and toggled on.
 import { $, errText, h, HOME_HOST, hostBase, limit, readKey, toast, tryGet, uiZoom, writeKey } from "./app/01-core.js";
 
 /** @typedef {{ enabled: false } | { enabled: true; path: string; password: string }} ScreenCfg */
 /** @typedef {{ name: string; aka: string; via: string; cfg: ScreenCfg & { enabled: true } }} Screen */
-// The phone screen (deck/win/phonescreen.ps1): a portrait monitor at x, y of a desktop whose corner is ox, oy.
 /** @typedef {{ on: boolean; ox: number; oy: number; x: number; y: number; w: number; h: number; modes: string[] }} Phone */
 /** @typedef {{ hwnd: number; title: string; app: string; phone: boolean }} Win */
 /** @typedef {{ name: string; aka?: string; current?: boolean }} Host */
-// noVNC's RFB: the parts used here (its framebuffer size is private, but the only way to fit the phone monitor).
 /** @typedef {EventTarget & { viewOnly: boolean; scaleViewport: boolean; clipViewport: boolean; dragViewport: boolean; _fbWidth?: number; _fbHeight?: number; disconnect(): void; focus(): void; sendKey(keysym: number): void }} Rfb */
 /** @typedef {new (el: HTMLElement, url: string, opts: { credentials: { password: string } }) => Rfb} RfbClass */
 
@@ -39,7 +36,6 @@ async function post(path, body, opts = {}) {
   return res;
 }
 
-// Every host with a screen, this one first; a peer that does not answer has none.
 async function findScreens() {
   /** @type {ScreenCfg} */
   const mine = await tryGet("/api/screen", { enabled: false });
@@ -59,32 +55,46 @@ async function findScreens() {
 /** @type {Phone | null} */
 let phone = null;
 let wantPhone = false;
-// The phone screen of the host now shown (null: that host has none).
 async function loadPhone() {
   phone = await tryGet(at("/api/screen/phone"), null);
   $("#screenphonectl").hidden = !phone;
   $("#screenwins").hidden = !phone?.on;
 }
 
-async function init() {
-  screens = await findScreens();
+let refreshSeq = 0;
+
+/** @param {Screen[]} found @returns {Screen | undefined} */
+function pickScreen(found) {
+  if (rfb) return found.find((x) => x.via === via) || (cfg.enabled ? { name: "", aka: "", via, cfg } : undefined);
   const kept = readKey("deck.screenhost");
-  const pick = screens.find((x) => x.via === kept) || screens[0];
-  cfg = pick ? pick.cfg : { enabled: false };
-  via = pick ? pick.via : "";
+  return (kept ? found.find((x) => x.via === kept) : undefined) || found.find((x) => x.via === via) || found[0];
+}
+
+function renderScreenHosts() {
   const sel = $("#screenhost");
   sel.replaceChildren(...screens.map((x) => h("option", { value: x.via, ...(x.via === via ? { selected: "" } : {}) }, x.aka || x.name || "this host")));
   sel.hidden = screens.length < 2 && !via;
   sel.disabled = screens.length < 2;
   $("#screentab").hidden = !cfg.enabled;
-  if (!cfg.enabled) return;
+}
+
+async function refreshScreens() {
+  const seq = ++refreshSeq;
+  const found = await findScreens();
+  if (seq !== refreshSeq) return;
+  screens = found;
+  const pick = pickScreen(found);
+  const prevVia = via, wasEnabled = cfg.enabled;
+  cfg = pick ? pick.cfg : { enabled: false };
+  via = pick ? pick.via : "";
+  renderScreenHosts();
+  if (!cfg.enabled || rfb || (wasEnabled && via === prevVia)) return;
   await loadPhone();
+  if (seq !== refreshSeq) return;
   wantPhone = readKey("deck.screenphone") === "1";
   $("#screenphone").checked = wantPhone;
 }
 
-// ---- phone screen: virtual portrait monitor ----
-// The tallest mode that still fits the pane's shape.
 /** @param {Phone} p */
 function pickMode(p) {
   const want = box.clientWidth > 0 && box.clientHeight > 0 ? box.clientHeight / box.clientWidth : 16 / 9;
@@ -118,13 +128,12 @@ async function setPhone(on) {
   if (rfb) { disconnect(); void connect(); } else status("OFF");
   syncToggle();
 }
-// Zoom and scroll so the phone monitor fills the pane.
 function fitPhone() {
   if (!phone?.on || !rfb) return;
   const fw = rfb._fbWidth, fh = rfb._fbHeight;
   if (!fw || !fh) { setTimeout(fitPhone, 200); return; }
   const s = Math.min(box.clientWidth / phone.w, box.clientHeight / phone.h);
-  if (!(s > 0 && Number.isFinite(s))) return; // a hidden pane, or a monitor with no size
+  if (!(s > 0 && Number.isFinite(s))) return;
   zoom = fw * s / box.clientWidth;
   inner.style.width = `${fw * s}px`; inner.style.height = `${fh * s}px`;
   box.scrollLeft = (phone.x - phone.ox) * s - (box.clientWidth - phone.w * s) / 2;
@@ -152,7 +161,6 @@ function listWins(wins) {
 function winButtonsOff(off) {
   for (const b of $("#winlist").querySelectorAll("button")) b.disabled = off;
 }
-// To the phone: the list closes. Back: the list stays, as it is now.
 /** @param {Win} w */
 async function moveWin(w) {
   winButtonsOff(true);
@@ -177,7 +185,6 @@ $("#screenwins").onclick = async () => {
 };
 $("#winsclose").onclick = () => $("#wins").close();
 
-// Show another host's screen: what streamed before streams again.
 /** @param {Screen} pick @param {boolean} restart */
 async function switchTo(pick, restart) {
   await stopStream();
@@ -239,7 +246,6 @@ function disconnect() {
   resetZoom();
 }
 
-// Stream start and stop, with the phone screen attached only in between.
 async function startStream() {
   const startVia = via;
   if (wantPhone && phone && !phone.on) await setPhone(true);
@@ -252,7 +258,6 @@ async function stopStream() {
   syncToggle();
   if (streaming && phone?.on) await setPhone(false);
 }
-// The host turns an unwatched phone screen off; a stream that is watched says so.
 setInterval(() => {
   if (rfb && phone?.on && document.visibilityState === "visible") post("/api/screen/phone", { keep: true }).catch(() => undefined);
 }, 60000);
@@ -289,13 +294,11 @@ function setZoom(z, mx, my) {
   applyZoom();
 }
 
-// The zoom that shows the desktop pixel for pixel (3 before the first frame).
 function realSize() {
   const w = rfb?._fbWidth, h = rfb?._fbHeight;
   return w && h && box.clientWidth && box.clientHeight ? Math.max(w / box.clientWidth, h / box.clientHeight) : 3;
 }
 
-// ---- touch: one finger scrolls, two pinch-zoom, while the desktop is not being controlled ----
 /** @typedef {{ x: number; y: number }} Pt */
 /** @type {{ pinch: true; d: number; z: number; at: Pt } | { pinch: false; at: Pt } | null} */
 let gesture = null;
@@ -349,9 +352,9 @@ function touchEnd(ev) {
 for (const [type, fn] of /** @type {const} */ ([["touchstart", touchStart], ["touchmove", touchMove], ["touchend", touchEnd], ["touchcancel", touchEnd]]))
   box.addEventListener(type, fn, { capture: true, passive: false });
 
-const ready = init();
-window.deckScreen = {
-  // A chat's computer session streams its own host's screen.
+const ready = refreshScreens();
+const deckScreenApi = {
+  /** @param {string} host @param {boolean} start */
   async follow(host, start) {
     await ready;
     const pick = screens.find((x) => (x.via || HOME_HOST) === host);
@@ -363,12 +366,18 @@ window.deckScreen = {
     if (start && !rfb) { wanted = true; void startStream(); }
     syncToggle();
   },
+  async refresh() {
+    await ready;
+    await refreshScreens();
+  },
+  /** @param {string} view */
   onShow(view) {
     if (view === "screen" && wanted && !rfb) void startStream();
     if (view !== "screen") void stopStream();
     syncToggle();
   },
 };
+window.deckScreen = deckScreenApi;
 
 $("#screentoggle").onclick = () => {
   wanted = !rfb;
@@ -380,7 +389,6 @@ $("#screenphone").onchange = () => {
   writeKey("deck.screenphone", wantPhone ? "1" : "0");
   if (rfb) void setPhone(wantPhone);
 };
-// Solo: the stream takes the chat's place.
 /** @param {boolean} solo */
 function setSolo(solo) {
   $("#app").classList.toggle("scrsolo", solo);

@@ -1,4 +1,3 @@
-"""Antigravity-compatible plugin discovery and MCP (Model Context Protocol) Apps stdio host."""
 from __future__ import annotations
 
 import asyncio
@@ -10,14 +9,14 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from . import config, settings, skills, store
+from . import config, settings, store
 
 MANIFEST_CANDIDATES = (
     "plugin.json", ".antigravity-plugin/plugin.json", ".gemini-plugin/plugin.json", ".claude-plugin/plugin.json",
 )
-IDLE_TIMEOUT = 600.0  # stop idle MCP plugin servers after 10 minutes
+IDLE_TIMEOUT = 600.0
 RPC_TIMEOUT = 90.0
-STREAM_LIMIT = 16 * 1024 * 1024  # 16 MiB line limit for large HTML/JSON payloads
+STREAM_LIMIT = 16 * 1024 * 1024
 VALID_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 ALLOWED_RPC_METHODS = frozenset({
     "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read",
@@ -26,7 +25,6 @@ ALLOWED_RPC_METHODS = frozenset({
 
 
 def plugin_roots() -> list[Path]:
-    """Plugin folders in search order (DECK_PLUGINS, path-separated); the first plugin of a name wins."""
     raw = os.environ.get("DECK_PLUGINS", "").strip()
     parts = ([Path(os.path.expanduser(p.strip())) for p in raw.split(os.pathsep) if p.strip()]
              if raw else [config.DATA / "plugins", config.HOME / ".gemini" / "config" / "plugins"])
@@ -43,6 +41,20 @@ def _read_dict(path: Path) -> dict[str, Any] | None:
 
 def _find_manifest(pdir: Path) -> Path | None:
     return next((cand for rel in MANIFEST_CANDIDATES if (cand := pdir / rel).is_file()), None)
+
+
+def plugin_skill_dirs(pdir: Path) -> list[tuple[str, Path]]:
+    sdir = pdir / "skills"
+    if not sdir.is_dir():
+        return []
+    found: list[tuple[str, Path]] = []
+    if (sdir / "SKILL.md").is_file():
+        found.append((pdir.name, sdir))
+    try:
+        found.extend((c.name, c) for c in sorted(sdir.iterdir()) if c.is_dir() and (c / "SKILL.md").is_file())
+    except OSError:
+        pass
+    return found
 
 
 def _discover_md(pdir: Path, sub: str) -> list[str]:
@@ -109,7 +121,7 @@ def _load_plugin_dir(pdir: Path, prefs_map: dict[str, Any]) -> dict[str, Any] | 
         "version": str(manifest.get("version") or ""), "description": str(manifest.get("description") or ""),
         "enabled": enabled,
         "hasLogo": logo_path is not None, "hasMcp": bool(servers), "hasUi": _looks_like_ui_plugin(pdir, servers),
-        "servers": list(servers.keys()), "skills": [n for n, _ in skills.plugin_skill_dirs(pdir)],
+        "servers": list(servers.keys()), "skills": [n for n, _ in plugin_skill_dirs(pdir)],
         "rules": _discover_md(pdir, "rules"),
         "hasHooks": (pdir / "hooks.json").is_file(),
         "running": any(k[0] == pid and p.alive for k, p in _PROCS.items()),
@@ -117,13 +129,32 @@ def _load_plugin_dir(pdir: Path, prefs_map: dict[str, Any]) -> dict[str, Any] | 
     }
 
 
+_discover_cache: tuple[float, tuple[str, ...], str, list[dict[str, Any]]] | None = None
+_DISCOVER_TTL = 5.0
+
+
+def invalidate_cache() -> None:
+    global _discover_cache
+    _discover_cache = None
+
+
 def discover() -> list[dict[str, Any]]:
-    """Discover all plugins across roots, applying settings['plugins'] enabled overrides."""
+    global _discover_cache
     raw_prefs = settings.settings().get("plugins")
     prefs_map: dict[str, Any] = cast(dict[str, Any], raw_prefs) if isinstance(raw_prefs, dict) else {}
+    roots = plugin_roots()
+    roots_key = tuple(str(r) for r in roots)
+    prefs_key = json.dumps(prefs_map, sort_keys=True)
+    now = time.monotonic()
+    if _discover_cache is not None and now - _discover_cache[0] < _DISCOVER_TTL \
+            and _discover_cache[1] == roots_key and _discover_cache[2] == prefs_key:
+        return [
+            {**p, "running": any(k[0] == p["id"] and pr.alive for k, pr in _PROCS.items())}
+            for p in _discover_cache[3]
+        ]
     seen: set[str] = {"shelf"}
     plugins: list[dict[str, Any]] = [_builtin_shelf(prefs_map)]
-    for root in plugin_roots():
+    for root in roots:
         if not root.is_dir():
             continue
         try:
@@ -136,11 +167,11 @@ def discover() -> list[dict[str, Any]]:
             if (info := _load_plugin_dir(pdir, prefs_map)) is not None:
                 seen.add(pdir.name)
                 plugins.append(info)
-    return plugins
+    _discover_cache = (now, roots_key, prefs_key, plugins)
+    return [dict(p) for p in plugins]
 
 
 def public_info(p: dict[str, Any]) -> dict[str, Any]:
-    """Strip internal filesystem paths before returning plugin metadata to the client."""
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
 
@@ -160,11 +191,7 @@ def logo_file(pid: str) -> tuple[Path, str] | None:
     return path, mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 
-# ---- MCP stdio client pool ----
-
 class McpError(RuntimeError):
-    """Error returned by a plugin MCP server or stdio transport."""
-
     def __init__(self, message: str, code: int = -32000) -> None:
         super().__init__(message)
         self.code = code
@@ -183,8 +210,6 @@ def _parse_rpc_error(err: Any) -> McpError:
 
 
 class McpProcess:
-    """One running stdio MCP server subprocess with JSON-RPC 2.0 request/response framing."""
-
     def __init__(self, plugin_id: str, server_name: str, pdir: Path, spec: dict[str, Any]) -> None:
         self.plugin_id, self.server_name, self.pdir, self.spec = plugin_id, server_name, pdir, spec
         self.proc: asyncio.subprocess.Process | None = None
@@ -325,10 +350,13 @@ class McpProcess:
 
     async def stop(self) -> None:
         proc, self.proc = self.proc, None
-        for task in (self._reader_task, self._stderr_task):
-            if task and not task.done():
-                task.cancel()
+        tasks = [t for t in (self._reader_task, self._stderr_task) if t is not None]
         self._reader_task = self._stderr_task = None
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if proc and proc.returncode is None:
             try:
                 proc.terminate()
@@ -343,6 +371,7 @@ class McpProcess:
 
 _PROCS: dict[tuple[str, str], McpProcess] = {}
 _LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_stopping_all = False
 
 
 def _lock_for(key: tuple[str, str]) -> asyncio.Lock:
@@ -369,8 +398,9 @@ async def ensure_server(pid: str, server_name: str | None = None) -> tuple[McpPr
             return proc, p
         proc = McpProcess(pid, sname, Path(str(p["_dir"])), servers[sname])
         await proc.start()
+        invalidate_cache()
         latest = get_plugin(pid)
-        if latest is not None and not latest["enabled"]:
+        if _stopping_all or (latest is not None and not latest["enabled"]):
             await proc.stop()
             raise ValueError(f"plugin is disabled: {pid}")
         _PROCS[key] = proc
@@ -452,13 +482,19 @@ async def stop_plugin(pid: str) -> int:
 
 
 async def stop_all() -> None:
-    procs = list(_PROCS.values())
-    _PROCS.clear()
-    await asyncio.gather(*(p.stop() for p in procs), return_exceptions=True)
+    global _stopping_all
+    _stopping_all = True
+    try:
+        keys = list(set(_PROCS) | set(_LOCKS))
+        for k in keys:
+            async with _lock_for(k):
+                if proc := _PROCS.pop(k, None):
+                    await proc.stop()
+    finally:
+        _stopping_all = False
 
 
 async def idle_loop(_app: Any) -> None:
-    """Reap idle plugin MCP servers so background processes don't linger."""
     while True:
         await asyncio.sleep(60)
         now = time.monotonic()

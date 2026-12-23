@@ -1,5 +1,4 @@
 // @ts-check
-// ---- Deck: pad ----
 import {
   $, AGENT_NAME, AGENTS, agentsOn, api, asksArg, clock, confirmTwice, errText, fullName, h, HOME_HOST, hostBase, ICON, icon,
   field, MODEL_LEVELS, poll, readJson, readKey, realName, route, S, startPointerDrag, TEXT_LABEL, toast, wide, writeJson, writeKey,
@@ -9,7 +8,6 @@ import { openSession } from "./06-terminal.js";
 import { saveFile } from "./10-shelf.js";
 import { hostList } from "./13-settings.js";
 
-// Populate agent pickers in #askagent and #edit .types from shared AGENTS config.
 $("#askagent").replaceChildren(...AGENTS.map((a, i) =>
   h("label", { id: ["opencode", "pi", "agy"].includes(a.id) ? `ask${a.id}` : null },
     h("input", { type: "radio", name: "agent", value: a.id, ...(i === 0 ? { checked: "" } : {}) }),
@@ -91,7 +89,6 @@ function renderPad() {
 
 /** @param {EventTarget | null} t */
 const cellOf = (t) => (t instanceof Element ? t.closest("#pad .cell") : null);
-// Pad reorder via shared pointer drag: the dragged cell is the drag's target.
 startPointerDrag($("#pad"), {
   holdMs: 450, dist: 10, waitMove: true,
   onDown(e) {
@@ -173,7 +170,6 @@ function remoteKeyBody(b, chosen, ov) {
   for (const [k, v] of Object.entries(ov)) if (k !== "agent" && (k === "yolo" || v)) body[k] = v;
   return body;
 }
-// A key on another host runs there by its whole definition; a key here by its id.
 /** @param {ButtonItem} b @param {LaunchOpts} [overrides] */
 async function startKey(b, overrides) {
   if (!b.host || b.host === HOME_HOST) {
@@ -281,7 +277,6 @@ async function saveRunFiles(name, files) {
     /** @type {Blob | undefined} */
     let blob;
     let acknowledged = false;
-    // the script waits for this; a failed telling is retried on the next save
     const acknowledge = async () => {
       if (acknowledged) return;
       acknowledged = true;
@@ -315,7 +310,6 @@ $("#runstop").onclick = async () => {
   $("#runstate").textContent = "stopped"; $("#runstop").hidden = true; clearInterval(runPoll); await poll();
 };
 
-// ---- ask sheet: what an agent key should do, or what key to have an agent build ----
 /** @typedef {{ k: "build" } | { k: "key"; b: ButtonItem }} Asking */
 /** @typedef {{ default: string; recent: string[]; projects: string[] }} Folders */
 const ask = $("#ask");
@@ -402,7 +396,6 @@ function fillPrompt(b) {
   $("#askfields").replaceChildren(...fields.slice(1).map((f) => h("input", { placeholder: f, "aria-label": f })));
   $("#askerr").textContent = "";
 }
-// An agent key with no arguments asks where and how to run; building a key asks which agent and host.
 /** @param {ButtonItem | null} agentKey */
 function showRunChoices(agentKey) {
   $("#askfolders").hidden = !agentKey;
@@ -434,11 +427,10 @@ async function openAsk(target) {
   $("#askprompt").focus();
   if (agentKey) await offerFolders(agentKey);
 }
-// A WSL key runs in its own folder; others offer the host's recent and project folders.
 /** @param {ButtonItem} b */
 async function offerFolders(b) {
   const cwd = b.cwd || "";
-  if (!b.wsl) { await showFolders(cwd).catch(() => undefined); return; } // the chips are a convenience
+  if (!b.wsl) { await showFolders(cwd).catch(() => undefined); return; }
   $("#askcwd").placeholder = cwd || "~/projects/<task>";
   pickFolder(cwd);
 }
@@ -477,7 +469,6 @@ $("#askform").onsubmit = async (ev) => {
   } catch (e) { $("#askerr").textContent = errText(e); }
 };
 
-// ---- edit dialog ----
 const dlg = $("#edit"), form = $("#editform");
 /** @param {string} name */
 const f = (name) => field(form, name);
@@ -562,7 +553,6 @@ form.onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
   /** @type {Record<string, unknown>} */
   const data = Object.fromEntries(new FormData(form));
-  // an agent key keeps the settings the form does not show
   preserveHiddenFields(data, editing);
   try { await api("POST", "/api/buttons", data); dlg.close(); await loadButtons(); }
   catch (e) { $("#editerr").textContent = errText(e); }
@@ -575,14 +565,17 @@ $("#del").onclick = async () => {
 $("#again").onclick = () => { dlg.close(); if (editing) void launch(editing); };
 $("#buildwith").onclick = () => { dlg.close(); void openAsk({ k: "build" }); };
 
-// ---- bug report ----
 const bug = $("#bug");
-$("#bugbtn").onclick = () => {
+const openBugDialog = () => {
+  const settingsDlg = /** @type {HTMLDialogElement | null} */ ($("#settings"));
+  if (settingsDlg?.open) settingsDlg.close();
   $("#bugtext").value = ""; $("#bugerr").textContent = "";
   const who = AGENT_NAME[S.prefs.agent] || "your Default agent";
   $("#bughint").textContent = `Starts ${who} (Default agent) in Deck's checkout to fix the bug and commit the fix locally. It pushes and deploys later.`;
   bug.showModal(); $("#bugtext").focus();
 };
+$("#bugbtn").onclick = openBugDialog;
+if ($("#setbugbtn")) $("#setbugbtn").onclick = openBugDialog;
 $("#bugcancel").onclick = () => bug.close();
 $("#bugform").onsubmit = async (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();

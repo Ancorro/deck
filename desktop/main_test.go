@@ -11,7 +11,7 @@ import (
 func TestChildEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	t.Setenv("TMUX", "/tmp/tmux-1/default,1,0") // started from a Deck pane
+	t.Setenv("TMUX", "/tmp/tmux-1/default,1,0")
 	os.MkdirAll(configDir(), 0o755)
 	file := "# note\nDECK_HOST_NAME = pc \r\n=x\nDECK_ORIGINS=a=b\n"
 	os.WriteFile(filepath.Join(configDir(), "env"), []byte(file), 0o644)
@@ -25,8 +25,6 @@ func TestChildEnv(t *testing.T) {
 	}
 }
 
-// With no DNS after a logon, uv could not reach the package index and every server start failed for 48 minutes
-// (2026-11-19). A start after a fast failure runs from uv's cache; setup and normal starts still go online.
 func TestPythonOffline(t *testing.T) {
 	for _, offline := range []bool{false, true} {
 		args := python(t.TempDir(), offline, "-m", "deck.server").Args

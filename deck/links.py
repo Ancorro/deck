@@ -1,4 +1,3 @@
-"""Iroh tunnel routing for inventory.toml hosts with an `iroh` key."""
 import asyncio
 import ctypes
 import os
@@ -7,13 +6,16 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import aiohttp
 
-from . import auth, config, settings
+from . import auth, config, settings, store
 
-_fwd: dict[str, dict[str, Any]] = {}  # iroh key -> {"url": str | None, "proc": Process, "task": Task | None}
+_fwd: dict[str, dict[str, Any]] = {}
+_fwd_locks: dict[str, asyncio.Lock] = {}
+_IROH_ID_CACHE: store.FileCache[str] = store.FileCache()
 _reap_tasks: set[asyncio.Task[int]] = set()
 _job: Any = None
 ROUTE_POLL = 1.5
@@ -22,10 +24,12 @@ _route: dict[str, int] = {}
 
 
 def iroh_id() -> str:
-    try:
-        return config.IROH_ID.read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
+    def _read(p: Path) -> str:
+        try:
+            return p.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return _IROH_ID_CACHE.get(config.IROH_ID, _read)
 
 
 def iroh_exe() -> str | None:
@@ -57,7 +61,7 @@ def _job_handle() -> Any:
 
         job = k32.CreateJobObjectW(None, None)
         info = Extended()
-        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        info.BasicLimitInformation.LimitFlags = 0x2000
         if not job or not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
             raise OSError(ctypes.get_last_error(), "job object")
         _job = job
@@ -65,7 +69,6 @@ def _job_handle() -> Any:
 
 
 def _end_with_me(pid: int) -> None:
-    """Windows: put the forwarder in this process's kill-on-close job."""
     if sys.platform != "win32":
         return
     from ctypes import wintypes  # noqa: PLC0415
@@ -86,42 +89,41 @@ def _end_with_me(pid: int) -> None:
 
 
 def _die_with_parent() -> Callable[[], None] | None:
-    """Linux: preexec_fn requesting SIGTERM when this server dies (PR_SET_PDEATHSIG)."""
     if not sys.platform.startswith("linux"):
         return None
     libc, parent = ctypes.CDLL(None, use_errno=True), os.getpid()
 
     def preexec() -> None:
-        libc.prctl(1, 15)  # PR_SET_PDEATHSIG, SIGTERM
+        libc.prctl(1, 15)
         if os.getppid() != parent:
             os._exit(0)
     return preexec
 
 
 async def forward(key: str, wait: float = 0) -> str | None:
-    """Start (or keep) the forwarder to this iroh key; optionally wait for its loopback address."""
-    f = _fwd.get(key)
-    if not f or f["proc"].returncode is not None:
-        exe = iroh_exe()
-        if not exe:
-            raise RuntimeError("deck-iroh not found: install Deck's iroh tunnel on this PC")
-        proc = await asyncio.create_subprocess_exec(exe, "connect", key, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.DEVNULL, preexec_fn=_die_with_parent(),
-                                                    env={**os.environ, "HOME": str(config.HOME)}, **config.OWN_CONSOLE)
-        if config.WINDOWS:
-            _end_with_me(proc.pid)
-        f = _fwd[key] = {"url": None, "proc": proc, "task": None}
+    async with _fwd_locks.setdefault(key, asyncio.Lock()):
+        f = _fwd.get(key)
+        if not f or f["proc"].returncode is not None:
+            exe = iroh_exe()
+            if not exe:
+                raise RuntimeError("deck-iroh not found: install Deck's iroh tunnel on this PC")
+            proc = await asyncio.create_subprocess_exec(exe, "connect", key, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.DEVNULL, preexec_fn=_die_with_parent(),
+                                                        env={**os.environ, "HOME": str(config.HOME)}, **config.OWN_CONSOLE)
+            if config.WINDOWS:
+                _end_with_me(proc.pid)
+            f = _fwd[key] = {"url": None, "proc": proc, "task": None}
 
-        async def read_url() -> None:
-            if proc.stdout is None:
-                return
-            line = (await proc.stdout.readline()).decode("utf-8", "replace").strip()
-            if re.fullmatch(r"http://127\.0\.0\.1:\d+/?", line):
-                f["url"] = line.rstrip("/")
-            while await proc.stdout.read(4096):
-                pass
+            async def read_url() -> None:
+                if proc.stdout is None:
+                    return
+                line = (await proc.stdout.readline()).decode("utf-8", "replace").strip()
+                if re.fullmatch(r"http://127\.0\.0\.1:\d+/?", line):
+                    f["url"] = line.rstrip("/")
+                while await proc.stdout.read(4096):
+                    pass
 
-        f["task"] = asyncio.ensure_future(read_url())
+            f["task"] = asyncio.ensure_future(read_url())
     end = time.time() + wait
     while not f["url"] and time.time() < end and f["proc"].returncode is None:
         await asyncio.sleep(0.2)
@@ -129,14 +131,12 @@ async def forward(key: str, wait: float = 0) -> str | None:
 
 
 def inventory_keys(inv: dict[str, dict[str, Any]] | None = None) -> dict[str, str]:
-    """{name: iroh key} for the other inventory hosts that list one."""
     src = settings.inventory() if inv is None else inv
     return {n: str(h["iroh"]) for n, h in src.items()
             if n != config.HOST_NAME and re.fullmatch(r"[0-9a-f]{64}", str(h.get("iroh", "")))}
 
 
 def route(key: str) -> str | None:
-    """The forwarder's address while the host answers through it, else None (use its deck_url)."""
     url = (_fwd.get(key) or {}).get("url")
     return str(url) if url and _route.get(key, 0) >= ROUTE_OK else None
 
@@ -161,7 +161,6 @@ async def check(http: aiohttp.ClientSession, name: str, key: str) -> None:
 
 
 async def loop(_app: Any) -> None:
-    """Maintain forwarders and probe health for inventory hosts with an iroh key."""
     warned = False
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(force_close=True)) as probe:
         while True:
@@ -179,7 +178,7 @@ async def loop(_app: Any) -> None:
                 for key in set(_route) - want:
                     del _route[key]
                 await asyncio.gather(*(check(probe, n, k) for n, k in routed.items()))
-            except (OSError, aiohttp.ClientError, TimeoutError, RuntimeError, ValueError) as e:
+            except (OSError, aiohttp.ClientError, TimeoutError, RuntimeError, ValueError, KeyError, TypeError) as e:
                 print(f"links: {e!r}", flush=True)
             await asyncio.sleep(ROUTE_POLL)
 

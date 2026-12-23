@@ -1,6 +1,3 @@
-# One-time, as admin: two scheduled tasks that start / stop the TightVNC service (tvnserver), so Deck (no admin) runs
-# the VNC server only while a page streams the Screen tab, and sets the service to manual start. S4U: they run hidden,
-# without a stored password. Undo: vnc-setup.ps1 -remove (the service goes back to automatic start).
 param([switch]$remove, [string]$service = "tvnserver")
 foreach ($state in "on", "off") {
   $name = "Deck VNC $state"

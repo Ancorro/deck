@@ -1,34 +1,33 @@
 // @ts-check
-// Chat sessions: one ChatPane class for main and split chat, exhaustive chatEvent dispatch, IndexedDB cache.
 import {
   $, AGENT_NAME, api, closeSocket, copyText, dropDraft, fmtSize, getDraft, h, HOME_HOST, hostBase, hostOf, ICON,
-  icon, isDraft, popMenu, route, S, tint, toast, uiZoom, upsertSession, wide, wsPath,
+  icon, isDraft, popMenu, route, S, toast, uiZoom, upsertSession, wide, wsPath,
 } from "./01-core.js";
 import { placeHarness, saveState, sessionKey, setPane, syncToolbarVisibility } from "./02-prefs.js";
 import { materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
 import {
-  cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleChat2HistoryKey,
-  handleChat2PaletteKey, keepChat2Draft, migrateComposerKey, recordSentMessage, renderAttached, renderChat2Attached,
-  resetHistoryNav, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft, withAttachedFor,
+  attachItemsOf, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleHistoryKey,
+  handlePaletteKey, keepChat2Draft, migrateComposerKey, recordSentMessage, renderAttached, renderChat2Attached,
+  resetHistoryNav, sessionAttaches, stopChat2Dictation, updatePalette, useChat2Draft, withAttachedFor,
   withMentions,
 } from "./09-composer.js";
-import { loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
+import { copyTurn, loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
 import { hostLabel } from "./13-settings.js";
 
 /** @typedef {{ model: string; context: string[]; limits: string[]; cost: string[]; other: string[]; mode: string; folder: string; host: string; limitKey: string; limitsUpdated: boolean }} StatusInfo */
-/** @typedef {HTMLElement & { _atEnd?: boolean; _w?: number; _h?: number; _hot?: string; _scrollRaf?: number; _scrollTarget?: number | null; _raw?: string; _user?: boolean; blocks?: Block[] }} ChatEl */
+/** @typedef {HTMLElement & { _atEnd?: boolean; _w?: number; _h?: number; _hot?: string; _scrollRaf?: number; _scrollTarget?: number | null; _raw?: string; _user?: boolean; blocks?: Block[]; _lazyArgs?: Record<string, unknown>; _lazyOut?: string }} ChatEl */
 
 /** @param {Session[]} list */
 function noteChats(list) { S.chatNames = new Set(list.filter((s) => s.chat).map((s) => s.name)); }
 
-// ---- status bar formatting & quota pool sharing ----
 const STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"];
 /** @type {Record<string, string>} */
 const MODE_LABELS = {
   bypassPermissions: "Bypass permissions", bypass: "Bypass permissions", "danger-full-access": "Skip permissions",
+  "agent-full-access": "Skip permissions", agent: "Auto review",
   yolo: "Skip permissions", acceptEdits: "Accept edits", "accept-edits": "Accept edits", edits: "Accept edits",
   auto: "Auto", ask: "Ask", manual: "Ask", "on-request": "Ask", untrusted: "Ask all",
   "workspace-write": "Workspace write", "read-only": "Read-only", dontAsk: "Don't ask", build: "Build", plan: "Plan", default: "Ask",
@@ -36,6 +35,7 @@ const MODE_LABELS = {
 /** @type {Record<string, string>} */
 const EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 const EFFORT_RE = /^(?:off|minimal|low|medium|high|xhigh|max)$/i;
+const MODEL_EFFORT_SUFFIX_RE = /^(?:(.+?)-(off|minimal|low|medium|high|xhigh|max)|(.+?)\s+\((off|minimal|low|medium|high|xhigh|max)\))$/i;
 
 /** @param {string} p */
 function fullStatusPart(p) {
@@ -96,7 +96,7 @@ function statusBucket(p) {
 function sessionLocation(sessName) {
   const s = sessName ? S.sessions.find((x) => x.name === sessName) : null;
   if (!s) return { host: "", folder: "" };
-  const p = s.project || s.cwd || "";
+  const p = s.folder || s.cwd || s.project || "";
   return { host: s.host ? String(hostLabel(s.host)) : "", folder: p ? p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "" : "" };
 }
 
@@ -117,10 +117,12 @@ function prettyModelLabel(raw) {
   const s = String(raw || "").trim();
   if (!s) return "Model";
   const base = s.includes("/") ? s.split("/").pop() || s : s;
-  if (/\s/.test(base) && /[A-Z]/.test(base)) return base;
-  return base.replace(/[-_]+/g, " ").replace(/\b(gpt)\b/gi, "GPT")
-    .replace(/\b(o[1-9]\w*)\b/gi, (m) => m.toLowerCase()).replace(/\b(xhigh)\b/gi, "XHigh")
-    .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  const nice = /\s/.test(base) && /[A-Z]/.test(base)
+    ? base
+    : base.replace(/[-_]+/g, " ").replace(/\b(gpt)\b/gi, "GPT")
+      .replace(/\b(o[1-9]\w*)\b/gi, (m) => m.toLowerCase()).replace(/\b(xhigh)\b/gi, "XHigh")
+      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  return nice.replace(/^Gemini(?:\s+Pro)?\s+(Orchestrator\b.*)$/i, "$1");
 }
 
 /** @param {string[] | undefined} list */
@@ -146,35 +148,77 @@ function formatCustomStatus(info, fmt) {
   return text ? [{ text, cls: "" }] : [];
 }
 
+/** @typedef {{ model?: boolean; mode?: boolean; folder?: boolean; effort?: boolean; planner?: boolean; executor?: boolean }} ToolbarShown */
+/** @param {Element | null | undefined} el */
+const toolbarBtnVisible = (el) => Boolean(el && !(/** @type {HTMLElement} */ (el)).hidden && !el.classList?.contains("mobhide"));
+
+/** @param {HTMLElement | null} msgbar @returns {ToolbarShown} */
+function toolbarShownKeys(msgbar) {
+  if (!msgbar || typeof msgbar.querySelector !== "function") return {};
+  return {
+    model: toolbarBtnVisible(msgbar.querySelector('button[data-cmd="/model"]')),
+    mode: toolbarBtnVisible(msgbar.querySelector('button[data-cmd="/mode"]')),
+    folder: toolbarBtnVisible(msgbar.querySelector(".folderbtn")),
+    effort: toolbarBtnVisible(msgbar.querySelector('button[data-cmd="/effort"]')),
+    planner: toolbarBtnVisible(msgbar.querySelector('button[data-cmd="/planner"]')),
+    executor: toolbarBtnVisible(msgbar.querySelector('button[data-cmd="/executor"]')),
+  };
+}
+
+/** @param {string} text @param {ToolbarShown} skip */
+function isRedundantOther(text, skip) {
+  if (skip.effort && EFFORT_RE.test(text)) return true;
+  if (skip.planner && /^Planner:\s*/i.test(text)) return true;
+  return Boolean(skip.executor && /^Executor:\s*/i.test(text));
+}
+
 const LIST_STATUS_KEYS = new Set(["context", "limits", "cost", "other"]);
-/** @param {StatusInfo} info @param {string} key @returns {{ text: string; cls: string }[]} */
-function statusFieldItems(info, key) {
-  if (key === "model" || key === "mode") return info[key] ? [{ text: info[key], cls: key }] : [];
-  if (key === "folder" || key === "host") return info[key] ? [{ text: info[key], cls: "" }] : [];
-  if (LIST_STATUS_KEYS.has(key)) return info[/** @type {"context" | "limits" | "cost" | "other"} */ (key)].filter(Boolean).map((text) => ({ text, cls: "" }));
+const TEXT_STATUS_KEYS = new Set(["model", "mode", "folder", "host"]);
+/** @param {StatusInfo} info @param {string} key @param {ToolbarShown} skip @returns {{ text: string; cls: string }[]} */
+function statusFieldItems(info, key, skip) {
+  if (TEXT_STATUS_KEYS.has(key)) {
+    const text = info[/** @type {"model" | "mode" | "folder" | "host"} */ (key)];
+    const shown = key !== "host" && skip[/** @type {"model" | "mode" | "folder"} */ (key)];
+    return text && !shown ? [{ text, cls: key === "model" || key === "mode" ? key : "" }] : [];
+  }
+  if (LIST_STATUS_KEYS.has(key)) {
+    const vals = info[/** @type {"context" | "limits" | "cost" | "other"} */ (key)].filter(Boolean);
+    const kept = key === "other" ? vals.filter((t) => !isRedundantOther(t, skip)) : vals;
+    return kept.map((text) => ({ text, cls: "" }));
+  }
   return [];
 }
 
-/** @param {StatusInfo} info */
-function buildStatusItems(info) {
+/** @param {StatusInfo} info @param {ToolbarShown} [skip] */
+function buildStatusItems(info, skip = {}) {
   const fmt = (S.prefs.statusfmt || "").trim();
   if (fmt) return formatCustomStatus(info, fmt);
   const enabled = Array.isArray(S.prefs.statusitems) ? S.prefs.statusitems : STATUS_DEFAULTS;
-  return enabled.flatMap((k) => statusFieldItems(info, k));
+  return enabled.flatMap((k) => statusFieldItems(info, k, skip));
+}
+
+/** @param {string} raw @param {string | null} target */
+function trailingEffort(raw, target) {
+  const words = raw.split(/\s+/), lastWord = words[words.length - 1] || "";
+  const isClaude = S.sessions.find((x) => x.name === target)?.type === "claude";
+  return isClaude && words.length > 1 && EFFORT_RE.test(lastWord) ? lastWord : "";
+}
+
+/** @param {string} raw */
+function splitEffortSuffix(raw) {
+  const m = /orchestrator/i.test(raw) ? null : MODEL_EFFORT_SUFFIX_RE.exec(raw);
+  return m && { base: (m[1] || m[3] || raw).trim(), effort: m[2] || m[4] || "" };
 }
 
 /** @param {StatusInfo | null} info @param {string | null} target */
 function resolveEffortVal(info, target) {
   if (!info) return { effortVal: "", modelBase: "" };
-  const effortIdx = info.other.findIndex((p) => EFFORT_RE.test(p));
-  const words = info.model.trim().split(/\s+/);
-  const isClaude = S.sessions.find((x) => x.name === target)?.type === "claude";
-  const lastWord = words[words.length - 1] || "";
-  const inModel = isClaude && effortIdx < 0 && words.length > 1 && EFFORT_RE.test(lastWord) ? lastWord : "";
-  return {
-    effortVal: effortIdx >= 0 ? info.other[effortIdx] : inModel,
-    modelBase: inModel ? words.slice(0, -1).join(" ") : info.model,
-  };
+  const listed = info.other.find((p) => EFFORT_RE.test(p));
+  const raw = info.model.trim();
+  const suffix = splitEffortSuffix(raw);
+  if (suffix) return { effortVal: listed ?? suffix.effort, modelBase: suffix.base };
+  const inModel = listed === undefined ? trailingEffort(raw, target) : "";
+  return { effortVal: listed ?? inModel, modelBase: inModel ? raw.split(/\s+/).slice(0, -1).join(" ") : raw };
 }
 
 /** @param {StatusInfo | null} info @param {string} effortVal */
@@ -186,7 +230,7 @@ const hasRingDetails = (info, effortVal) => Boolean(info && (
 /** @param {HTMLElement | null} ring @param {StatusInfo | null} info @param {string} effortVal */
 function applyStatusRing(ring, info, effortVal) {
   if (!ring) return;
-  ring.hidden = !hasRingDetails(info, effortVal) || S.prefs.statusbar === false;
+  ring.hidden = !hasRingDetails(info, effortVal);
   if (ring.hidden || !info) return;
   const pct = parseContextPct(info.context), circ = 2 * Math.PI * 7.5;
   const fill = pct == null ? 0.08 : Math.max(0.04, pct / 100);
@@ -202,26 +246,67 @@ function applyStatusRing(ring, info, effortVal) {
 function setCmdBtn(btn, text, title, raw = null) {
   if (!btn) return;
   if (raw !== null) btn.dataset.raw = raw;
-  btn.textContent = text;
+  const cur = btn.firstElementChild;
+  if (cur?.classList?.contains("mbtxt")) cur.textContent = text;
+  else if (typeof btn.replaceChildren === "function") btn.replaceChildren(h("span", { class: "mbtxt" }, text));
+  else btn.textContent = text;
   btn.title = title;
 }
 
 /** @param {string} effortVal */
 const effortDisplay = (effortVal) => EFFORT_LABELS[effortVal.toLowerCase()] || (effortVal ? effortVal[0].toUpperCase() + effortVal.slice(1) : "Effort");
 
-/** @param {StatusInfo | null} info @param {{ msgbar: HTMLElement | null; ring: HTMLElement | null; target: string | null }} els */
-function applyStatusButtons(info, { msgbar, ring, target }) {
+/** @param {StatusInfo | null} info @param {RegExp} re */
+const roleStatusVal = (info, re) => {
+  const hit = info?.other.find((p) => re.test(p));
+  return hit ? hit.replace(re, "").trim() : "";
+};
+
+/** @param {Session | null | undefined} s */
+function folderPathOf(s) {
+  if (!s) return S.prefs.folder || "~/work";
+  return s.folder || s.cwd || s.project || S.prefs.folder || "~/work";
+}
+
+/** @param {Session | null | undefined} s @param {string} shown @param {boolean} wt */
+function folderTitle(s, shown, wt) {
+  if (!s?.draft) return `Folder: ${shown} — click to change project folder or start a new chat elsewhere`;
+  return `Folder: ${shown}${wt ? " (new Git worktree)" : ""} — click to change before starting`;
+}
+
+/** @param {HTMLElement | null} btn @param {string | null} target */
+function applyFolderButton(btn, target) {
+  if (!btn) return;
+  const s = target ? S.sessions.find((x) => x.name === target) : null;
+  const shown = folderPathOf(s);
+  const leaf = shown.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || shown;
+  const wt = Boolean(s?.draft && s.worktree);
+  setCmdBtn(btn, wt ? `${leaf} (wt)` : leaf, folderTitle(s, shown, wt));
+  btn.classList.toggle("picked", Boolean(s?.draft && (s.cwd || s.worktree)));
+}
+
+/** @param {HTMLElement} msgbar @param {StatusInfo | null} info @param {"Planner" | "Executor"} role @param {string} short */
+function applyRoleButton(msgbar, info, role, short) {
+  const cmd = role.toLowerCase(), val = roleStatusVal(info, new RegExp(`^${role}:\\s*`, "i"));
+  const unset = info ? `${short}: Default` : role;
+  setCmdBtn(msgbar.querySelector(`button[data-cmd="/${cmd}"]`), val ? `${short}: ${val}` : unset, val ? `${role}: ${val}` : `Choose ${cmd} model`, val);
+}
+
+/** @param {StatusInfo | null} info @param {{ msgbar: HTMLElement | null; ring: HTMLElement | null; folderBtn: HTMLElement | null; target: string | null }} els */
+function applyStatusButtons(info, { msgbar, ring, folderBtn, target }) {
   const { effortVal, modelBase } = resolveEffortVal(info, target);
   const rawModel = info?.model || "", rawMode = info?.mode || "", eff = effortDisplay(effortVal);
   if (msgbar) {
     setCmdBtn(msgbar.querySelector('button[data-cmd="/model"]'), prettyModelLabel(modelBase), rawModel ? `Model: ${rawModel}` : "Choose model", rawModel);
     setCmdBtn(msgbar.querySelector('button[data-cmd="/effort"]'), eff, effortVal ? `Effort: ${eff}` : "Choose effort", effortVal);
+    applyRoleButton(msgbar, info, "Planner", "Plan");
+    applyRoleButton(msgbar, info, "Executor", "Exec");
     setCmdBtn(msgbar.querySelector('button[data-cmd="/mode"]'), rawMode || "Mode", rawMode ? `Permission mode: ${rawMode}` : "Choose permission mode");
   }
+  applyFolderButton(folderBtn, target);
   applyStatusRing(ring, info, effortVal);
 }
 
-// ---- scroll helpers & unified ChatPane class ----
 /** @type {Map<string, ChatView>} */
 const chatCache = new Map();
 const CHAT_KEEP = 4;
@@ -269,9 +354,9 @@ class ChatPane {
   barEl() { return $(this.id === "main" ? "#agentbar" : "#chat2bar"); }
   msgbarEl() { return $(this.id === "main" ? "#msgbar" : "#chat2say .msgbar"); }
   ringEl() { return $(this.id === "main" ? "#statusring" : "#chat2statusring"); }
+  folderEl() { return $(this.id === "main" ? "#folderbtn" : "#chat2folderbtn"); }
   sayEl() { return $(this.id === "main" ? "#say" : "#chat2say"); }
   stopEl() { return $(this.id === "main" ? "#stopbtn" : "#chat2stop"); }
-  workingEl() { return this.id === "chat2" ? $("#chat2working") : null; }
   targetName() { return this.id === "main" ? S.attached : this.name; }
 
   syncToLatest() {
@@ -281,7 +366,7 @@ class ChatPane {
 
   syncWorking() {
     const working = Boolean(this.view?.working);
-    const w = this.workingEl(), stop = this.stopEl();
+    const w = this.id === "chat2" ? $("#chat2working") : null, stop = this.stopEl();
     if (w) w.hidden = !working;
     if (stop) stop.hidden = !working;
     this.sayEl()?.classList.toggle("working", working);
@@ -296,13 +381,18 @@ class ChatPane {
     syncToolbarVisibility(msgbar.querySelectorAll(".chatonly:not(.statusring)"), Boolean(this.view), curType, isOrch);
   }
 
+  toolbarRepeatsStatus() {
+    if (!wide.matches) return false;
+    return this.id === "chat2" || (Boolean($("#term")?.classList.contains("chat")) && !$("#say")?.hidden);
+  }
+
   /** @param {HTMLElement} bar @param {StatusInfo | null} info */
   paintStatusBar(bar, info) {
     bar.dataset.model = info?.model || "";
-    const items = info && S.prefs.statusbar !== false ? buildStatusItems(info) : [];
+    const skip = this.toolbarRepeatsStatus() ? toolbarShownKeys(this.msgbarEl()) : {};
+    const items = info && S.prefs.statusbar !== false ? buildStatusItems(info, skip) : [];
     bar.hidden = !items.length;
     if (items.length) bar.replaceChildren(...items.map((x) => h("span", { class: x.cls ? `fpart ${x.cls}` : "fpart" }, x.text)));
-    if (this.id === "main") placeHarness();
   }
 
   /** @param {EventOf<"status"> | null} ev */
@@ -310,8 +400,8 @@ class ChatPane {
     const target = this.targetName(), active = this.id === "main" || Boolean(this.view);
     const info = ev && active ? classifyStatus(ev, target) : null;
     this.lastStatusInfo = info;
-    applyStatusButtons(info, { msgbar: this.msgbarEl(), ring: this.ringEl(), target });
-    if (this.id === "chat2") this.syncToolbar();
+    applyStatusButtons(info, { msgbar: this.msgbarEl(), ring: this.ringEl(), folderBtn: this.folderEl(), target });
+    this.syncToolbar();
     const bar = this.barEl();
     if (bar) this.paintStatusBar(bar, info);
   }
@@ -351,11 +441,6 @@ const ALL_PANES = [mainPane, sidePane];
 
 /** @param {ChatView | null} [v] */
 const statusInfo = (v = null) => (v && v === sidePane.view ? sidePane.lastStatusInfo : mainPane.lastStatusInfo);
-/** @param {EventOf<"status"> | null} ev */
-const renderStatusBar = (ev) => mainPane.renderStatus(ev);
-/** @param {EventOf<"status"> | null} ev */
-const renderChat2Status = (ev) => sidePane.renderStatus(ev);
-
 function refreshStatusBar() {
   const v = chatShown();
   if (v?.lastStatus) mainPane.renderStatus(v.lastStatus);
@@ -430,10 +515,7 @@ function chatViewFor(name) {
       h("span", { class: "chatspin" }, h("i", { class: "dot", "aria-hidden": "true" }), h("span", { class: "spintext" }, "Working…")),
       h("button", {
         type: "button",
-        onclick: () => {
-          if (v?.socket?.readyState !== 1) { toast("Chat not connected yet"); return; }
-          v.socket.send(JSON.stringify({ t: "abort" }));
-        },
+        onclick: () => { sendConnected(v, { t: "abort" }); },
       }, "Stop"));
     v = {
       name, box, status, stepsEl: h("div", { class: "chatsteps", hidden: "" }),
@@ -507,8 +589,7 @@ function mountMainView(name) {
   chatShell = true;
   $("#term")?.classList.add("chat");
   mountMainShell(v);
-  if (v.lastStatus) mainPane.renderStatus(v.lastStatus);
-  else { const bar = $("#agentbar"); if (bar) bar.hidden = true; }
+  mainPane.renderStatus(v.lastStatus || null);
   mainPane.syncWorking(); renderLiveSteps(v); renderBtw(v); renderAttached();
   const say = $("#say"); if (say) say.hidden = false;
   placeHarness(); void loadShelf(); renderProjBar(); refreshBars(false);
@@ -522,7 +603,6 @@ function attachChat(name) {
   connectChat(name);
 }
 
-// ---- IndexedDB offline chat cache ----
 const chatStore = (() => {
   /** @type {Promise<IDBDatabase> | null} */
   let db = null;
@@ -591,17 +671,30 @@ async function pruneChatCopies() {
   for (const k of await chatStore.keys()) if (answered.has(hostOf(k)) && !live.has(k)) void chatStore.del(k);
 }
 
-// ---- optimistic sending, drafts & socket connection ----
+/** @param {Session} d @param {string} model */
+function draftEffort(d, model) {
+  if (d.effort) return d.effort;
+  return MODEL_EFFORT_SUFFIX_RE.test(model) ? "" : S.prefs.effort?.[d.type] || "";
+}
+
+/** @param {Session} d @param {string} model @returns {EventOf<"status">} */
+function draftStatusEvent(d, model) {
+  const isOrch = d.type === "agy" && /orchestrator/i.test(model);
+  const effort = isOrch ? "" : draftEffort(d, model);
+  const label = model || AGENT_NAME[d.type] || d.type;
+  /** @type {EventOf<"status">} */
+  const ev = { t: "status", parts: effort ? [label, effort] : [label], ...(isOrch ? { orchestrator: true } : {}) };
+  if (d.type && d.type !== "pi") ev.mode = S.prefs.yolo ? "yolo" : "ask";
+  return ev;
+}
+
 /** @param {string} name */
 function renderDraftStatus(name) {
   const d = getDraft(name);
   if (!d) return;
-  const label = d.model || AGENT_NAME[d.type] || d.type;
-  /** @type {EventOf<"status">} */
-  const ev = { t: "status", parts: d.effort ? [label, d.effort] : [label] };
-  if (d.type && d.type !== "pi") ev.mode = S.prefs.yolo ? "yolo" : "ask";
+  const ev = draftStatusEvent(d, d.model || S.prefs.model?.[d.type] || "");
   const v = chatCache.get(name);
-  if (v) v.lastStatus = ev;
+  if (v) { v.lastStatus = ev; v.orchestrator = Boolean(ev.orchestrator); }
   ALL_PANES.filter((p) => p.view?.name === name).forEach((p) => p.renderStatus(ev));
 }
 
@@ -629,6 +722,13 @@ function setOptimisticWorking(v, on) {
 function flushChatOutbox(v) {
   if (!v?.outbox.length || v.socket?.readyState !== 1) return;
   while (v.outbox.length && v.socket.readyState === 1) v.socket.send(JSON.stringify(v.outbox.shift()));
+}
+
+/** @param {ChatView | null | undefined} v @param {OutMsg} msg */
+function sendConnected(v, msg) {
+  if (v?.socket?.readyState !== 1) { toast("Chat not connected yet"); return false; }
+  v.socket.send(JSON.stringify(msg));
+  return true;
 }
 
 /** @param {ChatView | null} v @param {OutMsg} payload */
@@ -711,7 +811,6 @@ function connectChat(name) {
   openChatSocket(v, name);
 }
 
-// ---- rendering: blocks, diffs, tools, steps, /btw, exhaustive chatEvent ----
 let chatBatch = false;
 /** @type {Set<ChatEl> | null} */
 let liveDirty = null;
@@ -757,18 +856,24 @@ function pinQueuedToEnd(b) {
   for (const q of b.querySelectorAll(".cqueued")) if (q !== b.lastElementChild) b.append(q);
 }
 
+/** @param {ChatView} v @param {ChatEvent[]} evs @param {boolean} shown */
+function syncBatchBars(v, evs, shown) {
+  if (!shown) return;
+  if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars(true, v);
+  else if (v.turn) turnBar(v.turn, v);
+}
+
 /** @param {ChatView} v @param {ChatEvent[]} evs @param {ReturnType<typeof trackBatchSeen>} idx @param {{ shown: boolean; stick: boolean }} opts */
 function finishChatBatch(v, evs, idx, { shown, stick }) {
   const b = /** @type {ChatEl} */ (v.box);
+  if (v.turn) finalizeTurnActs(v, v.turn);
   pinQueuedToEnd(b);
   if (idx.hasState) { paneOfView(v)?.syncWorking(); renderLiveSteps(v); }
   if (evs.some((ev) => BTW_EVENTS.has(ev.t))) renderBtw(v);
   foldOldSteps(b);
-  if (!shown) return;
-  if (evs.length > 20 || evs.some((ev) => ev.t === "clear")) refreshBars(true, v);
-  else if (v.turn) turnBar(v.turn, v);
-  if (stick) chatToEnd(b);
-  paneOfView(v)?.syncToLatest();
+  syncBatchBars(v, evs, shown);
+  if (shown && stick) chatToEnd(b);
+  if (shown) paneOfView(v)?.syncToLatest();
 }
 
 /** @param {ChatView} v @param {string} data @param {boolean} shown */
@@ -953,7 +1058,7 @@ function chatFile(v, b) {
 /** @param {string} text */
 function thinkBlock(text) {
   return S.prefs.thinkopen
-    ? h("div", { class: "cthink" }, h("span", { class: "cthinkhd" }, "Thinking"), h("div", {}, text))
+    ? h("div", { class: "cthink" }, h("div", {}, text))
     : h("details", { class: "cthink" }, h("summary", {}, "Thinking"), h("div", {}, text));
 }
 
@@ -1069,42 +1174,89 @@ function mergeConsecutiveThinks(blocks) {
   return out;
 }
 
-/** @param {HTMLElement} el @param {HTMLElement} old @param {HTMLElement} cout */
-function copyOldToolState(el, old, cout) {
-  const o = /** @type {HTMLElement | null} */ (old.querySelector(".cout"));
-  if (o) setToolOut(cout, o.dataset.raw ?? o.textContent ?? "");
+/** @param {HTMLElement} el @param {string} out */
+function setToolOutput(el, out) {
+  const cout = /** @type {ChatEl | null} */ (el.querySelector(".cout"));
+  if (!cout) return;
+  if (el instanceof HTMLDetailsElement && !el.open) {
+    cout.dataset.raw = out;
+    cout._lazyOut = out;
+    return;
+  }
+  delete cout._lazyOut;
+  setToolOut(cout, out);
+}
+
+/** @param {HTMLElement} raw */
+function hydrateTool(raw) {
+  const el = /** @type {ChatEl} */ (raw);
+  const cout = /** @type {ChatEl | null} */ (el.querySelector(".cout"));
+  if (el._lazyArgs !== undefined) {
+    const args = el._lazyArgs;
+    delete el._lazyArgs;
+    const nodes = toolBody(args);
+    if (cout) for (const node of nodes) el.insertBefore(node, cout);
+    else el.append(...nodes);
+  }
+  if (cout && cout._lazyOut !== undefined) {
+    const out = cout._lazyOut;
+    delete cout._lazyOut;
+    setToolOut(cout, out);
+  }
+}
+
+/** @param {HTMLElement} el @param {HTMLElement} old */
+function copyOldToolState(el, old) {
   el.className = old.className;
   if (el instanceof HTMLDetailsElement && old instanceof HTMLDetailsElement) el.open = old.open;
+  const o = /** @type {ChatEl | null} */ (old.querySelector(".cout"));
+  if (o) setToolOutput(el, o.dataset.raw ?? o.textContent ?? "");
+  if (el instanceof HTMLDetailsElement && el.open) hydrateTool(el);
 }
 
 /** @param {ChatView} v @param {string} id @param {HTMLElement} el */
 function restoreToolOutput(v, id, el) {
-  const cout = /** @type {HTMLElement | null} */ (el.querySelector(".cout"));
-  if (!cout) return;
+  if (!el.querySelector(".cout")) return;
   const old = v.tools.get(id);
-  if (old) { copyOldToolState(el, old, cout); return; }
+  if (old) { copyOldToolState(el, old); return; }
   const done = v.outs?.get(id);
   if (!done) return;
   v.outs?.delete(id);
-  setToolOut(cout, done.out || "(no output)");
+  setToolOutput(el, done.out || "(no output)");
   el.classList.toggle("err", Boolean(done.err));
 }
 
 /** @param {string} name @param {Record<string, unknown>} args */
 function toolDetailsEl(name, args) {
   const desc = cmdOf(args) ? (pickStr(args, ["description", "toolSummary"])?.trim() || "") : "";
-  return h("details", { class: "ctool" }, h("summary", {}, h("b", {}, name), " ",
-    h("span", { class: desc ? "carg cmd" : "carg" }, toolArg(args)), desc ? h("span", { class: "cdesc" }, desc) : ""),
-  ...toolBody(args), h("pre", { class: "cout" }));
+  const el = /** @type {ChatEl & HTMLDetailsElement} */ (h("details", { class: "ctool" },
+    h("summary", {}, h("b", {}, name), " ",
+      h("span", { class: desc ? "carg cmd" : "carg" }, toolArg(args)), desc ? h("span", { class: "cdesc" }, desc) : ""),
+    h("pre", { class: "cout" })));
+  el._lazyArgs = args;
+  el.addEventListener("toggle", () => { if (el.open) hydrateTool(el); });
+  return el;
+}
+
+/** @param {string} text */
+function proseEl(text) {
+  const el = h("div", { class: "cprose" });
+  el.innerHTML = String(chatMarkdown(text));
+  return el;
 }
 
 /** @param {ChatView} v @param {Extract<Block, { kind: "tool" }>} b */
 function toolBlock(v, b) {
   const args = b.args || {}, sent = sentTo(args, hostOf(v.name));
+  const sentBody = sent?.text ? proseEl(sent.text) : h("span", {}, "(message in the command)");
   const el = sent
-    ? h("div", { class: "csent" }, peerLine("To", sent.to), h("span", {}, sent.text || "(message in the command)"), h("pre", { class: "cout" }))
+    ? h("div", { class: "csent" }, peerLine("To", sent.to), sentBody, h("pre", { class: "cout" }))
     : toolDetailsEl(b.name, args);
-  if (!sent && notesChange(args)) { el.classList.add("cnotes"); /** @type {HTMLDetailsElement} */ (el).open = Boolean(S.prefs.notesopen); }
+  if (!sent && notesChange(args)) {
+    el.classList.add("cnotes");
+    /** @type {HTMLDetailsElement} */ (el).open = Boolean(S.prefs.notesopen);
+    if (/** @type {HTMLDetailsElement} */ (el).open) hydrateTool(el);
+  }
   restoreToolOutput(v, b.id, el);
   v.tools.set(b.id, el);
   return el;
@@ -1113,7 +1265,7 @@ function toolBlock(v, b) {
 /** @param {ChatView} v @param {Block} b */
 function chatBlock(v, b) {
   switch (b.kind) {
-    case "text": { const el = h("div", { class: "cprose" }); el.innerHTML = String(chatMarkdown(b.text)); return el; }
+    case "text": return proseEl(b.text);
     case "think": return thinkBlock(b.text);
     case "file": return chatFile(v, b);
     case "steps": return stepsWidget(Array.isArray(b.items) ? b.items : [], { open: true });
@@ -1169,16 +1321,24 @@ function chatFailure(v, text) {
 
 /** @param {ChatEl} blk */
 function renderLiveProse(blk) {
-  const openFolds = new Set([...blk.querySelectorAll("details.cfold[open] > summary")].map((s) => s.textContent || ""));
+  const reopenFolds = keepOpenFolds(blk);
   blk.innerHTML = String(chatMarkdown(blk._raw || "", { live: true }));
-  if (!openFolds.size) return;
-  blk.querySelectorAll("details.cfold").forEach((d) => {
-    const key = d.querySelector("summary")?.textContent || "";
-    if (key && openFolds.has(key)) /** @type {HTMLDetailsElement} */ (d).open = true;
-  });
+  reopenFolds();
 }
 
-// ---- /btw overlay ----
+/** Call before redrawing `el`; the returned function reopens the folds that were open.
+ *  @param {HTMLElement} el */
+function keepOpenFolds(el) {
+  const open = new Set([...el.querySelectorAll("details.cfold[open] > summary")].map((s) => s.textContent || ""));
+  return () => {
+    if (!open.size) return;
+    el.querySelectorAll("details.cfold").forEach((d) => {
+      const key = d.querySelector("summary")?.textContent || "";
+      if (key && open.has(key)) /** @type {HTMLDetailsElement} */ (d).open = true;
+    });
+  };
+}
+
 /** @param {ChatView} v @param {BtwItem} item */
 function btwPrimaryAction(v, item) {
   if (item.status === "working") {
@@ -1260,7 +1420,6 @@ function dismissOpenBtw() {
   return false;
 }
 
-// ---- exhaustive ChatEvent handler table ----
 /** @param {EventOf<"ask">} ev @param {(v: AnswerValue, shown: string) => void} answer */
 function askOtherControls(ev, answer) {
   const hasOpts = Array.isArray(ev.options) && ev.options.length > 0;
@@ -1281,9 +1440,7 @@ function askOtherControls(ev, answer) {
 function handleAsk(v, ev) {
   /** @param {AnswerValue} value @param {string} shown */
   const answer = (value, shown) => {
-    if (v.socket?.readyState !== 1) { toast("Chat not connected yet"); return; }
-    v.socket.send(JSON.stringify({ t: "answer", id: ev.id, value }));
-    askDone(card, shown);
+    if (sendConnected(v, { t: "answer", id: ev.id, value })) askDone(card, shown);
   };
   const title = h("div", { class: "cprose" });
   title.innerHTML = String(chatMarkdown(ev.title));
@@ -1312,11 +1469,8 @@ function handleAsk(v, ev) {
 /** @param {ChatView} v @param {string} text */
 function editQueuedInPane(v, text) {
   if (v === sidePane.view) {
-    const inp = /** @type {HTMLTextAreaElement | null} */ ($("#chat2msg"));
-    if (!inp) return;
-    resetHistoryNav("chat2");
-    inp.value = [text, inp.value].filter(Boolean).join("\n");
-    fitMsg(inp); syncChat2HasText(); inp.focus();
+    const inp = chat2Box();
+    if (inp) putInChat2Box(inp, [text, inp.value].filter(Boolean).join("\n"));
     return;
   }
   const msg = /** @type {HTMLTextAreaElement | null} */ ($("#msg"));
@@ -1325,6 +1479,11 @@ function editQueuedInPane(v, text) {
 
 /** @param {string | undefined} s */
 const flatText = (s) => String(s || "").replace(/\s+/g, " ").trim();
+
+/** @param {Element[]} waiting */
+function disableQueuedActions(waiting) {
+  waiting.forEach((q) => q.querySelectorAll(".qacts button").forEach((b) => { /** @type {HTMLButtonElement} */ (b).disabled = true; }));
+}
 
 /** @param {EventOf<"queued">["keys"]} raw */
 function queuedKeys(raw) {
@@ -1340,7 +1499,7 @@ function queuedActions(v, ev, keys) {
     type: "button", ...(label === "Send now" ? { class: "qnow", title: "Ctrl+Enter" } : {}),
     onclick: () => {
       if (v.socket?.readyState !== 1) { toast("Chat not connected yet"); return; }
-      waiting().forEach((q) => q.querySelectorAll(".qacts button").forEach((b) => { /** @type {HTMLButtonElement} */ (b).disabled = true; }));
+      disableQueuedActions(waiting());
       then();
     },
   }, label);
@@ -1365,15 +1524,23 @@ function dropLocalSending(v, qtxt) {
   }
 }
 
+/** @param {EventOf<"queued">} ev @param {string} qSaid @param {string} qRest @param {HTMLElement[]} acts */
+function queuedBubble(ev, qSaid, qRest, acts) {
+  const from = ev.from || "";
+  const body = from ? proseEl(qSaid) : h("span", {}, qSaid);
+  const attrs = {
+    class: `cmsg user cqueued csending${from ? " cpeer" : ""}`, "data-id": ev.id,
+    "data-raw": ev.text, ...(from ? { "data-from": from } : {}),
+  };
+  return h("div", attrs, body, attachedFold(qRest), from ? peerLine("From", from) : "", h("div", { class: "qacts" }, ...acts));
+}
+
 /** @param {ChatView} v @param {EventOf<"queued">} ev */
 function handleQueued(v, ev) {
   const keys = queuedKeys(ev.keys), acts = queuedActions(v, ev, keys);
   const stripped = stripMentionNote(ev.text), [qSaid, qRest] = splitAttached(stripped);
   dropLocalSending(v, flatText(stripped));
-  v.box.append(h("div", {
-    class: `cmsg user cqueued csending${ev.from ? " cpeer" : ""}`, "data-id": ev.id,
-    "data-raw": ev.text, ...(ev.from ? { "data-from": ev.from } : {}),
-  }, h("span", {}, qSaid), attachedFold(qRest), ev.from ? peerLine("From", ev.from) : "", h("div", { class: "qacts" }, ...acts)));
+  v.box.append(queuedBubble(ev, qSaid, qRest, acts));
   const due = !ev.from && keys.includes("sendnow") && sendNowNext?.name === v.name && Date.now() - sendNowNext.at < 10e3;
   if (due && !chatBatch) { sendNowNext = null; sendWaitingNow(v); }
 }
@@ -1396,7 +1563,7 @@ function handleUser(v, ev) {
     const clean = String(cleanHistoryText(ev.text) || "");
     if (clean && v.userHistory[v.userHistory.length - 1] !== clean) v.userHistory.push(clean);
   }
-  v.box.append(userBubble(ev.text, ev.ts, peerFrom));
+  v.box.append(userBubble(ev.text, ev.ts, peerFrom, ev.raw || ""));
   if (ev.raw) v.box.append(debugBlock("as the agent got it", ev.raw, true));
 }
 
@@ -1423,10 +1590,10 @@ function handleMsg(v, ev) {
   const el = chatMsg(v, ev.m);
   if (!ev.blocks) return;
   const openThinks = new Set([...el.querySelectorAll("details.cthink")].map((d, i) => (/** @type {HTMLDetailsElement} */ (d).open ? i : -1)).filter((i) => i >= 0));
-  const openFolds = new Set([...el.querySelectorAll("details.cfold[open] > summary")].map((s) => s.textContent || ""));
+  const reopenFolds = keepOpenFolds(el);
   el.replaceChildren(...mergeConsecutiveThinks(ev.blocks).map((b) => chatBlock(v, b)));
-  el.querySelectorAll("details.cthink").forEach((d, i) => { if (openThinks.has(i)) /** @type {HTMLDetailsElement} */ (d).open = true; });
-  el.querySelectorAll("details.cfold").forEach((d) => { const k = d.querySelector("summary")?.textContent || ""; if (k && openFolds.has(k)) /** @type {HTMLDetailsElement} */ (d).open = true; });
+  reopenFolds();
+  if (openThinks.size) el.querySelectorAll("details.cthink").forEach((d, i) => { if (openThinks.has(i)) /** @type {HTMLDetailsElement} */ (d).open = true; });
   syncMsgClass(el);
   el.blocks = ev.blocks;
   if (!chatBatch) foldOldSteps(v.box);
@@ -1456,9 +1623,12 @@ function handleBtw(v, ev) {
   item.dismissed = false; v.btwIdx = idx; renderBtw(v);
 }
 
+/** @param {ChatView} v @param {string} n @returns {HTMLElement | null} */
+const turnActsOf = (v, n) => (v.turnActs?.dataset.acts === n ? v.turnActs : null) || v.box.querySelector(`.cturnacts[data-acts="${n}"]`);
+
 /** @param {ChatView} v @param {number} ts */
 function stampTurnEnd(v, ts) {
-  const acts = v.box.querySelector(`.cturnacts[data-acts="${v.turn || 0}"]`);
+  const acts = turnActsOf(v, String(v.turn || 0));
   if (acts) (acts.querySelector(".cts") || acts.appendChild(h("span", { class: "cts" }))).textContent = stampTime(ts);
 }
 
@@ -1481,7 +1651,7 @@ const EVENT_HANDLERS = {
     v.box.replaceChildren();
     v.failure = null; v.working = false; v.steps = []; v.stepsExpanded = false; renderLiveSteps(v);
     v.btws = []; v.btwIdx = -1; renderBtw(v);
-    v.userHistory = []; v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0;
+    v.userHistory = []; v.msgs.clear(); v.tools.clear(); v.outs?.clear(); v.turn = 0; v.turnBar = null; v.turnActs = null;
     deckContextBlock(v);
     if (v.pendingStart) showOptimisticSending(v, v.pendingStart);
   },
@@ -1504,8 +1674,7 @@ const EVENT_HANDLERS = {
   tool_end(v, ev) {
     const el = v.tools.get(ev.id);
     if (!el) { (v.outs ||= new Map()).set(ev.id, ev); return; }
-    const cout = /** @type {HTMLElement | null} */ (el.querySelector(".cout"));
-    if (cout) setToolOut(cout, ev.out || "(no output)");
+    setToolOutput(el, ev.out || "(no output)");
     el.classList.toggle("err", Boolean(ev.err));
   },
   state: handleState,
@@ -1521,18 +1690,38 @@ const EVENT_HANDLERS = {
   sync() {},
 };
 
+/** @param {HTMLElement} el */
+const turnPartHasContent = (el) => Boolean(el.textContent?.trim() || el.querySelector(".ctool")
+  || [...el.querySelectorAll(".cprose.live")].some((b) => /** @type {ChatEl} */ (b)._raw?.trim()));
+
+/** @param {HTMLElement} box @param {string} ns */
+function turnHasContent(box, ns) {
+  for (let el = /** @type {HTMLElement | null} */ (box.lastElementChild); el && !el.matches(".cturn, .cmsg.user:not(.cqueued)"); el = /** @type {HTMLElement | null} */ (el.previousElementSibling)) {
+    if (el.dataset.turn === ns && turnPartHasContent(el)) return true;
+  }
+  return false;
+}
+
+/** @param {ChatView} v @param {number} n */
+function finalizeTurnActs(v, n) {
+  const box = v.box, ns = String(n);
+  const acts = turnActsOf(v, ns);
+  if (!acts) return;
+  if (acts.hidden) acts.hidden = !turnHasContent(box, ns);
+  if (acts !== box.lastElementChild) box.append(acts);
+}
+
 /** @param {ChatView} v @param {number} n */
 function tagTurnParts(v, n) {
-  const box = v.box, shut = Boolean(box.querySelector(`.cturn[data-for="${n}"]`)?.classList.contains("shut"));
+  const box = v.box, ns = String(n);
+  const bar = (v.turnBar?.dataset.for === ns ? v.turnBar : null) || box.querySelector(`.cturn[data-for="${ns}"]`);
+  const shut = Boolean(bar?.classList.contains("shut"));
   for (let el = /** @type {HTMLElement | null} */ (box.lastElementChild); el && !el.dataset.turn && !el.matches(".cturn, .cmsg.user:not(.cqueued)"); el = /** @type {HTMLElement | null} */ (el.previousElementSibling)) {
     if (el.matches(".cturnacts, .cqueued")) continue;
-    el.dataset.turn = String(n);
+    el.dataset.turn = ns;
     el.classList.toggle("folded", shut);
   }
-  const acts = /** @type {HTMLElement | null} */ (box.querySelector(`.cturnacts[data-acts="${n}"]`));
-  if (!acts) return;
-  if (acts.hidden) acts.hidden = ![...box.querySelectorAll(`:scope > [data-turn="${n}"]`)].some((el) => el.textContent?.trim() || el.querySelector(".ctool") || [...el.querySelectorAll(".cprose.live")].some((b) => /** @type {ChatEl} */ (b)._raw?.trim()));
-  box.append(acts);
+  if (!chatBatch) finalizeTurnActs(v, n);
 }
 
 const TURN_CONTENT_EVENTS = new Set(["delta", "msg", "note", "ask"]);
@@ -1542,11 +1731,17 @@ function groupTurn(v, ev) {
   const box = v.box;
   if (ev.t === "user") {
     const n = v.turn = (v.turn || 0) + 1;
-    box.append(h("button", { type: "button", class: "cturn", "data-for": String(n), onclick: () => foldTurn(n, v) }));
+    const bar = h("button", { type: "button", class: "cturn", "data-for": String(n), onclick: () => foldTurn(n, v) });
+    box.append(bar);
+    const copy = (/** @type {string} */ kind, /** @type {string} */ label) => h("button", { type: "button", onclick: (/** @type {MouseEvent} */ e) => void copyTurn(n, kind, e.target, v) }, label);
     const save = (/** @type {string} */ kind, /** @type {string} */ label) => h("button", { type: "button", onclick: (/** @type {MouseEvent} */ e) => void saveTurn(n, kind, e.target, v) }, label);
-    box.append(h("div", { class: "cturnacts", "data-acts": String(n), hidden: "" },
+    const acts = h("div", { class: "cturnacts", "data-acts": String(n), hidden: "" },
       h("button", { type: "button", class: "cturnhide", onclick: () => foldTurn(n, v) }, "Hide reply"),
-      save("turn", "Save turn"), save("nl", "Save messages")));
+      copy("turn", "Copy turn"), copy("nl", "Copy messages"),
+      save("turn", "Save turn"), save("nl", "Save messages"));
+    box.append(acts);
+    v.turnBar = bar;
+    v.turnActs = acts;
     if (!chatBatch) turnBar(n, v);
   }
   if (v.turn && TURN_CONTENT_EVENTS.has(ev.t)) { tagTurnParts(v, v.turn); if (!chatBatch) turnBar(v.turn, v); }
@@ -1555,12 +1750,12 @@ function groupTurn(v, ev) {
 
 /** @param {ChatView} v @param {ChatEvent} ev */
 function chatEvent(v, ev) {
+  if (chatBatch && ev.t === "user" && v.turn) finalizeTurnActs(v, v.turn);
   const fn = /** @type {(v: ChatView, ev: ChatEvent) => void} */ (EVENT_HANDLERS[ev.t]);
   if (fn) fn(v, ev);
   groupTurn(v, ev);
 }
 
-// ---- bubbles, attachments, peer lines, turn folding ----
 /** @param {number} ts */
 function stampTime(ts) {
   const d = new Date(ts * 1000), t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -1589,6 +1784,13 @@ function peerLine(dir, who) {
   return h("div", { class: "cfrom" }, `${dir} `, s ? h("button", { type: "button", class: "csess", title: full, onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); openSession(full); } }, name) : h("span", {}, name));
 }
 
+/** @param {string} t @param {number | undefined} ts */
+function slashBubble(t, ts) {
+  if (!/^\/[a-z][\w:-]*(\s[^\n]*)?$/i.test(t) && !/^\[Request interrupted by user/.test(t)) return null;
+  const label = t.startsWith("[") ? "Interrupted" : t;
+  return h("div", { class: "cmsg user cslash" }, h("span", {}, label), ts ? h("span", { class: "cts" }, `· ${stampTime(ts)}`) : "");
+}
+
 const SEND_RE = /(?:\/peer\/([^/\s'"]+))?\/api\/agent\/sessions\/([^/\s'"?]+)\/send/;
 /** @param {string} s */
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -1601,43 +1803,57 @@ function sentTo(args, host) {
   const c = cmd.replace(/'\\''/g, "'").replace(/'"(\$\{?\w+\}?)"'/g, "$1");
   let text = "";
   let t = c.match(/"text"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-  if (t) { try { text = String(JSON.parse(`"${t[1]}"`)); } catch { text = t[1]; } }
+  if (t) {
+    const rawJson = `"${t[1].replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
+    try { text = String(JSON.parse(rawJson)); } catch { text = t[1]; }
+  }
   else if ((t = c.match(/\btext\s*=\s*(?:'((?:[^']|'')*)'|"([^"]*)")/))) text = t[1] !== undefined ? t[1].replace(/''/g, "'") : t[2];
   return { to: `${m[1] ? safeDecode(m[1]) : host}/${safeDecode(m[2])}`, text };
 }
 
-/** @param {string} text @param {number | undefined} ts @param {string} [from] */
-function userBubble(text, ts, from = "") {
+/** @param {string} text @param {number | undefined} ts @param {string} [from] @param {string} [raw] */
+function userBubble(text, ts, from = "", raw = "") {
   const t = text.trim(), [said, rest] = splitAttached(stripMentionNote(text));
-  if (/^\/[a-z][\w:-]*(\s[^\n]*)?$/i.test(t) || /^\[Request interrupted by user/.test(t)) {
-    return h("div", { class: "cmsg user cslash" }, h("span", {}, t.startsWith("[") ? "Interrupted" : t), ts ? h("span", { class: "cts" }, `· ${stampTime(ts)}`) : "");
-  }
+  const slash = !from ? slashBubble(t, ts) : null;
+  if (slash) return slash;
   const back = h("button", {
     type: "button",
     onclick: (/** @type {MouseEvent} */ e) => {
       e.stopPropagation();
       const quote = `Let's go back to this:\n"${said}"\n`;
       if (sidePane.view?.box.contains(el)) {
-        const inp = /** @type {HTMLTextAreaElement | null} */ ($("#chat2msg"));
-        if (inp) { resetHistoryNav("chat2"); inp.value = quote; fitMsg(inp); syncChat2HasText(); inp.focus(); }
+        const inp = chat2Box();
+        if (inp) putInChat2Box(inp, quote);
       } else editInBox(quote);
       el.classList.remove("open");
     },
   }, "↩ Back to this");
+  const copy = h("button", {
+    type: "button",
+    onclick: (/** @type {MouseEvent} */ e) => {
+      e.stopPropagation();
+      void copyText(said || rest).then(
+        () => { toast("Copied"); el.classList.remove("open"); },
+        () => { toast("Can't copy"); },
+      );
+    },
+  }, "Copy");
   const fold = h("button", {
     type: "button",
     onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); el.classList.remove("open"); el.classList.add("shut"); el.title = "Collapsed: tap to show it all"; },
   }, "Collapse");
-  const body = h("span", {}, said);
+  const body = from ? proseEl(said) : h("span", {}, said);
   const el = h("div", {
     class: `cmsg user${from ? " cpeer" : ""}`,
-    onclick: () => {
+    "data-said": said,
+    onclick: (/** @type {MouseEvent} */ e) => {
       if (!getSelection()?.isCollapsed) return;
       if (el.classList.contains("shut")) { el.classList.remove("shut"); el.removeAttribute("title"); return; }
+      if (e?.target instanceof Element && e.target.closest("a, button, summary")) return;
       if (!el.classList.contains("open")) fold.hidden = !foldable(body);
       el.classList.toggle("open");
     },
-  }, body, attachedFold(rest), from ? peerLine("From", from) : "", ts ? h("div", { class: "cts" }, stampTime(ts)) : "", h("div", { class: "uacts" }, fold, back));
+  }, body, attachedFold(rest), concatFold(raw), from ? peerLine("From", from) : "", ts ? h("div", { class: "cts" }, stampTime(ts)) : "", h("div", { class: "uacts" }, fold, copy, back));
   return el;
 }
 
@@ -1647,7 +1863,7 @@ function foldable(body) {
   return body.getBoundingClientRect().height / uiZoom() > 2.5 * line || Boolean(body.parentElement?.querySelector(".cattached"));
 }
 
-const DECK_MENTION_NOTE = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
+const DECK_MENTION_NOTE = /\n\n\[Deck: (?:mentioned sessions|tagged workflows): [^\n]+\](?:\n\[Deck: (?:mentioned sessions|tagged workflows): [^\n]+\])*$/;
 /** @param {string} s */
 const stripMentionNote = (s) => s.replace(DECK_MENTION_NOTE, "");
 const ATTACHED = "\n\n---\nAttached:\n\n", ATTACHED_HEAD = "---\nAttached:\n\n";
@@ -1669,6 +1885,31 @@ function attachedFold(rest) {
     h("summary", {}, `Attached (${titles.length || 1}): ${titles.join(", ") || "shelf items"}`), body);
 }
 
+const DECK_ATTACHED_NOTE = /\[Deck: attached note([^\]]*)\]\n([\s\S]*?)\n\[\/Deck: attached note\]/g;
+/** @param {string} raw @returns {{ label: string; text: string }[]} */
+function parseConcatNotes(raw) {
+  if (!raw) return [];
+  const out = [];
+  for (const m of raw.matchAll(DECK_ATTACHED_NOTE)) {
+    const meta = (m[1] || "").trim()
+      .replace(/^\(auto-concatenated by Deck, separate from user message\)\s*/i, "")
+      .replace(/^from\s+/i, "");
+    out.push({ label: meta || "background note", text: (m[2] || "").trim() });
+  }
+  return out;
+}
+
+/** @param {string} raw */
+function concatFold(raw) {
+  const notes = parseConcatNotes(raw);
+  if (!notes.length) return "";
+  const who = notes.map((n) => n.label).join(", ");
+  const text = notes.map((n) => (notes.length > 1 ? `[${n.label}]\n${n.text}` : n.text)).join("\n\n");
+  const body = h("pre", { class: "cconcat-body" }, text);
+  return h("details", { class: "cattached cconcat", onclick: (/** @type {MouseEvent} */ e) => e.stopPropagation() },
+    h("summary", {}, `Concatenated by Deck (${notes.length}): ${who}`), body);
+}
+
 /** @param {number} n @param {ChatView | null} [v] */
 function foldTurn(n, v = S.chatView) {
   if (!v) return;
@@ -1688,7 +1929,7 @@ function sendWaitingNow(v = S.chatView) {
   if (!v || v.socket?.readyState !== 1) return false;
   const waiting = [...v.box.querySelectorAll(".csending")];
   if (!waiting.some((q) => q.querySelector(".qnow:not([disabled])"))) return false;
-  waiting.forEach((q) => q.querySelectorAll(".qacts button").forEach((b) => { /** @type {HTMLButtonElement} */ (b).disabled = true; }));
+  disableQueuedActions(waiting);
   v.socket.send(JSON.stringify({ t: "sendnow" }));
   return true;
 }
@@ -1718,7 +1959,7 @@ function refreshViewBars(v, force) {
 /** @param {boolean} [force] @param {ChatView | null} [target] */
 function refreshBars(force = true, target = null) {
   const list = target ? [target] : ALL_PANES.map((p) => p.view).filter((x) => x !== null);
-  for (const v of list) if (v) refreshViewBars(v, force);
+  for (const v of list) refreshViewBars(v, force);
 }
 
 /** @param {HTMLElement} bar @param {Element[] | NodeListOf<Element> | undefined} els @param {number | undefined} font @param {ChatView | null} [v] */
@@ -1744,7 +1985,6 @@ function setBars(list) {
   }
 }
 
-// ---- Split Chat (PC right pane, powered by sidePane) ----
 function saveChat2State() {
   try { if (sidePane.name && !isDraft(sidePane.name)) localStorage.setItem(CHAT2_SESS_KEY, sidePane.name); } catch { return; }
 }
@@ -1754,17 +1994,15 @@ function chat2Candidates() {
     .sort((a, b) => (a.host === HOME_HOST ? 0 : 1) - (b.host === HOME_HOST ? 0 : 1) || (b.created || 0) - (a.created || 0));
 }
 
-/** @param {string} name @returns {{ fixed?: boolean }[]} */
-function sideAttaches(name) {
-  const raw = /** @type {unknown} */ (name ? sessionAttaches.get(name) : null);
-  return Array.isArray(raw) ? /** @type {{ fixed?: boolean }[]} */ (raw) : [];
-}
-
+const chat2Box = () => /** @type {HTMLTextAreaElement | null} */ ($("#chat2msg"));
 function syncChat2HasText() {
-  const inp = /** @type {HTMLTextAreaElement | null} */ ($("#chat2msg"));
-  $("#chat2say")?.classList.toggle("has-text", Boolean(inp?.value.trim() || sideAttaches(sidePane.name).length));
+  $("#chat2say")?.classList.toggle("has-text", Boolean(chat2Box()?.value.trim() || attachItemsOf(sidePane.name).length));
 }
-const syncChat2Toolbar = () => sidePane.syncToolbar();
+/** @param {HTMLTextAreaElement} inp @param {string} text */
+function putInChat2Box(inp, text) {
+  resetHistoryNav("chat2");
+  inp.value = text; fitMsg(inp); syncChat2HasText(); inp.focus();
+}
 
 /** @param {boolean} isEmpty */
 function setChat2EmptyState(isEmpty) {
@@ -1851,7 +2089,8 @@ function paintChat2Header(cur, list) {
   const titleEl = $("#chat2title"), iconEl = $("#chat2icon"), swapBtn = /** @type {HTMLButtonElement | null} */ ($("#chat2swap"));
   if (titleEl) titleEl.textContent = chat2HeaderTitle(cur, list, multiHost);
   if (iconEl) {
-    if (cur) { iconEl.style.setProperty("--tint", tint(cur.name)); iconEl.replaceChildren(sessionIconNode(cur)); }
+    iconEl.className = `chat2icon${cur?.type ? ` t-${cur.type}` : ""}`;
+    if (cur) iconEl.replaceChildren(sessionIconNode(cur));
     else iconEl.replaceChildren();
   }
   if (swapBtn) swapBtn.disabled = !sidePane.name || !S.attached || sidePane.name === S.attached;
@@ -1930,17 +2169,14 @@ $("#chat2titlebtn")?.addEventListener("click", (e) => {
   const multiHost = new Set(list.map((s) => s.host)).size > 1;
   popMenu(r.left, r.bottom + 4, (item) => [
     ...list.map((s) => {
-      const label = `${s.title || s.label}${multiHost ? ` · ${hostLabel(s.host)}` : ""}${chat2Tag(s)}`;
+      const label = `${chat2HeaderTitle(s, list, multiHost)}${chat2Tag(s)}`;
       return item(label, () => { if (s.name === S.attached) swapChats(); else attachChat2(s.name); });
     }),
     item("+ New chat", () => void openNew("", false, { pane: "chat2" })),
   ], btn);
 });
-$("#chat2stop")?.addEventListener("click", () => {
-  if (sidePane.view?.socket?.readyState !== 1) { toast("Chat not connected yet"); return; }
-  sidePane.view.socket.send(JSON.stringify({ t: "abort" }));
-});
-$("#chat2msg")?.addEventListener("input", (e) => { fitMsg(/** @type {HTMLElement} */ (e.target)); syncChat2HasText(); updateChat2Palette(); });
+$("#chat2stop")?.addEventListener("click", () => { sendConnected(sidePane.view, { t: "abort" }); });
+$("#chat2msg")?.addEventListener("input", (e) => { fitMsg(/** @type {HTMLElement} */ (e.target)); syncChat2HasText(); updatePalette("chat2"); });
 /** @param {KeyboardEvent} e */
 function submitChat2Enter(e) {
   e.preventDefault();
@@ -1952,7 +2188,7 @@ function submitChat2Enter(e) {
 
 /** @param {KeyboardEvent} e */
 function onChat2Keydown(e) {
-  if (handleChat2PaletteKey(e) || handleChat2HistoryKey(e)) return;
+  if (handlePaletteKey("chat2", e) || handleHistoryKey("chat2", e)) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) submitChat2Enter(e);
 }
 $("#chat2msg")?.addEventListener("keydown", onChat2Keydown);
@@ -2011,7 +2247,7 @@ function sendLiveChat2(v, text, now) {
 
 /** @param {ChatView} v @param {HTMLTextAreaElement} inp @param {boolean} forceNow */
 function submitChat2(v, inp, forceNow) {
-  if (sideAttaches(v.name).some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return; }
+  if (attachItemsOf(v.name).some((a) => a.fixed)) { toast("Wait for files to finish uploading"); return; }
   const rawVal = inp.value, typed = String(withAttachedFor(v.name, rawVal)).trim();
   if (!typed || submitChat2Btw(v, inp, rawVal, typed)) return;
   if (S.sessions.find((x) => x.name === v.name)?.offline) { toast("That host is offline"); return; }
@@ -2028,7 +2264,7 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   closeChat2Palette(); stopChat2Dictation(true);
   if (S.menuReq?.pop === $("#chat2msgmenu")) closeMenu();
   const form = /** @type {HTMLFormElement & { _sendNow?: boolean }} */ (e.currentTarget);
-  const inp = /** @type {HTMLTextAreaElement | null} */ ($("#chat2msg")), v = sidePane.view;
+  const inp = chat2Box(), v = sidePane.view;
   const forceNow = Boolean(form._sendNow); form._sendNow = false;
   if (v && inp) submitChat2(v, inp, forceNow);
 });
@@ -2039,10 +2275,9 @@ const setChatShell = (v) => { chatShell = v; };
 const setSendNowNext = (v) => { sendNowNext = v; };
 
 export {
-  STATUS_DEFAULTS, ChatPane, mainPane, sidePane, attachChat, chatCache, chatShell, chatShown, connectChat, dismissBtw,
-  dismissOpenBtw, enterChat2, evictChat, flushChatOutbox, hasOpenBtw, leaveChat2, migrateDraftChat, noteChats,
-  openChat2, parkChat, parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar,
-  renderChat2Status, renderDraftStatus, renderStatusBar, reopenBtw, sendNowNext, sendWaitingNow, setChat2,
-  setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending, statusInfo, swapChats, syncChat2HasText,
-  syncChat2Picker, syncChat2Toolbar, thinkBlock, toolArg,
+  ATTACHED, STATUS_DEFAULTS, ChatPane, mainPane, sidePane, attachChat, chatCache, chatShell, chatShown, connectChat,
+  dismissOpenBtw, enterChat2, evictChat, hasOpenBtw, leaveChat2, migrateDraftChat, noteChats, openChat2, parkChat,
+  parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, reopenBtw,
+  sendConnected, sendWaitingNow, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending,
+  splitAttached, statusInfo, stripMentionNote, swapChats, syncChat2HasText, syncChat2Picker, thinkBlock, toolArg,
 };

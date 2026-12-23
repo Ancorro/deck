@@ -2,10 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setupDom, load, tick, Ev } = require('./frontend_dom.cjs');
 
-// The Web and Review panes (11-review.js), driven through the page: a site that refuses framing shows through the
-// opaque proxy, a proxied page's links open in the Web pane, and the reader shows, refreshes, follows and downloads
-// documents (user 2026-11-08: "add a refresh button ... or auto refresh, even better"; 2026-11-23: "add a
-// render/source button for the review bar, (md)"; "I need to be able to download the PDFs from the shelf").
 const NOTE = { id: 'n1', kind: 'doc', title: 'notes.md', text: '# Hello\n\nbody', file: { name: 'notes.md', type: 'text/markdown', host: '' } };
 const PDF = { id: 'p1', kind: 'doc', title: 'paper.pdf', file: { name: 'paper.pdf', type: 'application/pdf', host: '' } };
 
@@ -29,12 +25,11 @@ test('a site that refuses framing shows through the opaque proxy, with a notice 
   assert.ok(asked(/^\/api\/web\/probe\?url=https%3A%2F%2Fexample\.com%2F$/).length > 0);
   const frame = el('#webbody .webtabbody:not([hidden]) iframe');
   assert.equal(frame.src, '/api/web/proxy?url=https%3A%2F%2Fexample.com%2Ffinal');
-  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox'); // no same-origin
+  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
   assert.match(el('#webbody .webnotice').textContent, /Proxied view/);
   assert.equal(el('#webaddr').value, 'https://example.com/final');
   assert.equal(el('#webout').href, 'https://example.com/final');
 
-  // its links come back as messages from that frame only, and open in the Web pane
   const nav = (source, url) => window._ls.message.forEach((l) => l.fn({ source, data: { type: 'deck-web-nav', url } }));
   frame.contentWindow = {};
   nav({}, 'https://elsewhere.test/');
@@ -129,4 +124,52 @@ test('the proxy notice can be dismissed', async () => {
   await review.openWeb('example.net', { newTab: true });
   el('#webbody .webtabbody:not([hidden]) .webnotice-x').dispatchEvent(new Ev('click'));
   assert.equal(el('#webbody .webtabbody:not([hidden]) .webnotice'), null);
+});
+
+test('discarding an edit lets the page reload again', async () => {
+  await ready;
+  answer = (m, url) => (url === '/api/shelf' ? [NOTE] : url === '/api/shelf/n1' ? NOTE : undefined);
+  review.setReview(true);
+  await review.openDoc('n1');
+  await tick(10);
+  el('#docedit').click();
+  const ta = el('#docbody textarea');
+  ta.value = 'changed';
+  ta.dispatchEvent(new Ev('input'));
+  assert.equal(S.docDirty, true);
+  el('#docedit').click();
+  el('#docedit').click();
+  assert.equal(el('#docbody textarea'), null);
+  assert.equal(S.docDirty, false);
+  review.setReview(false);
+});
+
+test('closing an unsaved code tab lets the page reload again', async () => {
+  await ready;
+  const { codeTabs, setCode } = await load('app/12-code.js');
+  codeTabs.push({ key: 'k', host: '', root: '/r', path: 'a.txt', name: 'a.txt', state: null, dirty: true, note: 'x' });
+  S.codeDirty = true;
+  setCode(true);
+  el('#codetabs .doctabx').click();
+  el('#codetabs .doctabx').click();
+  assert.equal(codeTabs.length, 0);
+  assert.equal(S.codeDirty, false);
+  setCode(false);
+});
+
+test('a renamed layout replaces its input with the named button', async () => {
+  await ready;
+  const { saveState, applyLayout } = await load('app/02-prefs.js');
+  saveState({ layouts: [{ id: 'l1', name: '1', layout: {} }] });
+  applyLayout();
+  el('#layouts [data-layout="l1"]').dispatchEvent(new Ev('contextmenu'));
+  document.querySelector('#tabmenu button').click();
+  const input = el('#layouts input');
+  input.value = 'Desk';
+  input.dispatchEvent(new Ev('keydown', { key: 'Enter' }));
+  await tick(5);
+  assert.equal(el('#layouts input'), null);
+  assert.equal(el('#layouts [data-layout="l1"]').textContent, 'Desk');
+  saveState({ layouts: [] });
+  applyLayout();
 });

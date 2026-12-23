@@ -1,7 +1,4 @@
-// Ambient types for the page scripts (tsc --checkJs, tsconfig.json): the wire unions, the page's own unions, and the
-// CDN globals that index.html loads from <script> tags rather than imports.
 
-// ---- chat events: one line of <session>.jsonl each (deck/bridge/__init__.py), pushed over /ws/<session>?mode=chat ----
 type Step = { title: string; status: "done" | "in_progress" | "pending" | "skipped" | "failed" };
 type Block =
   | { kind: "text" | "think"; text: string }
@@ -34,7 +31,6 @@ type ChatEvent = { ts?: number } & (
 );
 type EventOf<T extends ChatEvent["t"]> = Extract<ChatEvent, { t: T }>;
 
-// ---- what the page sends on a session's socket (deck/api/terminal.py) ----
 type AnswerValue = string | string[] | { other: string } | null;
 type OutMsg =
   | { t: "in"; d: string }
@@ -50,7 +46,6 @@ type OutMsg =
   | { t: "btw_abort"; id: string }
   | { t: "btw_dismiss"; id: string };
 
-// ---- sessions (/api/sessions/all, named host/name on the page) ----
 type AgentType = "claude" | "codex" | "opencode" | "pi" | "agy" | "acp";
 type SessionType = AgentType | "shell" | "terminal";
 type Session = {
@@ -72,7 +67,6 @@ type ButtonItem = {
   model_level?: ModelLevelKey | ""; model?: string;
 };
 
-// ---- the side pane beside Chat (PC) or over it (phone): one at a time ----
 type Pane =
   | { k: "none" }
   | { k: "review"; shelf: boolean }
@@ -86,25 +80,22 @@ type PaneKind = Pane["k"];
 type ViewMode = "deck" | "term" | "board";
 type PairMode = "claim" | "wait" | "help";
 
-// ---- settings that shape the page (/api/settings, cached in localStorage "deck-prefs") ----
 type Layout = { name: string; id: string; layout?: Record<string, unknown>; sizes?: Record<string, number> };
 type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
 type Prefs = {
   agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
   ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
-  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; agentlast?: boolean; acp_command?: string; model?: Record<string, string>; model_levels?: Partial<Record<ModelLevelKey, ModelLevelSpec>>; effort?: Record<string, string>;
+  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; modellast?: boolean; recent_models?: { p: string; m: string }[]; acp_command?: string; model?: Record<string, string>; model_levels?: Partial<Record<ModelLevelKey, ModelLevelSpec>>; effort?: Record<string, string>;
   chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
-  fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
+  fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hidemobilebar?: string[]; hidemobiletabs?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
   layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;
-  order?: string[]; padfullshut?: boolean; readernote?: boolean; scripts?: unknown; sendmode?: "now" | "queue" | string;
+  order?: string[]; padfullshut?: boolean; mobileui?: boolean; readernote?: boolean; scripts?: unknown; sendmode?: "now" | "queue" | string;
   sessionagents?: boolean; shelfagents?: boolean; shelfnew?: string; statusbar?: boolean; statusfmt?: string;
   statusitems?: string[]; stt_model?: string; tabfolders?: TabFolder[]; tabs?: string[]; thinkopen?: boolean;
   transcribe?: boolean; computer?: boolean; sampling?: Record<string, Record<string, unknown>>;
   [k: string]: unknown;
 };
-type PrefKey = keyof Prefs;
 
-// ---- chat session view and composer menu state ----
 type BtwItem = { id: string; q: string; text: string; status: BtwStatus; dismissed: boolean };
 type ChatView = {
   name: string; box: HTMLElement; status: HTMLElement; stepsEl: HTMLElement; btwEl: HTMLElement;
@@ -113,16 +104,16 @@ type ChatView = {
   msgs: Map<string, HTMLElement>; tools: Map<string, HTMLElement>; outs?: Map<string, EventOf<"tool_end">>;
   outbox: OutMsg[]; pendingStart: string | null; socket: WebSocket | null;
   scroll: number; atEnd: boolean; working?: boolean; turn?: number; barsKey?: string;
+  turnBar?: HTMLElement | null; turnActs?: HTMLElement | null;
   failure?: HTMLElement | null; lastStatus?: EventOf<"status"> | null;
   log?: string; seen?: number; copy?: string[] | null; copySize?: number; copyTimer?: ReturnType<typeof setTimeout>;
   restored?: boolean; restoring?: boolean; reconnectTimer?: ReturnType<typeof setTimeout>;
 };
 type MenuReq = {
   rid: string; btn: HTMLElement; pop: HTMLElement; view: ChatView | null; target: string | null; isChat2: boolean;
-  cacheKey?: string; liveId?: string | null; answered?: boolean;
+  cmd?: string; cacheKey?: string; liveId?: string | null; answered?: boolean;
 };
 
-// ---- composer: the two message boxes (main Chat and split chat), their menus, catalogs and palettes ----
 type ComposerKey = "main" | "chat2";
 type ComposerCtx = {
   isChat2: boolean; name: string | null; view: ChatView | null; pop: HTMLElement | null; msgbar: HTMLElement | null;
@@ -132,11 +123,10 @@ type ModelInfo = { model?: string; displayName?: string };
 type Provider = { id: string; name: string; glyph?: string; models?: ModelInfo[] };
 type ModelVariant = { effort: string; model: string; displayName: string };
 type ModelGroup = { baseName: string; model: string; variants: ModelVariant[] | null };
-type SlashItem = { kind?: undefined; name: string; desc?: string; description?: string; source?: string; agents?: string[]; menu?: boolean };
+type SlashItem = { kind?: undefined; name: string; desc?: string; description?: string; source?: string; keywords?: string; agents?: string[]; menu?: boolean };
 type MentionItem = { kind: "session"; session: Session; name: string; handle: string; desc: string; source: string };
 type PaletteItem = SlashItem | MentionItem;
 
-// ---- single page state object (01-core.js S) ----
 type State = {
   view: ViewMode;
   pane: Pane;
@@ -163,8 +153,6 @@ type State = {
   remoteHost: string;
 };
 
-// ---- board and shelf (deck/board.py, deck/shelf.py) ----
-// Who saved a shelf item or posted a card (deck/sessions.py session_meta; a shelf turn adds its model).
 type SessionMeta = {
   host?: string; session?: string; agent?: string; label?: string; title?: string; folder?: string; started?: number;
   conversation?: string; project?: string; computer?: boolean; model?: string;
@@ -181,26 +169,10 @@ type ShelfItem = {
   folder?: string; url?: string; project?: string; main?: number; cut?: number; file?: ShelfFile;
   skill?: string; meta?: SessionMeta;
 };
-// Shelf items and files attached to the next message.
 type AttachKind = "doc" | "link" | "upload" | "quote" | "nl" | "turn";
 type Attachment = { id: string; kind: AttachKind; title?: string; text: string; open: boolean; fixed?: boolean;
   url?: string; from?: string; file?: ShelfFile; cut?: boolean };
 
-// ---- Review display union ----
-type ReviewDisplay =
-  | { k: "pdf"; url: string }
-  | { k: "image"; url: string }
-  | { k: "docx"; text: string; url: string }
-  | { k: "html"; text: string }
-  | { k: "csv"; text: string; sep: string }
-  | { k: "markdown"; text: string }
-  | { k: "json"; text: string }
-  | { k: "text"; text: string };
-
-// ---- dictation: which engine the mic uses ----
-type DictationBackend = "capacitor" | "webspeech" | "stream" | "post";
-
-// ---- code editor & git panel (deck/code.py, deck/git.py, deck/api/shelf_board.py, deck/api/git.py) ----
 type CodeRoot = { host: string; root: string };
 type CodeEntry = { name: string; dir: boolean; heavy?: boolean; size?: number; link?: boolean };
 type CodeListing = { root: string; path: string; entries: CodeEntry[]; more: number };
@@ -250,7 +222,6 @@ type CodeTab = {
   canDiff?: boolean | null; diffOn?: boolean; diffStaged?: boolean; diffBase?: string | null; diffReq?: number;
 };
 
-// ---- CodeMirror (loaded dynamically via index.html importmap) ----
 type CmExtension = { readonly __cmExt?: unique symbol };
 type CmStateEffect = { readonly __cmEff?: unique symbol };
 interface CmText {
@@ -416,7 +387,6 @@ declare module "@codemirror/lang-yaml" { export function yaml(): CmExtension; }
 declare module "@codemirror/lang-xml" { export function xml(): CmExtension; }
 declare module "@codemirror/lang-sql" { export function sql(): CmExtension; }
 
-// ---- CDN globals (index.html <script> tags) ----
 interface XTerm {
   options: { theme?: unknown; fontSize?: number; fontFamily?: string };
   cols: number; rows: number; textarea: HTMLTextAreaElement;
@@ -442,11 +412,9 @@ interface Window {
   deckScreen?: { follow(host: string, start: boolean): Promise<void>; onShow(view: string): void };
 }
 
-// ---- page wire shapes (deck/settings.py hosts()) ----
 type HostsInfo = { current: string; alias: string; led: string; palette: string[]; pad: string[]; hosts: HostInfo[] };
 type SavePickerFile = { name: string; createWritable(): Promise<WritableStream<Uint8Array>> };
 
-// ---- service worker (sw.js): the parts it uses; the DOM lib has no worker types ----
 type SwEvent = Event & { waitUntil(p: Promise<unknown>): void };
 type SwFetchEvent = SwEvent & { request: Request; respondWith(r: Promise<Response>): void };
 interface SwScope {

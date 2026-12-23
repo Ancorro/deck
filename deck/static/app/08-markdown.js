@@ -1,5 +1,4 @@
 // @ts-check
-// Markdown renderer for agent replies and documents (XSS-escaped, KaTeX math, Mermaid diagrams, tables, folds).
 import { copyText } from "./01-core.js";
 
 /** @typedef {{ live?: boolean; unclosed?: boolean }} MdOpts */
@@ -44,7 +43,7 @@ function showMermaidError(el, view, pre, err) {
 /** @param {HTMLElement} el @param {Mermaid} mmd */
 async function renderMermaidBlock(el, mmd) {
   const pre = el.querySelector("pre"), view = /** @type {HTMLElement | null} */ (el.querySelector(".cmmdview"));
-  const src = (pre?.textContent || "").trim(); // the pre holds only the <code>
+  const src = (pre?.textContent || "").trim();
   if (!pre || !view || !src) return;
   el.dataset.mmd = "rendering";
   el.querySelector(".cmmderr")?.remove();
@@ -60,7 +59,7 @@ async function renderMermaidBlock(el, mmd) {
     if (el.isConnected) showMermaidError(el, view, pre, err);
   }
 }
-/** @param {boolean} force redraw every diagram (theme change), not just new ones */
+/** @param {boolean} force */
 async function renderMermaid(force) {
   const blocks = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(force ? ".cmermaid" : '.cmermaid[data-mmd="pending"]'));
   if (!blocks.length) return;
@@ -93,7 +92,7 @@ function detailsHead(lines, i) {
   const s = lines[i + 1]?.match(/^\s*<summary>(.*?)<\/summary>\s*$/i);
   return s ? { summary: s[1], next: i + 2 } : { summary: "Details", next: i + 1 };
 }
-/** @param {string[]} lines @param {number} from @returns {number} the line of the matching </details>, or lines.length */
+/** @param {string[]} lines @param {number} from @returns {number} */
 function detailsEnd(lines, from) {
   let depth = 1, fence = 0, j = from;
   for (; j < lines.length; j++) {
@@ -142,7 +141,7 @@ function stripMathFences(raw) {
 /** @param {string} low @param {string} raw */
 const isLatexBlock = (low, raw) =>
   low === "math" || ((low === "latex" || low === "tex") && !/\\(?:documentclass|usepackage|begin\{document\})/.test(raw));
-/** @param {string} raw @returns {string | null} rendered math, or null to show the block as plain code */
+/** @param {string} raw @returns {string | null} */
 function katexBlock(raw) {
   if (typeof window === "undefined" || !window.katex) return null;
   try {
@@ -198,7 +197,7 @@ function mdListItem(sp, bullet, txt, num = false) {
 function safeDecode(s) {
   try { return decodeURIComponent(s); } catch { return s; }
 }
-/** @param {string} body file URL after "file://" @returns {[string, number]} path part and #L line */
+/** @param {string} body @returns {[string, number]} */
 function splitFileFragment(body) {
   const hash = body.indexOf("#");
   const lm = hash >= 0 ? body.slice(hash + 1).match(/^L(\d+)/i) : null;
@@ -229,7 +228,7 @@ function unsafePlainPath(s, allowSpaces) {
   if (/[<>"|*?\r\n`$;]|&&|\|\||&lt;|&gt;|&quot;/.test(s)) return true;
   return allowSpaces ? /\s--?[A-Za-z]/.test(s) : /\s/.test(s);
 }
-/** @param {string} s @returns {[string, number]} path and its :line or #Lline suffix */
+/** @param {string} s @returns {[string, number]} */
 function splitLineSuffix(s) {
   const hashM = s.match(/#L(\d+)(?:-L?\d+)?$/i);
   if (hashM) return [s.slice(0, -hashM[0].length), parseInt(hashM[1], 10) || 0];
@@ -241,7 +240,6 @@ function splitLineSuffix(s) {
 function fileLike(s, line) {
   const base = s.split(/[\\/]/).filter(Boolean).pop() || "";
   if (!base || base === "." || base === "..") return false;
-  // Require a file-like basename (contains a dot or an explicit line number) so bare folder paths aren't mislinked
   return Boolean(line) || /\.[A-Za-z0-9]{1,10}$/.test(base) || /^(?:Makefile|Dockerfile|LICENSE|README)$/i.test(base);
 }
 /** @param {string} raw @param {boolean} allowSpaces @returns {FileRef | null} */
@@ -259,7 +257,7 @@ function fileLinkHtml(labelHtml, parsed) {
   return `<button type="button" class="cfilelink" data-file-path="${mdEsc(parsed.path)}"${lineAttr} title="${mdEsc(tip)}">${labelHtml}</button>`;
 }
 const LINE_RE = /^(?:#{1,6} +(.*?)(?:\n{1,2}|$)|(?:---+|\*\*\*+|___+)[ \t]*(?:\n{1,2}|$)|([ \t]*)[-*] +(.*?)(?:\n|$)|([ \t]*)(\d{1,3}\.) +(.*?)(?:\n|$))/gm;
-/** @param {string} all @param {(string | undefined)[]} groups heading, bullet indent and text, number indent, number and text */
+/** @param {string} all @param {(string | undefined)[]} groups */
 function lineHtml(all, [hd, sp1, li1, sp2, num, li2]) {
   if (hd !== undefined) return `<span class="chd chd-${Math.min(all.indexOf(" "), 4)}">${hd}</span>`;
   if (li1 !== undefined) return mdListItem(sp1 ?? "", "•", li1);
@@ -322,7 +320,7 @@ function isTableHead(lines, i) {
   const head = lines[i], sep = lines[i + 1];
   return head.includes("|") && sep !== undefined && sep.includes("-") && (sep.includes("|") || head.trim().startsWith("|")) && TABLE_SEP.test(sep);
 }
-/** @param {string} c separator cell such as ":--:" */
+/** @param {string} c */
 function alignOf(c) {
   if (!c.endsWith(":")) return "";
   return c.startsWith(":") ? "center" : "right";
@@ -379,7 +377,7 @@ function withMath(text, inline) {
   return inline(marked).replace(/\u0000(\d+)\u0000/g, (_, /** @type {string} */ n) => out[Number(n)]);
 }
 
-/** @param {HTMLElement} srcBtn Source/Preview toggle on a Mermaid or LaTeX block */
+/** @param {HTMLElement} srcBtn */
 function toggleSource(srcBtn) {
   const wrap = /** @type {HTMLElement | null} */ (srcBtn.closest(".ccode"));
   const view = /** @type {HTMLElement | null | undefined} */ (wrap?.querySelector(".cmmdview, .clatexview"));
@@ -401,7 +399,7 @@ function copyCode(btn) {
     btn.classList.add("copied");
     clearTimeout(copyTimers.get(btn));
     copyTimers.set(btn, setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1200));
-  }).catch(() => null); // a refused copy leaves the button saying Copy
+  }).catch(() => null);
 }
 if (typeof document !== "undefined") {
   document.addEventListener("click", (e) => {

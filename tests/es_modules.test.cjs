@@ -103,7 +103,6 @@ test('all ES module imports resolve, target exported symbols, and never reassign
     assert.equal(banned, null, `${f}: removed global ${banned?.[0]} must not be referenced`);
   }
 
-  // Calls to sibling-exported identifiers must import (or locally declare/export) that binding.
   const allExports = new Set(Object.values(exportsByFile).flatMap((s) => [...s]));
   for (const f of files) {
     const clean = stripCommentsAndStrings(sources[f])
@@ -128,7 +127,6 @@ test('all ES module imports resolve, target exported symbols, and never reassign
     }
   }
 
-  // Every module in deck/static/app/*.js is reachable from 14-start.js.
   const seen = new Set(['14-start.js']);
   const queue = ['14-start.js'];
   while (queue.length) {

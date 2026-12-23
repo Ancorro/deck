@@ -1,13 +1,17 @@
-"""Skills reader/editor (DATA/skills) and startup pull via infra/bin/fleet-sync.py."""
+import copy
 import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from . import buttons, config, plugins, sessions, settings, store
+from . import buttons, config, plugins, prompts, sessions, settings, store
+
+_listing_cache: tuple[float, str, str, tuple[str, ...], dict[str, Any]] | None = None
+_LISTING_TTL = 5.0
 
 TEXT = {".md", ".txt", ".py", ".sh", ".ps1", ".toml", ".json", ".yml", ".yaml",
         ".tex", ".sty", ".cls", ".bib", ".js", ".html", ".css", ""}
@@ -24,21 +28,6 @@ def skill_names(src: Path) -> list[str]:
         return []
 
 
-def plugin_skill_dirs(pdir: Path) -> list[tuple[str, Path]]:
-    """Return [(skill_name, skill_dir)] shipped under a plugin's skills/ folder."""
-    sdir = pdir / "skills"
-    if not sdir.is_dir():
-        return []
-    found: list[tuple[str, Path]] = []
-    if (sdir / "SKILL.md").is_file():
-        found.append((pdir.name, sdir))
-    try:
-        found.extend((c.name, c) for c in sorted(sdir.iterdir()) if c.is_dir() and (c / "SKILL.md").is_file())
-    except OSError:
-        pass
-    return found
-
-
 def _git(top: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     try:
@@ -49,10 +38,7 @@ def _git(top: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _launch_resolver(top: Path, why: str) -> str:
-    text = (f"Deck could not pull the skills repo {top.as_posix()} when the PC app opened. git said:\n{why}\n\n"
-            f"Pull it (git -C {top.as_posix()} pull --no-rebase) and resolve any conflicts so both sides' changes stay. "
-            "Keep uncommitted edits (the shelf's reader edits skill files in place): commit them, never reset, stash "
-            "or clean them away. Commit the merge, push, then say in one line what you merged.")
+    text = prompts.prompt("skills_conflict_prompt").format(top=top.as_posix(), why=why)
     return sessions.start_run(buttons.new_agent_button("claude", text, str(top), bool(settings.settings()["yolo"])))
 
 
@@ -78,7 +64,10 @@ def _pull_via_fleet_sync(top: Path, sync_py: Path, launch: Callable[[Path, str],
 
 
 def _pull_git_merge(top: Path, launch: Callable[[Path, str], str] | None) -> str:
-    gitdir = Path(_git(top, "rev-parse", "--absolute-git-dir").stdout.strip())
+    gd = _git(top, "rev-parse", "--absolute-git-dir")
+    if gd.returncode != 0 or not gd.stdout.strip():
+        return f"skills pull: {top} is not in a git repo"
+    gitdir = Path(gd.stdout.strip())
     if (gitdir / "MERGE_HEAD").exists():
         return "skills pull: a merge is already in progress; left alone"
     if _git(top, "rev-parse", "--abbrev-ref", "@{u}").returncode != 0:
@@ -96,14 +85,13 @@ def _pull_git_merge(top: Path, launch: Callable[[Path, str], str] | None) -> str
 
 
 def pull(src: Path | None = None, launch: Callable[[Path, str], str] | None = None) -> str:
-    """Sync the skills repo via infra/bin/fleet-sync.py, falling back to git fetch+merge if absent."""
     src = Path(src or config.SKILLS)
     r = _git(src, "rev-parse", "--show-toplevel")
     if r.returncode != 0:
         return f"skills pull: {src} is not in a git repo"
     top = Path(r.stdout.strip())
-    mark = store.read_json(config.DATA / PULL_MARK, {})
-    if isinstance(mark, dict) and (sess := cast(dict[str, Any], mark).get("session")) and sessions.session_exists(str(sess)):
+    sess = store.read_dict(config.DATA / PULL_MARK).get("session")
+    if sess and sessions.session_exists(str(sess)):
         return "skills pull: a session is still resolving the last pull"
     sync_py = top / "bin" / "fleet-sync.py"
     return _pull_via_fleet_sync(top, sync_py, launch) if sync_py.is_file() else _pull_git_merge(top, launch)
@@ -172,7 +160,6 @@ def _description(md: Path) -> str:
 
 
 def _notes_files(notes: Path) -> list[str]:
-    """AGENTS.md and hosts/*.md from the notes folder (never secrets or arbitrary files)."""
     files: list[str] = []
     try:
         root = notes.resolve()
@@ -192,7 +179,6 @@ def _notes_files(notes: Path) -> list[str]:
 
 
 def disabled_set() -> set[str]:
-    """Skill names disabled in Deck settings."""
     raw = cast(list[Any], settings.settings().get("disabled_skills") or ())
     return {str(x).strip() for x in raw if str(x).strip()}
 
@@ -203,20 +189,15 @@ def _agent_skill_roots(home: Path | None = None) -> list[Path]:
             h / ".gemini" / "config" / "skills", h / ".cursor" / "skills", h / ".config" / "opencode" / "skills"]
 
 
-def _is_junction(p: Path) -> bool:
-    fn = getattr(p, "is_junction", None)
-    return bool(fn and fn())
-
-
 def _is_dir_link(p: Path) -> bool:
-    return p.is_symlink() or _is_junction(p)
+    return p.is_symlink() or store.is_junction(p)
 
 
 def _unlink_skill(link: Path, target: Path, src_res: Path) -> None:
     try:
         resolved = link.resolve()
         if resolved == target.resolve() or src_res in resolved.parents:
-            if _is_junction(link):
+            if store.is_junction(link):
                 link.rmdir()
             else:
                 link.unlink()
@@ -236,8 +217,13 @@ def _link_skill(target: Path, link: Path) -> None:
                 return
 
 
+def invalidate_cache() -> None:
+    global _listing_cache
+    _listing_cache = None
+
+
 def apply_disabled(src: Path | None = None, disabled: set[str] | None = None, home: Path | None = None) -> None:
-    """Unlink disabled skills (symlinks or Windows junctions pointing into DECK_SKILLS) and relink enabled ones."""
+    invalidate_cache()
     src = Path(src or config.SKILLS)
     if not src.is_dir():
         return
@@ -260,17 +246,26 @@ def apply_disabled(src: Path | None = None, disabled: set[str] | None = None, ho
 
 
 def listing(src: Path | None = None, notes: Path | None = None) -> dict[str, Any]:
-    src, notes_dir, off = Path(src or config.SKILLS), Path(notes or config.NOTES), disabled_set()
-    return {
-        "path": str(src),
-        "skills": [{"name": n, "description": _description(src / n / "SKILL.md"),
-                    "files": _text_files(src / n), **({"disabled": True} if n in off else {})} for n in skill_names(src)],
+    global _listing_cache
+    src_p, notes_dir, off = Path(src or config.SKILLS), Path(notes or config.NOTES), disabled_set()
+    off_key = tuple(sorted(off))
+    now = time.monotonic()
+    if _listing_cache is not None and now - _listing_cache[0] < _LISTING_TTL \
+            and _listing_cache[1] == str(src_p) and _listing_cache[2] == str(notes_dir) \
+            and _listing_cache[3] == off_key:
+        return copy.deepcopy(_listing_cache[4])
+    res = {
+        "path": str(src_p),
+        "skills": [{"name": n, "description": _description(src_p / n / "SKILL.md"),
+                    "files": _text_files(src_p / n), **({"disabled": True} if n in off else {})}
+                   for n in skill_names(src_p)],
         "notes": {"path": str(notes_dir), "files": _notes_files(notes_dir)},
     }
+    _listing_cache = (now, str(src_p), str(notes_dir), off_key, res)
+    return copy.deepcopy(res)
 
 
 def slash_skills(src: Path | None = None) -> list[dict[str, str]]:
-    """Skills for Chat's / palette: DECK_SKILLS plus skills shipped by enabled plugins, deduplicated by name."""
     src, off = Path(src or config.SKILLS), disabled_set()
     seen: set[str] = set()
     out: list[dict[str, str]] = []
@@ -286,7 +281,7 @@ def slash_skills(src: Path | None = None) -> list[dict[str, str]]:
             if not raw_dir:
                 continue
             source = str(p.get("displayName") or p["id"])
-            for sname, sdir in plugin_skill_dirs(Path(raw_dir)):
+            for sname, sdir in plugins.plugin_skill_dirs(Path(raw_dir)):
                 if sname not in seen and sname not in off:
                     seen.add(sname)
                     out.append({"name": sname, "description": _description(sdir / "SKILL.md"), "source": source})
@@ -335,7 +330,5 @@ def write(rel: str, text: str, src: Path | None = None, notes: Path | None = Non
     p = resolve(rel, src, notes)
     if len(text) > MAX_BYTES:
         raise ValueError("too long")
-    with p.open("rb") as fh:
-        crlf = b"\r\n" in fh.read(65536)
-    body = text.replace("\r\n", "\n")
-    store.write_bytes(p, (body.replace("\n", "\r\n") if crlf else body).encode("utf-8"))
+    store.write_text_preserving_eol(p, text)
+    invalidate_cache()

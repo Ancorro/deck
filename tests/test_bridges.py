@@ -1,6 +1,3 @@
-"""Agent chats without tmux (deck/bridges.py): a bridge runs detached, is listed while it holds its lock, outlives the
-process that started it, and ends on Kill. A stand-in bridge (the real one needs an agent) holds the lock and reads
-its command queue as deck/bridge/main.py does."""
 import json
 import os
 import subprocess
@@ -10,6 +7,7 @@ import time
 import pytest
 
 from deck import agents, bridges, config, sessions
+from deck.bridge import util
 
 FAKE = r'''
 import json, os, sys, time
@@ -66,7 +64,6 @@ def test_a_detached_chat_is_listed_while_it_runs_and_gone_after_kill(tmp_path):
 
 
 def test_a_bridge_outlives_the_process_that_started_it(tmp_path):
-    """A server restart (or update) must not take the chats with it: start one from a process that then exits."""
     name = "deck-chat-2"
     code = (f"import sys; sys.path.insert(0, {str(config.REPO)!r})\n"
             f"from deck import bridges, config; from pathlib import Path\n"
@@ -86,7 +83,7 @@ def test_a_bridge_that_ended_shows_its_exit_and_stays_till_cleared(tmp_path):
     name = "deck-chat-3"
     bridges.start(name, fake_argv(tmp_path, name), str(tmp_path), type="codex")
     assert wait(lambda: bridges.alive(name))
-    sessions.chat_command(name, {"t": "quit"})  # as if it ended on its own
+    sessions.chat_command(name, {"t": "quit"})
     assert wait(lambda: not bridges.alive(name))
     row = next(s for s in sessions.list_sessions() if s["name"] == name)
     assert not row["running"] and row["exit"] == 0 and row["state"] == "done"
@@ -112,7 +109,6 @@ def test_env_prefix_moves_into_the_environment():
 
 
 def test_a_bridge_gets_no_msys_or_tmux_variables(tmp_path, monkeypatch):
-    """MSYS=noglob (the server's, for calling tmux) broke the quoting of Claude's hook commands in its Git Bash."""
     monkeypatch.setenv("MSYS", "noglob")
     monkeypatch.setenv("TMUX", "/tmp/x,1,0")
     out = tmp_path / "env.json"
@@ -126,8 +122,6 @@ def test_a_bridge_gets_no_msys_or_tmux_variables(tmp_path, monkeypatch):
 
 
 def test_the_bridge_drops_msys_that_importing_config_sets_again(tmp_path):
-    """spawn() removes MSYS, but the bridge imports deck.config (claude.py), which sets MSYS=noglob on Windows;
-    Claude then inherited it and every quoted Bash tool command with a space failed to parse."""
     out = tmp_path / "env.json"
     code = f"""
 import json, os, sys
@@ -150,8 +144,16 @@ except Stop:
     assert json.loads(out.read_text()) == {"MSYS": None}
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_agents_start_without_msys_set_after_the_bridge_started(tmp_path, monkeypatch, explicit):
+    monkeypatch.setenv("MSYS", "noglob")
+    env = dict(os.environ) if explicit else None
+    p = util.popen([sys.executable, "-c", "import os; print(os.environ.get('MSYS'))"], str(tmp_path), env=env)
+    out, _ = p.communicate(timeout=30)
+    assert out.strip() == b"None"
+
+
 def test_a_bridge_has_no_living_parent(tmp_path):
-    """A tree kill of the server (taskkill /T, by parent ids) must not reach it: its launcher has already exited."""
     name = "deck-chat-orphan"
     bridges.start(name, fake_argv(tmp_path, name), str(tmp_path), type="claude")
     try:
@@ -197,7 +199,6 @@ def windows_running(pid: int) -> bool:
 
 
 def test_restart_agent_restarts_detached_chat_and_rejects_non_bridge(tmp_path, monkeypatch):
-    """Detached chat restart stops the bridge (keeping .state) and relaunches; non-bridge sessions are rejected."""
     name = "deck-chat-1"
     with pytest.raises(ValueError, match="not an agent session"):
         sessions.restart_agent(name)
@@ -223,12 +224,11 @@ def test_a_new_chat_is_not_failed_while_it_starts(tmp_path):
 
 
 def test_kill_right_after_start_waits_for_the_bridge(tmp_path):
-    """A Kill before the new bridge takes its lock must still end it, not leave it running with no tab."""
     name = "deck-quick-kill"
     slow = tmp_path / "slow.py"
     slow.write_text("import time, runpy, sys; time.sleep(1.5); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0])")
     bridges.start(name, [sys.executable, str(slow), *fake_argv(tmp_path, name)[1:]], str(tmp_path), type="claude")
-    assert not bridges.alive(name)  # still starting
+    assert not bridges.alive(name)
     sessions.kill_session(name)
     time.sleep(2.5)
     assert not bridges.alive(name) and not sessions.session_exists(name)
@@ -250,8 +250,6 @@ def test_the_trash_is_this_hosts_own(tmp_path, monkeypatch):
 
 
 def test_background_swap_returns_immediately_and_preserves_mid_swap_messages(tmp_path, monkeypatch):
-    """Non-blocking swap updates state/type immediately, keeps the row running while swapping, and preserves
-    commands written to .in.jsonl during the swap."""
     import threading
 
     from deck.bridge.bridge import Bridge
@@ -284,11 +282,9 @@ def test_background_swap_returns_immediately_and_preserves_mid_swap_messages(tmp
     assert stop_entered.wait(2), "swap worker should start stopping the old bridge in the background"
     assert not spawned, "swap_agent should return before the slow stop/spawn completes"
 
-    # Session row stays running and already reflects the new agent while the swap finishes.
     row = sessions.bridge_row(name)
     assert row["running"] and row["type"] == "codex" and row["state"] == "your_turn"
 
-    # A message typed mid-swap is appended after command_pos and picked up by the replacement Bridge.
     sessions.chat_command(name, {"t": "say", "text": "during swap"})
     release_stop.set()
     assert done_ev.wait(5)
@@ -324,3 +320,130 @@ def test_swap_agent_clears_saved_prefs_so_modes_do_not_leak_across_agents(tmp_pa
     st = sessions.chat_state(name)
     assert "resume" not in st
     assert st.get("prefs") == {}
+
+
+def test_restore_open_sessions_reopens_chats_and_shells_after_reboot(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "boot_id", lambda: "id:boot-1")
+    monkeypatch.setattr(sessions, "_shell_missing", {})
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    work = tmp_path / "proj"
+    work.mkdir()
+
+    for name, exited in (("deck-open-chat", False), ("deck-done-chat", True)):
+        bridges.store.write_json(bridges._path(name, ".json"), {
+            "name": name, "type": "claude", "cwd": str(work), "yolo": True, "created": 100,
+        }, indent=None)
+        (config.CHAT_DIR / f"{name}.state").write_text(
+            json.dumps({"state": "done" if exited else "your_turn", "resume": f"conv-{name}", "name": "Keep title"}),
+            encoding="utf-8",
+        )
+        if exited:
+            bridges._path(name, ".exit").write_text("0", encoding="utf-8")
+
+    sessions.record_open_sessions([
+        {"name": "deck-open-chat", "chat": True, "running": True, "type": "claude"},
+        {"name": "deck-done-chat", "chat": True, "running": False, "type": "claude"},
+        {"name": "deck-shell", "chat": False, "running": True, "type": "terminal",
+         "label": "Shell", "folder": str(work), "title": "work", "project": "proj"},
+    ])
+
+    monkeypatch.setattr(sessions, "boot_id", lambda: "id:boot-2")
+    monkeypatch.setattr(bridges, "alive", lambda _n: False)
+    monkeypatch.setattr(bridges, "stop", lambda _n: None)
+    spawned = []
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append((n, cwd)) or 4321)
+    shells_started = []
+    monkeypatch.setattr(sessions, "_start_shell",
+                        lambda n, label, cwd, title="", project="": shells_started.append((n, label, cwd, title, project)) or n)
+
+    reopened = sessions.restore_open_sessions()
+    assert reopened == ["deck-open-chat", "deck-shell"]
+    assert spawned == [("deck-open-chat", str(work))]
+    assert shells_started == [("deck-shell", "Shell", str(work), "work", "proj")]
+
+    spawned.clear()
+    shells_started.clear()
+    monkeypatch.setattr(bridges, "alive", lambda n: n == "deck-open-chat")
+    assert sessions.restore_open_sessions() == []
+    assert not spawned and not shells_started
+
+
+def test_restore_open_sessions_does_nothing_when_none_open_and_respects_kill(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "boot_id", lambda: "id:boot-a")
+    monkeypatch.setattr(sessions, "_shell_missing", {})
+    assert sessions.restore_open_sessions() == []
+
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    bridges.store.write_json(bridges._path("deck-closed", ".json"), {
+        "name": "deck-closed", "type": "codex", "cwd": str(tmp_path), "created": 100,
+    }, indent=None)
+    sessions.record_open_sessions([{"name": "deck-closed", "chat": True, "running": True, "type": "codex"}])
+    sessions.kill_session("deck-closed")
+
+    monkeypatch.setattr(sessions, "boot_id", lambda: "id:boot-b")
+    spawned = []
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append(n) or 1)
+    assert sessions.restore_open_sessions() == []
+    assert not spawned
+
+
+def test_restore_open_sessions_handles_missing_cwd_and_same_boot_tolerance(tmp_path, monkeypatch):
+    assert sessions.same_boot("ts:10000", "ts:10050")
+    assert not sessions.same_boot("ts:10000", "ts:10500")
+    assert sessions.same_boot("id:abc", "id:abc") and not sessions.same_boot("id:abc", "id:def")
+
+    monkeypatch.setattr(config, "HOME", tmp_path)
+    monkeypatch.setattr(sessions, "boot_id", lambda: "id:boot-new")
+    bridges.folder().mkdir(parents=True, exist_ok=True)
+    bridges.store.write_json(bridges._path("deck-gone-dir", ".json"), {
+        "name": "deck-gone-dir", "type": "pi", "cwd": str(tmp_path / "deleted-dir"), "created": 100,
+    }, indent=None)
+    monkeypatch.setattr(bridges, "alive", lambda _n: False)
+    monkeypatch.setattr(bridges, "stop", lambda _n: None)
+    spawned = []
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append((n, cwd)) or 999)
+
+    assert sessions.restore_open_sessions() == ["deck-gone-dir"]
+    assert spawned == [("deck-gone-dir", str(tmp_path))]
+
+
+def test_restart_agent_preserves_original_model_and_effort_over_global_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(agents, "_saved", lambda key, kind: {"model": "gemini-4-neon-high", "effort": "high"}[key])
+    monkeypatch.setattr(bridges, "stop", lambda _n: None)
+    spawned = []
+    monkeypatch.setattr(bridges, "spawn", lambda n, argv, cwd: spawned.append((n, argv, cwd)) or 5555)
+
+    name = sessions._start_chat(
+        {"type": "agy", "label": "Worker", "text": "go", "yolo": True, "model": "gemini-helium-high"},
+        "deck-worker-keep-model", str(tmp_path), False, "", None,
+    )
+    assert bridges.meta(name)["model"] == "gemini-helium-high"
+    spawned.clear()
+
+    sessions.restart_agent(name)
+    assert len(spawned) == 1
+    argv = spawned[0][1]
+    assert "--model" in argv and argv[argv.index("--model") + 1] == "gemini-helium-high"
+
+    # Legacy bridge meta without explicit "model" field still recovers --model from argv
+    legacy = "deck-legacy-model"
+    bridges.store.write_json(bridges._path(legacy, ".json"), {
+        "name": legacy, "type": "agy", "cwd": str(tmp_path), "yolo": True,
+        "argv": ["python", "chat_bridge.py", "agy", str(config.CHAT_DIR), legacy, "0", "hi",
+                 "--", "--dangerously-skip-permissions", "--model", "gemini-4-neon-medium"],
+    }, indent=None)
+    spawned.clear()
+    sessions.restart_agent(legacy)
+    assert len(spawned) == 1
+    argv_legacy = spawned[0][1]
+    assert "--model" in argv_legacy and argv_legacy[argv_legacy.index("--model") + 1] == "gemini-4-neon-medium"
+    assert "--effort" not in argv_legacy
+
+    # Swapping to a different agent does NOT leak old model
+    spawned.clear()
+    sessions.swap_agent(name, "claude", background=False)
+    assert len(spawned) == 1
+    argv_swap = spawned[0][1]
+    assert "gemini-helium-high" not in argv_swap
+    assert bridges.meta(name).get("model") is None

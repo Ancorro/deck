@@ -1,4 +1,3 @@
-"""Antigravity's ACP protocol adapter, context injection, effort levels, and Windows discovery."""
 import io
 import json
 
@@ -11,7 +10,7 @@ from deck.bridge.bridge import Bridge, edited_path
 from deck.bridge.protocol import Abort, Answer, Menu, Say
 from deck.bridge.util import resolve
 
-REAL_SPAWN = Agy.spawn  # the fixture stubs it out
+REAL_SPAWN = Agy.spawn
 
 
 @pytest.fixture
@@ -109,10 +108,12 @@ def test_session_load_replays_history_and_falls_back_on_error(agy):
     assert any(e.get("blocks") == [{"kind": "text", "text": "Hello!"}] for e in evs)
     assert not any(e["t"] == "delta" for e in evs)
 
-    # Error on session/load falls back to session/new
     a.p.stdin = io.BytesIO()
     a.resume, a.session_id = True, "missing-session"
     a._on_session_err({"code": -32002, "message": "not found"})
+    assert sent(a) == []
+    ask = [e for e in events(a) if e.get("t") == "ask"][-1]
+    a.handle(Answer(ask["id"], "Start new conversation"))
     assert sent(a)[-1]["method"] == "session/new"
 
 
@@ -210,7 +211,6 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
 
     killed = []
     a.kill = lambda: killed.append(True)
-    # /planner menu lists concrete non-orchestrator variants with planner models ranked first
     a.handle(Menu("/planner", "plan-menu"))
     menu = next(e for e in events(a) if e.get("rid") == "plan-menu")
     assert "Gemini 4 Neon (XHigh)" in menu["options"]
@@ -220,7 +220,6 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
     assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-neon-xhigh"}
     assert a.restarting and len(killed) == 1
 
-    # /executor bare effort resolves against default hydrogen executor family
     a.restarting = False
     a.slash_executor("low")
     assert a.orch_executor == "gemini-4-hydrogen-low"
@@ -228,14 +227,12 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
     assert any(e["t"] == "status" and any("plan:" in p for p in e["parts"]) and any("exec:" in p for p in e["parts"])
                for e in events(a))
 
-    # _cli_dir_args writes merged settings.json into per-session cli dir
     cli_args = a._cli_dir_args()
     assert cli_args[0] == "--cli_dir_name"
     overlay = json.loads((app_data / cli_args[1] / "settings.json").read_text(encoding="utf-8"))
     assert overlay["allowNonWorkspaceAccess"] is True
     assert overlay["orchestrator"] == {"planner": "gemini-4-neon-xhigh", "executor": "gemini-4-hydrogen-low"}
 
-    # Reset clears overrides and drops --cli_dir_name
     a.restarting = False
     a.slash_planner("reset")
     a.slash_executor("reset")
@@ -274,26 +271,26 @@ def test_computer_mcp_flag_passed_in_session_new_and_load(tmp_path, monkeypatch)
         a = Agy(b, ["--computer-mcp", str(mcp_file)], False, str(tmp_path))
         a.p = type("Process", (), {"stdin": io.BytesIO()})()
         assert "--computer-mcp" not in a.args
-        assert a.computer_mcp == [{"name": "computer", "command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"], "env": []}]
-        assert not a.instructions  # eagerMcpServers is sent even with no instructions
+        assert a.mcp_servers == [{"name": "computer", "command": "/usr/bin/python3", "args": ["computer_mcp.py", "c.json"], "env": []}]
+        assert not a.instructions
         a._on_init({})
         req = sent(a)[-1]
         assert req["method"] == "session/new"
-        assert req["params"]["mcpServers"] == a.computer_mcp
+        assert req["params"]["mcpServers"] == a.mcp_servers
         assert req["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
         a.resume, a.session_id = True, "conv-1"
         a._on_init({})
         req2 = sent(a)[-1]
         assert req2["method"] == "session/load"
-        assert req2["params"]["mcpServers"] == a.computer_mcp
+        assert req2["params"]["mcpServers"] == a.mcp_servers
         assert req2["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
-        # Fallback to session/new after failed session/load preserves mcpServers and eagerMcpServers
         a._on_session_err({"code": -32002, "message": "not found"})
+        ask = [e for e in events(a) if e.get("t") == "ask"][-1]
+        a.handle(Answer(ask["id"], "Start new conversation"))
         req3 = sent(a)[-1]
         assert req3["method"] == "session/new"
-        assert req3["params"]["mcpServers"] == a.computer_mcp
+        assert req3["params"]["mcpServers"] == a.mcp_servers
         assert req3["params"]["_meta"] == {"antigravity": {"eagerMcpServers": ["computer"]}}
-        # With instructions also set, both systemPrompt and eagerMcpServers are emitted
         a.instructions = "Use computer tools."
         assert a._session_meta() == {
             "_meta": {"antigravity": {"systemPrompt": {"append": "Use computer tools."}, "eagerMcpServers": ["computer"]}}
@@ -312,7 +309,6 @@ def test_call_mcp_tool_unwraps_name_args_and_permission_prompt(agy):
         "sessionUpdate": "tool_call", "toolCallId": "mcp-1", "name": "call_mcp_tool", "status": "in_progress",
         "rawInput": {"ServerName": "playwright", "ToolName": "browser_navigate", "Arguments": {"url": "https://example.com"}},
     })
-    # Follow-up update without rawInput must keep the unwrapped name and args
     upd(a, {
         "sessionUpdate": "tool_call_update", "toolCallId": "mcp-1", "name": "call_mcp_tool",
         "status": "completed", "rawOutput": "Navigated",
@@ -325,7 +321,6 @@ def test_call_mcp_tool_unwraps_name_args_and_permission_prompt(agy):
                                 "args": {"url": "https://example.com"}}]
     assert any(e["t"] == "tool_end" and e["id"] == "mcp-1" and e["out"] == "Navigated" for e in evs)
 
-    # Permission prompt for call_mcp_tool also unwraps server.tool
     a.event({
         "jsonrpc": "2.0", "id": "pm-1", "method": "session/request_permission",
         "params": {
@@ -368,7 +363,6 @@ def test_native_permission_request_allow_and_allow_all(agy):
     assert sent(a)[-1] == {"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected", "optionId": "allow"}}}
     assert a.allow_all
 
-    # Subsequent request auto-approves without prompting
     a.event({
         "jsonrpc": "2.0", "id": "p2", "method": "session/request_permission",
         "params": {
@@ -454,7 +448,6 @@ def test_mode_switch_in_place_and_restarts_when_leaving_yolo(agy):
     assert sent(a)[-1]["method"] == "session/set_mode"
     assert sent(a)[-1]["params"] == {"sessionId": "session-1", "modeId": "plan"}
 
-    # Leaving YOLO restarts without --dangerously-skip-permissions
     a.yolo = True
     a.slash_mode("ask")
     assert not a.yolo and a.restarting and killed
@@ -466,13 +459,11 @@ def test_agy_auto_mode_stays_non_yolo_and_prompts_while_yolo_is_separate(agy):
     killed = []
     a.kill = lambda: killed.append(True)
 
-    # Switching from YOLO to "auto" restarts without --dangerously-skip-permissions and sets ACP mode "auto".
     a.yolo = True
     a.slash_mode("auto")
     assert a.mode == "auto" and not a.yolo and a.restarting and killed
     assert a.b.prefs["mode"] == "auto" and a.b.prefs["yolo"] is False
 
-    # In "auto" mode, Deck must NOT silently auto-approve irreversible permission prompts from agy.
     a.restarting = False
     a.active_turns = 1
     a.event({
@@ -486,7 +477,6 @@ def test_agy_auto_mode_stays_non_yolo_and_prompts_while_yolo_is_separate(agy):
     })
     assert any(e["t"] == "ask" and "rm -rf /tmp/x" in e["title"] for e in events(a))
 
-    # Explicit "yolo" switches out of plan mode (sending modeId="default") and enables auto-approval.
     a.current_mode = "plan"
     a.slash_mode("yolo")
     assert a.yolo and a.mode == "yolo"
@@ -585,7 +575,6 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
     assert agy_mod._format_usage_chips("orchestrator-neon", groups) == ["5h 22% used", "wk 73% used"]
     assert agy_mod._format_usage_chips("claude-opus-5-5", groups) == ["5h 0% used", "wk 10% used"]
 
-    # Shared host cache lets a second session adopt fresh usage without running agy /usage again
     monkeypatch.setattr(Agy, "spawn", lambda self: None)
     calls = []
 
@@ -617,11 +606,10 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
     b2 = Bridge(str(tmp_path), "agy-u2")
     a2 = Agy(b2, ["--model", "claude-opus-5-5"], False, str(tmp_path))
     a2.usage()
-    assert len(calls) == 1  # served from shared .agy-usage.json
+    assert len(calls) == 1
     assert a2.limits == ["5h 0% used", "wk 10% used"]
     b1.out.close()
     b2.out.close()
-
 
 
 def test_agy_abort_cancels_pending_asks_and_restart_emits_clear(agy, monkeypatch):
@@ -652,7 +640,7 @@ def test_agy_awaits_prefs_before_draining_queued_prompt(agy, monkeypatch):
     order = []
     monkeypatch.setattr(agy, "request", lambda method, params, then=None, fail=None: order.append({"method": method, "params": params}) or (then and then({})))
     agy.handle(Say("queued first"))
-    assert not order  # still queued while prefs are not ready
+    assert not order
 
     pending_done = []
     monkeypatch.setattr(agy, "_sync_session_prefs", lambda done: order.append({"method": "pref"}) or pending_done.append(done))
@@ -683,9 +671,8 @@ def test_default_model_consumed_once_and_session_pick_wins(agy):
     assert a.model == "session-model"
 
 
-def test_normalize_steps_and_claude_todowrite_blocks():
+def test_normalize_steps():
     from deck.bridge.bridge import normalize_steps
-    from deck.bridge.claude import claude_blocks
 
     assert normalize_steps([
         {"title": "Read", "status": "completed"},
@@ -699,11 +686,6 @@ def test_normalize_steps_and_claude_todowrite_blocks():
         {"title": "Skip me", "status": "skipped"},
         {"title": "Oops", "status": "failed"},
     ]
-    blocks = claude_blocks([
-        {"type": "tool_use", "id": "t1", "name": "TodoWrite",
-         "input": {"todos": [{"content": "Beta", "status": "completed"}]}},
-    ])
-    assert blocks == [{"kind": "steps", "items": [{"title": "Beta", "status": "done"}]}]
 
 
 def test_queued_initial_prompt_stays_working_until_turn_ends(agy):
@@ -743,3 +725,68 @@ def test_idle_session_ready_without_initial_prompt_emits_your_turn(agy):
     assert not a.busy and a.active_turns == 0
     assert [e["s"] for e in events(a) if e["t"] == "state"] == ["your_turn"]
     assert a.b.status["state"] == "your_turn"
+
+
+def test_orchestrator_split_defers_restart_while_busy_and_applies_after_turn(agy):
+    a = agy
+    ready_session(a, model="gemini-pro-orchestrator-neon", effort="")
+    killed = []
+    a.kill = lambda: killed.append(True)
+
+    a.command(Say("Hill climb on voice models"))
+    prompt_req = next(r for r in sent(a) if r.get("method") == "session/prompt")
+    assert a.active_turns == 1
+
+    a.set_orchestrator_role("planner", "gemini-4-hydrogen-high")
+    a.set_orchestrator_role("executor", "gemini-4-neon-high")
+    assert not killed and not a.restarting
+    assert a._pending_restart is True
+    assert any(e["t"] == "note" and "applies after current turn" in e["text"] for e in events(a))
+
+    a.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
+    assert a.active_turns == 0
+    assert a.restarting and len(killed) == 1
+    assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-hydrogen-high", "executor": "gemini-4-neon-high"}
+
+
+def test_orchestrator_split_restarts_again_when_changed_while_not_ready(agy):
+    a = agy
+    ready_session(a, model="gemini-pro-orchestrator-neon", effort="")
+    killed = []
+    a.kill = lambda: killed.append(True)
+
+    a.set_orchestrator_role("planner", "gemini-4-hydrogen-high")
+    assert a.restarting and len(killed) == 1
+    a.restarting = False
+    a.ready = False
+    a._spawned_orch = ("gemini-4-hydrogen-high", "")
+
+    a.set_orchestrator_role("executor", "gemini-4-neon-high")
+    assert a.restarting and len(killed) == 2
+    assert a.b.prefs["orchestrator"] == {"planner": "gemini-4-hydrogen-high", "executor": "gemini-4-neon-high"}
+
+
+def test_agy_usage_skips_mid_turn_and_deduplicates_concurrent_fetches(tmp_path, monkeypatch):
+    from deck.bridge import agy as agy_mod
+
+    monkeypatch.setattr(Agy, "spawn", lambda self: None)
+    calls = []
+    monkeypatch.setattr(agy_mod.util, "resolve", lambda cmd: [cmd])
+    monkeypatch.setattr(agy_mod.threading, "Thread",
+                        lambda target, daemon=True: type("T", (), {"start": lambda self: calls.append(target)})())
+
+    b1 = Bridge(str(tmp_path), "agy-dedup-1")
+    b2 = Bridge(str(tmp_path), "agy-dedup-2")
+    try:
+        a1 = Agy(b1, ["--model", "gemini-4-neon"], False, str(tmp_path))
+        a2 = Agy(b2, ["--model", "gemini-4-neon"], False, str(tmp_path))
+        a1._on_usage_update({"used": 5000, "size": 100000})
+        assert len(calls) == 0
+
+        a1.usage()
+        assert len(calls) == 1
+        a2.usage()
+        assert len(calls) == 1
+    finally:
+        b1.out.close()
+        b2.out.close()

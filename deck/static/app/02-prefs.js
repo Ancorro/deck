@@ -1,8 +1,7 @@
 // @ts-check
-// Prefs, views, unified side-pane state machine (Pane union), PC layouts, and responsive DOM placement.
 import {
-  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, confirmTwice, font, fontKey, h, popMenu, readJson, render, S,
-  shownTheme, sysDark, termFont, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
+  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, confirmTwice, emitEvent, font, fontKey, h, popMenu, readJson, render, S,
+  shownTheme, sysDark, termFont, tryCapture, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
 } from "./01-core.js";
 import { applyScriptShut } from "./04-pad.js";
 import { renderChips, setTabOrder, tabDrag } from "./05-tabs.js";
@@ -14,7 +13,7 @@ import { loadBoard } from "./10-shelf.js";
 import { enterReview, enterWeb, leaveReview, leaveWeb } from "./11-review.js";
 import { codeRetheme, enterCode, leaveCode } from "./12-code.js";
 import { enterPlugin, leavePlugin, rethemePlugins, syncPluginTabs } from "./13-plugins.js";
-import { saveSetting } from "./13-settings.js";
+import { saveSetting, syncRecentMirror } from "./13-settings.js";
 
 const PANE_KEY = "deck-pane";
 const UI_SIZES = [75, 80, 90, 100, 110, 125, 150];
@@ -84,8 +83,29 @@ function applyPrefs() {
     const k = /** @type {HTMLElement} */ (el);
     k.hidden = (S.prefs.hidekeys || []).includes(k.dataset.q || "");
   }
+  applyMobileTabs();
+  applyMobileBar();
   applyLayout();
   applyScriptShut();
+  emitEvent("prefs", undefined);
+}
+
+function applyMobileTabs() {
+  const hidden = S.prefs.hidemobiletabs || [];
+  for (const el of document.querySelectorAll(".tabbar > button")) {
+    const b = /** @type {HTMLElement} */ (el);
+    const id = b.dataset.view || b.id || "";
+    b.classList.toggle("mobhide", Boolean(id) && hidden.includes(id));
+  }
+}
+
+function applyMobileBar() {
+  const hidden = S.prefs.hidemobilebar || [];
+  for (const el of document.querySelectorAll("#msgbar [data-mb]")) {
+    const b = /** @type {HTMLElement} */ (el);
+    const id = b.dataset.mb || "";
+    b.classList.toggle("mobhide", Boolean(id) && hidden.includes(id));
+  }
 }
 
 function themeColor() {
@@ -126,6 +146,7 @@ async function loadPrefs() {
   try {
     S.prefs = withSaving(/** @type {Prefs} */ (await api("GET", "/api/settings")));
     applyAgentSpecs(S.prefs.agent_specs);
+    syncRecentMirror();
     writeJson("deck-prefs", S.prefs);
     if (!tabDrag) setTabOrder(S.prefs.tabs || []);
     applyPrefs();
@@ -158,7 +179,6 @@ function saveLayout(k, v) {
 sysDark.addEventListener("change", applyPrefs);
 wide.addEventListener("change", applyPrefs);
 
-// ---- unified Pane state machine ----
 const sessionKey = () => (wide.matches ? "pcsession" : "session");
 
 /** @param {Pane} p */
@@ -193,7 +213,7 @@ function setHidden(id, hidden) {
   if (el) el.hidden = hidden;
 }
 
-/** @type {Record<PaneKind, { tab: (p: Pane) => string; paneId: string; enter: (p: Pane, opts: { pickName?: string; sync?: boolean }) => void; leave: () => void }>} */
+/** @type {Record<PaneKind, { tab: (p: Pane) => string; paneId: string; enter: (p: Pane, opts: { pickName?: string }) => void; leave: () => void }>} */
 const PANES = {
   none: { tab: () => "term", paneId: "#docpane", enter: () => {}, leave: () => {} },
   review: {
@@ -205,7 +225,7 @@ const PANES = {
   web: {
     tab: () => "web",
     paneId: "#webpane",
-    enter: (_p, opts) => { enterWeb({ sync: opts.sync ?? true }); },
+    enter: () => { enterWeb(); },
     leave: () => { leaveWeb(); },
   },
   code: {
@@ -258,14 +278,19 @@ function syncTabBar() {
   syncPluginTabs();
 }
 
+/** @param {Pane} p */
+const isSplitPane = (p) => p.k !== "none" && (wide.matches || (p.k !== "screen" && p.k !== "board"));
+/** @param {Pane} p */
+const isMobilePlugging = (p) => !wide.matches && (p.k === "web" || p.k === "plugin" || (p.k === "review" && p.shelf));
+/** @param {Pane} p */
+const keepsSkillShelf = (p) => p.k === "none" || (wide.matches && (p.k === "chat2" || (p.k === "review" && !p.shelf)));
+
 function syncSplit() {
-  const k = S.pane.k;
-  const split = k !== "none" && (wide.matches || (k !== "screen" && k !== "board"));
-  $("#app")?.classList.toggle("review", split);
+  const p = S.pane;
+  $("#app")?.classList.toggle("review", isSplitPane(p));
+  $("#app")?.classList.toggle("plugging", isMobilePlugging(p));
   const sk = $("#skillshelf");
-  if (!sk) return;
-  const keepSkills = k === "none" || k === "chat2" || (k === "review" && !S.pane.shelf);
-  sk.hidden = !wide.matches || !keepSkills;
+  if (sk) sk.hidden = !keepsSkillShelf(p);
 }
 
 /** @param {Pane} a @param {Pane} b */
@@ -276,14 +301,14 @@ function samePane(a, b) {
   return true;
 }
 
-/** @param {Pane} next @param {{ pickName?: string; sync?: boolean }} opts */
+/** @param {Pane} next @param {{ pickName?: string }} opts */
 function refreshSamePane(next, opts) {
   if (next.k === "chat2" && opts.pickName) enterChat2(opts.pickName);
-  else if (next.k === "web") enterWeb({ sync: opts.sync ?? true });
+  else if (next.k === "web") enterWeb();
   else if (next.k === "screen") S.pane = next;
 }
 
-/** @param {Pane} next @param {{ pickName?: string; sync?: boolean }} [opts] */
+/** @param {Pane} next @param {{ pickName?: string }} [opts] */
 function setPane(next, opts = {}) {
   if (next.k === "chat2" && !wide.matches) return;
   if (next.k === "chat2") S.chat2Wanted = true;
@@ -392,13 +417,7 @@ $(".tabbar")?.addEventListener("click", (e) => {
   if (t?.dataset.view) handleTabClick(t.dataset.view);
 });
 
-// ---- splitters (#screengrip, #docgrip) ----
-/** @typedef {{ init?: () => void; measure: () => (ev: PointerEvent) => number; apply: (f: number) => void; onDone?: (f: number) => void; onReset?: () => void }} SplitterOpts */
-
-/** @param {HTMLElement} el @param {number} pid */
-function capturePointer(el, pid) {
-  try { el.setPointerCapture(pid); } catch { return; }
-}
+/** @typedef {{ init?: () => void; measure: (e: PointerEvent) => (ev: PointerEvent) => number; apply: (f: number) => void; onDone?: (f: number) => void; onReset?: () => void }} SplitterOpts */
 
 /** @param {HTMLElement | null} grip @param {SplitterOpts} opts */
 function makeSplitter(grip, opts) {
@@ -407,10 +426,10 @@ function makeSplitter(grip, opts) {
   grip.addEventListener("pointerdown", (e) => {
     if (e.button > 0) return;
     e.preventDefault();
-    capturePointer(grip, e.pointerId);
+    tryCapture(grip, e.pointerId);
     grip.classList.add("drag");
     $("#app")?.classList.add("resizing");
-    const calc = opts.measure();
+    const calc = opts.measure(e);
     /** @type {number | null} */
     let f = null;
     let frame = 0;
@@ -462,12 +481,38 @@ function readSplit(key, min, max) {
   });
 }
 
-/** @param {HTMLElement} el */
-function horizPad(el) {
-  const s = getComputedStyle(el);
-  return ["padding-left", "padding-right", "border-left-width", "border-right-width"]
-    .reduce((n, k) => n + (parseFloat(s.getPropertyValue(k)) || 0), 0);
+/** @param {HTMLElement | null} el @param {number} zoom @param {number} fallback */
+function cssWidth(el, zoom, fallback) {
+  const w = el?.getBoundingClientRect().width ?? 0;
+  return w > 0 ? w / zoom : fallback;
 }
+
+/** @typedef {{ grip: HTMLElement | null; el: HTMLElement | null; cssVar: string; key: string; side: "left" | "right"; min: number; max: number; def: number }} ColSplitter */
+/** @param {ColSplitter} c */
+function makeColSplitter(c) {
+  const apply = (/** @type {number} */ w) => $("#app")?.style.setProperty(c.cssVar, `${Math.round(w)}px`);
+  makeSplitter(c.grip, {
+    init() { const w = readSplit(c.key, c.min - 1, c.max + 1); if (w) apply(w); },
+    measure(e) {
+      const zoom = uiZoom() || 1;
+      const startW = cssWidth(c.el, zoom, c.def);
+      const wrapW = cssWidth($(".termwrap"), zoom, window.innerWidth / zoom);
+      const hi = Math.max(c.min, Math.min(c.max, Math.round(wrapW * 0.45)));
+      const sign = c.side === "left" ? 1 : -1;
+      return (ev) => Math.min(hi, Math.max(c.min, startW + sign * (ev.clientX - e.clientX) / zoom));
+    },
+    apply,
+    onDone(w) { writeJson(c.key, Math.round(w)); },
+    onReset() { $("#app")?.style.removeProperty(c.cssVar); writeJson(c.key, 0); },
+  });
+}
+
+for (const col of /** @type {ColSplitter[]} */ ([
+  { grip: $("#padgrip"), el: $("#padcol"), cssVar: "--padcolw", key: "deck-padcol-w", side: "left", min: 120, max: 480, def: 200 },
+  { grip: $("#shelfgrip"), el: $("#shelf"), cssVar: "--shelfw", key: "deck-shelf-w", side: "right", min: 160, max: 520, def: 268 },
+  { grip: $("#codetreegrip"), el: $("#codetree"), cssVar: "--codetreew", key: "deck-codetree-w", side: "right", min: 160, max: 520, def: 268 },
+  { grip: $("#skillgrip"), el: $("#skillshelf"), cssVar: "--skillw", key: "deck-skillshelf-w", side: "right", min: 160, max: 520, def: 256 },
+])) makeColSplitter(col);
 
 {
   const split = (/** @type {number} */ f) => {
@@ -481,12 +526,11 @@ function horizPad(el) {
   makeSplitter($("#docgrip"), {
     init() { const f = readSplit("deck-review-split", 0.15, 0.85); if (f) split(f); },
     measure() {
-      const term = $("#term"), pane = $(PANES[S.pane.k].paneId), grip = $("#docgrip");
-      if (!term || !pane || !grip) return () => 0.5;
-      const t = term.getBoundingClientRect(), d = pane.getBoundingClientRect(), g = grip.getBoundingClientRect();
-      const padT = horizPad(term) * uiZoom();
-      const free = Math.max(1, t.width + d.width - padT - horizPad(pane) * uiZoom());
-      return (ev) => Math.min(0.85, Math.max(0.15, (ev.clientX - g.width / 2 - t.left - padT) / free));
+      const col = $("#screencol"), pane = $(PANES[S.pane.k].paneId), grip = $("#docgrip");
+      if (!col || !pane || !grip) return () => 0.5;
+      const c = col.getBoundingClientRect(), d = pane.getBoundingClientRect(), g = grip.getBoundingClientRect();
+      const free = Math.max(1, c.width + d.width);
+      return (ev) => Math.min(0.85, Math.max(0.15, (ev.clientX - g.width / 2 - c.left) / free));
     },
     apply: split,
     onDone(f) { writeJson("deck-review-split", Number(f.toFixed(3))); },
@@ -494,7 +538,6 @@ function horizPad(el) {
   });
 }
 
-// ---- saved layouts (PC header) ----
 /** @param {Record<string, unknown> | undefined} l */
 const layoutKeys = (l) => JSON.stringify(Object.entries(l || {}).sort((a, b) => a[0].localeCompare(b[0])));
 const layoutSizes = () => ({ [uiKey()]: Math.round(uiZoom() * 100), [uiTextKey()]: Math.round(uiText() * 100), [fontKey()]: font() });
@@ -557,8 +600,9 @@ function renameLayout(id) {
     if (done) return;
     done = true;
     const name = input.value.trim();
+    input.remove();
     if (save && name && name !== x.name) saveLayouts((S.prefs.layouts || []).map((y) => (y.id === id ? { ...y, name } : y)));
-    else { input.remove(); renderLayouts(); }
+    else renderLayouts();
   };
   input.addEventListener("input", () => { input.style.width = `${Math.max(8, input.value.length + 2)}ch`; });
   input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
@@ -620,7 +664,6 @@ wide.addEventListener("change", () => {
   else show(S.view === "board" ? "board" : "term");
 });
 
-// ---- responsive DOM placement (phone vs PC) ----
 /** @param {HTMLElement | null} parent @param {HTMLElement[]} nodes @param {boolean} fromEnd */
 function hasKids(parent, nodes, fromEnd) {
   if (!parent) return true;
@@ -691,7 +734,7 @@ function placeChatStatus(isChat) {
   if (!S.chatView || !isChat) return;
   if (wide.matches && !$("#say")?.hidden) putAfter($("#say .mbl"), S.chatView.status);
   else if (wide.matches) putAfter(S.chatView.box, S.chatView.status);
-  else putEnd($(".top .brand"), S.chatView.status);
+  else putAfter($("#chatstack") || S.chatView.box, S.chatView.status);
 }
 
 /** @param {HTMLElement | null} term @param {boolean} isChat */
@@ -716,6 +759,6 @@ function placeHarness() {
 wide.addEventListener("change", placeHarness);
 
 export {
-  applyLayout, applyPrefs, computerScreen, holdPrefs, loadPrefs, loadSavedPane,
+  applyLayout, applyMobileTabs, applyPrefs, computerScreen, holdPrefs, loadPrefs, loadSavedPane,
   placeHarness, restorePane, saveState, sessionKey, setPane, show, syncSplit, syncTabBar, syncToolbarVisibility,
 };

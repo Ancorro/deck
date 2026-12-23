@@ -1,10 +1,5 @@
 package main
 
-// The Deck Chrome app window: Deck's page in Chrome's app mode (`--app`: no tabs or address bar), with its own Chrome
-// profile (%LOCALAPPDATA%\deck\chrome) so extensions, passwords, sync, and logins persist apart from the user's main
-// browser, and a loopback DevTools port (default 9224) for Playwright MCP and the embedded Chrome Web pane
-// (deck/chrome_pane.py). Edge, also Chromium, stands in when Chrome is missing; the default browser when neither is.
-
 import (
 	"errors"
 	"os"
@@ -15,9 +10,8 @@ import (
 	"strings"
 )
 
-const defaultChromeCDPPort = "9224" // loopback DevTools port for Playwright MCP and the embedded Chrome Web pane
+const defaultChromeCDPPort = "9224"
 
-// chromePath: Chrome, else Edge; "" if neither is installed.
 func chromePath() string {
 	var cands []string
 	switch runtime.GOOS {
@@ -50,8 +44,6 @@ func chromePath() string {
 	return ""
 }
 
-// chromeArgs: the flags for Deck's Chrome app window. portEnv is DECK_CHROME_CDP_PORT ("0"/"off" turns the DevTools
-// port off; anything else that isn't a port uses 9224).
 func chromeArgs(url, profile, portEnv string) []string {
 	args := []string{"--app=" + url, "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
 		"--window-size=1500,950"}
@@ -63,11 +55,9 @@ func chromeArgs(url, profile, portEnv string) []string {
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		port = defaultChromeCDPPort
 	}
-	// loopback only: the port gives full control of the window's pages and their logins
 	return append(args, "--remote-debugging-port="+port, "--remote-debugging-address=127.0.0.1")
 }
 
-// openChrome opens url in the Chrome app window; an error if no Chrome or Edge is installed.
 func openChrome(url string) error {
 	exe := chromePath()
 	if exe == "" {

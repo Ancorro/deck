@@ -1,12 +1,3 @@
-"""Device pairing: who may use this Deck.
-
-A device pairs once by scanning a QR code (one-time code, 5 minutes) and waiting for approval from whoever made the
-code (`deck-pair` on the host, or Settings on an already-paired device). It then holds a random secret in a cookie;
-the host stores only its hash. Hosts reach each other (notes sync, updates) with a shared host key.
-
-Enforcement (DECK_AUTH): "on" (default) = paired devices only (this host's own browser always gets in, and pairs the
-first device); "auto" = open until the first device is approved, then on; "off".
-"""
 import argparse
 import hashlib
 import os
@@ -18,7 +9,6 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import quote
 
 from . import config
 from . import store as jstore
@@ -67,13 +57,12 @@ def _read_cached() -> dict[str, Any]:
 
 @contextmanager
 def store(write: bool = True) -> Generator[dict[str, Any]]:
-    """devices.json under a lock (the server and `deck-pair` both write it); write=False for plain reads."""
     p = store_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p.with_suffix(".lock"), "a+", encoding="utf-8") as lock:
         if sys.platform == "win32":
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # released when the file closes
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
         else:
             fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         raw = _normalize_store(jstore.read_json(p, {}))
@@ -91,16 +80,13 @@ def _hash(secret: str) -> str:
 
 def enforced() -> bool:
     mode = os.environ.get("DECK_AUTH", "on").strip().lower()
-    if mode != "auto":  # anything but off or auto (a typo, "true", "1") keeps pairing on
+    if mode != "auto":
         return mode != "off"
     d = _read_cached()
     return any(not x.get("pending") for x in d["devices"])
 
 
-# ---- pairing ----
-
 def new_code(by: str) -> dict[str, Any]:
-    """One-time pairing code; `by` names who must approve (a device id, or "host" for deck-pair)."""
     code = secrets.token_urlsafe(9)
     with store() as d:
         d["codes"].append({"hash": _hash(code), "expires": time.time() + CODE_TTL, "by": by, "claim": None})
@@ -108,7 +94,6 @@ def new_code(by: str) -> dict[str, Any]:
 
 
 def claim(code: str, name: str) -> str:
-    """The new device redeems a code: it gets a secret right away, usable once approved."""
     token = secrets.token_urlsafe(32)
     with store() as d:
         c = next((c for c in d["codes"] if c["hash"] == _hash(code)), None)
@@ -122,7 +107,6 @@ def claim(code: str, name: str) -> str:
 
 
 def pending(code: str) -> dict[str, str] | None:
-    """The device waiting on this code, for the approver to see."""
     with store(write=False) as d:
         c = next((c for c in d["codes"] if c["hash"] == _hash(code)), None)
         dev = c and next((x for x in d["devices"] if x["id"] == c["claim"]), None)
@@ -143,19 +127,16 @@ def decide(code: str, by: str, allow: bool) -> None:
         d["codes"].remove(c)
 
 
-# ---- checking requests ----
-
 def _find_dev(d: dict[str, Any], h: str) -> dict[str, Any] | None:
     return next((x for x in d["devices"] if secrets.compare_digest(x["hash"], h)), None)
 
 
 def device_for(token: str | None, touch: bool = True) -> dict[str, Any] | None:
-    """The device a cookie belongs to (pending included; callers check `pending`)."""
     if not token:
         return None
     h = _hash(token)
     dev = _find_dev(_read_cached(), h)
-    if dev and touch and time.time() - dev.get("last_seen", 0) > 60:  # record last use about once a minute
+    if dev and touch and time.time() - dev.get("last_seen", 0) > 60:
         with store() as d:
             if (x := _find_dev(d, h)):
                 x["last_seen"] = int(time.time())
@@ -170,12 +151,10 @@ def _read_host_key(p: Path) -> str:
 
 
 def host_key() -> str:
-    """Shared by the user's hosts (notes sync, updates). Copy ~/.config/deck/host-key to each host."""
     return _HOST_KEY_CACHE.get(host_key_path(), _read_host_key)
 
 
 def host_headers() -> dict[str, str]:
-    """What one host sends another: the host key as a bearer token."""
     return {"Authorization": f"Bearer {host_key()}"}
 
 
@@ -195,11 +174,9 @@ def remove(dev_id: str) -> None:
         d["devices"] = [x for x in d["devices"] if x["id"] != dev_id]
 
 
-# ---- deck-pair: pair a device from the host itself ----
-
 def _print_qr(link: str) -> None:
     try:
-        import qrcode  # noqa: PLC0415  (optional for minimal CLI installs)
+        import qrcode  # noqa: PLC0415
     except ImportError:
         return
     q = cast(Any, qrcode).QRCode(border=1)
@@ -214,12 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     base = a.url or os.environ.get("DECK_ORIGINS", "").split(",")[0] or "http://127.0.0.1:8787"
     c = new_code("host")
     link = f"{base.rstrip('/')}/#pair={c['code']}"
-    # With deck-iroh running the link also carries the host's iroh key: the page's "Pair the Deck app instead" then
-    # pairs the app over iroh.
     try:
-        iroh_key = config.IROH_ID.read_text(encoding="utf-8").strip()
-        if iroh_key:
-            link += f"&iroh={quote(iroh_key, safe='')}&name={quote(config.HOST_NAME, safe='')}"
+        link += f"&iroh={config.IROH_ID.read_text(encoding='utf-8').strip()}&name={config.HOST_NAME}"
     except OSError:
         pass
     _print_qr(link)

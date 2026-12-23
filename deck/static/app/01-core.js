@@ -1,7 +1,5 @@
 // @ts-check
-// Core: shared agent config, consolidated helpers, single state object S, the API, and live session stream.
 
-// An id from index.html (dom.d.ts) gives that element, typed by its tag; any other selector may match nothing.
 /** @template {string} K @typedef {K extends keyof DeckIds ? HTMLElementTagNameMap[DeckIds[K]] : HTMLElement | null} Found */
 /** @template {string} K @param {K} s @returns {Found<K>} */
 const $ = (s) => /** @type {Found<K>} */ (document.querySelector(s));
@@ -15,7 +13,7 @@ const AGENTS = [
   { id: "codex", name: "Codex", glyph: "❖", effort: ["minimal", "low", "medium", "high", "xhigh"] },
   { id: "opencode", name: "OpenCode", glyph: "▣", modelHint: "provider/model" },
   { id: "pi", name: "Pi", glyph: "π", effort: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], noYolo: true },
-  { id: "agy", name: "Gemini", glyph: "◭", modelHint: "agy", effort: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "agy", name: "Gemini", glyph: "✦", modelHint: "agy", effort: ["low", "medium", "high", "xhigh", "max"] },
   { id: "acp", name: "ACP", glyph: "◈", noModelList: true },
 ];
 /** @type {Record<string, string>} */
@@ -40,7 +38,7 @@ const agentsOn = (s) => (Array.isArray(s.agents) ? s.agents.filter((a) => typeof
 
 /** @param {string} type @returns {string | SVGSVGElement} */
 function icon(type) {
-  if (type !== "claude" && type !== "codex") return ICON[type] || "›_";
+  if (!["claude", "codex", "opencode", "pi", "agy", "acp"].includes(type)) return ICON[type] || "›_";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "logo");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
@@ -93,7 +91,6 @@ function applyAgentSpecs(specs) {
   AGENT_TYPES.splice(0, AGENT_TYPES.length, ...specs.map((a) => a.id));
 }
 
-// ---- safe storage & utility helpers ----
 /** @param {string} raw @returns {unknown} */
 function safeParse(raw) {
   try {
@@ -103,7 +100,6 @@ function safeParse(raw) {
   }
 }
 
-// localStorage, which a private window or a blocked site may refuse: reads give "", writes last this visit only.
 /** @param {string} key */
 function readKey(key) {
   try {
@@ -117,10 +113,9 @@ function writeKey(key, val) {
   try {
     localStorage.setItem(key, val);
   } catch {
-    return; // kept for this visit only
+    return;
   }
 }
-// The stored JSON is the page's own, so it is trusted to have the fallback's shape.
 /** @template T @param {string} key @param {T} fallback @returns {T} */
 function readJson(key, fallback) {
   const raw = readKey(key);
@@ -147,7 +142,6 @@ function fmtSize(n) {
   return `${(n / 1048576).toFixed(1)} MB`;
 }
 
-// ---- single page state object & typed event bus ----
 /** @type {Prefs} */
 const defaultPrefs = { agent: "claude", folder: "", yolo: false, theme: "system", palette: "default", font: 13, pcfont: 13 };
 
@@ -178,10 +172,9 @@ const S = {
   remoteHost: "",
 };
 
-// Page events, so 01-core can reach later modules without importing them: name -> what the listener gets.
-/** @typedef {{ sync: undefined; sessions: { sessions: Session[]; rev: string }; render: undefined; pair: PairMode }} PageEvents */
+/** @typedef {{ sync: undefined; sessions: { sessions: Session[]; rev: string }; render: undefined; prefs: undefined; pair: PairMode }} PageEvents */
 /** @type {{ [E in keyof PageEvents]: ((detail: PageEvents[E]) => void)[] }} */
-const bus = { sync: [], sessions: [], render: [], pair: [] };
+const bus = { sync: [], sessions: [], render: [], prefs: [], pair: [] };
 /** @template {keyof PageEvents} E @param {E} name @param {(detail: PageEvents[E]) => void} fn */
 function onEvent(name, fn) {
   bus[name].push(fn);
@@ -194,7 +187,6 @@ function emitEvent(name, detail) {
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isRecord = (v) => typeof v === "object" && v !== null;
 
-// The nearest element at or above an event's target that matches sel.
 /** @param {EventTarget | null} t @param {string} sel */
 const closestEl = (t, sel) => {
   const el = t instanceof Element ? t.closest(sel) : null;
@@ -204,7 +196,6 @@ const closestEl = (t, sel) => {
 /** @param {unknown} err */
 const errText = (err) => (err instanceof Error ? err.message : String(err));
 
-// ---- layout & theme media queries ----
 const wideMq = window.matchMedia("(min-width: 1100px), (pointer: fine)");
 function isPcLayout() {
   const q = new URLSearchParams(location.search);
@@ -294,7 +285,6 @@ function hostRow({ glyph, title, sub, tag, onclick, extra, cls = "" }) {
   return el;
 }
 
-// A form's named control from index.html; a missing one is a bug in the page, not a state to handle.
 /** @param {HTMLFormElement} form @param {string} name */
 function field(form, name) {
   const el = form.elements.namedItem(name);
@@ -354,7 +344,6 @@ function reloadWhenIdle() {
   }, 2000);
 }
 
-// ---- host routing & HTTP API ----
 const HOME_HOST = /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="deck-host"]'))?.content || "";
 /** @param {string | null | undefined} n */
 const fullName = (n) => (!n || n.includes("/") ? (n || "") : `${HOME_HOST}/${n}`);
@@ -414,7 +403,6 @@ function qualifySession(at, data) {
   return data;
 }
 
-// T is the route's JSON shape, named by the caller (`/** @type {Foo} */ const x = await api(...)`); unchecked.
 /** @template [T=Record<string, unknown>] @param {string} method @param {string} path @param {unknown} [body] @param {Record<string, string>} [headers] @returns {Promise<T>} */
 async function api(method, path, body, headers = {}) {
   const { at, url, init } = buildApiReq(method, path, body, headers);
@@ -427,7 +415,6 @@ async function api(method, path, body, headers = {}) {
   return /** @type {T} */ (qualifySession(at, data));
 }
 
-// A GET whose failure (no answer, an error status) gives the fallback instead.
 /** @template T @param {string} path @param {NoInfer<T>} fallback @returns {Promise<T>} */
 async function tryGet(path, fallback) {
   try {
@@ -437,7 +424,6 @@ async function tryGet(path, fallback) {
   }
 }
 
-// At most 6 requests to other hosts at once (a browser's per-origin limit), the rest wait their turn.
 let limitRunning = 0;
 /** @type {(() => void)[]} */
 const limitQueue = [];
@@ -528,8 +514,6 @@ let popClose = null;
 /** @type {{ owner: HTMLElement; at: number } | null} */
 let popOwnerClosed = null;
 
-// items: the menu's buttons (null for one left out). A run that takes the button decides itself whether the menu
-// closes (false keeps it open, as for a second-tap confirm); one that takes nothing runs after the menu closes.
 /** @param {number} x @param {number} y @param {(item: (text: string, run: (btn?: HTMLElement) => unknown) => HTMLButtonElement) => (Node | null)[]} items @param {HTMLElement | null} [owner] */
 function popMenu(x, y, items, owner = null) {
   popClose?.();
@@ -573,7 +557,6 @@ function popMenu(x, y, items, owner = null) {
   return menu;
 }
 
-// A drag's state: the caller's own fields (C, from onDown) plus the pointer's.
 /** @template {{ target: HTMLElement }} C @typedef {C & { pid: number; x: number; y: number; pointerType: string; timer: ReturnType<typeof setTimeout> | number; held: boolean; moved: boolean; live: boolean }} DragState */
 /** @template {{ target: HTMLElement }} C @typedef {{ dist?: number; holdMs?: number; waitMove?: boolean; onDown: (e: PointerEvent) => C | null; immediate?: (st: DragState<C>, e: PointerEvent) => boolean; onHold?: (st: DragState<C>, e: PointerEvent) => void; onStart?: (st: DragState<C>, e: PointerEvent) => void; onMove?: (st: DragState<C>, e: PointerEvent) => void; onEnd?: (st: DragState<C>, e: PointerEvent) => void; onCancel?: (st: DragState<C>) => void; onAbort?: (st: DragState<C>) => void; allowClick?: (t: EventTarget | null) => boolean }} DragOpts */
 
@@ -657,7 +640,6 @@ function startPointerDrag(box, opts) {
   }, true);
 }
 
-// ---- optimistic session overlay & live stream ----
 /** @type {Map<string, Session>} */
 const draftSessions = new Map();
 /** @type {Map<string, number>} */

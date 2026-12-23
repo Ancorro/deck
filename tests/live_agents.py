@@ -1,8 +1,3 @@
-"""Each installed agent CLI, for real: one short turn and its /model menu, started as Deck starts a chat
-(sessions.start_run: the chat bridge, run detached), so a CLI update that changes its protocol shows up here.
-Spends one small model call per agent, so it runs only by name: `bash tests/run.sh live` (every installed agent) or
-`DECK_LIVE_AGENTS=codex,pi bash tests/run.sh live`. The agents keep the real home (their logins); Deck's data and
-tmux server are temporary (run.sh sets DECK_DATA and DECK_LIVE_TMUX), so real sessions are never touched."""
 import json
 import os
 import time
@@ -11,14 +6,11 @@ import pytest
 
 from deck import agents, bridges, buttons, config, sessions, settings
 
-# config sets Deck's own tmux folder on Windows: this test's server goes in its own (run.sh makes it), never the real one
 if not os.environ.get("DECK_LIVE_TMUX"):
     raise RuntimeError("run it with `bash tests/run.sh live`: it needs its own tmux folder (DECK_LIVE_TMUX)")
 os.environ["TMUX_TMPDIR"] = os.environ["DECK_LIVE_TMUX"]
 TURN_TIMEOUT = float(os.environ.get("DECK_LIVE_TIMEOUT", "240"))
 WORD = "pong"
-# Claude's default may be Fable, which on a plan without usage credits stops on a "Session paused" dialog (2.1.317)
-# before any reply: the test checks the protocol, not the account, so it asks a model every plan includes
 LIVE_MODEL = {"claude": os.environ.get("DECK_LIVE_CLAUDE_MODEL", "haiku")}
 
 
@@ -29,8 +21,6 @@ def chosen() -> list[str]:
 
 
 class Chat:
-    """One chat session, started through Deck's own start_run, and its event log."""
-
     def __init__(self, agent: str, cwd: str, first: str):
         sessions.start_tmux()
         defaults = json.loads(os.environ.get("DECK_LIVE_DEFAULT_MODELS", "{}"))
@@ -58,7 +48,6 @@ class Chat:
         return out
 
     def screen(self) -> str:
-        """The bridge's own output (its log), for a failure's message."""
         return bridges.log_tail(self.name, 1500)
 
     def wait_for(self, done, timeout: float = TURN_TIMEOUT) -> list[dict]:
@@ -83,13 +72,11 @@ class Chat:
 
 
 def ended_in_error(ev: list[dict]) -> bool:
-    """A turn that ended (your_turn) after an error note: no reply is coming, so stop waiting."""
     errs = [i for i, e in enumerate(ev) if e.get("t") == "note" and e.get("err")]
     return bool(errs) and any(e.get("t") == "state" and e.get("s") == "your_turn" for e in ev[errs[0]:])
 
 
 def replied(ev: list[dict]) -> bool:
-    """A reply holding the word, and its turn over."""
     said = [i for i, e in enumerate(ev) if e.get("t") == "msg" and any(
         WORD in str(b.get("text", "")).lower() for b in e.get("blocks") or [])]
     return bool(said) and any(e.get("t") == "state" and e.get("s") == "your_turn" for e in ev[said[0]:])
@@ -111,7 +98,7 @@ def test_agent_cli_turn_and_model_menu(agent, tmp_path):
             assert any(default in " ".join(e.get("parts") or []) for e in ev if e.get("t") == "status"), ev
         assert json.loads(c.state.read_text(encoding="utf-8")).get("resume"), \
             "no conversation id saved: Restart could not continue it"
-        if agent != "claude":  # Claude's /model is its own terminal dialog, not a list Deck reads
+        if agent != "claude":
             c.send({"t": "menu", "text": "/model", "rid": "live-model"})
             ev = c.wait_for(lambda ev: any(e.get("t") == "menu" and e.get("rid") == "live-model" for e in ev), 90)
             menu = next(e for e in ev if e.get("t") == "menu" and e.get("rid") == "live-model")
@@ -119,7 +106,6 @@ def test_agent_cli_turn_and_model_menu(agent, tmp_path):
             expected = os.environ.get("DECK_LIVE_EXPECT_MODEL", "")
             if agent == "codex" and expected:
                 assert any(expected.lower() in option.lower() for option in menu["options"]), menu
-        # Restart: the old bridge goes and a new one continues the same conversation on the same files
         conv = json.loads(c.state.read_text(encoding="utf-8")).get("resume")
         sessions.restart_agent(c.name)
         assert bridges.alive(c.name) or bridges.starting(c.name)
@@ -131,8 +117,6 @@ def test_agent_cli_turn_and_model_menu(agent, tmp_path):
 
 @pytest.mark.skipif("agy" not in chosen(), reason="agy not installed or not chosen")
 def test_agy_ask_mode_asks_before_a_tool(tmp_path):
-    """agy 1.5.7 made Auto the default for a session with no mode: a fresh chat (Ask before tools) must still stop
-    on a tool and show Deck's approval card, not run it (unless the user set toolPermission=always-proceed)."""
     from pathlib import Path
     cfg = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
     if cfg.is_file():
@@ -149,7 +133,7 @@ def test_agy_ask_mode_asks_before_a_tool(tmp_path):
             return any(e.get("t") == "ask" and ("Allow" in (e.get("options") or []) or "Allow tools" in json.dumps(e))
                        for e in ev)
 
-        def ran(ev):  # the tool's output came back and the turn ended
+        def ran(ev):
             out = [i for i, e in enumerate(ev) if e.get("t") == "tool_end" and "git version" in str(e.get("out"))]
             return bool(out) and any(e.get("t") == "state" and e.get("s") == "your_turn" for e in ev[out[0]:])
         ev = c.wait_for(lambda ev: card(ev) or ran(ev))

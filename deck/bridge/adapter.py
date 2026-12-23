@@ -1,5 +1,3 @@
-"""Base adapters: the page's commands (a message, its queue while the agent works, question cards, menus, /btw,
-/resume and /new), what the slash commands share, and the stdio JSON-RPC transport."""
 import json
 import re
 import subprocess
@@ -11,12 +9,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from ..prompts import prompt as _prompt
 from . import util
 from .bridge import AGENT_FROM, STAMP, Bridge
 from .protocol import (
     Abort,
     Answer,
     AskId,
+    Attach,
     Btw,
     BtwAbort,
     BtwDelta,
@@ -32,23 +32,15 @@ from .protocol import (
     Unhold,
 )
 
-BTW_INSTRUCTION = (
-    "This is a quick, ephemeral side question (/btw) from the user. "
-    "Answer concisely using only what you already know from this conversation. "
-    "Do NOT call any tools, do NOT read or edit files, do NOT run commands, "
-    "and do NOT continue, resume, or steer the main task."
-)
 SLASH = re.compile(r"^/([a-z][\w-]*)\s*(.*)$", re.S)
-HOLD_KEYS = ["sendnow", "edit"]  # a message Deck holds till the turn ends: send it now, or take it back to edit
+HOLD_KEYS = ["sendnow", "edit"]
 
 
 def btw_prompt(question: str) -> str:
-    """Wrap a /btw side question so the forked context answers concisely without tools or side effects."""
-    return f"<btw_side_question>\n{BTW_INSTRUCTION}\n</btw_side_question>\n\n{question}"
+    return f"<btw_side_question>\n{_prompt('btw_instruction')}\n</btw_side_question>\n\n{question}"
 
 
 def stamp_text(text: str, src: str = "") -> str:
-    """Prepend Deck's local timestamp and sender origin stamp to a user prompt."""
     return f"[{datetime.now().astimezone():%a %Y-%m-%d %H:%M %z}{' · ' + src if src else ''}] {text}"
 
 
@@ -60,7 +52,6 @@ def read_text(path: str) -> str:
 
 
 def fuzzy[V](arg: str, items: list[tuple[str, V]], *names: Callable[[str, V], str]) -> list[tuple[str, V]]:
-    """The items whose names (the label, by default) equal arg, else those holding it, case aside."""
     a, names = arg.strip().lower(), names or (lambda label, _v: label,)
     keys = [(x, [n(*x).lower() for n in names]) for x in items]
     return [x for x, k in keys if a in k] or [x for x, k in keys if any(a in n for n in k)]
@@ -68,7 +59,6 @@ def fuzzy[V](arg: str, items: list[tuple[str, V]], *names: Callable[[str, V], st
 
 def scan_conversations(files: list[Path], parse: Callable[[Path, float, list[bytes]], tuple[str, str]], *,
                        head: int = 256 * 1024, tail: int = 64 * 1024, limit: int = 40) -> list[tuple[str, str]]:
-    """The newest JSONL session files' (label, value), read from their head and tail only: logs run to many MB."""
     ranked: list[tuple[float, Path]] = []
     for f in files:
         try:
@@ -94,7 +84,6 @@ def scan_conversations(files: list[Path], parse: Callable[[Path, float, list[byt
 
 @dataclass(slots=True)
 class Quiz:
-    """questions() asked and not all answered: their cards go one at a time."""
     key: str
     qs: list[Json]
     then: Callable[[list[list[str]] | None], object]
@@ -108,14 +97,13 @@ class Quiz:
 
 @dataclass(slots=True)
 class Side:
-    """A /btw side question in progress: in a process of its own, or in a fork of the agent's conversation."""
     id: str
     proc: subprocess.Popen[bytes] | None = None
     text: str = ""
     aborted: bool = False
-    turn: str = ""  # Codex: the fork's turn, to interrupt
+    turn: str = ""
     err: str = ""
-    kinds: dict[str, str] = field(default_factory=dict[str, str])  # OpenCode: each part's type, by id
+    kinds: dict[str, str] = field(default_factory=dict[str, str])
     done: threading.Event = field(default_factory=threading.Event)
 
     def add(self, b: Bridge, delta: str) -> None:
@@ -124,7 +112,6 @@ class Side:
             b.emit(BtwDelta(self.id, delta))
 
     def finish(self, b: Bridge, err: str | None = None) -> None:
-        """Its card's end: what it said so far if stopped, the error, or the answer."""
         text = self.text.strip()
         if self.aborted:
             b.emit(Btw(self.id, status="done", text=f"{text}\n\n*(Stopped)*" if text else "Stopped"))
@@ -135,11 +122,10 @@ class Side:
 
 
 class Adapter:
-    """One agent. handle() takes the page's commands, run() drives the agent until it exits (its exit code)."""
-    NATIVE_QUEUE = False  # True when the agent queues input itself while busy (Claude PTY); else Adapter holds it
-    QUEUE_KEYS: list[str] = []  # what works on a message it queues itself (NATIVE_QUEUE, or one sent now)
-    YOLO = ""  # the agent's skip-permissions flag in args: the adapter applies it itself
-    MODES: tuple[tuple[str, str], ...] = ()  # /mode's choices: (label, mode)
+    NATIVE_QUEUE = False
+    QUEUE_KEYS: list[str] = []
+    YOLO = ""
+    MODES: tuple[tuple[str, str], ...] = ()
     MODE_ALIASES: dict[str, str] = {}
     MODE_TITLE = "Permission mode"
 
@@ -147,29 +133,28 @@ class Adapter:
         self.b, self.resume, self.cwd, self.busy = b, resume, cwd, False
         self.yolo = bool(b.prefs.get("yolo", self.YOLO in args)) if self.YOLO else False
         self.args = [a for a in args if not self.YOLO or a != self.YOLO]
-        self.p: Any = None  # the agent's process
+        self.p: Any = None
         self.wlock = threading.Lock()
         self.hold_lock = threading.Lock()
-        self.held: list[tuple[str, Say]] = []  # messages typed while it works, sent when the turn ends
-        self.aborted = False  # Stop came: what is held is not sent when the turn ends
-        self.sides: dict[str, Side] = {}  # /btw side questions, by process or fork id
+        self.held: list[tuple[str, Say]] = []
+        self.pending_notes: list[str] = []
+        self.aborted = False
+        self.sides: dict[str, Side] = {}
         self.sides_lock = threading.Lock()
-        self.picks: dict[str, tuple[Callable[[Any], object], dict[str, Any]]] = {}  # pick() cards still open
+        self.picks: dict[str, tuple[Callable[[Any], object], dict[str, Any]]] = {}
         self.quiz: Quiz | None = None
-        self.menu: str | None = None  # the page's tool row asked for a small menu (its request id): pick() goes there
+        self.menu: str | None = None
         self.restarting = False
 
     def flag(self, name: str) -> str:
-        """A flag's value, taken out of args (Deck's own flags, which the agent doesn't know)."""
         if name in self.args and (i := self.args.index(name)) + 1 < len(self.args):
             value = self.args[i + 1]
             del self.args[i:i + 2]
             return value
         return ""
 
-    # ---- the agent's process ----
-    def start(self, argv: list[str]) -> None:
-        self.p = util.popen(argv, self.cwd, stderr=None)
+    def start(self, argv: list[str], *, env: dict[str, str] | None = None) -> None:
+        self.p = util.popen(argv, self.cwd, stderr=None, env=env)
 
     def send(self, obj: Json) -> None:
         with self.wlock:
@@ -177,11 +162,14 @@ class Adapter:
                 self.p.stdin.write(json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n")
                 self.p.stdin.flush()
             except (OSError, ValueError):
-                return  # it exited: run() reports that
+                return
 
     def pump(self, handler: Callable[[Any], None]) -> int:
         for ev in util.jsonl(self.p.stdout):
-            handler(ev)
+            try:
+                handler(ev)
+            except (OSError, ValueError, RuntimeError, LookupError, TypeError) as e:
+                self.b.note(f"Bridge event error: {e}", err=True)
         return int(self.p.wait())
 
     def kill(self) -> None:
@@ -189,7 +177,6 @@ class Adapter:
         util.kill_tree(self.p)
 
     def restart(self) -> None:
-        """End the agent; run() starts it again (on new settings it takes only at start)."""
         self.restarting = True
         self.kill()
 
@@ -197,9 +184,8 @@ class Adapter:
         raise NotImplementedError
 
     def command(self, c: Command) -> None:
-        """A command for the agent itself: a message, Stop, an answer to one of its own questions, a rename."""
+        pass
 
-    # ---- the page's commands ----
     def handle(self, c: Command) -> None:
         match c:
             case BtwAbort(id=bid):
@@ -208,6 +194,8 @@ class Adapter:
                 self.b.emit(BtwGone(bid))
             case Menu():
                 self.menu_command(c)
+            case Attach():
+                self.attach_note(c)
             case Say():
                 self.say(c)
             case Answer():
@@ -223,7 +211,6 @@ class Adapter:
                 self.command(c)
 
     def held_key(self, c: SendNow | Unhold) -> None:
-        """A waiting message's key: Send now or Edit, on what Deck holds, else on what the agent queued itself."""
         match c:
             case SendNow():
                 if not self.send_held():
@@ -257,6 +244,17 @@ class Adapter:
         self.menu = c.rid
         fn(m[2].strip())
 
+    def attach_note(self, c: Attach) -> None:
+        text = c.text.strip()
+        if not text:
+            return
+        src = " ".join(c.src.replace("]", ")").split())
+        tag = _prompt("attach_note_tag")
+        hdr = f"[Deck: {tag} from {src}]" if src else f"[Deck: {tag}]"
+        note = f"{hdr}\n{text}\n[/Deck: attached note]"
+        with self.hold_lock:
+            self.pending_notes.append(note)
+
     def say(self, c: Say) -> None:
         self.menu = None
         text = c.text.strip()
@@ -265,7 +263,7 @@ class Adapter:
             self.command(c)
         elif re.fullmatch(r"/+", text):
             self.b.note("A lone / isn't a command: type the command's name after it, or send a message")
-        elif m and m[1].lower() == "btw":  # never in the chat's history, never queued behind a busy turn
+        elif m and m[1].lower() == "btw":
             self.start_btw(m[2].strip())
         elif m and (fn := self.slash(m[1])):
             self.b.user(text)
@@ -274,16 +272,19 @@ class Adapter:
             self.quiz_answer({"other": text})
         elif self.quiz:
             self.b.note("Pick an option above, or Skip")
-        elif self.asking():  # a typed answer to its question, not a message: no stamp
+        elif self.asking():
             self.command(replace(c, text=text))
         else:
             src = " ".join(c.src.replace("]", ")").split())
             stamped = text if text.startswith("/") or self.b.clean else stamp_text(text, src)
+            if not text.startswith("/"):
+                with self.hold_lock:
+                    notes, self.pending_notes = self.pending_notes, []
+                if notes:
+                    stamped = stamped + "\n\n" + "\n\n".join(notes)
             self.queue_say(replace(c, text=stamped), text, src)
 
     def queue_say(self, c: Say, text: str, src: str) -> None:
-        """A message: sent now when idle; while it works, held till the turn ends unless the agent queues it itself
-        or it is sent now."""
         qid = f"q-{time.monotonic_ns()}"
         with self.hold_lock:
             busy = self.busy
@@ -308,7 +309,7 @@ class Adapter:
             send = not on and not self.aborted and self.held
             item = self.held.pop(0) if send else None
         self.b.state("working" if on else "your_turn")
-        if item:  # off this thread: sending may wait on the agent, which is what called working()
+        if item:
             threading.Thread(target=self.send_held_one, args=(item[1],), daemon=True).start()
 
     def send_held_one(self, c: Say) -> None:
@@ -326,7 +327,6 @@ class Adapter:
         return bool(items)
 
     def unhold(self) -> bool:
-        """Take back what Deck holds: the page puts it in the message box to edit."""
         with self.hold_lock:
             items, self.held = self.held, []
         if items:
@@ -334,20 +334,18 @@ class Adapter:
         return bool(items)
 
     def take_back(self) -> None:
-        """Take back what the agent queued itself (NATIVE_QUEUE)."""
+        pass
 
     def send_now(self) -> None:
-        """Send what the agent queued itself now (NATIVE_QUEUE)."""
+        pass
 
     def idle_state(self) -> None:
         self.b.state("working" if self.busy else "your_turn")
 
-    # ---- question cards ----
     def asking(self) -> bool:
         return bool(self.quiz)
 
     def pick[V](self, title: str, options: list[tuple[str, V]], then: Callable[[V], object]) -> None:
-        """A card (or the menu asked for) of options; then(value) once one is picked."""
         labels: dict[str, Any] = {}
         for label, value in options:
             label = " ".join(STAMP.sub("", str(label)).split())[:80] or "(untitled)"
@@ -366,7 +364,6 @@ class Adapter:
             self.b.note("Nothing to choose from")
 
     def menu_note(self, text: str) -> None:
-        """Why there is nothing to pick: in the menu asked for, else a note."""
         if self.menu is None:
             self.b.note(text)
         else:
@@ -374,7 +371,6 @@ class Adapter:
             self.menu = None
 
     def questions(self, key: str, qs: list[Json], then: Callable[[list[list[str]] | None], object]) -> None:
-        """The agent's questions, a card each in turn; then(answers, a list per question) or then(None) on Skip."""
         self.quiz = Quiz(key, qs, then)
         self.quiz_card()
 
@@ -403,18 +399,15 @@ class Adapter:
         z.then(z.answers if v is not None else None)
 
     def quiz_drop(self, key: AskId, how: str = "") -> None:
-        """Its questions are gone (answered elsewhere, or their turn ended): the card says how."""
         if self.quiz and self.quiz.key == key:
             self.b.answered(self.quiz.aid, how)
             self.quiz = None
 
     def quiz_cancel(self) -> None:
-        """Stop with questions open: they are declined."""
         if z := self.quiz:
             self.quiz_drop(z.key, "Cancelled")
             z.then(None)
 
-    # ---- /btw ----
     def start_btw(self, question: str) -> None:
         if question:
             bid = f"btw-{time.monotonic_ns()}"
@@ -424,7 +417,7 @@ class Adapter:
     def btw_thread(self, bid: str, question: str) -> None:
         try:
             self.run_btw(bid, question)
-        except Exception as e:  # noqa: BLE001  # the card must end, whatever went wrong: it says what
+        except Exception as e:  # noqa: BLE001
             Side(bid).finish(self.b, f"/btw failed: {e}")
 
     def run_btw(self, bid: str, question: str) -> None:
@@ -453,12 +446,10 @@ class Adapter:
                 self.btw_cancel(key, side)
 
     def btw_cancel(self, key: str, side: Side) -> None:
-        """Stop a side question running in a fork of the agent's conversation."""
+        pass
 
     def btw_proc(self, bid: str, argv: list[str], parse: Callable[[Json, Side], str | None], *,
                  stdin: str = "", env: dict[str, str] | None = None) -> None:
-        """A side question in a program of its own (a forked, tool-less print mode): parse() reads each JSON line of
-        its output into the Side, returning an error message (\"\" for none given) when it reports one."""
         proc = util.popen(argv, self.cwd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, env=env)
         side = Side(bid, proc)
         self.btw_side(bid, side)
@@ -481,7 +472,6 @@ class Adapter:
         finally:
             self.btw_end(bid)
 
-    # ---- slash commands every agent has ----
     def conversations(self) -> list[tuple[str, str]]:
         return []
 
@@ -504,7 +494,6 @@ class Adapter:
     slash_clear = slash_new
 
     def mode_of(self, arg: str) -> str:
-        """arg as one of MODES' modes (or an alias of one); "" for none."""
         raw, ids = arg.strip(), {v for _, v in self.MODES}
         low = self.MODE_ALIASES.get(raw.lower(), raw.lower())
         return raw if raw in ids else low if low in ids else ""
@@ -519,23 +508,13 @@ class Adapter:
         raise NotImplementedError
 
     def bar(self) -> None:
-        """Redraw the status bar."""
-
-    def next_turn(self, what: str, value: str, **prefs: Any) -> None:
-        """A pick the agent takes with its next message: kept, shown, said."""
-        self.b.pref(**prefs)
-        self.bar()
-        self.b.note(f"{what}: {value} (from the next message)")
-        self.b.state("your_turn")
-
+        pass
 
 type Done = Callable[[Any], object]
 type Fail = Callable[[Json], object]
 
 
 class JsonRpcAdapter(Adapter):
-    """JSON-RPC 2.0 over the agent's stdin and stdout: requests with replies, notifications, requests from it."""
-
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
         self.n = 0
@@ -543,7 +522,6 @@ class JsonRpcAdapter(Adapter):
         self.nlock = threading.Lock()
 
     def request(self, method: str, params: Json, then: Done | None = None, fail: Fail | None = None) -> None:
-        """then(result) when it answers; fail(error) when it refuses (default: a note)."""
         with self.nlock:
             self.n += 1
             rid = self.n
@@ -558,7 +536,6 @@ class JsonRpcAdapter(Adapter):
                                                    else {"result": result})})
 
     def response(self, ev: Json) -> None:
-        """A reply to one of ours."""
         with self.nlock:
             then, fail = self.pending.pop(ev.get("id"), (None, None))
         if "error" in ev:

@@ -1,9 +1,5 @@
 // @ts-check
-// Deck offline copy: network first, cache as fallback. Keeps the app shell so a phone can still open Deck with no
-// connection. Live data (sessions, terminals) and the APK download are never cached.
 const CACHE = "deck-offline-v3";
-// Another site's files never change at their address (pinned CDN versions with SRI hashes, Google Fonts): from the
-// cache at once, the network only on a miss (user: "restarting app too slow"; over iroh each was a round trip first)
 /** @param {URL} url */
 const FIXED = (url) => url.origin !== location.origin && /^(cdn\.jsdelivr\.net|fonts\.(googleapis|gstatic)\.com|unpkg\.com|cdnjs\.cloudflare\.com)$/.test(url.hostname);
 /** @param {URL} url */
@@ -22,13 +18,12 @@ function matchCache(cache, request, url) {
   return cache.match(request, { ignoreSearch: url.origin === location.origin && url.pathname.startsWith("/static/") });
 }
 
-// A new ?v= of a static file replaces the old copies; a new app boot file replaces every older app file.
 /** @param {Cache} cache @param {URL} url */
 async function pruneStatic(cache, url) {
   if (url.origin !== location.origin || !url.pathname.startsWith("/static/") || !url.search) return;
   for (const k of await cache.keys()) if (isStale(new URL(k.url), url)) await cache.delete(k);
 }
-/** @param {URL} u a cached address @param {URL} url the address just fetched */
+/** @param {URL} u @param {URL} url */
 function isStale(u, url) {
   if (u.origin !== location.origin) return false;
   const appBoot = url.pathname === "/static/app/14-start.js";

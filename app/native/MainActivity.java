@@ -3,7 +3,6 @@ package dev.deck.app;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
 import com.getcapacitor.Bridge;
@@ -11,14 +10,16 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Logger;
 import java.lang.reflect.Method;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Set;
 
-// Copied over the generated MainActivity by build.sh (android/ is generated).
 public class MainActivity extends BridgeActivity {
+    private final Set<String> trusted = new HashSet<>();
+    private final Set<String> exposed = new HashSet<>();
+    private final Set<String> tunnelOrigins = new HashSet<>();
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        registerPlugin(DictationPlugin.class); // our own plugins register before the bridge starts
+        registerPlugin(DictationPlugin.class);
         registerPlugin(TunnelPlugin.class);
         registerPlugin(HostsPlugin.class);
         super.onCreate(savedInstanceState);
@@ -26,9 +27,6 @@ public class MainActivity extends BridgeActivity {
         if (!trusted.isEmpty()) exposePluginsTo(new HashSet<>(trusted));
         exposed.addAll(trusted);
         openHostLink(getIntent());
-        // Back on a host's page: close an open dialog, else leave the app (the host list is Settings → General → More → Hosts
-        // on the page; user 2026-10-26). On the list it leaves the app too. Decided here from the URL: WebView history
-        // can't be trusted (Chromium skips entries a page adds without a tap), and Capacitor alone always closes the app.
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -46,34 +44,10 @@ public class MainActivity extends BridgeActivity {
                 });
             }
         });
-        // A download on a host page (Settings → General → More → App: the APK) can't be saved by the WebView, so the phone's
-        // browser gets the link (an app link, short-lived; the tunnel port works there too while the app runs).
-        // The browser is picked outright: a ts.net link would otherwise come back to this app ("Open supported links").
         WebView view = getBridge().getWebView();
         view.setDownloadListener((url, agent, disposition, mime, length) -> {
-            if (url == null) return;
-            Uri uri = Uri.parse(url);
-            String path = uri.getPath();
-            boolean isApk = (path != null && path.toLowerCase(Locale.ROOT).endsWith(".apk"))
-                || "application/vnd.android.package-archive".equalsIgnoreCase(mime);
-            if (isPlayStoreInstall() && isApk) return;
-            Intent browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER);
-            browser.setData(uri);
-            browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try { startActivity(browser); } catch (Exception e) { Logger.error("Deck: no browser for the download", e); }
+            try { startActivity(browserIntent(Uri.parse(url))); } catch (Exception e) { Logger.error("Deck: no browser for the download", e); }
         });
-    }
-
-    @SuppressWarnings("deprecation")
-    boolean isPlayStoreInstall() {
-        try {
-            String installer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                ? getPackageManager().getInstallSourceInfo(getPackageName()).getInstallingPackageName()
-                : getPackageManager().getInstallerPackageName(getPackageName());
-            return "com.android.vending".equals(installer);
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     @Override
@@ -82,10 +56,43 @@ public class MainActivity extends BridgeActivity {
         openHostLink(intent);
     }
 
-    // A Deck link handed to the app (pairing: the browser's "Pair the Deck app instead", or "Open supported links"):
-    // open that host's page in the app. ?pair=CODE becomes #pair=CODE, which the page turns into its pairing screen.
-    // deck://pair?key=K&name=N&code=C (a host's pairing QR when it runs deck-iroh): the launcher adds the host by its
-    // iroh key and opens it through the tunnel.
+    private static Intent browserIntent(Uri uri) {
+        Intent browser = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER);
+        return browser.setData(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    private void openInBrowser(Uri uri) {
+        try {
+            startActivity(browserIntent(uri));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception e2) {
+                Logger.error("Deck: no browser for link " + uri, e2);
+            }
+        }
+    }
+
+    private static String originOf(Uri uri) {
+        int port = uri.getPort();
+        boolean std = (port == -1)
+            || ("https".equals(uri.getScheme()) && port == 443)
+            || ("http".equals(uri.getScheme()) && port == 80);
+        return uri.getScheme() + "://" + uri.getHost() + (std ? "" : ":" + port);
+    }
+
+    private static boolean isDeckHostLink(Uri uri) {
+        String code = uri.getQueryParameter("pair");
+        String frag = uri.getFragment();
+        if (code != null && !code.isEmpty()) return true;
+        if (frag != null && frag.contains("pair=")) return true;
+        int port = uri.getPort();
+        boolean deckPort = (port == -1 || port == 443 || port == 8787);
+        String path = uri.getPath();
+        boolean rootPath = (path == null || path.isEmpty() || "/".equals(path));
+        return deckPort && rootPath;
+    }
+
     private void openHostLink(Intent intent) {
         Uri uri = intent == null ? null : intent.getData();
         if (uri != null && "deck".equals(uri.getScheme())) {
@@ -101,22 +108,18 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         if (uri == null || !"https".equals(uri.getScheme()) || uri.getHost() == null || !uri.getHost().endsWith(".ts.net")) return;
-        String code = uri.getQueryParameter("pair");
-        toList("https://" + uri.getHost(), code);
+        if (!isDeckHostLink(uri)) {
+            openInBrowser(uri);
+            return;
+        }
+        toList(originOf(uri), uri.getQueryParameter("pair"));
     }
 
-    // The host list (the app's own page) with #open=ORIGIN[&pair=CODE]: it opens a saved host, and asks before adding
-    // one it doesn't know.
     private void toList(String origin, String code) {
         String url = "https://localhost/#open=" + Uri.encode(origin) + (code != null ? "&pair=" + Uri.encode(code) : "");
         WebView web = getBridge().getWebView();
         web.post(() -> web.loadUrl(url));
     }
-
-    // Saved hosts (https origins, kept across restarts) and this run's tunnel ports: the only pages that load in the app
-    // and get its plugins. Capacitor's own bridge answers any allowNavigation origin, so untrusted pages must not load.
-    private final Set<String> trusted = new HashSet<>();
-    private final Set<String> exposed = new HashSet<>();
 
     void trust(Set<String> origins) {
         trusted.retainAll(tunnelOrigins);
@@ -126,32 +129,25 @@ public class MainActivity extends BridgeActivity {
         fresh.removeAll(exposed);
         if (!fresh.isEmpty()) {
             exposed.addAll(fresh);
-            exposePluginsTo(fresh); // a removed host keeps its script until the app restarts, but can no longer load
+            exposePluginsTo(fresh);
         }
     }
 
-    // Plugin.shouldOverrideLoad for every navigation: null = Capacitor decides (app page, trusted host, or the
-    // browser for other sites); true = blocked here.
     Boolean guard(Uri url) {
         String scheme = url.getScheme(), host = url.getHost();
         if (host == null || !("https".equals(scheme) || "http".equals(scheme))) return null;
-        String origin = scheme + "://" + host + (url.getPort() != -1 ? ":" + url.getPort() : "");
+        String origin = originOf(url);
         if (origin.equals("https://localhost") || trusted.contains(origin)) return null;
-        if (host.equals("127.0.0.1") || host.equals("localhost")) return true; // not one of our tunnel ports
-        if (host.endsWith(".ts.net")) { // in allowNavigation, so it would load here: ask first
-            toList("https://" + host, null);
+        if (host.equals("127.0.0.1") || host.equals("localhost")) return true;
+        if (host.endsWith(".ts.net")) {
+            if (isDeckHostLink(url)) {
+                toList(origin, url.getQueryParameter("pair"));
+            } else {
+                openInBrowser(url);
+            }
             return true;
         }
         return null;
-    }
-
-    // Capacitor injects its JS (window.Capacitor + plugins) only into the app's own page. Host pages (each PC's
-    // Deck) need it too: notes storage, native mic. Only trusted origins get it (saved hosts, tunnel ports).
-    // Reflection: the injector is internal to Capacitor, and androidx.webkit is only on Capacitor's classpath.
-    // Tunnel pages (http://127.0.0.1:<port>), once their port is known.
-    private final Set<String> tunnelOrigins = new HashSet<>();
-    void exposePluginsTo(String origin) {
-        exposePluginsTo(origin, null);
     }
 
     void exposePluginsTo(String origin, Runnable onDone) {

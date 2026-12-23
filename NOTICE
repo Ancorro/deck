@@ -1,8 +1,8 @@
 Deck is MIT licensed (LICENSE). Some of what it uses or ships has its own license:
 
 Windows release zip (deck-<version>-windows.zip)
-- deck.exe and deck-app.exe: Go standard library only (no third-party Go modules); opens Deck in Chrome/Edge app mode
-  or the default browser.
+- deck.exe and deck-app.exe link go-webview2 by John Chadwick (MIT, https://github.com/jchv/go-webview2) and
+  go-winloader (ISC, https://github.com/jchv/go-winloader); the window runs on Microsoft's WebView2 runtime, part of Windows.
 - server/msys: programs from MSYS2 (bash, tmux, coreutils and the libraries they need), each under its own
   license, among them the GNU GPL. Sources: https://github.com/msys2/MSYS2-packages and https://packages.msys2.org
 - uv.exe: uv by Astral, MIT or Apache-2.0. Source: https://github.com/astral-sh/uv

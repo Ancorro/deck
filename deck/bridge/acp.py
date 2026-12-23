@@ -1,22 +1,26 @@
-"""Agent Client Protocol (ACP, JSON-RPC 2.0 over stdio) adapter: shared by generic ACP agents (`acp_command` /
-`DECK_ACP_CMD` / `--acp-cmd`) and subclasses such as Agy (`agy.py`)."""
+import importlib
 import json
 import os
 import re
 import shlex
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from . import util
 from .adapter import JsonRpcAdapter, Side, btw_prompt, fuzzy, read_text
-from .bridge import Bridge
-from .protocol import Abort, Answer, Command, Json, Say, text_block, tool_block
+from .bridge import GOAL_SET, Bridge
+from .protocol import Abort, Answer, Command, Json, Rename, Say, text_block, tool_block
 from .util import WINDOWS
 
 EFFORT_SUFFIX_RE = re.compile(r"^(.*)-(low|medium|high|xhigh|max|ultra)$", re.I)
+
+
+def fuzzy_models(query: str, models: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return fuzzy(query, models, lambda name, _: name, lambda _, mid: mid)
 
 
 def split_cmd(cmd: str) -> list[str]:
@@ -35,14 +39,21 @@ def _safe_path(cwd: str, raw_path: str) -> Path:
     return target
 
 
+def _is_custom_answer_prop(key: str, prop: Json) -> bool:
+    if key.endswith(("_other", "_note")):
+        return True
+    meta = util.obj(prop.get("_meta"))
+    air = util.obj(util.obj(meta.get("jetbrains")).get("air"))
+    return bool(meta.get("_askUserQuestionCustomAnswer") or air.get("customAnswer"))
+
+
 def _parse_elicitation(schema: Json) -> list[Json]:
-    """Turn an ACP elicitation/create JSON Schema into Deck question specs plus label->const maps."""
     props = util.obj(schema.get("properties"))
     out: list[Json] = []
     for key, raw_prop in props.items():
-        if key.endswith("_other") or not (prop := util.obj(raw_prop)):
+        if not (prop := util.obj(raw_prop)) or _is_custom_answer_prop(key, prop):
             continue
-        other_key = f"{key}_other" if f"{key}_other" in props else ""
+        other_key = next((cand for cand in (f"{key}_other", f"{key}_note") if cand in props), "")
         is_multi = prop.get("type") == "array" and isinstance(prop.get("items"), dict)
         src = util.obj(prop.get("items")) if is_multi else prop
         choices = [c for raw in util.arr(src.get("anyOf") or src.get("oneOf")) if (c := util.obj(raw))]
@@ -51,6 +62,15 @@ def _parse_elicitation(schema: Json) -> list[Json]:
                     "options": list(cmap), "multi": is_multi, "other": bool(other_key) or (not is_multi and not cmap),
                     "map": cmap})
     return out
+
+
+def _tool_meta_output(u: Json, prev_out: str) -> str:
+    meta = util.obj(u.get("_meta"))
+    if (delta := util.obj(meta.get("terminal_output_delta")).get("data")) is not None:
+        return util.clip(prev_out + str(delta))
+    if (full := util.obj(meta.get("terminal_output")).get("data")) is not None:
+        return util.clip(str(full))
+    return prev_out
 
 
 def _elicitation_content(specs: list[Json], answers: list[list[str]]) -> Json:
@@ -69,7 +89,6 @@ def _elicitation_content(specs: list[Json], answers: list[list[str]]) -> Json:
 
 
 def unwrap_mcp_call(name: str, args: Json) -> tuple[str, Json]:
-    """agy's lazy MCP wrapper `call_mcp_tool` {ServerName, ToolName, Arguments}: the inner server.tool and its arguments."""
     def pick(*ks: str) -> Any:
         return next((args[k] for k in ks if args.get(k) is not None), None)
 
@@ -91,25 +110,50 @@ def _permission_prompt(tc: Json) -> str:
     name, args = unwrap_mcp_call(str(tc.get("name") or tc.get("kind") or ""), util.obj(tc.get("rawInput") or tc.get("args")))
     title = str(tc.get("title") or "")
     detail = str(args.get("CommandLine") or args.get("Path") or args.get("Url") or "")
-    if len(util.arr(args.get("Edits") or args.get("edits"))) > 1:
-        detail = f"{detail or title} ({len(util.arr(args.get('Edits') or args.get('edits')))} edits)"
+    if len(edits := util.arr(args.get("Edits") or args.get("edits"))) > 1:
+        detail = f"{detail or title} ({len(edits)} edits)"
     return f"Allow {name}? {detail or title or name}".strip() if name else (title or "Allow tool action?")
 
 
-class Acp(JsonRpcAdapter):
-    """Generic ACP (JSON-RPC 2.0 over stdio) agent adapter."""
+def _format_quota_pools(pools: list[Any]) -> list[str]:
+    chips: list[str] = []
+    for raw_pool in pools:
+        pool = util.obj(raw_pool)
+        pid = str(pool.get("poolId") or "")
+        if pid in ("credits", "extra_usage"):
+            continue
+        meters = [util.obj(m) for m in util.arr(pool.get("meters"))]
+        for m in meters:
+            if m.get("usedPercent") is None:
+                continue
+            try:
+                pct = round(float(m["usedPercent"]))
+            except (TypeError, ValueError):
+                continue
+            win = str(m.get("window") or "")
+            lbl = {"PT5H": "5h", "P7D": "wk"}.get(win, str(m.get("label") or m.get("meterId") or pid))
+            chips.append(f"{lbl} {pct}% used")
+        if chips:
+            break
+    return chips
 
+
+class Acp(JsonRpcAdapter):
     YOLO = "--yolo"
+    YOLO_MODE = ""
 
     ALLOW_ALL_LABEL = "Allow all for session"
+    DEFAULT_LABEL = "ACP"
+    QUOTA_CACHE = ""
     STRIP_TOOL_HEADERS = False
     REQUIRE_FORK_CAP = True
+    goal = ""
     CLIENT_CAPS: Json = {"fs": {"readTextFile": True, "writeTextFile": True}, "elicitation": {"form": {}}}
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
         self.session_id = self.b.prev_resume if self.resume else ""
-        default_model = self.flag("--model")  # Deck's Default model, sent in ACP, never a flag for the agent
+        default_model = self.flag("--model")
         self.model = str(self.b.prefs.get("model") or default_model)
         self.effort = str(self.b.prefs.get("effort") or self.flag("--effort") or "")
         self.mode = str(self.b.prefs.get("mode") or "")
@@ -117,7 +161,10 @@ class Acp(JsonRpcAdapter):
         self.allow_all = False
         self.cmd_str = self.flag("--acp-cmd") or os.environ.get("DECK_ACP_CMD", "").strip()
         self.instructions = read_text(self.flag("--deck-context")).strip()
-        self.computer_mcp: list[Json] = util.load_mcp_servers(self.flag("--computer-mcp"))
+        self.mcp_servers: list[Json] = [
+            *util.load_mcp_servers(self.flag("--mcp-config")),
+            *util.load_mcp_servers(self.flag("--computer-mcp")),
+        ]
         self.context_sent = bool(self.resume and self.session_id)
         self.ready = self.replaying = False
         self.qlock = threading.RLock()
@@ -133,9 +180,17 @@ class Acp(JsonRpcAdapter):
         self.tools: dict[str, Json] = {}
         self.ctx_used: int | None = None
         self.ctx_size: int | None = None
+        self.cost_usd: float | None = None
+        self._effort_cfg_id = "thought_level"
+        self.steering_supported = False
+        self.quota_chips: list[str] = []
+        self._quota_at = self._quota_ts = 0.0
+        self._quota_cache = util.JsonCache(self.b.out_path.parent / self.QUOTA_CACHE) if self.QUOTA_CACHE else None
         self._btw_conv_ids: set[str] = set()
+        self._shown_first = ""
+        self._resume_failed = False
+        self._mode_sync_error = ""
 
-    # ---- process & lifecycle ----
     def spawn(self) -> None:
         parts = split_cmd(self.cmd_str)
         if not parts:
@@ -148,17 +203,97 @@ class Acp(JsonRpcAdapter):
     def _session_meta(self) -> Json:
         return {}
 
+    def _has_system_prompt_cap(self) -> bool:
+        return "systemPrompt" in util.obj(self.capabilities.get("sessionCapabilities"))
+
     def _wrap_prompt(self, text: str) -> str:
         if not self.context_sent:
             self.context_sent = True
-            if self.instructions:
+            if self.instructions and not self._has_system_prompt_cap():
                 return f"<deck_context>\n{self.instructions}\n</deck_context>\n\n{text}"
         return text
 
+    def _apply_quota(self, res: Any) -> None:
+        chips = _format_quota_pools(util.arr(util.obj(res).get("pools")))
+        if not chips:
+            return
+        self.quota_chips = chips
+        self._quota_at = self._quota_ts = time.time()
+        if self._quota_cache is not None:
+            self._quota_cache.save({"ts": self._quota_ts, "chips": chips})
+        self.bar()
+
+    def fetch_quota(self, *, force: bool = False) -> None:
+        if "quota" not in self.capabilities:
+            return
+        now = time.time()
+        if not force and now - self._quota_at < 60.0:
+            return
+        self._quota_at = now
+        self.request("quota/status", {}, self._apply_quota, lambda _: None)
+
     def bar(self) -> None:
+        if self._quota_cache is not None:
+            cached = self._quota_cache.load()
+            if (ts := float(cached.get("ts") or 0.0)) > self._quota_ts and (raw := util.arr(cached.get("chips"))):
+                self._quota_ts, self._quota_at = ts, max(self._quota_at, ts)
+                self.quota_chips = [str(c) for c in raw]
         parts = split_cmd(self.cmd_str)
-        mode = "yolo" if self.yolo else (self.mode or self.current_mode or "ask")
-        self.b.bar(self.model or (Path(parts[0]).stem if parts else "ACP"), mode="ask" if mode == "default" else mode)
+        fallback = Path(parts[0]).stem if parts else self.DEFAULT_LABEL
+        items: list[str] = [self.model or fallback]
+        if self.effort:
+            items.append(self.effort)
+        if self.ctx_size and self.ctx_used is not None:
+            items.append(f"Context {round(100 * self.ctx_used / self.ctx_size)}% used")
+        if self.cost_usd is not None and self.cost_usd >= 0.005:
+            items.append(f"${self.cost_usd:.2f}")
+        items.extend(self.quota_chips)
+        if self.goal:
+            items.append(self.goal)
+        self.b.bar(*items, mode=self._display_mode())
+
+    def _display_mode(self) -> str:
+        actual = self.current_mode
+        if self.YOLO_MODE and actual:
+            mode = "yolo" if actual == self.YOLO_MODE or self.yolo else actual
+        elif self.yolo:
+            mode = "yolo"
+        else:
+            mode = actual or self.mode or "ask"
+        return "ask" if mode == "default" else mode
+
+    def _sync_actual_mode(self, mode_id: str) -> None:
+        self.current_mode = mode_id
+        if self.YOLO_MODE and mode_id:
+            self.mode = mode_id
+            self.yolo = mode_id == self.YOLO_MODE
+
+    def set_goal(self, goal: Any) -> None:
+        if isinstance(goal, dict):
+            status = str(goal.get("status") or "")
+            if status == "complete" and self.goal:
+                self.b.note("Goal met")
+            if not goal or status == "complete":
+                text = ""
+            else:
+                obj = str(goal.get("objective") or "").strip()
+                st = "" if status in ("", "active") else f" {status}"
+                text = f"Goal{st}: {obj[:60]}{'…' if len(obj) > 60 else ''}" if obj else ""
+        else:
+            s = str(goal or "").strip()
+            text = f"Goal: {s[:60]}{'…' if len(s) > 60 else ''}" if s else ""
+        if text != self.goal:
+            self.goal = text
+            self.bar()
+
+    def slash_compact(self, arg: str) -> None:
+        if self.busy:
+            self.b.note("Stop the current turn before compacting")
+        elif not self.ready or not self.session_id:
+            self.b.note("Nothing to compact yet")
+        else:
+            self.b.note("Compacting the conversation…")
+            self._send_prompt(f"/compact {arg}".strip(), show_user=False)
 
     def _init_acp(self) -> None:
         with self.qlock:
@@ -179,6 +314,12 @@ class Acp(JsonRpcAdapter):
         if self.p is None:
             self.spawn()
         self.bar()
+        if first.strip() and not first.strip().startswith("/"):
+            self._shown_first = first
+            self.steps_turn += 1
+            self.b.steps([])
+            self.b.user(first)
+            self.working(True)
         self._init_acp()
         while True:
             code = self.pump(self.event)
@@ -195,87 +336,141 @@ class Acp(JsonRpcAdapter):
     def _open_session(self, load: bool) -> None:
         self.replaying = load
         method = "session/load" if load else "session/new"
-        params: Json = {"cwd": self.cwd, "mcpServers": self.computer_mcp, **self._session_meta(),
+        sp = ({"systemPrompt": {"mode": "append", "content": [{"type": "text", "text": self.instructions}]}}
+              if self.instructions and self._has_system_prompt_cap() else {})
+        params: Json = {"cwd": self.cwd, "mcpServers": self.mcp_servers, **sp, **self._session_meta(),
                         **({"sessionId": self.session_id} if load else {})}
         self.request(method, params, self.session_ready, self._on_session_err)
 
     def _on_init(self, res: Any) -> None:
-        self.capabilities = util.obj(util.obj(res).get("agentCapabilities"))
+        data = util.obj(res)
+        self.capabilities = util.obj(data.get("agentCapabilities"))
+        self.steering_supported = bool(util.obj(util.obj(data.get("_meta")).get("steering")).get("supported"))
         if self.resume and not self.session_id and (convs := self.conversations()):
             self.session_id = convs[0][1]
         can_load = not self.REQUIRE_FORK_CAP or bool(self.capabilities.get("loadSession"))
+        if self.resume and self.session_id and not can_load:
+            self._fail_resume("agent does not support resuming sessions", can_retry=False)
+            return
         self._open_session(bool(self.resume and self.session_id and can_load))
+
+    def _fail_resume(self, msg: str, *, can_retry: bool) -> None:
+        failed_sid = self.session_id
+        self._resume_failed = True
+        with self.qlock:
+            dropped, self.queue = self.queue, []
+        self._shown_first = ""
+        if dropped:
+            self.b.clear_waiting()
+        self.working(False)
+        extra = (f" Did not send {len(dropped)} queued message(s) without prior context."
+                 if dropped else "")
+        self.b.note(f"Couldn't resume previous conversation ({msg}).{extra}", err=True)
+        opts: list[tuple[str, str]] = [("Retry resume", "retry")] if (can_retry and failed_sid) else []
+        opts.append(("Start new conversation", "new"))
+
+        def choose(action: str) -> None:
+            self._resume_failed = False
+            if action == "retry" and failed_sid:
+                self.session_id, self.resume, self.context_sent = failed_sid, True, True
+                self._open_session(True)
+            else:
+                self.session_id, self.resume, self.context_sent = "", False, False
+                self._open_session(False)
+
+        self.pick("Previous conversation could not be resumed:", opts, choose)
 
     def _on_session_err(self, err: Json) -> None:
         self.replaying = False
         self._flush_user()
         self._flush_cur()
+        msg = str(err.get("message") or "Failed to start ACP session")
         if self.resume and self.session_id:
-            self.session_id, self.resume, self.context_sent = "", False, False
-            self._open_session(False)
+            self._fail_resume(msg, can_retry=True)
             return
-        self.b.note(str(err.get("message") or "Failed to start ACP session"), err=True)
-        self.b.state("your_turn")
+        with self.qlock:
+            self.queue.clear()
+        self._shown_first = ""
+        self.b.clear_waiting()
+        self.working(False)
+        self.b.note(msg, err=True)
+        self.b.state("failed")
 
-    def _apply_config_options(self, opts: list[Any] | None) -> None:
-        if opts is None:
-            return
-        seen: set[str] = set()
-        for opt in map(util.obj, opts):
-            if not (oid := str(opt.get("id") or "")):
-                continue
-            seen.add(oid)
-            self.config_options[oid] = opt
-            val = str(opt.get("currentValue") or "")
-            if oid == "model" and val:
-                self.model = val
-                if items := util.arr(opt.get("options")):
-                    self.available_models = [(str(o.get("name") or o.get("value")), str(o.get("value")))
-                                             for o in map(util.obj, items) if o.get("value")]
-            elif oid == "thought_level" and val:
+    def _apply_one_option(self, opt: Json) -> str:
+        if not (oid := str(opt.get("id") or "")):
+            return ""
+        self.config_options[oid] = opt
+        val = str(opt.get("currentValue") or "")
+        if oid == "model" and val:
+            self.model = val
+            if items := util.arr(opt.get("options")):
+                self.available_models = [(str(o.get("name") or o.get("value")), str(o.get("value")))
+                                         for o in map(util.obj, items) if o.get("value")]
+        elif opt.get("category") == "thought_level" or oid in ("thought_level", "effort", "reasoning_effort"):
+            self._effort_cfg_id = oid
+            if val:
                 self.effort = val
-            elif oid == "mode" and val:
+        elif oid == "mode" and val:
+            if self.ready:
+                self._sync_actual_mode(val)
+            else:
                 self.current_mode = val
+        return oid
+
+    def _apply_config_options(self, opts: list[Any]) -> None:
+        seen = {oid for opt in map(util.obj, opts) if (oid := self._apply_one_option(opt))}
         for old_id in [k for k in self.config_options if seen and k not in seen]:
             self.config_options.pop(old_id, None)
-            if old_id == "thought_level":
+            if old_id == self._effort_cfg_id:
                 self.effort = ""
 
     def _on_config_reply(self, res: Any) -> None:
         if isinstance(res, dict):
-            self._apply_config_options(util.arr(util.obj(res).get("configOptions")) or None)
+            self._apply_config_options(util.arr(util.obj(res).get("configOptions")))
             self.bar()
 
     def _desired_mode(self) -> str:
         return self.mode if self.mode and self.mode != "yolo" and any(c == self.mode for _, c in self.available_modes) else ""
 
-    def _pref_calls(self) -> list[tuple[str, Json, Callable[[Any], object]]]:
+    def _on_pref_mode_err(self, target: str, err: Json) -> None:
+        if self.current_mode:
+            self._sync_actual_mode(self.current_mode)
+        elif not self.yolo:
+            self.mode = ""
+        actual = self._display_mode()
+        self._mode_sync_error = f"Couldn't switch mode to {target} ({err.get('message', err)}); still in {actual}"
+
+    def _pref_calls(self) -> list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]]:
         if not self.session_id:
             return []
-        calls: list[tuple[str, Json, Callable[[Any], object]]] = []
+        calls: list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]] = []
         sid = self.session_id
         if "model" in self.config_options:
             if self.model and self.model != str(self.config_options["model"].get("currentValue") or ""):
                 calls.append(("session/set_config_option", {"sessionId": sid, "configId": "model", "value": self.model},
-                              self._on_config_reply))
+                              self._on_config_reply, None))
         elif self.model and self.model != self.current_model and any(m == self.model for _, m in self.available_models):
-            calls.append(("session/set_model", {"sessionId": sid, "modelId": self.model}, lambda _: None))
-        if "thought_level" in self.config_options:
-            cur_e = str(self.config_options["thought_level"].get("currentValue") or "")
+            calls.append(("session/set_model", {"sessionId": sid, "modelId": self.model}, lambda _: None, None))
+        ecid = self._effort_cfg_id
+        if ecid in self.config_options:
+            cur_e = str(self.config_options[ecid].get("currentValue") or "")
             m = EFFORT_SUFFIX_RE.match(self.model)
             want_e = self.effort or (m.group(2).lower() if m else "")
-            avail = {str(o.get("value")) for o in map(util.obj, util.arr(self.config_options["thought_level"].get("options")))}
+            avail = {str(o.get("value")) for o in map(util.obj, util.arr(self.config_options[ecid].get("options")))}
             if want_e and want_e != cur_e and (not avail or want_e in avail):
-                calls.append(("session/set_config_option", {"sessionId": sid, "configId": "thought_level", "value": want_e},
-                              self._on_config_reply))
+                calls.append(("session/set_config_option", {"sessionId": sid, "configId": ecid, "value": want_e},
+                              self._on_config_reply, None))
         if (wm := self._desired_mode()) and wm != self.current_mode:
-            def on_mode(_r: Any, target: str = wm) -> None:
-                self.current_mode = target
-                self.bar()
-            calls.append(("session/set_mode", {"sessionId": sid, "modeId": wm}, on_mode))
+            calls.append((
+                "session/set_mode",
+                {"sessionId": sid, "modeId": wm},
+                lambda _r, target=wm: (self._sync_actual_mode(target), self.bar()),
+                lambda e, target=wm: self._on_pref_mode_err(target, e),
+            ))
         return calls
 
     def _sync_session_prefs(self, done: Callable[[], object]) -> None:
+        self._mode_sync_error = ""
         calls = self._pref_calls()
         if not calls:
             done()
@@ -289,13 +484,21 @@ class Acp(JsonRpcAdapter):
             if is_last:
                 done()
 
-        for method, params, fn in calls:
+        for method, params, fn, fail_fn in calls:
             def ok(res: Any, f: Callable[[Any], object] = fn) -> None:
                 try:
                     f(res)
                 finally:
                     step()
-            self.request(method, params, ok, lambda _: step())
+
+            def fail(err: Json, f: Callable[[Json], object] | None = fail_fn) -> None:
+                try:
+                    if f is not None:
+                        f(err)
+                finally:
+                    step()
+
+            self.request(method, params, ok, fail)
 
     def session_ready(self, res: Any) -> None:
         self.replaying = False
@@ -322,7 +525,23 @@ class Acp(JsonRpcAdapter):
         self._sync_session_prefs(self._finish_ready)
 
     def _finish_ready(self) -> None:
+        mode_err, self._mode_sync_error = self._mode_sync_error, ""
+        if not mode_err and self.current_mode:
+            self._sync_actual_mode(self.current_mode)
         self.bar()
+        if mode_err:
+            with self.qlock:
+                self.ready, dropped, self.queue = True, self.queue, []
+            self._shown_first = ""
+            if dropped:
+                self.b.clear_waiting()
+            self.working(False)
+            extra = (f" Did not send {len(dropped)} queued message(s) under the wrong permission mode."
+                     if dropped else "")
+            self.b.note(f"{mode_err}.{extra}", err=True)
+            self.b.state("your_turn")
+            self.fetch_quota()
+            return
         with self.qlock:
             self.ready, queued, self.queue = True, self.queue, []
         for text in queued:
@@ -331,11 +550,13 @@ class Acp(JsonRpcAdapter):
             idle = self.active_turns == 0 and not self.asks
         if idle and not self.quiz:
             self.b.state("your_turn")
+        self.fetch_quota()
 
-    # ---- turns & streaming ----
     def _flush_user(self) -> None:
         if text := self.user_buf:
             self.user_buf = ""
+            if g := GOAL_SET.search(text):
+                self.set_goal(g[1])
             if text.strip():
                 self.steps_turn += 1
                 self.b.user(text)
@@ -347,6 +568,9 @@ class Acp(JsonRpcAdapter):
             self.b.msg(key, [text_block(text.strip(), "think" if kind == "think" else "text")])
 
     def _send_prompt(self, text: str, *, show_user: bool = True) -> None:
+        if show_user and self._shown_first and text == self._shown_first:
+            self._shown_first = ""
+            show_user = False
         if show_user:
             self.steps_turn += 1
             self.b.steps([])
@@ -361,9 +585,10 @@ class Acp(JsonRpcAdapter):
                 self.active_turns = max(0, self.active_turns - 1)
                 active, has_asks = self.active_turns, bool(self.asks)
             if err is not None:
-                self.b.note(str(err.get("message") or "ACP turn failed"), err=True)
-                self.unhold()
-                self.b.clear_waiting()
+                if not self._on_turn_error(text, err):
+                    self.b.note(str(err.get("message") or "ACP turn failed"), err=True)
+                    self.unhold()
+                    self.b.clear_waiting()
             elif (stop := util.obj(res).get("stopReason")) == "cancelled":
                 self.b.note("Stopped")
             elif stop and stop not in ("end_turn", "max_tokens", "refusal"):
@@ -376,8 +601,28 @@ class Acp(JsonRpcAdapter):
                                         "prompt": [{"type": "text", "text": self._wrap_prompt(text)}]},
                      lambda r: done(r, None), lambda e: done(None, e))
 
+    def _steer_prompt(self, text: str) -> None:
+        self.steps_turn += 1
+        self.b.user(text)
+
+        def on_reply(res: Any) -> None:
+            if str(util.obj(res).get("outcome") or "") in ("promptRequired", "failed"):
+                self._send_prompt(text, show_user=False)
+
+        self.request(
+            "_session/steering",
+            {"sessionId": self.session_id,
+             "prompt": [{"type": "text", "text": self._wrap_prompt(text)}],
+             "_meta": {"steering": {"idleBehavior": "promptRequired"}}},
+            on_reply,
+            lambda _: self._send_prompt(text, show_user=False),
+        )
+
+    def _on_turn_error(self, _text: str, _err: Json) -> bool:
+        return False
+
     def _after_turn(self) -> None:
-        """Hook called after each turn completes."""
+        self.fetch_quota()
 
     def _append_chunk(self, kind: str, delta: str) -> None:
         if not delta:
@@ -401,7 +646,7 @@ class Acp(JsonRpcAdapter):
         args = (util.obj(raw_in) if isinstance(raw_in, dict) else
                 {"value": raw_in} if raw_in is not None else util.obj(prev.get("args")))
         name, args = unwrap_mcp_call(name, args)
-        if name == "call_mcp_tool" and prev.get("name"):  # a later update without the wrapper's arguments
+        if name == "call_mcp_tool" and prev.get("name"):
             name = str(prev["name"])
         if name.lower().replace("_", "").replace(" ", "") == "updatesteps":
             if raw_steps := util.arr(args.get("steps")):
@@ -409,11 +654,12 @@ class Acp(JsonRpcAdapter):
                 self.b.steps(raw_steps, msg_key=f"steps-{self.steps_turn}")
             return
         merged = {**util.obj(prev.get("args")), **args} if prev else args
-        self.tools[tid] = {"name": name, "args": merged}
+        streamed = _tool_meta_output(u, str(prev.get("out") or ""))
+        self.tools[tid] = {"name": name, "args": merged, "out": streamed}
         status = str(u.get("status") or "in_progress").lower()
         done = status in ("completed", "failed", "error", "cancelled")
         self.b.msg(f"tool-{tid}", [tool_block(tid, name, merged)], final=done)
-        out = util.acp_tool_output(u, strip_headers=self.STRIP_TOOL_HEADERS)
+        out = util.acp_tool_output(u, strip_headers=self.STRIP_TOOL_HEADERS) or streamed
         if done or out:
             self.b.tool_end(tid, out, err=status in ("failed", "error", "cancelled"))
         if done:
@@ -436,27 +682,52 @@ class Acp(JsonRpcAdapter):
                 self.b.steps(util.arr(u.get("entries")), msg_key=f"steps-{self.steps_turn}")
             case "usage_update":
                 self._on_usage_update(u)
-            case "session_info_update" if u.get("title"):
-                self.b.name(str(u["title"]))
+            case "available_commands_update":
+                pass
+            case _:
+                self._on_meta_update(kind, u)
+
+    def _on_meta_update(self, kind: str, u: Json) -> None:
+        match kind:
+            case "session_info_update":
+                if u.get("title"):
+                    self.b.name(str(u["title"]))
+                air = util.obj(util.obj(util.obj(u.get("_meta")).get("jetbrains")).get("air"))
+                if "goal" in air:
+                    self.set_goal(air["goal"])
             case "current_mode_update" if u.get("currentModeId"):
-                self.current_mode = str(u["currentModeId"])
+                self._sync_actual_mode(str(u["currentModeId"]))
                 self.bar()
             case "config_option_update":
                 self._apply_config_options(util.arr(u.get("configOptions")))
                 self.bar()
-            case "available_commands_update":
-                pass
+            case "compaction_update":
+                self._on_compaction_update(u)
+            case "notice":
+                title, desc = str(u.get("title") or "").strip(), str(u.get("description") or "").strip()
+                if title or desc:
+                    msg = f"{title}: {desc}" if title and desc else (title or desc)
+                    self.b.note(msg, err=str(u.get("severity") or "") == "error")
             case _:
                 self.b.hidden(f"acp {kind}", u)
+
+    def _on_compaction_update(self, u: Json) -> None:
+        status = str(u.get("status") or "")
+        if status == "completed":
+            self.b.note("Conversation compacted")
+        elif status == "failed":
+            self.b.note(str(u.get("error") or "Compaction failed"), err=True)
 
     def _on_usage_update(self, u: Json) -> None:
         if u.get("used") is not None:
             self.ctx_used = int(u["used"])
         if u.get("size") is not None:
             self.ctx_size = int(u["size"])
+        cost = util.obj(u.get("cost"))
+        if isinstance(amt := cost.get("amount"), (int, float)):
+            self.cost_usd = float(amt)
         self.bar()
 
-    # ---- server requests (permissions, elicitation, fs) ----
     def _on_permission(self, rid: Any, params: Json) -> None:
         opts = [o for raw in util.arr(params.get("options")) if (o := util.obj(raw)) and o.get("optionId")]
         allow_opt = next((o["optionId"] for o in opts if "allow" in str(o.get("kind") or o.get("optionId")).lower()),
@@ -511,9 +782,7 @@ class Acp(JsonRpcAdapter):
             case _:
                 self.reply(rid, error=f"Unsupported client method: {method}", code=-32601)
 
-    # ---- /btw & incoming JSON-RPC ----
     def run_btw(self, bid: str, question: str) -> None:
-        """Answer /btw by forking the active ACP session, prompting without tools, and closing the fork."""
         with self.qlock:
             ready, sid = self.ready, self.session_id
         if not ready or not sid:
@@ -569,6 +838,8 @@ class Acp(JsonRpcAdapter):
                 self._on_server_request(msg["id"], str(msg["method"]), params)
         elif "id" in msg:
             self.response(msg)
+        elif msg.get("method") == "quota/status_update":
+            self._apply_quota(params)
         elif msg.get("method") == "session/update":
             upd = util.obj(params.get("update")) if isinstance(params.get("update"), dict) else params
             if sid and (side := self.btw_get(sid)):
@@ -580,19 +851,36 @@ class Acp(JsonRpcAdapter):
         else:
             self.b.hidden("acp event", msg)
 
-    # ---- page commands ----
     def asking(self) -> bool:
         with self.qlock:
             return bool(self.asks) or super().asking()
 
+    def _say_command(self, text: str) -> None:
+        if self._resume_failed:
+            self.b.clear_waiting()
+            self.b.note(
+                "Previous conversation failed to resume — pick an option above or run /new before sending messages.",
+                err=True,
+            )
+            if not self.picks:
+                self.b.state("your_turn")
+            return
+        with self.qlock:
+            if not self.ready or not self.session_id:
+                self.queue.append(text)
+                return
+            steer = self.active_turns > 0 and self.steering_supported
+        if steer:
+            self._steer_prompt(text)
+        else:
+            self._send_prompt(text)
+
     def command(self, c: Command) -> None:
         match c:
+            case Rename(title=title) if self.session_id and "title" in util.obj(self.capabilities.get("sessionCapabilities")):
+                self.request("session/set_title", {"sessionId": self.session_id, "title": title})
             case Say(text=text) if text.strip():
-                with self.qlock:
-                    if not self.ready or not self.session_id:
-                        self.queue.append(text)
-                        return
-                self._send_prompt(text)
+                self._say_command(text)
             case Abort():
                 self.quiz_cancel()
                 with self.qlock:
@@ -624,7 +912,6 @@ class Acp(JsonRpcAdapter):
         if not has_asks and not self.quiz:
             self.b.state("working" if active > 0 else "your_turn")
 
-    # ---- slash commands ----
     def slash_resume(self, arg: str) -> None:
         if not self.ready:
             super().slash_resume(arg)
@@ -655,12 +942,12 @@ class Acp(JsonRpcAdapter):
         if not arg:
             self.pick("Which model?", models, self.set_model)
             return
-        hits = fuzzy(arg, models, lambda n, _: n, lambda _, mid: mid)
+        hits = fuzzy_models(arg, models)
         if len(hits) == 1:
             self.set_model(hits[0][1])
             return
         base, eff = self.split_model_effort(arg)
-        if eff and len(bh := fuzzy(base, models, lambda n, _: n, lambda _, mid: mid)) == 1:
+        if eff and len(bh := fuzzy_models(base, models)) == 1:
             self.set_model(bh[0][1])
             self.set_effort(eff)
             return
@@ -672,13 +959,22 @@ class Acp(JsonRpcAdapter):
             base, maybe_eff = self.split_model_effort(model)
             if maybe_eff and base in live_ids:
                 model, eff = base, maybe_eff
+        previous = self.model
+
+        def refused(e: Json) -> None:
+            if self.model == model:
+                self.model = previous
+                self.b.pref(model=previous)
+                self.bar()
+            self.b.note(f"Couldn't set model: {e.get('message', e)}", err=True)
+
         self.model = model
         self.b.pref(model=model)
         if self.session_id:
             if "model" in self.config_options:
                 self.request("session/set_config_option",
                              {"sessionId": self.session_id, "configId": "model", "value": model},
-                             self._on_config_reply, lambda e: self.b.note(f"Couldn't set model: {e.get('message', e)}", err=True))
+                             self._on_config_reply, refused)
             else:
                 self.request("session/set_model", {"sessionId": self.session_id, "modelId": model})
         self.bar()
@@ -690,7 +986,7 @@ class Acp(JsonRpcAdapter):
         return "This model has fixed reasoning effort"
 
     def slash_effort(self, arg: str) -> None:
-        items = [o for raw in util.arr(util.obj(self.config_options.get("thought_level")).get("options"))
+        items = [o for raw in util.arr(util.obj(self.config_options.get(self._effort_cfg_id)).get("options"))
                  if (o := util.obj(raw)) and o.get("value")]
         levels = [str(o["value"]) for o in items]
         if not levels:
@@ -707,7 +1003,7 @@ class Acp(JsonRpcAdapter):
         self.b.pref(effort=effort)
         if self.ready and self.session_id:
             self.request("session/set_config_option",
-                         {"sessionId": self.session_id, "configId": "thought_level", "value": effort},
+                         {"sessionId": self.session_id, "configId": self._effort_cfg_id, "value": effort},
                          self._on_config_reply, lambda e: self.b.note(f"Couldn't set effort: {e.get('message', e)}", err=True))
         self.bar()
         self.b.note(f"Effort: {effort}")
@@ -719,25 +1015,85 @@ class Acp(JsonRpcAdapter):
         choices = list(self.available_modes) or [("Ask before tools", "ask")]
         if not any(cid == "yolo" for _, cid in choices):
             choices.append(("Skip permissions (YOLO)", "yolo"))
-        if arg:
-            raw, low = arg.strip(), arg.strip().lower()
-            if low in ("yolo", "bypass", "bypasspermissions"):
-                self.set_mode("yolo")
-            elif hit := next((cid for name, cid in choices if low in (cid.lower(), name.lower())), ""):
-                self.set_mode(hit)
-            elif self.available_modes:
-                self.set_mode(raw)
-            else:
-                self.pick(self.MODE_TITLE, choices, self.set_mode)
-            return
-        self.pick(self.MODE_TITLE, choices, self.set_mode)
+        raw, low = arg.strip(), arg.strip().lower()
+        if low in ("yolo", "bypass", "bypasspermissions"):
+            self.set_mode("yolo")
+        elif hit := next((cid for name, cid in choices if low in (cid.lower(), name.lower())), ""):
+            self.set_mode(hit)
+        elif arg and self.available_modes:
+            self.set_mode(raw)
+        else:
+            self.pick(self.MODE_TITLE, choices, self.set_mode)
+
+    def _adopt_mode(self, mode: str, yolo: bool) -> None:
+        self.allow_all = False
+        self.mode, self.yolo = mode, yolo
+        self.b.pref(mode=mode, yolo=yolo)
+        self.bar()
+        self.b.note(f"Mode: {mode or 'ask'}")
+
+    def _request_mode(self, mode_id: str, mode: str, yolo: bool) -> None:
+        def ok(_res: Any) -> None:
+            self.current_mode = mode_id
+            self._adopt_mode(mode, yolo)
+
+        def fail(e: Json) -> None:
+            self.bar()
+            self.b.note(f"Couldn't switch mode: {e.get('message', e)}", err=True)
+
+        self.request("session/set_mode", {"sessionId": self.session_id, "modeId": mode_id}, ok, fail)
 
     def set_mode(self, mode: str) -> None:
-        self.allow_all = False
-        self.yolo = mode == "yolo"
-        self.mode = "yolo" if self.yolo else ("" if mode == "ask" and not self.available_modes else mode)
-        self.b.pref(mode=self.mode, yolo=self.yolo)
-        if not self.yolo and self.session_id and self.mode and any(c == self.mode for _, c in self.available_modes):
-            self.request("session/set_mode", {"sessionId": self.session_id, "modeId": self.mode})
-        self.bar()
-        self.b.note(f"Mode: {self.mode or 'ask'}")
+        is_yolo = mode == "yolo"
+        target = "yolo" if is_yolo else ("" if mode == "ask" and not self.available_modes else mode)
+        if (not is_yolo and self.ready and self.session_id and target
+                and any(c == target for _, c in self.available_modes)):
+            self._request_mode(target, target, False)
+        else:
+            self._adopt_mode(target, is_yolo)
+
+
+class NativeModeAcp(Acp):
+    """An agent with its own permission modes and goals, run through a launcher that can be swapped."""
+
+    ASK_MODE = ""
+
+    def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
+        super().__init__(b, args, resume, cwd)
+        if mapped := self.mode_of(str(b.prefs.get("mode") or "")):
+            self.mode, self.yolo = mapped, mapped == self.YOLO_MODE
+        else:
+            self.mode = self.YOLO_MODE if self.yolo else ""
+
+    def _custom_bin_path(self) -> str:
+        resolved = util.resolve(self.b.custom_bin)
+        if len(resolved) == 1:
+            return resolved[0]
+        return str(importlib.import_module("..agents", __package__).find_binary(self.b.custom_bin) or resolved[-1])
+
+    def _desired_mode(self) -> str:
+        if self.yolo:
+            return self.YOLO_MODE
+        return self.mode if any(self.mode == v for _, v in self.MODES) else ""
+
+    def set_mode(self, mode: str) -> None:
+        target = self.mode_of(mode) or self.ASK_MODE
+        if self.ready and self.session_id:
+            self._request_mode(target, target, target == self.YOLO_MODE)
+        else:
+            self._adopt_mode(target, target == self.YOLO_MODE)
+
+    def slash_goal(self, arg: str) -> None:
+        if not self.ready or not self.session_id:
+            self.b.note("The session must start before you can set a goal.")
+        elif not (arg := arg.strip()):
+            self.b.note(self.goal or "No goal is currently set.")
+        else:
+            self._change_goal(arg, arg.lower())
+
+    def _change_goal(self, arg: str, word: str) -> None:
+        raise NotImplementedError
+
+    def _goal_request(self, action: str, then: Callable[[Any], object], **extra: str) -> None:
+        self.request("_session/goal", {"sessionId": self.session_id, "action": action, **extra}, then,
+                     lambda e: self.b.note(str(e.get("message") or f"Couldn't {action} goal"), err=True))

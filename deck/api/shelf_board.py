@@ -1,12 +1,10 @@
-"""Shelf, skills file editor, Board cards, and Code view endpoints."""
 import asyncio
-import re
 from pathlib import Path
 from typing import Any, cast
 
 from aiohttp import web
 
-from .. import auth, board, code, config, sessions, settings, shelf, site, skills
+from .. import auth, board, code, config, sessions, settings, shelf, site, skills, store
 from . import Fields, answer, error_response, json_route, read_json_obj
 
 DOC_PREVIEW = 3000
@@ -18,7 +16,7 @@ _BLOCKED_INLINE = frozenset({"text/html", "application/xhtml+xml", "image/svg+xm
 
 
 def new_on_top() -> bool:
-    return settings.settings().get("shelfnew") == "top"
+    return settings.scalar("shelfnew") == "top"
 
 
 def session_meta(body: dict[str, Any]) -> dict[str, Any]:
@@ -27,11 +25,11 @@ def session_meta(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def get_shelf(_request: web.Request) -> web.Response:
-    items = await asyncio.to_thread(shelf.load)
-    for it in items:
-        text = str(it.get("text") or "")
-        if len(text) > DOC_PREVIEW:
-            it["text"], it["cut"] = text[:DOC_PREVIEW], len(text)
+    raw_items = await asyncio.to_thread(shelf.load_readonly)
+    items = [
+        {**it, "text": text[:DOC_PREVIEW], "cut": len(text)} if len(text := str(it.get("text") or "")) > DOC_PREVIEW else it
+        for it in raw_items
+    ]
     return web.json_response(items)
 
 
@@ -109,6 +107,25 @@ async def edit_shelf_text(request: web.Request) -> web.Response:
     return await answer(shelf.edit_text, request.match_info["id"], str(body.get("text", "")), patch)
 
 
+def _file_response(f: Path, raw_name: str, ctype: str, *, inline: bool, cache: str,
+                   frame_ancestors: bool = False) -> web.FileResponse:
+    fname = store.safe_filename(raw_name)
+    headers = {
+        "Content-Type": ctype if inline else "application/octet-stream",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": cache,
+        "Content-Disposition": "inline" if inline else f'attachment; filename="{fname}"',
+    }
+    if inline and ctype == "application/pdf":
+        if frame_ancestors:
+            headers["X-Frame-Options"] = "SAMEORIGIN"
+        headers["Content-Security-Policy"] = ("default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+                                              if frame_ancestors else "default-src 'none'; object-src 'self'")
+    else:
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return web.FileResponse(f, headers=headers)
+
+
 async def get_shelf_file(request: web.Request) -> web.FileResponse:
     item_id = request.match_info["id"]
 
@@ -124,19 +141,8 @@ async def get_shelf_file(request: web.Request) -> web.FileResponse:
     fi = cast(dict[str, Any], it.get("file") or {})
     ctype = str(fi.get("type") or "application/octet-stream").split(";")[0].strip().lower()
     inline = ctype.startswith(_SAFE_SHELF_INLINE) and ctype not in _BLOCKED_INLINE
-    fname = re.sub(r"[^\w .,()+-]", "_", str(fi.get("name") or f.name))[:150] or "file"
-    headers = {
-        "Content-Type": ctype if inline else "application/octet-stream",
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-cache" if fi.get("linked") else "private, max-age=3600",
-        "Content-Disposition": "inline" if inline else f'attachment; filename="{fname}"',
-    }
-    if inline and ctype == "application/pdf":
-        headers["X-Frame-Options"] = "SAMEORIGIN"
-        headers["Content-Security-Policy"] = "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
-    else:
-        headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
-    return web.FileResponse(f, headers=headers)
+    return _file_response(f, str(fi.get("name") or f.name), ctype, inline=inline,
+                          cache="no-cache" if fi.get("linked") else "private, max-age=3600", frame_ancestors=True)
 
 
 def arrange_shelf(body: Fields) -> None:
@@ -144,7 +150,7 @@ def arrange_shelf(body: Fields) -> None:
 
 
 async def agent_shelf(request: web.Request) -> web.Response:
-    if not settings.settings().get("shelfagents"):
+    if not settings.flag("shelfagents"):
         return web.Response(status=403, text="The user hasn't let agents read the shelf (Deck: shelf > Agents can read).\n")
     q = request.query
     text = await asyncio.to_thread(shelf.for_agent, q.get("id", ""), q.get("all") == "1")
@@ -153,10 +159,6 @@ async def agent_shelf(request: web.Request) -> web.Response:
 
 def get_skills(q: Fields) -> Any:
     return {"skills": skills.slash_skills()} if q.get("all") == "1" else skills.listing()
-
-
-async def get_board(_request: web.Request) -> web.Response:
-    return web.json_response(await asyncio.to_thread(board.load))
 
 
 def post_board(body: Fields) -> dict[str, Any]:
@@ -184,18 +186,8 @@ async def get_local_file(request: web.Request) -> web.StreamResponse:
         f, info = await asyncio.to_thread(code.resolve_file, request.query.get("path", ""))
     except (OSError, ValueError) as e:
         return error_response(e)
-    ctype = str(info["type"])
     inline = (request.query.get("download") != "1") and bool(info["inline"])
-    fname = re.sub(r"[^\w .,()+-]", "_", str(info["name"]))[:150] or "file"
-    csp = "default-src 'none'; object-src 'self'" if inline and ctype == "application/pdf" else "sandbox; default-src 'none'"
-    headers = {
-        "Content-Type": ctype if inline else "application/octet-stream",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": csp,
-        "Cache-Control": "no-cache",
-        "Content-Disposition": "inline" if inline else f'attachment; filename="{fname}"',
-    }
-    return web.FileResponse(f, headers=headers)
+    return _file_response(f, str(info["name"]), str(info["type"]), inline=inline, cache="no-cache")
 
 
 def _s(b: Fields, key: str) -> str:
@@ -224,7 +216,7 @@ def routes() -> list[web.RouteDef]:
         json_route("GET", "/api/skills/stat", lambda b: skills.stat_of(_s(b, "path"))),
         json_route("GET", "/api/skills/file", lambda b: {"path": _s(b, "path"), "text": skills.read(_s(b, "path"))}),
         json_route("PUT", "/api/skills/file", lambda b: skills.write(_s(b, "path"), _s(b, "text"))),
-        json_route("GET", "/api/board", lambda _b: board.load()),
+        json_route("GET", "/api/board", lambda _b: board.load_readonly()),
         json_route("POST", "/api/board", post_board),
         json_route("PUT", "/api/board/{id}", lambda b: board.move(b["id"], b)),
         json_route("DELETE", "/api/board/{id}", lambda b: board.delete(b["id"], b.get("forever") == "1")),

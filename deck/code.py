@@ -1,4 +1,3 @@
-"""The Code view's files and /api/file local file resolution."""
 import hashlib
 import mimetypes
 import os
@@ -111,8 +110,6 @@ def stat_of(root: str, rel: str) -> dict[str, float | int]:
 
 
 class Conflict(Exception):
-    """The file changed since the editor read it; carries what is there now."""
-
     def __init__(self, now: dict[str, Any]) -> None:
         super().__init__("the file changed since you opened it")
         self.now = now
@@ -145,19 +142,13 @@ def write(root: str, rel: str, text: str, base: str | None, eol: str = "", bom: 
     if eol == "crlf":
         body = body.replace("\n", "\r\n")
     data = (("\ufeff" if bom else "") + body).encode("utf-8")
-    mode: int | None = None
-    if p.exists():
-        try:
-            mode = stat.S_IMODE(p.stat().st_mode)
-        except OSError:
-            mode = None
+    try:
+        mode = stat.S_IMODE(p.stat().st_mode)
+    except OSError:
+        mode = None
     store.write_bytes(p, data, mode=mode)
     st = p.stat()
     return {"path": rel.replace("\\", "/").lstrip("/"), "version": version(data), "mtime": st.st_mtime, "size": st.st_size}
-
-
-def is_safe_inline(ctype: str) -> bool:
-    return (ctype or "").split(";")[0].strip().lower() in _SAFE_FILE_INLINE
 
 
 def _is_utf8_text(resolved: Path, size: int, ctype: str) -> bool:
@@ -184,13 +175,6 @@ def _is_utf8_text(resolved: Path, size: int, ctype: str) -> bool:
     return False
 
 
-def reveal_label() -> str:
-    """Platform-appropriate label for revealing a file in the host file manager."""
-    if config.WINDOWS:
-        return "Reveal in Explorer"
-    return "Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder"
-
-
 def resolve_file(path: str) -> tuple[Path, dict[str, Any]]:
     raw = str(path or "").strip()
     if not raw:
@@ -214,14 +198,17 @@ def resolve_file(path: str) -> tuple[Path, dict[str, Any]]:
     ctype = (mimetypes.guess_type(resolved.name)[0] or "application/octet-stream").split(";")[0].strip().lower()
     return resolved, {
         "path": resolved.as_posix(), "dir": resolved.parent.as_posix(), "name": resolved.name,
-        "size": st.st_size, "type": ctype, "inline": is_safe_inline(ctype),
+        "size": st.st_size, "type": ctype, "inline": ctype in _SAFE_FILE_INLINE,
         "text": _is_utf8_text(resolved, st.st_size, ctype),
-        "can_reveal": _reveal_argv(resolved) is not None, "reveal_label": reveal_label(),
+        "can_reveal": _reveal_argv(resolved) is not None, "reveal_label": _reveal_label(),
     }
 
 
+def _reveal_label() -> str:
+    return "Reveal in Explorer" if config.WINDOWS else "Reveal in Finder" if sys.platform == "darwin" else "Reveal in folder"
+
+
 def _reveal_argv(f: Path) -> list[str] | None:
-    """The command that opens the file manager at f, or None on a host without a desktop."""
     if config.WINDOWS:
         return ["explorer.exe", f"/select,{f}"]
     if sys.platform == "darwin":
@@ -232,7 +219,6 @@ def _reveal_argv(f: Path) -> list[str] | None:
 
 
 def reveal_file(path: str) -> dict[str, Any]:
-    """Open the host's file manager with the file selected."""
     resolved, info = resolve_file(path)
     argv = _reveal_argv(resolved)
     if argv is None:

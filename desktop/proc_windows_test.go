@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// install writes the Run value under a throwaway name (the real one, "Deck", is left alone) and uninstall removes it.
 func TestAutostart(t *testing.T) {
 	runValue = "DeckAutostartTest"
 	t.Cleanup(func() { autostart(false) })

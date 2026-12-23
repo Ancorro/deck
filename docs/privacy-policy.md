@@ -1,6 +1,6 @@
 # Privacy Policy for ___ deck
 
-**Effective date:** December 14, 2026
+**Effective date:** December 22, 2026
 
 **___ deck** (Deck) is an open-source Android companion app for connecting to your own Deck host computers. The developer does not operate a central backend server and does not collect, track, or sell your personal data.
 
@@ -25,11 +25,16 @@ Once connected, the app loads the web interface served by your own Deck host. Yo
 ## Permissions
 
 - **Camera (`CAMERA`):** Used only on-device when you tap **Scan a pairing code** to read a host's pairing QR code. Camera frames are decoded locally inside the app using `jsQR` and are never recorded, stored, or transmitted.
-- **Microphone (`RECORD_AUDIO`):** Used only when you tap the dictation microphone button. Audio is passed directly to Android's built-in speech recognition service (`RecognitionService` via `SpeechRecognizer`, using on-device speech recognition when supported by your Android device). The app itself does not record, store, or upload audio files.
+- **Microphone (`RECORD_AUDIO`):** Used only while dictation is on, after you tap the microphone button. Where the audio goes depends on the voice model you choose in Settings and on your host:
+  - **On-device model:** audio is processed on the phone. The model is downloaded through your Deck host, from Hugging Face, only when you ask for it.
+  - **Your Deck host:** if your host has a speech-to-text service set up, audio is sent to your host, which passes it to the service you configured there.
+  - **Android speech recognition:** audio goes to your phone's speech recognition service. Android may process it on the device or send it to that service's provider, under the provider's own privacy policy.
+
+  The app does not save audio recordings, and the developer never receives them.
 
 ## Analytics, ads, and third-party sharing
 
-___ deck contains no advertising SDKs, no analytics or telemetry SDKs, and no crash-reporting SDKs. The app does not share your data with third parties.
+___ deck contains no advertising SDKs, no analytics or telemetry SDKs, and no crash-reporting SDKs. The developer does not share your data with third parties. Services you choose to use, such as Android speech recognition or the agents on your hosts, handle data under their own terms.
 
 ## Data deletion
 

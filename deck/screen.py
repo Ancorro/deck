@@ -1,4 +1,3 @@
-"""The Screen tab: VNC server/bridge, phone screen (Windows/WSL virtual monitor), HTTP/WS routes, and idle shutdown."""
 import asyncio
 import json
 import os
@@ -15,41 +14,45 @@ from . import config, store
 from .api import access, bad_request, read_json_obj, ws_pipe
 
 SCHTASKS = "/mnt/c/Windows/System32/schtasks.exe"
-VNC_HOOK_SECONDS = 120  # how long a vnc.json vnc_on/vnc_off command may take (it may start a whole desktop)
+VNC_HOOK_SECONDS = 120
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 PHONESCREEN = Path(__file__).parent / "win" / "phonescreen.ps1"
 VNC_IDLE = 60
 PHONE_IDLE = 180
+_VNC_CACHE: store.FileCache[dict[str, Any] | None] = store.FileCache()
+
+
+def _vnc_cfg() -> dict[str, Any] | None:
+    def _read(p: Path) -> dict[str, Any] | None:
+        cfg = store.read_json(p, None)
+        return cast(dict[str, Any], cfg) if isinstance(cfg, dict) else None
+    return _VNC_CACHE.get(Path(config.VNC_FILE), _read)
 
 
 def screen() -> dict[str, Any]:
-    """Screen tab config. The VNC server is loopback-only; the bridge is served on this origin at `path`."""
-    cfg = store.read_json(Path(config.VNC_FILE), None)
-    if not isinstance(cfg, dict):
+    d = _vnc_cfg()
+    if d is None:
         return {"enabled": False}
-    d = cast(dict[str, Any], cfg)
     return {"enabled": True, "path": d.get("path", "/vnc/websockify"), "password": d.get("password", ""),
             "bridge": bool(d.get("bridge"))}
 
 
 def vnc_bridge() -> str:
-    """websockify's local address from vnc.json, or "" (none: the Screen tab isn't served over iroh)."""
-    cfg = store.read_json(Path(config.VNC_FILE), {})
-    return str(cast(dict[str, Any], cfg).get("bridge", "")) if isinstance(cfg, dict) else ""
+    d = _vnc_cfg()
+    return str(d.get("bridge", "")) if d is not None else ""
 
 
 def vnc_service(state: str) -> bool:
-    """Start ("on") or stop ("off") the VNC server using vnc.json hook or scheduled task."""
-    cfg = store.read_json(Path(config.VNC_FILE), {})
-    hook = cast(dict[str, Any], cfg).get(f"vnc_{state}") if isinstance(cfg, dict) else None
+    d = _vnc_cfg() or {}
+    hook = d.get(f"vnc_{state}")
     if isinstance(hook, list) and hook and all(isinstance(a, str) for a in cast(list[Any], hook)):
         try:
-            subprocess.run([os.path.expanduser(a) for a in cast(list[str], hook)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=VNC_HOOK_SECONDS, **config.OWN_CONSOLE)
+            r = subprocess.run([os.path.expanduser(a) for a in cast(list[str], hook)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=VNC_HOOK_SECONDS, **config.OWN_CONSOLE)
+            return r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return True
     exe = os.path.join(os.environ.get("SystemRoot", "C:/Windows"), "System32", "schtasks.exe") if config.WINDOWS else SCHTASKS
     if not os.path.exists(exe):
         return False
@@ -68,7 +71,6 @@ def vnc_listening(addr: str = "127.0.0.1:5900") -> bool:
 
 
 def phone_screen(action: str = "status", w: int = 0, h: int = 0) -> dict[str, Any] | list[Any] | None:
-    """Screen tab's phone screen: a portrait virtual monitor on a Windows or WSL host."""
     if config.WINDOWS:
         root = os.environ.get("SystemRoot", "C:/Windows")
         ps, win = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), str(PHONESCREEN)
@@ -77,7 +79,7 @@ def phone_screen(action: str = "status", w: int = 0, h: int = 0) -> dict[str, An
         if not os.path.exists(ps):
             return None
         win = subprocess.run(["wslpath", "-w", str(PHONESCREEN)], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace").stdout.strip()
+                             timeout=5, encoding="utf-8", errors="replace").stdout.strip()
     args = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", win, action]
     if action in ("on", "move"):
         args += [str(int(w)), str(int(h))]
@@ -93,12 +95,10 @@ def phone_screen(action: str = "status", w: int = 0, h: int = 0) -> dict[str, An
         raise RuntimeError(said.splitlines()[0] if said else "phone screen failed") from None
 
 
-# ---- HTTP/WS routes and idle shutdown loops ----
-
 async def get_screen(request: web.Request) -> web.Response:
     cfg = screen()
     if cfg["enabled"] and access.via_tunnel(request) and not cfg["bridge"]:
-        return web.json_response({"enabled": False, "why": 'Screen over iroh needs "bridge" in vnc.json (docs/screen.md)'})
+        return web.json_response({"enabled": False, "why": 'Screen over iroh needs "bridge" in vnc.json'})
     return web.json_response(cfg)
 
 
@@ -189,7 +189,7 @@ async def phone_idle_loop(app: dict[str, Any] | web.Application) -> None:
     try:
         cur = await asyncio.to_thread(phone_screen)
         on = isinstance(cur, dict) and bool(cur.get("on"))
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, RuntimeError):
         on = False
     ps["seen"] = time.time() if on else None
     while True:

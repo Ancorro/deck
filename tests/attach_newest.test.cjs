@@ -4,10 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// Run the shipped fallback with the calls it makes stubbed.
 const source = fs.readFileSync(path.join(__dirname, '../deck/static/app/06-terminal.js'), 'utf8');
 const start = source.indexOf('async function attachNewest(');
-const end = source.indexOf('// The terminal', start);
+const end = source.indexOf('const LIGHT_ANSI =', start);
 assert.ok(start >= 0 && end > start, 'attachNewest remains available');
 
 function run(sessions) {

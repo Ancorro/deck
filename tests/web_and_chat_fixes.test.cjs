@@ -31,11 +31,10 @@ test("/btw prev/next nav buttons omit disabled attribute when enabled", () => {
   assert.match(chatJs, /disabled:\s*idx >= v\.btws\.length - 1 \? "" : null/);
 });
 
-test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback and hardens deckHost guards", () => {
+test("Web view uses SSRF-safe /api/web/probe + opaque sandbox proxy fallback", () => {
   const reviewJs = read("deck/static/app/11-review.js");
-  assert.match(reviewJs, /function syncHost\(/);
-  assert.match(reviewJs, /!webUrl \|\| r\.width < 40 \|\| r\.height < 40[\s\S]*?dialog\[open\], #tabmenu/);
-  // probe, opaque proxy and its link messages: review_page.test.cjs
+  assert.match(reviewJs, /\/api\/web\/probe\?url=/);
+  assert.match(reviewJs, /\/api\/web\/proxy\?url=/);
   assert.match(reviewJs, /a\.closest\("#webpane, dialog"\)/);
 });
 
@@ -58,21 +57,40 @@ test("14-start.js defers side-pane restore until prefsReady, per-view chat2 reco
 });
 
 test("Web pane iframes undo the UI-size zoom so Playwright clicks inside them land", () => {
-  // Chromium reports iframe element boxes without a zoomed parent's zoom, so at UI size 90% Playwright clicks
-  // inside the Web pane landed 1/0.9 too far right and down (found 2026-12-09).
   const css = read("deck/static/style.css");
   assert.match(css, /html \{ zoom: var\(--uizoom, 1\); \}/, "test assumes the page is zoomed by --uizoom");
   assert.match(css, /#webbody iframe \{ zoom: calc\(1 \/ var\(--uizoom, 1\)\); \}/);
 });
 
-test("Web pane in Deck Chrome app uses /api/chrome/pane, hides duplicate Deck chrome, and has no popup sign-in button", () => {
+test("Web pane uses the same in-page embed view in both browser and PC Chrome app", async () => {
   const html = read("deck/static/index.html");
   assert.doesNotMatch(html, /id="websignin"/);
   const reviewJs = read("deck/static/app/11-review.js");
-  assert.match(reviewJs, /\/api\/chrome\/pane/);
-  assert.match(reviewJs, /display-mode: standalone/);
-  assert.match(reviewJs, /classList\.add\("chrome-pane"\)/);
+  assert.doesNotMatch(reviewJs, /\/api\/chrome\/pane/);
+  assert.doesNotMatch(reviewJs, /display-mode: standalone/);
+  assert.doesNotMatch(reviewJs, /chrome-pane/);
   assert.doesNotMatch(reviewJs, /allow-top-navigation/);
   const css = read("deck/static/style.css");
-  assert.match(css, /#webpane\.chrome-pane > \.webtabbar, #webpane\.chrome-pane > #webform \{ display: none; \}/);
+  assert.doesNotMatch(css, /#webpane\.chrome-pane/);
+
+  const { setupDom, load, tick } = require("./frontend_dom.cjs");
+  let answer = () => undefined;
+  const { document, window } = setupDom({ fetch: (m, url, body) => answer(m, url, body) });
+  const appLoc = new URL("http://127.0.0.1:8787/?pc&chrome=1");
+  Object.defineProperty(window, "location", { value: appLoc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "location", { value: appLoc, configurable: true, writable: true });
+  const origMM = window.matchMedia;
+  window.matchMedia = (q) => (/display-mode:\s*standalone/.test(q)
+    ? { matches: true, addEventListener() {}, removeEventListener() {} }
+    : origMM(q));
+  await load("app/14-start.js");
+  const review = await load("app/11-review.js");
+  await tick(10);
+
+  answer = (m, url) => (url.startsWith("/api/web/probe") ? { url: "https://example.org/app", frameable: false } : undefined);
+  await review.openWeb("https://example.org/app", { newTab: true });
+  assert.equal(document.querySelector("#webpane").classList.contains("chrome-pane"), false);
+  const frame = document.querySelector("#webbody .webtabbody:not([hidden]) iframe");
+  assert.equal(frame.src, "/api/web/proxy?url=https%3A%2F%2Fexample.org%2Fapp");
+  assert.equal(window.fetches.filter((f) => /\/api\/chrome\/pane/.test(f.url)).length, 0);
 });

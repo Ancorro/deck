@@ -38,12 +38,10 @@ test('local drafts, optimistic patches, and pending deletes survive stale polls 
   assert.equal(c.getDraft(draft.name).title, 'New chat');
   assert.equal(c.getSessions().some((s) => s.name === draft.name && s.draft), true);
 
-  // Server poll arrives without the local draft: draft stays merged in sessions.
   c.shown([{ name: 'cloud/s1', host: 'cloud', title: 'Old', type: 'claude', running: true }]);
   assert.equal(c.getSessions().some((s) => s.name === draft.name), true);
   assert.equal(c.getSessions().some((s) => s.name === 'cloud/s1'), true);
 
-  // Optimistic patch (rename/swap) overrides stale server poll until cleared.
   c.patchSession('cloud/s1', { title: 'Renamed', type: 'codex' });
   c.shown([{ name: 'cloud/s1', host: 'cloud', title: 'Old', type: 'claude', running: true }]);
   const patched = c.getSessions().find((s) => s.name === 'cloud/s1');
@@ -53,13 +51,11 @@ test('local drafts, optimistic patches, and pending deletes survive stale polls 
   c.clearSessionPatch('cloud/s1');
   assert.equal(c.getSessions().find((s) => s.name === 'cloud/s1').title, 'Old');
 
-  // Pending delete hides a closed tab even if a stale poll still reports it.
   c.markPendingDelete('cloud/s1');
   assert.equal(c.getSessions().some((s) => s.name === 'cloud/s1'), false);
   c.shown([{ name: 'cloud/s1', host: 'cloud', title: 'Old', type: 'claude', running: true }]);
   assert.equal(c.getSessions().some((s) => s.name === 'cloud/s1'), false);
 
-  // Dropping a draft removes it immediately.
   assert.equal(c.dropDraft(draft.name), true);
   assert.equal(c.isDraft(draft.name), false);
 });
@@ -122,6 +118,8 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
     api: async () => ({}),
     S: { prefs: {} },
     saveSetting: async () => true,
+    recordModelUse: async () => {},
+    recordEffortUse: async () => {},
     toast: (m) => toasts.push(m),
     errText: (e) => e.message,
     Date, Math, String, encodeURIComponent,
@@ -129,7 +127,6 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
   vm.createContext(ctx);
   vm.runInContext(block + '\nthis.materializeDraft = materializeDraft;', ctx);
 
-  // Error path rolls back committing state and shows toast.
   failNext = true;
   assert.equal(await ctx.materializeDraft(draft.name, { text: 'hello world' }), null);
   assert.equal(draft.committing, false);
@@ -137,7 +134,6 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
   assert.equal(draft.title, 'New chat');
   assert.deepEqual(toasts, ['host unreachable']);
 
-  // Success path passes model + effort + text in one /api/agent call and migrates chat view.
   failNext = false;
   const real = await ctx.materializeDraft(draft.name, { text: 'hello world' });
   assert.equal(real, 'desk/deck-claude-99');
@@ -151,7 +147,6 @@ test('materializeDraft posts prompt with picked model/effort and rolls back clea
   assert.equal(migrated[0].to, 'desk/deck-claude-99');
 });
 
-// Slash keys and menus on a draft chat are driven on the page in composer_menus.test.cjs.
 test('migrateDraftChat connects and flushes outbox even if user switched tabs during materialization', () => {
   const start = chatSrc.indexOf('function renameCachedView(');
   const end = chatSrc.indexOf('function scheduleChatReconnect(', start);
@@ -183,7 +178,6 @@ test('migrateDraftChat connects and flushes outbox even if user switched tabs du
   assert.equal(chatCache.get('cloud/deck-claude-2'), fakeView);
   assert.deepEqual(connected, ['cloud/deck-claude-2']);
 
-  // Also verify right-pane draft migration updates sidePane.name, saves state, syncs picker, and connects.
   const rightView = { name: 'cloud/draft-2', outbox: [], restored: false };
   chatCache.set('cloud/draft-2', rightView);
   sidePane.name = 'cloud/draft-2';
@@ -208,7 +202,7 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
   const migBlock = chatSrc.slice(migStart, migEnd);
 
   const candStart = chatSrc.indexOf('function chat2Candidates(');
-  const candEnd = chatSrc.indexOf('function sideAttaches(', candStart);
+  const candEnd = chatSrc.indexOf('const chat2Box =', candStart);
   const candBlock = chatSrc.slice(candStart, candEnd);
 
   const syncStart = chatSrc.indexOf('function sessionIconNode(');
@@ -273,7 +267,6 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
     attachedCalls.length = 0;
     detached = 0;
 
-    // Sending first message materializes the draft into a real session: must stay on it.
     ctx.migrateDraftChat(draft.name, 'cloud/deck-claude-new', {
       name: 'deck-claude-new', chat: true, running: true, title: 'New session', created: 10,
     });
@@ -285,13 +278,11 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
     assert.equal(ctx.getSessions().some((s) => s.name === draft.name), false);
     assert.equal(ctx.getSessions().some((s) => s.name === 'cloud/deck-claude-new'), true);
 
-    // A stale server snapshot arriving before the backend stream includes the new session must not kick chat2 off it.
     ctx.shown(baseSessions);
     assert.equal(sidePane.name, 'cloud/deck-claude-new');
     assert.equal(detached, 0);
     assert.deepEqual(attachedCalls, []);
 
-    // Once the server snapshot includes the new session, its authoritative row takes over and deletion works immediately.
     ctx.shown([
       ...baseSessions,
       { name: 'cloud/deck-claude-new', host: 'cloud', chat: true, running: true, title: 'Server title', created: 10 },
@@ -302,7 +293,6 @@ test('split-view right-pane draft stays attached through migrateDraftChat and st
   }
 });
 
-// Harness/menu exclusion and right-aligned clamping are driven on the page in composer_menus.test.cjs.
 test('tabMenu includes Restart', () => {
   assert.match(tabsSrc, /const agentChat = s\.chat && !s\.draft && AGENT_TYPES\.includes\(s\.type\);/);
   assert.match(tabsSrc, /agentChat \? item\("Restart"/);

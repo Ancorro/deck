@@ -1,4 +1,3 @@
-"""Computer use for a Deck Computer session: standalone stdlib-only MCP server over stdio."""
 from __future__ import annotations
 
 import base64
@@ -13,9 +12,17 @@ import time
 from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
 
+if __package__:
+    from .prompts import prompt as _prompt
+    from .prompts import tool_descriptions as _tool_descriptions
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from deck.prompts import prompt as _prompt
+    from deck.prompts import tool_descriptions as _tool_descriptions
+
 PROTOCOL = "2025-06-18"
-MAX_SIDE = 1568  # longest side a screenshot is sent at (larger ones are scaled down, clicks scaled back up)
-CORNER = 4  # px: mouse this close to top-left corner stops every action
+MAX_SIDE = 1568
+CORNER = 4
 GOAL_TIMEOUT = 30 * 60
 
 
@@ -24,7 +31,7 @@ class _SubprocKw(TypedDict, total=False):
 
 
 class Stopped(Exception):
-    """The user put the mouse in the top-left corner."""
+    pass
 
 
 class DesktopBackend(Protocol):
@@ -280,48 +287,42 @@ POINT = {"x": {"type": "number", "description": "pixels from the screenshot's le
 QUIET = {"screenshot": {"type": "boolean", "description": "return a screenshot afterwards (default true)"}}
 
 
-def tool(name: str, description: str, props: dict[str, Any] | None = None, required: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {"name": name, "description": description,
-            "inputSchema": {"type": "object", "properties": props or {}, "required": list(required)}}
+def tool(name: str, props: dict[str, Any] | None = None, required: tuple[str, ...] = ()) -> dict[str, Any]:
+    return {"name": name, "inputSchema": {"type": "object", "properties": props or {}, "required": list(required)}}
 
 
-TOOLS = [
-    tool("screenshot", "See the desktop now."),
-    tool("click", "Left-click a point (screenshot pixels). Returns a screenshot after.", {**POINT, **QUIET}, ("x", "y")),
-    tool("double_click", "Double-click a point.", {**POINT, **QUIET}, ("x", "y")),
-    tool("right_click", "Right-click a point.", {**POINT, **QUIET}, ("x", "y")),
-    tool("move", "Move the mouse to a point (hover).", {**POINT, **QUIET}, ("x", "y")),
-    tool("drag", "Press at (x1, y1), drag to (x2, y2), let go.",
+_TOOL_SPECS = [
+    tool("screenshot"),
+    tool("click", {**POINT, **QUIET}, ("x", "y")),
+    tool("double_click", {**POINT, **QUIET}, ("x", "y")),
+    tool("right_click", {**POINT, **QUIET}, ("x", "y")),
+    tool("move", {**POINT, **QUIET}, ("x", "y")),
+    tool("drag",
          {"x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}, **QUIET},
          ("x1", "y1", "x2", "y2")),
-    tool("type_text", "Type text into the focused field (any characters). enter: press Enter after.",
-         {"text": {"type": "string"}, "enter": {"type": "boolean"}, **QUIET}, ("text",)),
-    tool("key", "Press a key or chord, e.g. enter, esc, tab, ctrl+c, alt+tab, ctrl+shift+t, win (super).",
-         {"keys": {"type": "string"}, "repeat": {"type": "integer"}, **QUIET}, ("keys",)),
-    tool("scroll", "Scroll at a point (default the middle of the screen).",
-         {**POINT, "direction": {"type": "string", "enum": ["up", "down"]}, "amount": {"type": "integer",
-          "description": "lines, default 5"}, **QUIET}, ("direction",)),
-    tool("wait", "Wait up to 30 s (a page loading), then see the desktop.", {"seconds": {"type": "number"}}),
-    tool("run_goal", "Hand a whole multi-step UI task to the computer-use loop, which runs it to the end on this desktop "
-         "(faster than single clicks for long work: its small model picks most steps). Say the goal plainly and "
-         "completely, with any text to type. Returns the loop's last lines and a screenshot; check the result.",
-         {"goal": {"type": "string"}, "steps": {"type": "integer", "description": "step budget, default the loop's"}},
-         ("goal",)),
+    tool("type_text", {"text": {"type": "string"}, "enter": {"type": "boolean"}, **QUIET}, ("text",)),
+    tool("key", {"keys": {"type": "string"}, "repeat": {"type": "integer"}, **QUIET}, ("keys",)),
+    tool("scroll",
+         {**POINT, "direction": {"type": "string", "enum": ["up", "down"]}, "amount": {"type": "integer"}, **QUIET},
+         ("direction",)),
+    tool("wait", {"seconds": {"type": "number"}}),
+    tool("run_goal", {"goal": {"type": "string"}, "steps": {"type": "integer"}}, ("goal",)),
 ]
 
 
+def tools_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    descs = _tool_descriptions("computer_mcp_tools")
+    specs = _TOOL_SPECS if cfg.get("goal") else [t for t in _TOOL_SPECS if t["name"] != "run_goal"]
+    return [{**t, "description": descs[t["name"]]} for t in specs]
+
+
 def instructions(cfg: dict[str, Any]) -> str:
-    """What the session's agent is told about the desktop it drives."""
     where = cfg.get("about") or "this host's desktop"
-    return (f"This is a Deck Computer session: the computer tools act on {where}. The user watches it live above this "
-            "chat and can type there too. Look before acting (screenshot), act, then check the screenshot each action "
-            "returns. For a long multi-step UI task, hand it to run_goal" + (" " if cfg.get("goal") else " (not set up "
-            "on this host) ") + "and check the result. The mouse in the top-left corner is the user's stop: when an "
-            "action reports it, stop and ask. Ask before anything that sends, buys, deletes or posts.")
+    goal_note = " " if cfg.get("goal") else f" {_prompt('computer_run_goal_missing')} "
+    return _prompt("computer_instructions").format(where=where, run_goal_note=goal_note)
 
 
 def hold(path: str) -> Any:
-    """Hold a shared lock on path while this server runs so the agent desktop stays up."""
     import fcntl  # noqa: PLC0415
     p = Path(os.path.expanduser(path))
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -373,7 +374,7 @@ def _rpc_dispatch(pc: Computer, cfg: dict[str, Any], tools: list[dict[str, Any]]
 
 def _serve(cfg: dict[str, Any]) -> None:
     pc = Computer(cfg)
-    tools = TOOLS if cfg.get("goal") else [t for t in TOOLS if t["name"] != "run_goal"]
+    tools = tools_list(cfg)
     out_lock = threading.Lock()
 
     def handle(req: dict[str, Any]) -> None:

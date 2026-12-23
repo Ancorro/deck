@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// Run the shipped functions with only the DOM operations they use stubbed.
 const source = fs.readFileSync(path.join(__dirname, '../deck/static/app/07-chat.js'), 'utf8');
 const start = source.indexOf('function clearChatFailure(');
 const end = source.indexOf('function chatEvent(', start);
@@ -72,7 +71,7 @@ test('failure displays its text and retries through its own session socket once'
   retry.click();
   retry.click();
   retry.onclick();
-  context.syncChatFailure(view); // Repeated idle notifications cannot enable a sent retry.
+  context.syncChatFailure(view);
   assert.deepEqual(sent, [{ t: 'say', d: 'Please continue from where you stopped.', via: 'test browser' }]);
   assert.equal(retry.disabled, true);
   assert.equal(retry.textContent, 'Retry requested…');

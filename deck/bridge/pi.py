@@ -1,4 +1,3 @@
-"""Pi's adapter: pi --mode rpc (JSONL commands on stdin, responses and session events on stdout)."""
 import json
 import os
 import time
@@ -6,19 +5,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..config import project_slug
 from . import util
 from .adapter import Adapter, Side, btw_prompt, fuzzy, scan_conversations
 from .bridge import Bridge
 from .protocol import Abort, Answer, AskId, Block, Command, Json, Rename, Say, text_block, tool_block
-from .util import OUT_LIMIT
+from .util import OUT_LIMIT, project_slug
 
 
 class Pi(Adapter):
-    """pi --mode rpc: JSONL commands on stdin, responses and session events on stdout (Pi's docs/rpc.md)."""
-
-    # its steering queue: a message typed while it works reaches it before its next model call; Edit takes back
-    # those it hasn't (clear_queue), and its next steer brings them again once edited
     QUEUE_KEYS = ["edit"]
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
@@ -29,12 +23,16 @@ class Pi(Adapter):
         self.asks: dict[AskId, str] = {}
         self.provider, self.model_id, self.thinking = "", "", ""
         self._bin_name = b.custom_bin or "pi"
-        own = self.b.prev_resume if self.resume else ""  # its session file; else the folder's newest
-        self.start([*util.resolve(self._bin_name), "--mode", "rpc",
-                    *(["--session", own] if own else ["--continue"] if self.resume else []), *self.args])
+        mcp_cfg = self.flag("--mcp-config")
+        own = self.b.prev_resume if self.resume else ""
+        argv = [*util.resolve(self._bin_name), "--mode", "rpc",
+                *(["--session", own] if own else ["--continue"] if self.resume else []), *self.args]
+        if mcp_cfg:
+            self.start(argv, env={**os.environ, "DECK_MCP_CONFIG": mcp_cfg})
+        else:
+            self.start(argv)
 
     def rpc(self, cmd: Json, then: Callable[[Json], object] | None = None) -> None:
-        """A command whose response matters: then(data) runs on success (a failure shows as a note)."""
         self.n += 1
         rid = f"deck-{self.n}"
         if then is not None:
@@ -42,7 +40,6 @@ class Pi(Adapter):
         self.send({**cmd, "id": rid})
 
     def conversations(self) -> list[tuple[str, str]]:
-        """Pi's session files for this folder (no RPC lists them), labelled like its /resume."""
         cur = str(self.b.status.get("resume") or "")
         agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
         d = Path(cur).parent if cur.endswith(".jsonl") else agent_dir / "sessions" / project_slug(self.cwd, "pi")
@@ -73,7 +70,6 @@ class Pi(Adapter):
         self.rpc({"type": "compact", **({"customInstructions": arg} if arg else {})}, done)
 
     def slash_model(self, arg: str) -> None:
-        """/model: pick from Pi's models; /model <name>: the one matching it (or a pick among several)."""
         def choose(data: Json) -> None:
             raw = [util.obj(m) for m in util.arr(data.get("models"))]
             items = [(f"{m.get('name') or m.get('id')} ({m.get('provider')})", m) for m in raw]
@@ -87,34 +83,34 @@ class Pi(Adapter):
                     self.set_model(hits[0][1])
                     return
                 items = hits
-            items.sort(key=lambda x: x[1].get("provider") != self.provider)  # the current provider's first
+            items.sort(key=lambda x: x[1].get("provider") != self.provider)
             self.pick("Which model?", items[:16], self.set_model)
         self.rpc({"type": "get_available_models"}, choose)
 
     def set_model(self, m: Json) -> None:
         def done(_: Json) -> None:
             self.b.pref(model={"provider": m.get("provider"), "id": m.get("id")})
-            self.send({"type": "get_state"})  # its reply redraws the status bar
+            self.send({"type": "get_state"})
         self.rpc({"type": "set_model", "provider": m.get("provider"), "modelId": m.get("id")}, done)
 
     def slash_thinking(self, arg: str) -> None:
-        if arg:  # thinking_level_changed redraws the bar
+        if arg:
             self.rpc({"type": "set_thinking_level", "level": arg}, lambda _: self.b.pref(effort=arg))
         else:
             self.rpc({"type": "get_available_thinking_levels"},
                      lambda data: self.pick("Thinking level?", [(str(x), str(x)) for x in util.arr(data.get("levels"))],
                                             self.slash_thinking))
 
-    slash_effort = slash_thinking  # Pi's effort is its thinking level
+    slash_effort = slash_thinking
 
     def command(self, c: Command) -> None:
         match c:
-            case Rename(title=title):  # the tab renamed: so is the session, as /resume and Pi's own lists show it
+            case Rename(title=title):
                 self.rpc({"type": "set_session_name", "name": title})
             case Say(text=text) if text.strip():
                 cmd: Json = {"type": "prompt", "message": text}
                 if self.busy:
-                    cmd["streamingBehavior"] = "steer"  # typed while working: delivered before its next model call
+                    cmd["streamingBehavior"] = "steer"
                 self.send(cmd)
             case Abort():
                 self.send({"type": "abort"})
@@ -132,13 +128,12 @@ class Pi(Adapter):
             self.rpc({"type": "clear_queue"})
 
     def message(self, msg: Json, live: bool) -> None:
-        """A finished message (live, or from the history)."""
         match msg.get("role"):
             case "user":
                 self.b.user(util.text_of(msg.get("content")))
             case "assistant":
                 self._assistant_message(msg, live)
-            case "toolResult" if not live:  # live ones came as tool_execution_end
+            case "toolResult" if not live:
                 self.b.tool_end(msg.get("toolCallId"), util.text_of(msg.get("content")), msg.get("isError"))
             case "bashExecution":
                 self.b.note(f"$ {msg.get('command')}\n{str(msg.get('output') or '')[-OUT_LIMIT:]}")
@@ -162,7 +157,7 @@ class Pi(Adapter):
         self.b.msg(self.m, blocks)
         err_text = str(msg.get("errorMessage") or "")
         if msg.get("stopReason") == "aborted" or "operation was aborted" in err_text:
-            self.b.note("Stopped")  # a stopped turn can be saved as an error ("This operation was aborted")
+            self.b.note("Stopped")
         elif msg.get("stopReason") == "error":
             self.b.note(err_text or "The model returned an error", err=True)
 
@@ -182,7 +177,6 @@ class Pi(Adapter):
         return None
 
     def run_btw(self, bid: str, question: str) -> None:
-        """Answer /btw in a forked, ephemeral, tool-less pi -p --mode json subprocess."""
         argv = [*util.resolve(self._bin_name), "-p", "--no-session", "--no-tools", "--mode", "json"]
         sess = str(self.b.status.get("resume") or "")
         if sess and Path(sess).is_file():
@@ -213,7 +207,7 @@ class Pi(Adapter):
             self.model_id = str(model.get("id") or self.model_id)
             self.thinking = str(data.get("thinkingLevel") or self.thinking)
             self.b.bar(model.get("name") or model.get("id"), data.get("thinkingLevel"))
-            self.b.name(str(data.get("sessionName") or ""))  # a resumed session keeps its name
+            self.b.name(str(data.get("sessionName") or ""))
             if sf := data.get("sessionFile"):
                 self.b.save(resume=sf)
         elif not ev.get("success"):
@@ -227,7 +221,7 @@ class Pi(Adapter):
                 self.asks[rid] = method
                 opts = [str(o) for o in util.arr(ev.get("options"))] if method == "select" else ["Yes", "No"]
                 self.b.ask(rid, title, opts, skip=True)
-            case "input" | "editor":  # a text answer: the card's box, or the message box
+            case "input" | "editor":
                 self.questions(str(ev["id"]), [{"question": title, "options": []}], lambda answers: self.send(
                     {"type": "extension_ui_response", "id": ev["id"],
                      **({"value": answers[0][0]} if answers else {"cancelled": True})}))
@@ -245,7 +239,7 @@ class Pi(Adapter):
                 self.working(True)
             case "agent_settled":
                 self.working(False)
-                self.send({"type": "get_state"})  # the model or thinking level may have changed (/model)
+                self.send({"type": "get_state"})
             case "message_start" if util.obj(ev.get("message")).get("role") == "assistant":
                 self.m += 1
             case "message_update":
@@ -281,7 +275,7 @@ class Pi(Adapter):
 
     def run(self, first: str) -> int:
         m, effort = util.obj(self.b.prefs.get("model")), self.b.prefs.get("effort")
-        if m.get("id"):  # this session's earlier picks
+        if m.get("id"):
             self.rpc({"type": "set_model", "provider": m.get("provider"), "modelId": m["id"]})
         if effort:
             self.rpc({"type": "set_thinking_level", "level": effort})

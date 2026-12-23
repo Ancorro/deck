@@ -1,7 +1,5 @@
-"""Tests for /btw ephemeral side questions across the bridge, server WebSocket, and all agent adapters."""
 import io
 import json
-import threading
 import time
 
 import pytest
@@ -10,9 +8,7 @@ from deck import config, sessions
 from deck.api import terminal as terminal_api
 from deck.bridge import adapter as adapter_mod
 from deck.bridge import agy as agy_mod
-from deck.bridge import claude as claude_mod
 from deck.bridge import codex as codex_mod
-from deck.bridge import opencode as opencode_mod
 from deck.bridge import util
 from deck.bridge.acp import Acp
 from deck.bridge.agy import Agy
@@ -82,9 +78,8 @@ def offline(monkeypatch):
     monkeypatch.setattr(
         adapter_mod.Adapter,
         "start",
-        lambda self, argv: setattr(self, "p", FakeProc()) or setattr(self, "argv_started", argv),
+        lambda self, argv, **_kw: setattr(self, "p", FakeProc()) or setattr(self, "argv_started", argv),
     )
-    monkeypatch.setattr(opencode_mod.subprocess, "Popen", lambda argv, **k: FakeProc())
 
 
 def wait_for(pred, timeout=3.0):
@@ -117,7 +112,6 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
 
     a.handle(Say("/btw what config file?"))
     assert wait_for(lambda: any(e.get("t") == "btw" and e.get("status") == "done" for e in events(bridge)))
-    # Main turn stayed busy, no user bubble or queued item was created for /btw
     assert a.busy is True
     evs = events(bridge)
     assert [e["text"] for e in evs if e["t"] == "user"] == ["Main prompt"]
@@ -127,124 +121,85 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
     done_ev = [e for e in evs if e["t"] == "btw" and e["status"] == "done"][-1]
     assert done_ev["text"] == "Quick answer"
 
-    # btw_dismiss emits dismiss event
     a.handle(BtwDismiss(done_ev["id"]))
     assert any(e["t"] == "btw_dismiss" and e["id"] == done_ev["id"] for e in events(bridge))
 
-    # chat_text() completely excludes /btw events
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path)
     txt = sessions.chat_text("btw-test")
     assert "Main prompt" in txt and "Main reply" in txt
     assert "what config file?" not in txt and "Quick answer" not in txt
 
 
-def test_claude_btw_forks_session_streams_and_strips_session_vars(bridge, tmp_path, monkeypatch):
-    monkeypatch.setattr(util, "resolve", lambda cmd: [cmd])
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "parent-leak")
+def test_claude_btw_uses_acp_fork(offline, bridge, tmp_path):
     c = Claude(bridge, [], False, str(tmp_path))
-    c.model = "claude-opus-4-6"
-    c.projects().mkdir(parents=True, exist_ok=True)
-    (c.projects() / "sess-123.jsonl").write_text("{}\n", encoding="utf-8")
-    bridge.save(resume="sess-123")
+    c.ready, c.session_id = True, "sess-123"
+    c.capabilities = {"sessionCapabilities": {"fork": {}, "close": {}}}
 
-    captured = {}
-    fake = FakeProc(
-        stdout_lines=[
-            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello "}}},
-            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "world"}}},
-            {"type": "result", "result": "Hello world", "is_error": False},
-        ]
-    )
-
-    def fake_popen(argv, **kw):
-        captured["argv"] = argv
-        captured["env"] = kw.get("env") or {}
-        return fake
-
-    monkeypatch.setattr(claude_mod.subprocess, "Popen", fake_popen)
     c.run_btw("btw-1", "Where is config?")
-
-    argv = captured["argv"]
-    assert argv[:2] == ["claude", "-p"]
-    assert "--no-session-persistence" in argv
-    assert "--tools" in argv and argv[argv.index("--tools") + 1] == ""
-    assert "--resume" in argv and argv[argv.index("--resume") + 1] == "sess-123"
-    assert "--fork-session" in argv
-    assert "--model" in argv and argv[argv.index("--model") + 1] == "claude-opus-4-6"
-    assert "--settings" not in argv  # never inherit main session hooks
-    assert "CLAUDE_CODE_SESSION_ID" not in captured["env"]
-    assert b"Where is config?" in fake.stdin.written
-
+    fork_req = sent(c)[-1]
+    assert fork_req["method"] == "session/fork" and fork_req["params"]["sessionId"] == "sess-123"
+    c.event({"jsonrpc": "2.0", "id": fork_req["id"], "result": {"sessionId": "sess-fork"}})
+    prompt_req = sent(c)[-1]
+    assert prompt_req["method"] == "session/prompt" and prompt_req["params"]["sessionId"] == "sess-fork"
+    c.event({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "sess-fork",
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello world"}},
+    }})
+    c.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
+    assert any(m.get("method") == "session/close" and m.get("params") == {"sessionId": "sess-fork"} for m in sent(c))
     evs = events(bridge)
-    assert [e["d"] for e in evs if e["t"] == "btw_delta"] == ["Hello ", "world"]
+    assert [e["d"] for e in evs if e["t"] == "btw_delta"] == ["Hello world"]
     assert evs[-1]["t"] == "btw" and evs[-1]["status"] == "done" and evs[-1]["text"] == "Hello world"
 
 
-def test_codex_btw_uses_ephemeral_fork_and_isolates_from_main_thread(offline, bridge, tmp_path):
+def test_codex_btw_uses_acp_fork(offline, bridge, tmp_path):
     c = Codex(bridge, [], False, str(tmp_path))
-    c.thread = "th-main"
-    c.model = "gpt-5"
+    c.ready, c.session_id = True, "th-main"
+    c.capabilities = {"sessionCapabilities": {"fork": {}, "close": {}}}
     c.working(True)
 
     c.run_btw("btw-c1", "Explain foo")
-    reqs = [m for m in sent(c) if m.get("method") == "thread/fork"]
-    assert len(reqs) == 1
-    assert reqs[0]["params"]["threadId"] == "th-main"
-    assert reqs[0]["params"]["ephemeral"] is True
-    assert reqs[0]["params"]["excludeTurns"] is True
-    assert reqs[0]["params"]["sandbox"] == "read-only"
-    assert reqs[0]["params"]["approvalPolicy"] == "never"
+    fork_req = sent(c)[-1]
+    assert fork_req["method"] == "session/fork" and fork_req["params"]["sessionId"] == "th-main"
+    c.event({"jsonrpc": "2.0", "id": fork_req["id"], "result": {"sessionId": "th-fork"}})
+    prompt_req = sent(c)[-1]
+    assert prompt_req["method"] == "session/prompt" and prompt_req["params"]["sessionId"] == "th-fork"
+    c.event({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {"sessionId": "th-fork"}})
+    c.event({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "th-fork",
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Foo is bar."}},
+    }})
+    c.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
 
-    # Fork responds
-    c.event({"jsonrpc": "2.0", "id": reqs[0]["id"], "result": {"thread": {"id": "th-fork"}}})
-    turn_reqs = [m for m in sent(c) if m.get("method") == "turn/start"]
-    assert len(turn_reqs) == 1 and turn_reqs[0]["params"]["threadId"] == "th-fork"
-
-    # Events on forked thread stream to btw and never touch main chat or working state
-    c.event({"method": "turn/started", "params": {"threadId": "th-fork", "turn": {"id": "t-fork"}}})
-    c.event({"method": "item/commandExecution/requestApproval", "id": 99, "params": {"threadId": "th-fork", "command": "ls"}})
-    c.event({"method": "item/agentMessage/delta", "params": {"threadId": "th-fork", "itemId": "i1", "delta": "Foo is "}})
-    c.event({"method": "item/agentMessage/delta", "params": {"threadId": "th-fork", "itemId": "i1", "delta": "bar."}})
-    c.event({"method": "turn/completed", "params": {"threadId": "th-fork", "turn": {"id": "t-fork", "status": "completed"}}})
-
-    # Approval was declined automatically
-    replies = [m for m in sent(c) if m.get("id") == 99]
-    assert replies == [{"jsonrpc": "2.0", "id": 99, "result": {"decision": "decline"}}]
-    # Main thread stayed busy and got zero msg/delta events
+    assert any(m.get("id") == 99 and m.get("result") == {"outcome": {"outcome": "cancelled"}} for m in sent(c))
     assert c.busy is True
     evs = events(bridge)
     assert not any(e["t"] in ("msg", "delta", "ask") for e in evs)
-    assert [e["d"] for e in evs if e["t"] == "btw_delta"] == ["Foo is ", "bar."]
+    assert [e["d"] for e in evs if e["t"] == "btw_delta"] == ["Foo is bar."]
     assert evs[-1]["t"] == "btw" and evs[-1]["status"] == "done" and evs[-1]["text"] == "Foo is bar."
 
 
-def test_opencode_btw_forks_streams_and_deletes_fork(offline, bridge, tmp_path, monkeypatch):
+def test_opencode_btw_forks_streams_and_deletes_fork(offline, bridge, tmp_path):
     oc = OpenCode(bridge, [], False, str(tmp_path))
-    oc.sid = "ses-main"
-    oc.used = {"providerID": "anthropic", "modelID": "claude-sonnet"}
-    calls = []
+    oc.ready, oc.session_id = True, "ses-main"
+    oc.capabilities = {"sessionCapabilities": {"fork": {}, "close": {}}}
 
-    def fake_http(method, path, body=None, timeout=30):
-        calls.append((method, path, body))
-        if method == "POST" and path == "/session/ses-main/fork":
-            return {"id": "ses-fork"}
-        if method == "POST" and path == "/session/ses-fork/prompt_async":
-            # Emit SSE events asynchronously on a worker thread
-            def emit_sse():
-                oc.event({"type": "message.updated", "properties": {"info": {"id": "m1", "sessionID": "ses-fork", "role": "assistant"}}})
-                oc.event({"type": "permission.asked", "properties": {"id": "p1", "sessionID": "ses-fork", "permission": "bash"}})
-                oc.event({"type": "message.part.delta", "properties": {"sessionID": "ses-fork", "messageID": "m1", "partID": "pt1", "field": "text", "delta": "OC reply"}})
-                oc.event({"type": "session.idle", "properties": {"sessionID": "ses-fork"}})
-            threading.Thread(target=emit_sse, daemon=True).start()
-            return None
-        return None
-
-    monkeypatch.setattr(oc, "http", fake_http)
     oc.run_btw("btw-oc1", "What port?")
+    fork_req = sent(oc)[-1]
+    assert fork_req["method"] == "session/fork" and fork_req["params"]["sessionId"] == "ses-main"
+    oc.event({"jsonrpc": "2.0", "id": fork_req["id"], "result": {"sessionId": "ses-fork"}})
 
-    assert ("POST", "/session/ses-main/fork", {}) in calls
-    assert any(m == "POST" and p == "/session/ses-fork/permissions/p1" and b == {"response": "reject"} for m, p, b in calls)
-    assert ("DELETE", "/session/ses-fork", None) in calls
+    prompt_req = sent(oc)[-1]
+    assert prompt_req["method"] == "session/prompt" and prompt_req["params"]["sessionId"] == "ses-fork"
+    oc.event({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "ses-fork"}})
+    oc.event({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": "ses-fork",
+        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OC reply"}},
+    }})
+    oc.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
+
+    assert any(m.get("id") == 77 and m.get("result") == {"outcome": {"outcome": "cancelled"}} for m in sent(oc))
+    assert any(m.get("method") == "session/close" and m.get("params") == {"sessionId": "ses-fork"} for m in sent(oc))
     evs = events(bridge)
     assert not any(e["t"] in ("msg", "delta", "ask") for e in evs)
     assert [e["d"] for e in evs if e["t"] == "btw_delta"] == ["OC reply"]
@@ -293,20 +248,16 @@ def test_agy_btw_forks_filters_updates_declines_tools_and_closes(offline, bridge
     fork_req = [m for m in sent(a) if m.get("method") == "session/fork"][-1]
     assert fork_req["params"]["sessionId"] == "conv-main"
 
-    # Replay noise from forked session BEFORE fork response is ignored by main chat
     a.event({"method": "session/update", "params": {"sessionId": "conv-fork", "update": {
         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old history"}}}})
 
-    # Fork response arrives -> prompts forked session
     a.event({"jsonrpc": "2.0", "id": fork_req["id"], "result": {"sessionId": "conv-fork"}})
     prompt_req = [m for m in sent(a) if m.get("method") == "session/prompt"][-1]
     assert prompt_req["params"]["sessionId"] == "conv-fork"
 
-    # Permission request on forked session is auto-cancelled
     a.event({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "conv-fork"}})
     assert {"jsonrpc": "2.0", "id": 77, "result": {"outcome": {"outcome": "cancelled"}}} in sent(a)
 
-    # Answer streams and completes -> session/close called
     a.event({"method": "session/update", "params": {"sessionId": "conv-fork", "update": {
         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "deck/server.py"}}}})
     a.event({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
@@ -326,12 +277,10 @@ def test_acp_btw_uses_fork_when_advertised_and_errors_when_not(offline, bridge, 
     a.session_id = "acp-main"
     a.ready = True
 
-    # Without fork capability -> clean error
     a.capabilities = {}
     a.run_btw("btw-no", "hi?")
     assert events(bridge)[-1]["t"] == "btw" and events(bridge)[-1]["status"] == "error"
 
-    # With fork + close capability -> forks, streams, closes
     a.capabilities = {"sessionCapabilities": {"fork": {}, "close": {}}}
     a.run_btw("btw-yes", "what next?")
     fork_req = [m for m in sent(a) if m.get("method") == "session/fork"][-1]

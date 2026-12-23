@@ -1,9 +1,3 @@
-//! Deck over iroh: reach a host's Deck by its key, with no Tailscale, port forwarding or account.
-//!
-//! The host side (`deck-iroh serve`) accepts iroh connections and pipes each stream to Deck's tunnel port, where every
-//! request counts as remote and must come from a paired device. The phone side (the app, through JNI) listens on
-//! 127.0.0.1 and pipes each TCP connection the WebView opens through one iroh connection to that host.
-//! iroh finds the host by its key (n0's DNS) and connects directly when it can, through n0's relays when it can't.
 
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
@@ -18,10 +12,8 @@ use tokio::{
     sync::{Mutex, Semaphore},
 };
 
-/// One bidirectional stream carries one TCP connection (an HTTP request or a WebSocket), byte for byte.
 pub const ALPN: &[u8] = b"deck/tcp/1";
 
-/// The host's key: made on first run and kept, since the phone remembers the host by it.
 pub fn load_key(path: &Path) -> Result<SecretKey> {
     if let Ok(text) = std::fs::read_to_string(path) {
         return text.trim().parse().context("bad key file");
@@ -64,12 +56,10 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Install the aws-lc-rs rustls CryptoProvider (with prefer-post-quantum -> X25519MLKEM768 first).
 pub fn init_crypto() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Host side: accept connections from anyone who knows the key; Deck's pairing decides who gets in.
 pub async fn serve(key: SecretKey, target: SocketAddr, ready: impl FnOnce(EndpointId)) -> Result<()> {
     init_crypto();
     let endpoint = Endpoint::builder(presets::N0).secret_key(key).alpns(vec![ALPN.to_vec()]).bind().await?;
@@ -96,7 +86,6 @@ pub async fn serve(key: SecretKey, target: SocketAddr, ready: impl FnOnce(Endpoi
     Ok(())
 }
 
-/// Copy both ways until each side has finished; either side failing ends both.
 async fn pipe(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) {
     let _ = tcp.set_nodelay(true);
     let (mut rd, mut wr) = tcp.into_split();
@@ -113,7 +102,6 @@ async fn pipe(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) {
     let _ = tokio::try_join!(up, down);
 }
 
-/// Phone side: one client endpoint, and per host a local port whose TCP connections go to that host.
 pub struct Client {
     endpoint: Endpoint,
     ports: Mutex<HashMap<EndpointId, u16>>,
@@ -126,8 +114,6 @@ impl Client {
         Ok(Arc::new(Self { endpoint, ports: Mutex::new(HashMap::new()) }))
     }
 
-    /// The local port for this host, listening from now on. The same host gets the same port every run when it can
-    /// (the page's cookies, and so its pairing, belong to 127.0.0.1:<port>).
     pub async fn open(self: &Arc<Self>, host: EndpointId) -> Result<u16> {
         let mut ports = self.ports.lock().await;
         if let Some(p) = ports.get(&host) {
@@ -171,7 +157,6 @@ impl Client {
         }
     }
 
-    /// A new stream on the shared connection, reconnecting if it dropped (phone changed networks, host restarted).
     async fn stream(&self, host: EndpointId, shared: &SharedConn) -> Result<(SendStream, RecvStream)> {
         let prev = shared.conn.lock().await.clone();
         if let Some(existing) = prev.as_ref() {
@@ -181,17 +166,9 @@ impl Client {
         }
         let _guard = shared.reconnect.lock().await;
         let cur = shared.conn.lock().await.clone();
-        if let (Some(p), Some(c)) = (prev.as_ref(), cur.as_ref()) {
-            if !Arc::ptr_eq(p, c) {
-                if let Ok(s) = c.open_bi().await {
-                    return Ok(s);
-                }
-            }
-        } else if prev.is_none() {
-            if let Some(c) = cur.as_ref() {
-                if let Ok(s) = c.open_bi().await {
-                    return Ok(s);
-                }
+        if let Some(c) = cur.filter(|c| !prev.as_ref().is_some_and(|p| Arc::ptr_eq(p, c))) {
+            if let Ok(s) = c.open_bi().await {
+                return Ok(s);
             }
         }
         let fresh = Arc::new(
@@ -213,7 +190,6 @@ struct SharedConn {
 
 #[cfg(target_os = "android")]
 mod android {
-    //! `dev.deck.app.Tunnel.open(String hostKey) -> int port` (negative on failure, with the reason in logcat).
     use std::sync::{Arc, OnceLock};
 
     use jni::{

@@ -1,4 +1,3 @@
-"""Regression tests for SSRF-hardened Web view probe and opaque-sandboxed proxy routes."""
 from __future__ import annotations
 
 import socket

@@ -1,4 +1,3 @@
-"""Tests for clean (no-harness) chat mode, WSL proxy argv, and session trash clear."""
 import pytest
 
 from deck import agents, buttons, config, session_trash
@@ -91,15 +90,29 @@ def test_opencode_and_claude_clean_custom_bin_and_perm(monkeypatch, tmp_path):
     bridge_opencode.OpenCode(b_oc, [], False, str(tmp_path))
     assert resolved[-1] == "rv-opencode"
     assert spawned[-1][0][0] == "/usr/local/bin/rv-opencode"
-    assert spawned[-1][0][1] == "serve"
+    assert spawned[-1][0][1] == "acp"
 
     b_cl = Bridge(str(tmp_path), "deck-cl-clean")
     b_cl.clean = True
     b_cl.custom_bin = "rv-claude"
+    seen_envs = []
+    monkeypatch.setattr(bridge_util, "popen", lambda argv, cwd, **kw: spawned.append((argv, cwd)) or seen_envs.append(kw.get("env")))
     c = bridge_claude.Claude(b_cl, [], False, str(tmp_path))
-    assert c.argv[0] == "/usr/local/bin/rv-claude"
-    assert "--permission-mode" not in c.argv
-    assert "--dangerously-skip-permissions" not in c.argv
+    assert spawned[-1][0][0] == "/usr/local/bin/claude-agent-acp"
+    assert seen_envs[-1]["CLAUDE_CODE_EXECUTABLE"] == "/usr/local/bin/rv-claude"
+    assert not c.yolo
+
+    from deck.bridge import codex as bridge_codex
+    b_cx = Bridge(str(tmp_path), "deck-cx-clean")
+    b_cx.clean = True
+    b_cx.custom_bin = "rv-codex"
+    cx = bridge_codex.Codex(b_cx, [], False, str(tmp_path))
+    assert spawned[-1][0][0] == "/usr/local/bin/codex-acp"
+    assert seen_envs[-1]["CODEX_PATH"] == "/usr/local/bin/rv-codex"
+    assert not cx.yolo
+    b_oc.out.close()
+    b_cl.out.close()
+    b_cx.out.close()
 
 
 @pytest.mark.asyncio
@@ -162,6 +175,8 @@ def test_build_argv_clean_omits_deck_context_and_env(monkeypatch, tmp_path):
         assert "--clean" in argv
         assert "--deck-context" not in argv
         assert "--append-system-prompt-file" not in argv
+        assert "--mcp-config" not in argv
+        assert not any(a.startswith("DECK_MCP_CONFIG=") for a in argv)
         assert not any(a.startswith("OPENCODE_CONFIG_CONTENT=") for a in argv)
         assert not any(a.startswith("DECK_SAMPLING=") for a in argv)
         if kind == "claude":
@@ -280,3 +295,139 @@ def test_agy_slash_model_splits_effort_suffix_and_exact_matches():
     a.slash_model("gemini-pro-orchestrator")
     assert picked == ["gemini-pro-orchestrator"]
     assert efforts == []
+
+
+def test_wsl_main_sets_wslenv_for_deck_mcp_and_sampling(monkeypatch):
+    captured = {}
+
+    class FakeRes:
+        returncode = 0
+
+    def fake_run(argv, *, env):
+        captured["argv"] = argv
+        captured["env"] = env
+        return FakeRes()
+
+    monkeypatch.setenv("DECK_PORT", "9123")
+    monkeypatch.setenv("DECK_HOST_NAME", "workstation")
+    monkeypatch.setenv("DECK_SESSION_NAME", "deck-claude-1")
+    monkeypatch.setenv("DECK_SAMPLING", r"C:\Users\alice\settings.json")
+    monkeypatch.setenv("DECK_SECRET_OTHER", "drop-me")
+    monkeypatch.setenv("WSLENV", "OLD_VAR/u")
+    monkeypatch.delenv("DECK_BRIDGE_LOCK", raising=False)
+    monkeypatch.setattr(bridge_main.subprocess, "run", fake_run)
+
+    rc = bridge_main.wsl_main([r"C:\chat", "deck-claude-1", "~/proj", "--", "claude", "0", "", "--"])
+    assert rc == 0
+    env = captured["env"]
+    assert "DECK_SECRET_OTHER" not in env
+    wslenv = set(env["WSLENV"].split(":"))
+    assert {"DECK_PORT/u", "DECK_HOST_NAME/u", "DECK_SESSION_NAME/u", "DECK_SAMPLING/pu"} <= wslenv
+    assert "OLD_VAR/u" not in wslenv
+
+
+def test_claude_custom_cmd_bin_and_config_dir_transcript(monkeypatch, tmp_path):
+    from deck.bridge import claude as bridge_claude
+
+    seen_envs = []
+    monkeypatch.setattr(bridge_claude.Claude, "start", lambda self, argv, *, env=None: seen_envs.append(env))
+    monkeypatch.setattr(bridge_claude.util, "resolve", lambda cmd: (
+        ["node.exe", r"C:\npm\my-claude.js"] if cmd == "my-claude" else ["/usr/bin/claude-agent-acp"]
+    ))
+    monkeypatch.setattr(agents, "find_binary", lambda cmd: r"C:\npm\my-claude.cmd" if cmd == "my-claude" else "")
+    cfg_dir = tmp_path / "custom-claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg_dir))
+
+    b = bridge_claude.Bridge(str(tmp_path), "s-cmd")
+    b.custom_bin = "my-claude"
+    c = bridge_claude.Claude(b, [], False, str(tmp_path))
+    assert seen_envs[-1]["CLAUDE_CODE_EXECUTABLE"] == r"C:\npm\my-claude.cmd"
+
+    c.session_id = "sid-123"
+    tpath = cfg_dir / "projects" / bridge_claude.util.project_slug(str(tmp_path), "claude") / "sid-123.jsonl"
+    tpath.parent.mkdir(parents=True, exist_ok=True)
+    tpath.write_text("{}\n", encoding="utf-8")
+    assert c._transcript_path() == tpath
+
+
+def test_claude_prefers_newer_native_cli_over_bundled_acp_sdk(monkeypatch, tmp_path):
+    from deck.bridge import claude as bridge_claude
+
+    exe_name = "claude.exe" if bridge_claude.util.WINDOWS else "claude"
+    native = tmp_path / "home" / ".local" / "bin" / exe_name
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"native")
+
+    pkg = tmp_path / "npm" / "@agentclientprotocol" / "claude-agent-acp"
+    entry = pkg / "dist" / "index.js"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("", encoding="utf-8")
+    (pkg / "package.json").write_text(
+        '{"name": "@agentclientprotocol/claude-agent-acp", "minimumClaudeCodeVersion": "2.1.327"}',
+        encoding="utf-8",
+    )
+    bundled = pkg / "node_modules" / "@anthropic-ai" / "claude-agent-sdk-test" / exe_name
+    bundled.parent.mkdir(parents=True)
+    bundled.write_bytes(b"bundled")
+
+    seen_envs = []
+    monkeypatch.setattr(bridge_claude.Claude, "start", lambda self, argv, *, env=None: seen_envs.append(env))
+    monkeypatch.setattr(bridge_claude.util, "resolve", lambda cmd: ["node", str(entry)])
+    monkeypatch.setattr(bridge_claude.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CODE_EXECUTABLE", raising=False)
+
+    versions = {str(native): "2.1.354 (Claude Code)\n", str(bundled): "2.1.353 (Claude Code)\n"}
+    monkeypatch.setattr(bridge_claude.util, "run_text", lambda argv, **kw: versions[argv[0]])
+
+    b = bridge_claude.Bridge(str(tmp_path), "s-newer")
+    bridge_claude.Claude(b, [], False, str(tmp_path))
+    assert seen_envs[-1]["CLAUDE_CODE_EXECUTABLE"] == str(native)
+
+    # Same or older native binary must not override the bundled SDK CLI.
+    versions[str(native)] = "2.1.353 (Claude Code)\n"
+    bridge_claude.Claude(bridge_claude.Bridge(str(tmp_path), "s-same"), [], False, str(tmp_path))
+    assert "CLAUDE_CODE_EXECUTABLE" not in seen_envs[-1]
+
+    versions[str(native)] = "2.1.351 (Claude Code)\n"
+    bridge_claude.Claude(bridge_claude.Bridge(str(tmp_path), "s-older"), [], False, str(tmp_path))
+    assert "CLAUDE_CODE_EXECUTABLE" not in seen_envs[-1]
+
+    # Explicit CLAUDE_CODE_EXECUTABLE is preserved.
+    versions[str(native)] = "2.1.354 (Claude Code)\n"
+    monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", "/custom/claude")
+    bridge_claude.Claude(bridge_claude.Bridge(str(tmp_path), "s-explicit"), [], False, str(tmp_path))
+    assert seen_envs[-1]["CLAUDE_CODE_EXECUTABLE"] == "/custom/claude"
+
+    # Shimmed acp_argv (e.g. secrets.py as claude-agent-acp) resolves via fallback entries.
+    monkeypatch.delenv("CLAUDE_CODE_EXECUTABLE", raising=False)
+    monkeypatch.setattr(bridge_claude.util, "resolve", lambda cmd: ["python", "secrets.py", "as", "claude-agent-acp"])
+    monkeypatch.setattr(bridge_claude, "_fallback_acp_entries", lambda: [entry])
+    bridge_claude.Claude(bridge_claude.Bridge(str(tmp_path), "s-shimmed"), [], False, str(tmp_path))
+    assert seen_envs[-1]["CLAUDE_CODE_EXECUTABLE"] == str(native)
+
+
+def test_opencode_rename_bridge_and_wsl_computer_mcp_filename(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(config, "COMPUTER_FILE", tmp_path / "computer.json")
+    (tmp_path / "computer.json").write_text('{"python": "python"}', encoding="utf-8")
+
+    assert agents.SPECS["opencode"].rename == "bridge"
+    native_path, _ = agents.mcp_config_file(computer=True, wsl=False)
+    wsl_path, _ = agents.mcp_config_file(computer=True, wsl=True)
+    assert native_path.name == "deck-computer-mcp.json"
+    assert wsl_path.name == "deck-computer-mcp-wsl.json"
+    assert native_path != wsl_path
+
+
+def test_fork_preserves_parent_and_preferences(monkeypatch):
+    from deck import session_fork, sessions
+
+    source = {"resume": "parent", "name": "Original", "prefs": {"model": "m"}}
+    monkeypatch.setattr(sessions, "resumable_chat", lambda _: (source, {"agent": "codex", "folder": "."}, {}))
+    monkeypatch.setattr(sessions, "yolo", lambda _: False)
+    monkeypatch.setattr(session_fork, "fork_codex", lambda parent, folder: parent + "-child")
+    launched = {}
+    monkeypatch.setattr(sessions, "start_run", lambda b, state: launched.update(state) or "new")
+    assert session_trash.fork("old") == {"session": "new"}
+    assert source["resume"] == "parent" and source["name"] == "Original"
+    assert launched == {**source, "resume": "parent-child", "name": "Fork · Original"}

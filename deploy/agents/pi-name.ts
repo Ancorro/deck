@@ -1,8 +1,5 @@
-// Deck loads this into Pi sessions (pi -e): an unnamed session takes its name from the first message, so Pi's
-// terminal title ("π - <name> - <folder>") gives the Deck tab a name, like the task name Claude sets.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// A chat message starts with Deck's stamp ("[Tue 2026-10-13 18:50 -0700 · phone app] "): not part of the name
 const STAMP = /^\[[A-Z][a-z]{2} \d{4}-\d\d-\d\d \d\d:\d\d [+-]\d{4}[^\]]*\]\s*/;
 
 export function nameFrom(text: string): string {

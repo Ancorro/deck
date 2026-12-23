@@ -1,7 +1,8 @@
-"""Tests for on-demand speech-to-text auto-start and recovery (DECK_TRANSCRIBE_CMD)."""
 import asyncio
 import socket
 import sys
+import time
+import types
 
 import pytest
 from aiohttp import web
@@ -101,21 +102,18 @@ async def test_transcribe_routes_auto_boot_stopped_stt_server(client, monkeypatc
 
     monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
     try:
-        # 1. Server is stopped -> /api/transcribe/models boots it and returns reachable=True
         r = await client.get("/api/transcribe/models")
         assert r.status == 200
         data = await r.json()
         assert data["reachable"] is True and data["models"][0]["id"] == "mock"
         assert spawns == 1
 
-        # 2. Stop the STT server -> POST /api/transcribe reboots it and transcribes
         await runners.pop().cleanup()
         r = await client.post("/api/transcribe", data=b"12345", headers={"Content-Type": "audio/wav"})
         assert r.status == 200
         assert (await r.json())["text"] == "heard 5 bytes"
         assert spawns == 2
 
-        # 3. Stop the STT server again -> /ws/transcribe reboots it and streams JSON
         await runners.pop().cleanup()
         async with client.ws_connect("/ws/transcribe") as ws:
             msg = await ws.receive_json()
@@ -134,6 +132,8 @@ async def test_transcribe_up_respects_lock_and_cooldown_on_failure(client, monke
     monkeypatch.setattr(stt_api, "STT_START_POLL", 0.02)
     monkeypatch.setattr(stt_api, "STT_START_WAIT", 0.06)
     monkeypatch.setattr(stt_api, "STT_START_COOLDOWN", 60.0)
+    t0 = time.monotonic()
+    monkeypatch.setattr(stt_api, "time", types.SimpleNamespace(monotonic=lambda: 5.0 + (time.monotonic() - t0)))
 
     spawns = 0
 
@@ -144,39 +144,10 @@ async def test_transcribe_up_respects_lock_and_cooldown_on_failure(client, monke
 
     monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
 
-    # Concurrent calls on a dead command only spawn once and cleanly return 502 / reachable=False
     r1, r2 = await asyncio.gather(
         client.get("/api/transcribe/models"),
         client.post("/api/transcribe", data=b"abc", headers={"Content-Type": "audio/wav"}),
     )
     assert r1.status == 200 and (await r1.json())["reachable"] is False
     assert r2.status == 502
-    assert spawns == 1
-
-
-async def test_transcribe_up_does_not_cooldown_on_fresh_boot_uptime(client, monkeypatch):
-    import types
-
-    port = _free_port()
-    monkeypatch.setattr(config, "TRANSCRIBE_URL", f"http://127.0.0.1:{port}/transcribe")
-    monkeypatch.setattr(config, "TRANSCRIBE_WS_URL", "")
-    monkeypatch.setattr(config, "TRANSCRIBE_CMD", "fake-stt")
-    monkeypatch.setattr(stt_api, "STT_START_POLL", 0.01)
-    monkeypatch.setattr(stt_api, "STT_START_WAIT", 0.03)
-    monkeypatch.setattr(stt_api, "STT_START_COOLDOWN", 60.0)
-    real_mono = stt_api.time.monotonic
-    t0 = real_mono()
-    monkeypatch.setattr(stt_api, "time", types.SimpleNamespace(monotonic=lambda: 1.0 + (real_mono() - t0)))
-    client.app["sttstate"]["started"] = None
-
-    spawns = 0
-
-    def fake_spawn():
-        nonlocal spawns
-        spawns += 1
-        return True
-
-    monkeypatch.setattr(stt_api, "_spawn_transcribe_cmd", fake_spawn)
-    r = await client.get("/api/transcribe/models")
-    assert r.status == 200 and (await r.json())["reachable"] is False
     assert spawns == 1

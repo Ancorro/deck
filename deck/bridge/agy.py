@@ -1,5 +1,3 @@
-"""agy's adapter (Google's Antigravity CLI): an ACP adapter (`acp.py`) plus agy-specific usage chips,
-orchestrator planner/executor split, info slash commands, and local summary index."""
 import contextlib
 import json
 import os
@@ -14,8 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import util
-from .acp import EFFORT_SUFFIX_RE, Acp
-from .adapter import fuzzy
+from .acp import EFFORT_SUFFIX_RE, Acp, fuzzy_models
 from .bridge import Bridge
 from .protocol import Command, Json, Say, text_block
 from .util import WINDOWS
@@ -26,7 +23,8 @@ INFO_COMMANDS = {
 }
 RESET_WORDS = {"reset", "default", "clear", "none"}
 _GENERIC_MODEL_TOKENS = {"gemini", "claude", "gpt", "pro", "orchestrator", "low", "medium", "high", "xhigh", "max", "minimal"}
-USAGE_TTL = 60.0
+USAGE_TTL = 300.0
+USAGE_FETCH_LOCK = 90.0
 
 
 def _model_tokens(mid: str) -> list[str]:
@@ -35,7 +33,6 @@ def _model_tokens(mid: str) -> list[str]:
 
 
 def _match_usage_groups(model: str, groups: list[Json]) -> list[Json]:
-    """Match an agy model id (including orchestrator-* and 3P models) to its /usage quota group."""
     if not groups:
         return []
 
@@ -66,9 +63,6 @@ def _format_usage_chips(model: str, groups: list[Json]) -> list[str]:
 
 
 class Agy(Acp):
-    """Google Antigravity CLI (`agy acp --stdio`): extends Acp with usage quota chips, orchestrator planner/executor
-    split controls, native `/compact`, print-mode info commands, and SQLite conversation history fallback."""
-
     YOLO = "--dangerously-skip-permissions"
     NATIVE_QUEUE = True
     STRIP_TOOL_HEADERS = True
@@ -84,7 +78,7 @@ class Agy(Acp):
         return Path.home() / ".gemini" / "antigravity-cli"
 
     @property
-    def SUMMARIES(self) -> Path:  # not at import: on Windows home is known only after util.windows_env()
+    def SUMMARIES(self) -> Path:
         return self.APP_DATA / "conversation_summaries.db"
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
@@ -92,6 +86,8 @@ class Agy(Acp):
         orch = (util.obj(self.b.prefs["orchestrator"]) if isinstance(self.b.prefs.get("orchestrator"), dict)
                 else util.obj(self._read_base_settings().get("orchestrator")))
         self.orch_planner, self.orch_executor = str(orch.get("planner") or ""), str(orch.get("executor") or "")
+        self._spawned_orch = (self.orch_planner, self.orch_executor)
+        self._pending_restart = False
         self.model_variants: list[tuple[str, str]] = []
         self.limits: list[str] = []
         self.limits_at = self._usage_ts = 0.0
@@ -104,29 +100,15 @@ class Agy(Acp):
     def _read_base_settings(self) -> Json:
         return util.obj(util.read_json(self.APP_DATA / "settings.json"))
 
-    @staticmethod
-    def _deep_merge(base: Json, overlay: Json) -> Json:
-        out = dict(base)
-        for k, v in overlay.items():
-            if isinstance(v, dict) and isinstance(out.get(k), dict):
-                out[k] = Agy._deep_merge(util.obj(out[k]), util.obj(v))
-            else:
-                out[k] = v
-        return out
+    def _orch_prefs(self) -> dict[str, str]:
+        return {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
 
     def _cli_dir_args(self) -> list[str]:
-        """Write a per-session CLI settings overlay when orchestrator or a settings_file override is active."""
-        settings_file = getattr(self.b, "settings_file", "")
-        if not self.orch_planner and not self.orch_executor and not settings_file:
+        if not self.orch_planner and not self.orch_executor:
             return []
         cli_dir = f"deck-{re.sub(r'[^A-Za-z0-9_.-]+', '-', self.b.session).strip('-') or 'session'}"
         merged = self._read_base_settings()
-        if settings_file:
-            overlay = util.obj(util.read_json(Path(settings_file)))
-            if overlay:
-                merged = self._deep_merge(merged, overlay)
-        if self.orch_planner or self.orch_executor:
-            merged["orchestrator"] = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
+        merged["orchestrator"] = self._orch_prefs()
         try:
             util.write_atomic(self.APP_DATA / cli_dir / "settings.json",
                               json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
@@ -135,15 +117,37 @@ class Agy(Acp):
         return ["--cli_dir_name", cli_dir]
 
     def spawn(self) -> None:
+        self._spawned_orch = (self.orch_planner, self.orch_executor)
+        self._pending_restart = False
         self.start([*util.resolve(self._bin_name), "acp", "--stdio",
                     *([self.YOLO] if self.yolo else []), *self._cli_dir_args(), *self.args])
+
+    def _busy_turn(self) -> bool:
+        with self.qlock:
+            return self.active_turns > 0
+
+    def _needs_restart(self) -> bool:
+        return self._pending_restart or (self.orch_planner, self.orch_executor) != self._spawned_orch
+
+    def _restart_now(self) -> None:
+        self._pending_restart = False
+        if not self.restarting:
+            self.restart()
+
+    def _restart_when_idle(self, msg: str) -> None:
+        if self._busy_turn():
+            self._pending_restart = True
+            self.b.note(f"{msg} (applies after current turn)")
+        else:
+            self.b.note(msg)
+            self._restart_now()
 
     def _session_meta(self) -> Json:
         ag: Json = {}
         if self.instructions:
             ag["systemPrompt"] = {"append": self.instructions}
-        if eager := [str(s["name"]) for s in self.computer_mcp if s.get("name")]:
-            ag["eagerMcpServers"] = eager  # load the computer tools up front, not behind call_mcp_tool's lookup
+        if eager := [str(s["name"]) for s in self.mcp_servers if s.get("name") == "computer"]:
+            ag["eagerMcpServers"] = eager
         return {"_meta": {"antigravity": ag}} if ag else {}
 
     def _wrap_prompt(self, text: str) -> str:
@@ -161,22 +165,24 @@ class Agy(Acp):
         super().session_ready(res)
 
     def _finish_ready(self) -> None:
+        if not self._busy_turn() and self._needs_restart():
+            self._restart_now()
+            return
         super()._finish_ready()
         self.usage()
 
     def _after_turn(self) -> None:
+        with self.qlock:
+            idle = self.active_turns == 0 and not self.asks
+        if idle and not self.quiz and self._needs_restart():
+            self._restart_now()
+            return
         self.usage()
-
-    def _on_usage_update(self, u: Json) -> None:
-        super()._on_usage_update(u)
-        if time.time() - self.limits_at >= USAGE_TTL:
-            self.usage()
 
     def _no_effort_message(self) -> str:
         return ("Orchestrator sets effort per role — use Planner or Executor"
                 if self.is_orchestrator() else super()._no_effort_message())
 
-    # ---- info commands, /compact, /mode, /model ----
     def handle(self, c: Command) -> None:
         if isinstance(c, Say) and (text := c.text.strip()) and (cmd := text.split(maxsplit=1)[0]) in INFO_COMMANDS:
             self.b.user(text)
@@ -196,29 +202,25 @@ class Agy(Acp):
 
     def set_mode(self, mode: str) -> None:
         was_yolo = self.yolo
+        prev_mode, prev_cur = self.mode, self.current_mode
         self.mode, self.yolo, self.allow_all = ("" if mode == "ask" else mode), mode == "yolo", False
         self.b.pref(mode=self.mode, yolo=self.yolo)
-        # Switching out of --dangerously-skip-permissions requires restarting agy acp without the flag.
         if was_yolo and not self.yolo:
             self.bar()
-            self.b.note(f"Mode: {mode}")
-            self.restart()
+            self._restart_when_idle(f"Mode: {mode}")
             return
         self.current_mode = "default" if mode in ("ask", "yolo") else mode
         if self.ready and self.session_id:
+            def on_err(e: Json) -> None:
+                self.mode, self.yolo, self.current_mode = prev_mode, was_yolo, prev_cur
+                self.b.pref(mode=prev_mode, yolo=was_yolo)
+                self.bar()
+                self.b.note(f"Couldn't switch mode: {e.get('message', e)}", err=True)
+
             self.request("session/set_mode", {"sessionId": self.session_id, "modeId": self.current_mode},
-                         lambda _: self.bar(), lambda e: self.b.note(f"Couldn't switch mode: {e.get('message', e)}", err=True))
+                         lambda _: self.bar(), on_err)
         self.bar()
         self.b.note(f"Mode: {mode}")
-
-    def slash_compact(self, arg: str) -> None:
-        if self.busy:
-            self.b.note("Stop the current turn before compacting")
-        elif not self.ready or not self.session_id:
-            self.b.note("Nothing to compact yet")
-        else:
-            self.b.note("Compacting the conversation…")
-            self._send_prompt(f"/compact {arg}".strip(), show_user=False)
 
     def set_model(self, model: str) -> None:
         self.limits_at = 0.0
@@ -237,7 +239,6 @@ class Agy(Acp):
             return []
 
     def conversations(self) -> list[tuple[str, str]]:
-        """This folder's conversations from agy's own summary index, newest first."""
         try:
             with contextlib.closing(sqlite3.connect(f"file:{self.SUMMARIES.as_posix()}?mode=ro", uri=True)) as db:
                 rows = db.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from "
@@ -262,7 +263,6 @@ class Agy(Acp):
                 out.append((f"{w}  {title or preview or cid}", str(cid)))
         return out
 
-    # ---- orchestrator planner/executor split ----
     def is_orchestrator(self) -> bool:
         return "orchestrator" in self.model.lower()
 
@@ -285,7 +285,8 @@ class Agy(Acp):
         return non_orch
 
     def _role_label(self, mid: str) -> str:
-        return re.sub(r"^(?:Gemini\s+4|Claude)\s+", "", next((n for n, m in self.model_variants if m == mid), mid)).strip() or mid
+        name = next((n for n, m in self.model_variants if m == mid), mid)
+        return re.sub(r"^(?:Gemini(?:\s+4)?|Claude)\s+", "", name).strip() or mid
 
     def _resolve_role_effort(self, role: str, cur: str, effort: str, models: list[tuple[str, str]]) -> str:
         fam = EFFORT_SUFFIX_RE.sub(r"\1", cur) if cur and EFFORT_SUFFIX_RE.match(cur) else ""
@@ -311,7 +312,7 @@ class Agy(Acp):
             self.set_orchestrator_role(role, cand)
             return
         ranked = sorted(models, key=lambda x: x[1] != cur)
-        hits = fuzzy(arg, ranked, lambda n, _: n, lambda _, mid: mid) if low else ranked
+        hits = fuzzy_models(arg, ranked) if low else ranked
         if low and len(hits) <= 1:
             self.set_orchestrator_role(role, hits[0][1] if hits else arg.strip())
             return
@@ -327,12 +328,11 @@ class Agy(Acp):
         self._pick_role("executor", arg)
 
     def set_orchestrator_role(self, role: str, value: str) -> None:
-        self.set_orchestrator_split(value if role == "planner" else self.orch_planner,
-                                    value if role == "executor" else self.orch_executor)
-
-    def set_orchestrator_split(self, planner: str, executor: str) -> None:
-        self.orch_planner, self.orch_executor = planner.strip(), executor.strip()
-        saved = {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
+        if role == "planner":
+            self.orch_planner = value.strip()
+        else:
+            self.orch_executor = value.strip()
+        saved = self._orch_prefs()
         prefs_upd: Json = {"orchestrator": saved}
         if saved:
             target = self._orchestrator_preset_for(self.orch_planner)
@@ -343,11 +343,11 @@ class Agy(Acp):
         p_txt = self._role_label(self.orch_planner) if self.orch_planner else "preset default"
         e_txt = self._role_label(self.orch_executor) if self.orch_executor else "preset default"
         msg = f"Orchestrator split: planner {p_txt}, executor {e_txt}" if saved else "Orchestrator split reset to preset defaults"
-        self.b.note(msg)
-        if self.ready:
-            self.restart()
+        if self._needs_restart():
+            self._restart_when_idle(msg)
+        else:
+            self.b.note(msg)
 
-    # ---- status bar & shared usage quota cache ----
     def bar(self) -> None:
         cached = self._usage_cache.load()
         groups = [util.obj(g) for g in util.arr(cached.get("groups"))]
@@ -362,11 +362,10 @@ class Agy(Acp):
             parts.append(effort)
         if self.ctx_size and self.ctx_used is not None:
             parts.append(f"Context {round(100 * self.ctx_used / self.ctx_size)}% used")
-        mode = "yolo" if self.yolo else self.mode or self.current_mode or "ask"
+        mode = "yolo" if self.yolo else self.current_mode or self.mode or "ask"
         self.b.bar(*parts, *self.limits, mode="ask" if mode == "default" else mode, orchestrator=self.is_orchestrator())
 
     def usage(self) -> None:
-        """Plan limits from agy's /usage (5h and weekly), shared across sessions and refreshed at most once a minute."""
         now = time.time()
         data = self._usage_cache.load()
         ts, cached = float(data.get("ts") or 0.0), [util.obj(g) for g in util.arr(data.get("groups"))]
@@ -378,7 +377,10 @@ class Agy(Acp):
             return
         if now - self.limits_at < USAGE_TTL or self._usage_fetching:
             return
+        if now - float(data.get("fetching") or 0.0) < USAGE_FETCH_LOCK:
+            return
         self._usage_fetching, self.limits_at = True, now
+        self._usage_cache.save({"ts": ts, "groups": cached, "fetching": now})
         threading.Thread(target=self._fetch_usage, daemon=True).start()
 
     def _fetch_usage(self) -> None:

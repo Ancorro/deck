@@ -1,5 +1,4 @@
-"""Chat sessions without tmux: each agent chat's bridge (deck/chat_bridge.py) runs detached from the server so it
-outlives a server restart or update, tracked in DATA/bridges/<session>.{json,lock,exit,log}."""
+import copy
 import json
 import os
 import shutil
@@ -10,20 +9,18 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from . import config, sessions, store
+from . import config, store
 
 _lock = threading.RLock()
+_META_CACHE: store.PathCache[dict[str, Any]] = store.PathCache()
 
 if sys.platform == "win32":
     import msvcrt
 else:
     import fcntl
 
-# A bridge started here: its lock, which it holds while it runs (deck/bridge/main.py hold_lock)
 LOCK_ENV = "DECK_BRIDGE_LOCK"
 
-# What spawn runs: read payload from stdin as JSON (avoids Windows's 32 KiB CreateProcess limit and hides prompts
-# from process listings), start the bridge detached, and print its pid.
 LAUNCHER = r'''
 import json, subprocess, sys
 a = json.load(sys.stdin)
@@ -41,6 +38,19 @@ print(p.pid)
 '''
 
 
+def valid_session_name(name: object) -> bool:
+    return (isinstance(name, str) and bool(name) and len(name) <= 200 and not name.startswith(".")
+            and not any(c in name for c in ("/", "\\", "..", "\x00")))
+
+
+def chat_command(name: str, cmd: dict[str, Any]) -> None:
+    if not valid_session_name(name):
+        raise ValueError("invalid session name")
+    config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    with open(config.CHAT_DIR / f"{name}.in.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(cmd, ensure_ascii=False) + "\n")
+
+
 def folder() -> Path:
     return config.DATA / "bridges"
 
@@ -50,23 +60,28 @@ def _path(name: str, ext: str) -> Path:
 
 
 def exists(name: str) -> bool:
-    return (bool(name) and len(name) <= 200 and not name.startswith(".")
-            and not any(c in name for c in ("/", "\\", "..", "\x00"))
-            and _path(name, ".json").exists())
+    return valid_session_name(name) and _path(name, ".json").is_file()
 
 
 def names() -> list[str]:
     d = folder()
-    return sorted(p.name[:-len(".json")] for p in d.glob("*.json")) if d.exists() else []
+    try:
+        return sorted(e.name[:-5] for e in os.scandir(d) if e.name.endswith(".json") and e.is_file())
+    except FileNotFoundError:
+        return []
 
 
 def meta(name: str) -> dict[str, Any]:
-    m = store.read_json(_path(name, ".json"), {})
-    return cast(dict[str, Any], m) if isinstance(m, dict) else {}
+    return _META_CACHE.get(_path(name, ".json"), store.read_dict, clone=copy.deepcopy)
+
+
+def _save_meta(p: Path, m: dict[str, Any]) -> None:
+    store.write_json(p, m, indent=None, trailing_newline=False)
+    _META_CACHE.set(p, m, clone=copy.deepcopy)
 
 
 def update(name: str, **fields: Any) -> None:
-    """Set fields in its registry entry (None removes one)."""
+    p = _path(name, ".json")
     with _lock:
         m = meta(name)
         if not m:
@@ -76,13 +91,15 @@ def update(name: str, **fields: Any) -> None:
                 m.pop(k, None)
             else:
                 m[k] = v
-        store.write_json(_path(name, ".json"), m, indent=None, trailing_newline=False)
+        _save_meta(p, m)
 
 
 def alive(name: str) -> bool:
-    """Its bridge is running: something holds its lock. Survives pid reuse (a pid alone would not, after a reboot)."""
+    p = _path(name, ".lock")
+    if not p.is_file():
+        return False
     try:
-        f = open(_path(name, ".lock"), "a+b")
+        f = open(p, "r+b")
     except OSError:
         return False
     try:
@@ -113,8 +130,6 @@ def exit_code(name: str) -> int | None:
 
 
 def split_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
-    """argv without a leading `env K=V ...` (agents.env_prefix), and those variables. Run natively, not through MSYS's
-    env, which would rewrite /-looking arguments on Windows."""
     env: dict[str, str] = {}
     if argv[:1] == ["env"]:
         i = 1
@@ -127,19 +142,24 @@ def split_env(argv: list[str]) -> tuple[list[str], dict[str, str]]:
 
 
 def spawn(name: str, argv: list[str], cwd: str) -> int:
-    """Start the bridge detached from this server; its pid. Its lock, exit code and log go in the registry folder."""
     argv, extra = split_env(argv)
     folder().mkdir(parents=True, exist_ok=True)
     _path(name, ".exit").unlink(missing_ok=True)
     env = {**os.environ, **extra, "DECK_SESSION": "1", "DECK_SESSION_NAME": name, LOCK_ENV: str(_path(name, ".lock")),
            "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
-    # TMUX*: would claim this bridge runs in a pane. MSYS=noglob breaks Claude's Git Bash hook quoting.
     for k in ("TMUX", "TMUX_PANE", "MSYS"):
         env.pop(k, None)
-    # Launcher starts the bridge and exits at once so taskkill /T on the server leaves the bridge running.
-    payload = json.dumps({"argv": argv, "log": str(_path(name, ".log"))})
-    r = subprocess.run([python(), "-c", LAUNCHER], cwd=cwd, env=env, input=payload,
-                       capture_output=True, text=True, encoding="utf-8", timeout=30, **config.OWN_CONSOLE)
+    log_path = _path(name, ".log")
+    if sys.platform != "win32" and os.path.exists("/bin/sh"):
+        r = subprocess.run(
+            ["/bin/sh", "-c", 'log=$1; shift; "$@" </dev/null >>"$log" 2>&1 & echo $!', "_", str(log_path), *argv],
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+            timeout=30, start_new_session=True,
+        )
+    else:
+        payload = json.dumps({"argv": argv, "log": str(log_path)})
+        r = subprocess.run([base_python(), "-c", LAUNCHER], cwd=cwd, env=env, input=payload,
+                           capture_output=True, text=True, encoding="utf-8", timeout=30, **config.OWN_CONSOLE)
     try:
         return int(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -147,28 +167,27 @@ def spawn(name: str, argv: list[str], cwd: str) -> int:
 
 
 def start(name: str, argv: list[str], cwd: str, **fields: Any) -> None:
-    """Register a chat and start its bridge. fields: what the session list shows (label, type, button, computer...)."""
     folder().mkdir(parents=True, exist_ok=True)
+    p = _path(name, ".json")
     m = {"name": name, "cwd": cwd, "argv": argv, "created": int(time.time()), "starting": True, **fields}
     with _lock:
-        store.write_json(_path(name, ".json"), m, indent=None, trailing_newline=False)
+        _save_meta(p, m)
     try:
         update(name, pid=spawn(name, argv, cwd), starting=None)
     except OSError:
         with _lock:
-            _path(name, ".json").unlink(missing_ok=True)
+            p.unlink(missing_ok=True)
+            _META_CACHE.invalidate(p)
         raise
 
 
 def starting(name: str) -> bool:
-    """Its bridge was started in the last 15 s and has neither taken its lock nor ended (no exit code)."""
     m = meta(name)
     started = max(int(m.get("created") or 0), int(m.get("spawned") or 0))
     return bool(m.get("starting") or m.get("pid")) and exit_code(name) is None and time.time() - started < 15
 
 
 def stop(name: str, wait: float = 5.0) -> None:
-    """End its bridge (and the agent under it): quit command first, then process tree. Returns once its lock is free."""
     end = time.time() + 15
     while not alive(name) and starting(name) and time.time() < end:
         time.sleep(0.1)
@@ -177,20 +196,19 @@ def stop(name: str, wait: float = 5.0) -> None:
     m = meta(name)
     pid = int(m.get("pid") or 0)
     argv = cast(list[Any], m.get("argv") or [])
-    is_wsl = bool(m.get("wsl")) or any("wsl" in str(a).lower() for a in argv[:1])
-    sessions.chat_command(name, {"t": "quit", **({"pid": pid} if pid and not is_wsl else {})})
+    is_wsl = bool(m.get("wsl")) or (len(argv) > 2 and str(argv[2]).lower() == "wsl")
+    chat_command(name, {"t": "quit", **({"pid": pid} if pid and not is_wsl else {})})
     end = time.time() + wait
     while time.time() < end and alive(name):
         time.sleep(0.1)
     pid = int(meta(name).get("pid") or pid or 0)
-    if alive(name) and pid:  # the lock is held, so this pid is still the bridge's
+    if alive(name) and pid:
         store.kill_tree(pid, still_alive=lambda: alive(name))
 
 
 def remove(name: str) -> None:
-    """Stop it and forget it (its chat files are sessions.kill_session's)."""
     stop(name)
-    # Remove .json first so the chat leaves the list; dying processes on Windows may briefly hold lock/log handles.
+    _META_CACHE.invalidate(_path(name, ".json"))
     for ext in (".json", ".lock", ".exit", ".log", ".json.tmp"):
         for _ in range(50):
             try:
@@ -202,14 +220,9 @@ def remove(name: str) -> None:
 
 
 def log_tail(name: str, limit: int = 4000) -> str:
-    try:
-        with open(_path(name, ".log"), "rb") as f:
-            f.seek(max(0, f.seek(0, 2) - limit))
-            return f.read().decode("utf-8", "replace")
-    except OSError:
-        return ""
+    return store.read_tail(_path(name, ".log"), limit) or ""
 
 
-def python() -> str:
-    """The Python a bridge runs on: the server's own (it has pywinpty on Windows)."""
-    return sys.executable or shutil.which("python3") or "python3"
+def base_python() -> str:
+    base = str(getattr(sys, "_base_executable", "") or "")
+    return base if base and os.path.isfile(base) else sys.executable or shutil.which("python3") or "python3"

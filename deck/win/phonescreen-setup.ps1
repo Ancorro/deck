@@ -1,6 +1,3 @@
-# One-time, as admin: two scheduled tasks that enable / disable the Virtual Display Driver device, so phonescreen.ps1
-# (no admin) can turn the driver on only while streaming. Windows lists a monitor for the driver whenever it is enabled,
-# even detached. S4U: they run hidden, without a stored password. Undo: phonescreen-setup.ps1 -remove
 param([switch]$remove)
 foreach ($state in "on", "off") {
   $name = "Deck VDD $state"

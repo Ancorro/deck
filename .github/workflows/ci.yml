@@ -1,10 +1,7 @@
-# Checks every push to main and every pull request (plus Actions → CI → Run workflow):
-#   checks (ubuntu-latest): ruff + JS syntax lint, browser behavior tests, and desktop Go vet/tests/cross-compile.
-#   smoke (ubuntu-latest, macos-latest): full Python test suite + live Deck server, tmux session, and tunnel auth check.
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
@@ -16,13 +13,19 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
       - name: Lint (ruff + JS syntax)
         run: bash tests/run.sh lint
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: { node-version: "22", cache: npm }
+      - name: Frontend TypeScript and ESLint
+        run: npm ci && npx tsc --noEmit && npx eslint deck/static/app/*.js deck/static/screen.js
       - name: Browser behavior tests
         run: bash tests/run.sh frontend
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Android build script syntax
+        run: bash -n app/build.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with: { go-version: stable, cache: false }
       - name: Desktop Go vet, tests, and cross-compile
         working-directory: desktop
@@ -32,6 +35,17 @@ jobs:
           GOOS=windows go vet . && GOOS=windows go test -c -o /dev/null .
           GOOS=darwin GOARCH=arm64 go build -o /dev/null .
 
+  tunnel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with: { workspaces: "tunnel -> target" }
+      - name: Cargo check and test
+        working-directory: tunnel
+        run: cargo check --all-targets && cargo test
+
   smoke:
     strategy:
       fail-fast: false
@@ -39,9 +53,9 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        with: { prune-cache: false }  # the server still runs at the end and holds the cache lock
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with: { prune-cache: false }
       - name: tmux
         run: if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get update -qq && sudo apt-get install -y tmux; fi
       - name: A stand-in claude on PATH (the chat bridge tests look it up; they never run it)
@@ -59,11 +73,32 @@ jobs:
           curl -sf -X POST http://127.0.0.1:8787/api/run/$id
           sleep 3
           curl -sf http://127.0.0.1:8787/api/sessions | tee sessions.json | grep -q smoke
-          # The tunnel port never lets an unpaired device in
           for p in /api/sessions /api/settings /api/devices; do
             test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8788$p)" = 401
           done
           echo "smoke ok"
           pkill -f deck.server || true
+      - name: macOS installer, services and restart
+        if: runner.os == 'macOS'
+        env: { DECK_SKIP_AGENTS: "1", DECK_SKIP_TUNNEL: "1" }
+        run: bash deploy/install.sh && bash tests/macos-install.sh
       - if: always()
         run: cat deck.log sessions.json 2>/dev/null | tail -60
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+      - name: A stand-in claude on PATH
+        run: |
+          mkdir -p "$HOME/bin"
+          printf '@echo off\r\n' > "$HOME/bin/claude.cmd"
+          cygpath -w "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Unit tests
+        env:
+          PYTHONUTF8: "1"
+        run: uv run --no-project --python 3.12 --with aiohttp --with qrcode --with pywinpty --with pillow --with pytest --with pytest-asyncio --with pytest-aiohttp python -m pytest -q tests

@@ -1,4 +1,3 @@
-"""The aiohttp application: middlewares, every route module, and the background loops."""
 import asyncio
 
 import aiohttp
@@ -11,8 +10,7 @@ from .. import screen as screen_mod
 from .. import site as site_state
 from . import access, git, host, plugins, sessions, shelf_board, site_peers, terminal, transcribe, web_proxy
 
-# Register `transcribe` before `terminal` so literal `/ws/transcribe` is never shadowed by `/ws/{name}` on aiohttp 3.8.x.
-ROUTE_MODULES = (sessions, site_state, site_peers, shelf_board, git, web_proxy, transcribe, screen_mod, host, terminal,
+ROUTE_MODULES = (sessions, site_peers, shelf_board, git, web_proxy, transcribe, screen_mod, host, terminal,
                  plugins, access)
 
 
@@ -27,7 +25,8 @@ def make_app() -> web.Application:
         app["peer_http"] = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         app["peerstate"] = {"wanted": 0.0, "seen": {}, "pushed": {}, "changed": 0.0}
         app["livestate"] = {"sessions": [], "key": "", "version": 0, "ready": asyncio.Event(),
-                            "poke": asyncio.Event(), "notify": asyncio.Event(), "clients": 0, "wanted": 0.0}
+                            "poke": asyncio.Event(), "notify": asyncio.Event(),
+                            "subscribers": set(), "stream_cache": None, "clients": 0, "wanted": 0.0}
         app["phonestate"] = {"seen": None, "lock": asyncio.Lock()}
         app["vncstate"] = {"streams": 0, "idle": float("inf"), "lock": asyncio.Lock()}
         app["sttstate"] = {"started": None, "lock": asyncio.Lock()}

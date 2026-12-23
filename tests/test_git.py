@@ -1,4 +1,3 @@
-"""Tests for Deck's Git integration (Phases 1-4) and /api/git/* endpoints."""
 import subprocess
 from pathlib import Path
 
@@ -29,7 +28,6 @@ def test_repo_info_diff_stage_unstage_discard_commit(tmp_path):
     assert info["branch"] == "main"
     assert info["files"] == []
 
-    # Modify tracked file and add untracked file
     (repo / "hello.txt").write_text("line 1\nline 2 edited\n", encoding="utf-8")
     (repo / "new.txt").write_text("brand new\n", encoding="utf-8")
 
@@ -38,7 +36,6 @@ def test_repo_info_diff_stage_unstage_discard_commit(tmp_path):
     assert by_path["hello.txt"]["unstaged"] is True
     assert by_path["new.txt"]["untracked"] is True
 
-    # Phase 1: diff returns base_text, editable current text + SHA-256 version, and patch
     diff = git.file_diff(str(repo), "hello.txt")
     assert diff["editable"] is True
     assert diff["base_text"] == "line 1\nline 2\n"
@@ -46,18 +43,15 @@ def test_repo_info_diff_stage_unstage_discard_commit(tmp_path):
     assert diff["version"]
     assert "line 2 edited" in diff["patch"]
 
-    # Path containment rejects traversal outside repo
     with pytest.raises(ValueError):
         git.file_diff(str(repo), "../outside.txt")
 
-    # Phase 2: stage, unstage, discard, commit (no AI credit)
     st2 = git.stage(str(repo), ["hello.txt"])
     assert any(f["path"] == "hello.txt" and f["staged"] for f in st2["files"])
 
     st3 = git.unstage(str(repo), ["hello.txt"])
     assert any(f["path"] == "hello.txt" and not f["staged"] and f["unstaged"] for f in st3["files"])
 
-    # Discard untracked file deletes it; discard tracked restores it
     st4 = git.discard(str(repo), ["new.txt"])
     assert not (repo / "new.txt").exists()
     assert "new.txt" not in {f["path"] for f in st4["files"]}
@@ -81,23 +75,19 @@ def test_public_repo_push_requires_confirmation(tmp_path, monkeypatch):
 def test_phase3_create_worktree_and_phase4_checkpoints(tmp_path):
     repo = _init_repo(tmp_path / "demo")
 
-    # Phase 3: opt-in sibling worktree
     wt = git.create_worktree(str(repo), "claude")
     wt_path = Path(wt["path"])
     assert wt_path.is_dir()
     assert wt["branch"].startswith("deck/claude-")
     assert git.repo_info(str(wt_path))["worktree"] is True
 
-    # Phase 4: checkpoints via hidden refs leave real Git index untouched
     (repo / "hello.txt").write_text("turn 1 edit\n", encoding="utf-8")
     (repo / "extra.txt").write_text("untracked file\n", encoding="utf-8")
     cp1 = git.create_checkpoint(str(repo), "sess-1", turn=1)
     assert cp1 is not None
     assert cp1["ref"] == "refs/deck/checkpoints/sess-1/1"
-    # Real git index must still have nothing staged!
     assert not any(f["staged"] for f in git.repo_info(str(repo))["files"])
 
-    # Turn 2 modifies both files and adds another
     (repo / "hello.txt").write_text("turn 2 broken\n", encoding="utf-8")
     (repo / "temp2.txt").write_text("turn 2 extra\n", encoding="utf-8")
     cp2 = git.create_checkpoint(str(repo), "sess-1", turn=2)
@@ -106,7 +96,6 @@ def test_phase3_create_worktree_and_phase4_checkpoints(tmp_path):
     listed = git.list_checkpoints(str(repo), session="sess-1")
     assert [c["turn"] for c in listed] == [2, 1]
 
-    # Restore turn 1: restores hello.txt, keeps extra.txt, removes temp2.txt, creates pre-restore safety snapshot
     restored = git.restore_checkpoint(str(repo), cp1["ref"])
     assert restored["restored"] == cp1["ref"]
     assert restored["safety"] is not None
@@ -114,7 +103,6 @@ def test_phase3_create_worktree_and_phase4_checkpoints(tmp_path):
     assert (repo / "extra.txt").read_text(encoding="utf-8") == "untracked file\n"
     assert not (repo / "temp2.txt").exists()
 
-    # Invalid ref rejected
     with pytest.raises(ValueError):
         git.restore_checkpoint(str(repo), "refs/heads/main")
 
@@ -154,7 +142,6 @@ def test_file_diff_staged_deleted_and_nested_repo(tmp_path):
     ws.mkdir()
     repo = _init_repo(ws / "nested-repo")
 
-    # 1. Staged-only modification: working tree equals index, so default diff falls back to HEAD
     (repo / "hello.txt").write_text("line 1\nline 2 staged\n", encoding="utf-8")
     git.stage(str(repo), ["hello.txt"])
     diff_default = git.file_diff(str(repo), "hello.txt")
@@ -163,7 +150,6 @@ def test_file_diff_staged_deleted_and_nested_repo(tmp_path):
     assert diff_default["text"] == "line 1\nline 2 staged\n"
     assert "line 2 staged" in diff_default["patch"]
 
-    # 2. Both staged and unstaged edits: unstaged compares against index; staged=True compares against HEAD
     (repo / "hello.txt").write_text("line 1\nline 2 unstaged\n", encoding="utf-8")
     diff_wt = git.file_diff(str(repo), "hello.txt")
     assert diff_wt["base_ref"] == "index"
@@ -174,27 +160,23 @@ def test_file_diff_staged_deleted_and_nested_repo(tmp_path):
     assert diff_staged["base_text"] == "line 1\nline 2\n"
     assert diff_staged["text"] == "line 1\nline 2 staged\n"
 
-    # 3. Newly added and staged file: default diff compares against empty base so additions highlight
     (repo / "added.txt").write_text("new content\n", encoding="utf-8")
     git.stage(str(repo), ["added.txt"])
     diff_added = git.file_diff(str(repo), "added.txt")
     assert diff_added["base_text"] == ""
     assert diff_added["text"] == "new content\n"
 
-    # 4. Nested repository file opened under a non-repo parent folder (workspace root)
     diff_nested = git.file_diff(str(ws), "nested-repo/hello.txt")
     assert diff_nested["path"] == "hello.txt"
     assert diff_nested["base_text"] == "line 1\nline 2 staged\n"
     assert diff_nested["text"] == "line 1\nline 2 unstaged\n"
 
-    # Non-repo file under workspace still rejected, as is path traversal
     (ws / "plain.txt").write_text("not in git\n", encoding="utf-8")
     with pytest.raises(ValueError):
         git.file_diff(str(ws), "plain.txt")
     with pytest.raises(ValueError):
         git.file_diff(str(ws), "../escape.txt")
 
-    # 5. Deleted file (working tree and staged) returns deleted=True with full base_text
     (repo / "hello.txt").unlink()
     diff_del = git.file_diff(str(repo), "hello.txt")
     assert diff_del["deleted"] is True
@@ -219,7 +201,6 @@ def test_discard_symlink_only_removes_link_not_target(tmp_path):
     try:
         link.symlink_to(target_dir, target_is_directory=True)
     except OSError:
-        # Windows without symlink privileges: test Windows directory junction instead.
         import _winapi
         _winapi.CreateJunction(str(target_dir), str(link))
 

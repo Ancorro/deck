@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run a relevant group or explicit pytest selection in isolation (docs/development.md).
 set -e
 cd "$(dirname "$0")/.."
 group=python
@@ -11,31 +10,39 @@ else
   esac
 fi
 uv=$(command -v uv || echo "$(cd .. && pwd)/uv.exe")
-if [ "$group" = lint ]; then  # ruff over the Python side (ruff.toml), and a syntax check of every page part
+if [ "$group" = lint ]; then
   "$uv" run --no-project --python 3.12 --with ruff ruff check deck deploy tests
   for f in deck/static/app/*.js deck/static/*.js; do node --check "$f"; done
   exit 0
 fi
-if [ "$group" = live ]; then  # the real agent CLIs (tests/live_agents.py): their logins stay in the real home
+mktemp_dir() {
+  local d
+  d=$(mktemp -d)
+  if [ "${OS:-}" = Windows_NT ] && command -v cygpath >/dev/null 2>&1; then
+    d=$(cygpath -m "$d")
+  fi
+  printf '%s\n' "$d"
+}
+if [ "$group" = live ]; then
   win=$([ "$OS" = Windows_NT ] && echo "--with pywinpty" || true)
   unset TMUX TMUX_PANE
-  # Windows: Deck's MSYS2 kit, from this checkout or else the installed server's
   if [ "$OS" = Windows_NT ] && [ ! -d msys ] && [ -z "$DECK_MSYS" ] && [ -d "$LOCALAPPDATA/Deck/server/msys" ]; then
     export DECK_MSYS="$LOCALAPPDATA/Deck/server/msys"
   fi
-  live=$(mktemp -d)
-  export DECK_DATA="$live/data" DECK_LIVE_TMUX="$live/tmux" PYTHONUTF8=1  # its own Deck data and tmux server
+  live=$(mktemp_dir)
+  export DECK_DATA="$live/data" DECK_LIVE_TMUX="$live/tmux" PYTHONUTF8=1
   mkdir -p "$DECK_LIVE_TMUX"
   status=0
-  # pytest's default temp root is shared by every run on the host: one bad entry there failed them all at teardown
   live_basetemp=(--basetemp="$live/pytest")
   for arg in "$@"; do case "$arg" in --basetemp|--basetemp=*) live_basetemp=() ;; esac; done
-  "$uv" run --no-project --python 3.12 $win --with pytest python -m pytest -q -p no:cacheprovider \
+  "$uv" run --no-project --python 3.12 --with aiohttp --with qrcode $win --with pytest python -m pytest -q -p no:cacheprovider \
     -o asyncio_mode=strict -W ignore::pytest.PytestConfigWarning "${live_basetemp[@]}" tests/live_agents.py "$@" || status=$?
-  tmux_bin=$([ "$OS" = Windows_NT ] && echo "${DECK_MSYS:-msys}/usr/bin/tmux.exe" || echo tmux)
-  TMUX_TMPDIR="$DECK_LIVE_TMUX" "$tmux_bin" kill-server 2>/dev/null || true
-  # and every chat bridge it started (they run detached: a failed or interrupted test would leave its agent running)
-  "$uv" run --no-project --python 3.12 $win python -c 'import sys; sys.path.insert(0, ".")
+  if [ "${OS:-}" = Windows_NT ]; then
+    "${DECK_MSYS:-msys}/usr/bin/env.exe" TMUX_TMPDIR="$DECK_LIVE_TMUX" "${DECK_MSYS:-msys}/usr/bin/tmux.exe" kill-server 2>/dev/null || true
+  else
+    TMUX_TMPDIR="$DECK_LIVE_TMUX" tmux kill-server 2>/dev/null || true
+  fi
+  "$uv" run --no-project --python 3.12 --with aiohttp --with qrcode $win python -c 'import sys; sys.path.insert(0, ".")
 from deck import bridges
 for n in bridges.names(): bridges.remove(n)' 2>/dev/null || true
   rm -rf "$live"
@@ -45,7 +52,6 @@ if [ "$group" = frontend ] || [ "$group" = all ]; then
   node --test tests/*.test.cjs
   [ "$group" = frontend ] && exit 0
 fi
-# Explicit paths replace group defaults; flags such as -k still filter the group.
 has_path=false
 option_value=false
 for arg in "$@"; do
@@ -72,13 +78,27 @@ for arg in "$@"; do
     --basetemp|--basetemp=*) has_basetemp=true ;;
   esac
 done
-tmp=$(mktemp -d)
+tmp=$(mktemp_dir)
 trap 'rm -rf "$tmp"' EXIT
 unset TMUX TMUX_PANE
-if [ "$OS" = Windows_NT ] && [ -z "$UV_CACHE_DIR" ] && [ -n "$LOCALAPPDATA" ]; then
-  export UV_CACHE_DIR="$LOCALAPPDATA/uv/cache"
+if [ -z "${UV_CACHE_DIR:-}" ]; then
+  if [ "${OS:-}" = Windows_NT ] && [ -n "${LOCALAPPDATA:-}" ]; then
+    export UV_CACHE_DIR="$LOCALAPPDATA/uv/cache"
+  else
+    export UV_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
+  fi
 fi
-export TMUX_TMPDIR="$tmp" LOCALAPPDATA="$tmp" DECK_DATA="$tmp/data" HOME="$tmp" PYTHONUTF8=1
+if [ -z "${UV_PYTHON_INSTALL_DIR:-}" ]; then
+  if [ "${OS:-}" = Windows_NT ] && [ -n "${APPDATA:-}" ]; then
+    export UV_PYTHON_INSTALL_DIR="$APPDATA/uv/python"
+  else
+    export UV_PYTHON_INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/uv/python"
+  fi
+fi
+keep_msys=${DECK_MSYS:-}
+for k in $(env | sed -n 's/^\(DECK_[A-Z0-9_]*\)=.*/\1/p'); do unset "$k"; done
+[ -n "$keep_msys" ] && export DECK_MSYS="$keep_msys"
+export TMUX_TMPDIR="$tmp" LOCALAPPDATA="$tmp" DECK_DATA="$tmp/data" DECK_INVENTORY="$tmp/inventory.toml" HOME="$tmp" PYTHONUTF8=1
 win=$([ "$OS" = Windows_NT ] && echo "--with pywinpty" || true)
 basetemp=()
 if [ "$has_basetemp" = false ]; then

@@ -1,5 +1,4 @@
 // @ts-check
-// ---- the terminal: the open session on screen (xterm.js over a WebSocket to its host), touch scrolling ----
 import {
   $, errText, fullName, h, isDraft, KEYS, listSessions, poll, S, shownTheme, termFont, toast, wide, wsPath,
 } from "./01-core.js";
@@ -20,7 +19,6 @@ function openSession(name) {
   attach(name);
 }
 
-// Fallback when nothing is selected: the newest running session. With none the screen stays empty.
 async function attachNewest() {
   try {
     await poll();
@@ -31,7 +29,6 @@ async function attachNewest() {
   catch (e) { toast(errText(e)); }
 }
 
-// The terminal's colours: the pane's background (--pane) and text (--pane-text), the host's LED as cursor.
 const LIGHT_ANSI = { black: "#1f1f1d", white: "#6b675f", brightWhite: "#3a3833", yellow: "#9a6b00", brightYellow: "#8a5d00",
   green: "#1c7c33", brightGreen: "#16682a", cyan: "#0e6f7c", brightCyan: "#0b5c67", blue: "#1f5fd1", magenta: "#8b3fb0" };
 function termTheme() {
@@ -56,7 +53,6 @@ function attach(name) {
   });
   const fit = S.fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  // the links addon is a separate CDN file; the terminal works without it
   if (typeof WebLinksAddon !== "undefined") term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, url) => { ev.preventDefault(); void openLink(url); }));
   const host = h("div", { class: "termhost" });
   $("#term").replaceChildren(host);
@@ -85,7 +81,6 @@ function setTermTyping() {
 }
 
 let typingReset = () => {};
-// A phone keyboard with the message box off types into xterm's hidden textarea; send the difference as keys.
 /** @param {HTMLElement} host @param {HTMLTextAreaElement} box */
 function phoneTyping(host, box) {
   let sent = "";
@@ -171,7 +166,7 @@ function detach() {
   S.fit = null;
   if (chatShell) {
     setChatShell(false);
-    document.querySelector(":is(.keybar, #say, .brand) .chatstatus")?.remove();
+    document.querySelector(":is(.keybar, #say, .brand, #term) .chatstatus")?.remove();
     const keybar = /** @type {HTMLElement} */ ($(".keybar"));
     $("#term").after(keybar);
     keybar.after($("#say"));
@@ -188,7 +183,6 @@ function detach() {
   }
 }
 
-// ---- input to the session ----
 /** @param {OutMsg} msg */
 function sendOut(msg) {
   if (S.ws?.readyState !== WebSocket.OPEN) return false;
@@ -225,7 +219,6 @@ function sendSize() {
 }
 
 /** @typedef {{ y: number; moved: boolean; track: { t: number; y: number }[]; el?: HTMLElement }} TermTouch */
-// A touch is heard both on #term (capture) and on its target; each event is handled once.
 /** @type {WeakSet<TouchEvent>} */
 const seenTouches = new WeakSet();
 /** @param {TouchEvent} ev */
@@ -323,4 +316,4 @@ for (const k of document.querySelectorAll(".keys button[data-k]")) {
   if (k instanceof HTMLElement) k.onclick = () => { typingReset(); send(KEYS[k.dataset.k || ""] ?? ""); };
 }
 
-export { VIA, attach, attachNewest, detach, openSession, restoreTerminal, say, send, setTermTyping, termTheme };
+export { VIA, attach, attachNewest, detach, openSession, restoreTerminal, say, setTermTyping, termTheme };

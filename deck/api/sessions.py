@@ -1,9 +1,6 @@
-"""Sessions, script keys, live session stream, and inter-agent session endpoints."""
 import asyncio
 import json
-import os
 import time
-from pathlib import Path
 from typing import Any, cast
 
 import aiohttp
@@ -28,14 +25,20 @@ def local(app: web.Application) -> list[dict[str, Any]]:
 
 
 def poke(app: web.Application) -> None:
-    """List this host's sessions again now."""
     state(app)["poke"].set()
 
 
+def _wake_subscribers(st: dict[str, Any]) -> None:
+    st["notify"].set()
+    subs = cast(set[asyncio.Event] | None, st.get("subscribers"))
+    if subs:
+        for ev in tuple(subs):
+            ev.set()
+
+
 def notify(app: web.Application) -> None:
-    """Something on the page's list changed (a peer's sessions): send it to the open streams."""
     app["peerstate"]["changed"] = time.time()
-    state(app)["notify"].set()
+    _wake_subscribers(state(app))
 
 
 def _schedule_push(app: web.Application) -> None:
@@ -63,15 +66,16 @@ async def list_loop(app: web.Application) -> None:
     while True:
         st["poke"].clear()
         try:
-            got = await loop.run_in_executor(None, sessions.list_sessions)
+            got = await loop.run_in_executor(None, sessions.list_sessions_polled)
+            await loop.run_in_executor(None, sessions.record_open_sessions, got)
             key = json.dumps([{k: v for k, v in s.items() if k != "activity"} for s in got], sort_keys=True)
             st["sessions"] = got
             if key != st["key"]:
                 st["key"], st["version"] = key, int(st["version"]) + 1
                 st["ready"].set()
-                st["notify"].set()
+                _wake_subscribers(st)
                 _schedule_push(app)
-        except (OSError, ValueError, RuntimeError) as e:
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
             print(f"live: {e!r}", flush=True)
         active = st["clients"] > 0 or time.time() - st["wanted"] < 20
         try:
@@ -83,7 +87,10 @@ async def list_loop(app: web.Application) -> None:
 async def push_to_peers(app: web.Application, got: list[dict[str, Any]]) -> None:
     if not auth.host_key():
         return
-    me = next((str(h["name"]) for h in settings.hosts()["hosts"] if h["current"]), "")
+    hosts_info = await asyncio.to_thread(settings.hosts)
+    hosts_list = cast(list[dict[str, Any]], hosts_info["hosts"])
+    me = next((str(h["name"]) for h in hosts_list if h["current"]), "")
+    peers = [h for h in hosts_list if not h["current"]]
     body = {"host": me, "sessions": got}
 
     async def one(h: dict[str, Any]) -> None:
@@ -95,14 +102,15 @@ async def push_to_peers(app: web.Application, got: list[dict[str, Any]]) -> None
         except (TimeoutError, aiohttp.ClientError, OSError):
             pass
 
-    await asyncio.gather(*map(one, settings.peers()))
+    await asyncio.gather(*map(one, peers))
 
 
 async def peer_push(request: web.Request) -> web.Response:
     host_only(request)
     body = await read_json_obj(request)
     name = str(body.get("host", ""))
-    if not any(h["name"] == name for h in settings.peers()):
+    peers = await asyncio.to_thread(settings.peers)
+    if not any(h["name"] == name for h in peers):
         raise web.HTTPNotFound(text="not one of this site's hosts")
     request.app["peerstate"]["seen"][name] = {"online": True, "sessions": body.get("sessions") or [], "misses": 0}
     request.app["peerstate"]["pushed"][name] = time.time()
@@ -110,11 +118,21 @@ async def peer_push(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
-def stamp(app: web.Application) -> tuple[int, float, str, int]:
+def stamp(app: web.Application) -> tuple[int, float, tuple[tuple[str, Any], ...], int]:
     peers = cast(dict[str, Any], app["peerstate"])
     seen = cast(dict[str, dict[str, Any]], peers["seen"])
     return (int(state(app)["version"]), float(peers.get("changed", 0.0)),
-            json.dumps({k: v.get("online") for k, v in seen.items()}, sort_keys=True), site.rev())
+            tuple(sorted((k, v.get("online")) for k, v in seen.items())), site.rev())
+
+
+async def _stream_payload(app: web.Application, cur_stamp: tuple[int, float, tuple[tuple[str, Any], ...], int]) -> str:
+    st = state(app)
+    cached = cast(tuple[Any, str] | None, st.get("stream_cache"))
+    if cached is not None and cached[0] == cur_stamp:
+        return cached[1]
+    payload = json.dumps(await site_peers.all_sessions(app, local(app)))
+    st["stream_cache"] = (cur_stamp, payload)
+    return payload
 
 
 async def stream(request: web.Request) -> web.WebSocketResponse:
@@ -122,23 +140,25 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     await ws.prepare(request)
     app = request.app
     st = state(app)
-    changed = cast(asyncio.Event, st["notify"])
+    my_event = asyncio.Event()
+    subs = cast(set[asyncio.Event], st.setdefault("subscribers", set()))
+    subs.add(my_event)
     st["clients"] += 1
     if st["clients"] == 1:
         poke(app)
-    sent: tuple[int, float, str, int] | None = None
+    sent: tuple[int, float, tuple[tuple[str, Any], ...], int] | None = None
     reader = asyncio.ensure_future(ws.receive())
     try:
         while not ws.closed:
             app["peerstate"]["wanted"] = st["wanted"] = time.time()
+            my_event.clear()
             now = stamp(app)
             if now != sent:
                 sent = now
-                await ws.send_str(json.dumps(await site_peers.all_sessions(app, local(app))))
-            changed.clear()
+                await ws.send_str(await _stream_payload(app, now))
             if stamp(app) != sent:
                 continue
-            waiter = asyncio.ensure_future(changed.wait())
+            waiter = asyncio.ensure_future(my_event.wait())
             done, _ = await asyncio.wait([reader, waiter], timeout=PAGE_EVERY, return_when=asyncio.FIRST_COMPLETED)
             if not waiter.done():
                 waiter.cancel()
@@ -151,6 +171,7 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
     except (ConnectionResetError, RuntimeError):
         pass
     finally:
+        subs.discard(my_event)
         st["clients"] -= 1
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
@@ -164,10 +185,20 @@ def _opt_str(body: dict[str, Any], key: str) -> str:
     return (raw or "").strip()
 
 
-def _apply_model_level(b: dict[str, Any], level: str, *, explicit_agent: bool = False,
-                       explicit_model: bool = False, explicit_effort: bool = False) -> None:
+def _check_level(level: str) -> None:
     if level not in settings.MODEL_LEVELS:
         raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+
+
+def _opt_level(body: dict[str, Any]) -> str:
+    if level := _opt_str(body, "model_level"):
+        _check_level(level)
+    return level
+
+
+def _apply_model_level(b: dict[str, Any], level: str, *, explicit_agent: bool = False,
+                       explicit_model: bool = False, explicit_effort: bool = False) -> None:
+    _check_level(level)
     cfg = settings.resolve_model_level(level)
     if not cfg:
         return
@@ -190,10 +221,7 @@ def _validate_model_for(kind: str, model: str) -> None:
 
 def _apply_model_fields(b: dict[str, Any], body: dict[str, Any]) -> None:
     if "model_level" in body:
-        body_level = _opt_str(body, "model_level")
-        if body_level and body_level not in settings.MODEL_LEVELS:
-            raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
-        if body_level:
+        if body_level := _opt_level(body):
             b["model_level"] = body_level
             if "model" not in body:
                 b.pop("model", None)
@@ -276,22 +304,54 @@ async def run_button(request: web.Request) -> web.Response:
         return bad_request(e)
 
 
+def _record_session_model(agent: str, model: str, effort: str = "") -> None:
+    eff = model
+    if not eff:
+        saved = settings.load_settings().get("model")
+        if isinstance(saved, dict):
+            eff = str(saved.get(agent) or "").strip()
+    if eff or effort:
+        settings.record_model_use(agent, eff, effort=effort)
+
+
 def _resolve_new_agent_spec(body: dict[str, Any]) -> tuple[str, bool, str, str, str, dict[str, str] | None]:
     explicit_agent = bool(raw_agent := _opt_str(body, "agent"))
     agent = raw_agent or "claude"
-    model, effort, model_level = _opt_str(body, "model"), _opt_str(body, "effort"), _opt_str(body, "model_level")
-    if model_level and model_level not in settings.MODEL_LEVELS:
-        raise ValueError(f"model_level must be one of {settings.MODEL_LEVELS}")
+    model = _opt_str(body, "model")
+    effort = _opt_str(body, "effort").lower()
+    model_level = _opt_level(body)
     level_cfg = settings.resolve_model_level(model_level) if (model_level and not model) else None
     if level_cfg and not explicit_agent and level_cfg.get("agent"):
         agent = level_cfg["agent"]
     return agent, explicit_agent, model, effort, model_level, level_cfg
 
 
+def _apply_new_agent_model(
+    b: dict[str, Any], body: dict[str, Any], spec: tuple[str, bool, str, str, str, dict[str, str] | None],
+) -> str:
+    agent, explicit_agent, model, effort, model_level, level_cfg = spec
+    if body.get("label"):
+        b["label"] = str(body["label"]).strip()[:60] or b["label"]
+    if model_level:
+        b["model_level"] = model_level
+    if model:
+        _validate_model_for(agent, model)
+        b["model"] = model
+    if effort and (s := agents.spec(agent)) and effort in s.efforts:
+        b["effort"] = effort
+    else:
+        effort = ""
+    if level_cfg:
+        _apply_model_level(b, model_level, explicit_agent=explicit_agent,
+                           explicit_model=bool(model), explicit_effort=bool(b.get("effort")))
+    return effort
+
+
 async def new_agent(request: web.Request) -> web.Response:
     body = await read_json_obj(request)
     try:
-        agent, explicit_agent, model, effort, model_level, level_cfg = _resolve_new_agent_spec(body)
+        spec = _resolve_new_agent_spec(body)
+        agent, _, model, _, _, level_cfg = spec
         cwd = str(body.get("cwd", "")).strip()
         worktree_info = None
         if body.get("worktree"):
@@ -302,32 +362,10 @@ async def new_agent(request: web.Request) -> web.Response:
             bool(body.get("yolo", settings.settings()["yolo"])), bool(body.get("computer")),
             clean=bool(body.get("clean")), wsl=bool(body.get("wsl")), bin_name=str(body.get("bin", "")).strip(),
         )
-        if body.get("label"):
-            b["label"] = str(body["label"]).strip()[:60] or b["label"]
-        if settings_file := _opt_str(body, "settings_file"):
-            p = Path(os.path.expanduser(settings_file))
-            if not p.is_file():
-                raise ValueError(f"settings_file not found: {settings_file}")
-            try:
-                raw_cfg = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as e:
-                raise ValueError(f"invalid settings_file JSON: {e}") from None
-            if not isinstance(raw_cfg, dict):
-                raise ValueError("settings_file must contain a JSON object")
-            b["settings_file"] = str(p.resolve())
-        if system_prompt := _opt_str(body, "system_prompt"):
-            b["system_prompt"] = system_prompt
-        if model_level:
-            b["model_level"] = model_level
-        if model:
-            _validate_model_for(agent, model)
-            b["model"] = model
-        if effort and (s := agents.spec(agent)) and effort in s.efforts:
-            b["effort"] = effort
-        if level_cfg:
-            _apply_model_level(b, model_level, explicit_agent=explicit_agent,
-                               explicit_model=bool(model), explicit_effort=bool(b.get("effort")))
+        effort = _apply_new_agent_model(b, body, spec)
         name = await asyncio.to_thread(sessions.start_run, b)
+        if not body.get("background_launch") and not bool(body.get("clean")) and not level_cfg:
+            await asyncio.to_thread(_record_session_model, agent, model, effort)
         poke(request.app)
         out: dict[str, Any] = {"session": name}
         if await asyncio.to_thread(sessions.bridges.exists, name):
@@ -373,7 +411,6 @@ def restore_session(body: Fields) -> dict[str, str]:
 
 
 async def _existing(request: web.Request) -> str:
-    """The {name} session in the path; 404 when there is no such session."""
     name = request.match_info["name"]
     if not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound()
@@ -400,6 +437,10 @@ async def session_file_saved(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def fork_session(request: web.Request) -> web.Response:
+    return await answer(session_trash.fork, await _existing(request))
+
+
 async def restart_session(request: web.Request) -> web.Response:
     return await answer(sessions.restart_agent, await _existing(request))
 
@@ -418,6 +459,7 @@ async def swap_session_agent(request: web.Request) -> web.Response:
         )
     except (ValueError, RuntimeError) as e:
         return bad_request(e)
+    await asyncio.to_thread(_record_session_model, agent, model)
     poke(request.app)
     row = await asyncio.to_thread(sessions.bridge_row, name) if await asyncio.to_thread(sessions.bridges.exists, name) else None
     return web.json_response({**res, **({"row": row} if row else {})})
@@ -453,7 +495,7 @@ async def rename_session(request: web.Request) -> web.Response:
 
 
 def agent_sessions_gate() -> None:
-    if not settings.settings().get("sessionagents"):
+    if not settings.flag("sessionagents"):
         raise web.HTTPForbidden(text="The user hasn't let agents see other sessions "
                                 "(Deck: Settings → General → Advanced → Agents can see sessions).\n")
 
@@ -463,9 +505,17 @@ def agent_session_lines(items: list[dict[str, Any]]) -> list[str]:
             for s in items if s["type"] != "terminal"] or ["(none)"]
 
 
+async def _current_sessions(app: web.Application) -> list[dict[str, Any]]:
+    st = state(app)
+    st["wanted"] = time.time()
+    if sessions.is_default_list_sessions() and int(st.get("version") or 0) > 0:
+        return local(app)
+    return await asyncio.to_thread(sessions.list_sessions)
+
+
 async def agent_sessions(request: web.Request) -> web.Response:
     agent_sessions_gate()
-    live_list = await asyncio.to_thread(sessions.list_sessions)
+    live_list = await _current_sessions(request.app)
     out = [f"# {config.HOST_NAME} (this host)", "", *agent_session_lines(live_list)]
     if request.query.get("here") == "1" or not auth.host_key():
         return web.Response(text="\n".join(out) + "\n", content_type="text/markdown")
@@ -483,17 +533,22 @@ async def agent_sessions(request: web.Request) -> web.Response:
             pass
         return "(offline)"
 
-    peers = settings.peers()
+    peers = await asyncio.to_thread(settings.peers)
     for h, text in zip(peers, await asyncio.gather(*map(peer, peers))):
         out += ["", f"# {h['name']} (reach its sessions at /peer/{h['name']}/api/agent/sessions/NAME)", "", text]
     return web.Response(text="\n".join(out) + "\n", content_type="text/markdown")
 
 
-async def agent_session_read(request: web.Request) -> web.Response:
+async def _agent_target(request: web.Request) -> str:
     agent_sessions_gate()
     name = request.match_info["name"]
     if not await asyncio.to_thread(sessions.session_exists, name):
         raise web.HTTPNotFound(text=f"no session {name}\n")
+    return name
+
+
+async def agent_session_read(request: web.Request) -> web.Response:
+    name = await _agent_target(request)
     try:
         n = max(200, min(50_000, int(request.query.get("chars") or 6000)))
     except ValueError as e:
@@ -502,7 +557,7 @@ async def agent_session_read(request: web.Request) -> web.Response:
     return web.Response(text=text, content_type="text/markdown")
 
 
-def _parse_agent_send_body(body: Any, name: str) -> tuple[str, str]:
+def _parse_agent_send_body(body: Any, name: str) -> tuple[str, str, bool]:
     if not isinstance(body, dict):
         raise ValueError(
             'the body isn\'t a JSON object like {"text": "...", "from": "HOST/SESSION"}. PowerShell drops the quotes in '
@@ -511,36 +566,39 @@ def _parse_agent_send_body(body: Any, name: str) -> tuple[str, str]:
     bd = cast(dict[str, Any], body)
     text = str(bd.get("text", "")).strip()
     frm = " ".join(str(bd.get("from") or "").replace("]", ")").split())[:80]
+    attach = bool(bd.get("attach"))
     if not text:
         raise ValueError("text is empty")
     if text.startswith("/"):
         raise ValueError("text starts with / (a command): reword it")
     if frm in (name, f"{config.HOST_NAME}/{name}"):
         raise ValueError("that's your own session")
-    return text, frm
+    return text, frm, attach
 
 
 async def agent_session_send(request: web.Request) -> web.Response:
-    agent_sessions_gate()
-    name = request.match_info["name"]
-    if not await asyncio.to_thread(sessions.session_exists, name):
-        raise web.HTTPNotFound(text=f"no session {name}\n")
+    name = await _agent_target(request)
     try:
         raw = json.loads((await request.read()).decode("utf-8-sig"))
     except ValueError:
         raw = None
     try:
-        text, frm = _parse_agent_send_body(raw, name)
+        text, frm, attach = _parse_agent_send_body(raw, name)
     except ValueError as e:
         return bad_request(e)
     if (await asyncio.to_thread(sessions.session_meta, name)).get("agent") not in agents.AGENTS:
         return bad_request(f"{name} isn't an agent session")
-    if any(s["name"] == name and s["state"] == "needs_you" for s in await asyncio.to_thread(sessions.list_sessions)):
+    if not attach and any(s["name"] == name and s["state"] == "needs_you" for s in await _current_sessions(request.app)):
         raise web.HTTPConflict(text=f"{name} is waiting on the user's answer to a question: try again later\n")
     who = f"agent in {frm}" if frm else "another agent"
     if await asyncio.to_thread(sessions.is_chat, name):
+        if attach:
+            await asyncio.to_thread(sessions.chat_command, name, {"t": "attach", "text": text, "from": who})
+            return web.Response(text=f"attached to next message in {name}\n")
         await asyncio.to_thread(sessions.chat_command, name, {"t": "say", "text": text, "from": who, "now": True})
     else:
+        if attach:
+            return bad_request(f"{name} isn't a chat session (attach requires chat)")
         await sessions.type_line(name, f"[from {who}, not the user] {text}")
     return web.Response(text=f"sent to {name}\n")
 
@@ -564,6 +622,7 @@ def routes() -> list[web.RouteDef]:
         json_route("DELETE", "/api/session-trash", lambda _b: session_trash.clear()),
         json_route("POST", "/api/session-trash/{id}/restore", restore_session),
         json_route("DELETE", "/api/session-trash/{id}", lambda b: session_trash.delete(b["id"])),
+        web.post("/api/sessions/{name}/fork", fork_session),
         web.post("/api/sessions/{name}/restart", restart_session),
         web.post("/api/sessions/{name}/swap", swap_session_agent),
         web.post("/api/sessions/{name}/move", move_session),
@@ -573,7 +632,8 @@ def routes() -> list[web.RouteDef]:
         web.get("/api/sessions/{name}/text", session_text),
         web.get("/api/sessions/{name}/files/{file}", session_file),
         web.post("/api/sessions/{name}/files/{file}/saved", session_file_saved),
-        json_route("POST", "/api/shell", lambda b: {"session": sessions.ensure_shell(new=bool(b.get("new")))}),
+        json_route("POST", "/api/shell",
+                   lambda b: {"session": sessions.ensure_shell(new=bool(b.get("new")), cwd=str(b.get("cwd") or "").strip())}),
         json_route("GET", "/api/deck-context", lambda _b: {"text": agents.deck_context()}),
         web.get("/api/agent/sessions", agent_sessions),
         web.get("/api/agent/sessions/{name}", agent_session_read),

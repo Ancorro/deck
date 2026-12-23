@@ -1,9 +1,3 @@
-"""Manage Deck keys from a shell (used by the key-builder agent).
-
-  deck-key list
-  deck-key add --label L --type shell|claude|codex|opencode|pi --text T [--cwd DIR] [--id ID]
-  deck-key remove ID
-"""
 import argparse
 import json
 import sys
@@ -12,7 +6,7 @@ from . import agents, buttons
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="deck-key", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="deck-key", description="Manage Deck keys from a shell.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     a = sub.add_parser("add", help="add a key, or update it when --id matches")

@@ -2,8 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setupDom, load, tick, Ev } = require('./frontend_dom.cjs');
 
-// Plugins (13-plugins.js): every host's plugins load, the built-in Shelf gets a tab before Code, app plugins share one
-// Plugins menu before Web, and an open app's JSON-RPC goes to its own host's plugin server.
 const shelf = { id: 'shelf', name: 'shelf', displayName: 'Review', builtin: true, enabled: true, hasUi: true, skills: [], rules: [] };
 const app = (id) => ({ id, name: id, displayName: id.toUpperCase(), enabled: true, hasUi: true, hasMcp: true, skills: ['a'], rules: [] });
 

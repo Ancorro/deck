@@ -1,34 +1,31 @@
-# Lint settings for the Python side (deck/, deploy/, tests/): `ruff check .` (tests/run.sh lint runs it).
-# The extra rule groups catch habits common in AI-written code: untyped functions, blind or empty except blocks,
-# local imports, boolean flag arguments, commented-out code and long branchy functions.
 line-length = 130
-extend-include = ["deploy/update-all", "deploy/cdn-sri"]  # Python scripts without the extension
+extend-include = ["deploy/update-all", "deploy/cdn-sri"]
 target-version = "py312"
 
 [lint]
 select = [
     "E", "F", "W", "B", "UP", "SIM", "I", "RUF100",
-    "ANN",  # every function typed
-    "BLE",  # no `except Exception` that hides the cause
-    "S110", "S112",  # no try/except/pass or continue
-    "C901", "PLR0911", "PLR0912", "PLR0915",  # small functions with few branches
-    "PLC0415",  # imports at the top
-    "ERA",  # no commented-out code
+    "ANN",
+    "BLE",
+    "S110", "S112",
+    "C901", "PLR0911", "PLR0912", "PLR0915",
+    "PLC0415",
+    "ERA",
     "RET", "PIE", "PERF",
-    "ARG",  # unused arguments: parameters kept "for later"
-    "C4", "FURB",  # roundabout comprehensions and builtins
-    "PGH",  # blanket `type: ignore` and `noqa` without a code
+    "ARG",
+    "C4", "FURB",
+    "PGH",
 ]
 ignore = [
-    "E731",  # lambdas assigned to names: short local helpers read better than a def
-    "E741",  # l, I, O as names: `l` is a line throughout the terminal code
-    "SIM105",  # try/except/pass instead of contextlib.suppress: the plain form is clearer in this code
-    "B905",  # zip without strict=: the pairs here are built to match
-    "SIM115",  # open() without a with: log files held open on purpose
-    "SIM112",  # ProgramFiles, SystemRoot: Windows spells its variables this way
-    "RET505", "RET506",  # else after return: either form reads fine
-    "ANN401",  # Any at JSON boundaries
-    "FURB167",  # re.I over re.IGNORECASE: the short flags are standard
+    "E731",
+    "E741",
+    "SIM105",
+    "B905",
+    "SIM115",
+    "SIM112",
+    "RET505", "RET506",
+    "ANN401",
+    "FURB167",
 ]
 
 [lint.mccabe]
@@ -40,5 +37,5 @@ max-returns = 6
 max-statements = 40
 
 [lint.per-file-ignores]
-"tests/*.py" = ["E501", "ANN", "PLR", "C901", "BLE", "S110", "PLC0415", "ARG"]  # fixtures hold long sample lines of agent output
+"tests/*.py" = ["E501", "ANN", "PLR", "C901", "BLE", "S110", "PLC0415", "ARG"]
 "deploy/*" = ["ANN"]

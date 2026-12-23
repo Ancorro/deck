@@ -1,4 +1,3 @@
-"""Chat log WebSocket, chat media/uploads, and PTY/ConPTY terminal WebSocket."""
 import asyncio
 import json
 import mimetypes
@@ -16,7 +15,7 @@ from typing import Any, cast
 
 from aiohttp import WSMsgType, web
 
-from .. import config, sessions
+from .. import config, sessions, store
 from . import access, bad_request
 
 if sys.platform == "win32":
@@ -50,24 +49,29 @@ def chat_resume_at(path: Path, log: str, seen: str) -> int:
         return 0
 
 
-def _read_chat_delta(path: Path, pos: int, buf: bytes) -> tuple[int, bytes, list[bytes]]:
+def _read_chat_delta(path: Path, pos: int, buf: bytes,
+                     prev_sig: tuple[int, int]) -> tuple[int, bytes, tuple[int, int], list[bytes]]:
     try:
-        size = path.stat().st_size
+        st = path.stat()
     except OSError:
-        return pos, buf, []
+        return pos, buf, prev_sig, []
+    sig = (st.st_mtime_ns, st.st_size)
+    if sig == prev_sig and st.st_size >= pos:
+        return pos, buf, sig, []
+    size = st.st_size
     if size < pos:
         pos, buf = 0, b""
     if size <= pos:
-        return pos, buf, []
+        return pos, buf, sig, []
     try:
         with open(path, "rb") as f:
             f.seek(pos)
             data = f.read(size - pos)
     except OSError:
-        return pos, buf, []
+        return pos, buf, prev_sig, []
     pos += len(data)
     *lines, buf = (buf + data).split(b"\n")
-    return pos, buf, lines
+    return pos, buf, sig, lines
 
 
 async def _handle_chat_ws_msg(request: web.Request, name: str, m: dict[str, Any]) -> None:
@@ -100,9 +104,9 @@ def _parse_chat_segment(raw: list[str]) -> list[tuple[str, dict[str, Any] | None
         except ValueError:
             parsed.append((s, None))
             continue
-        ev = obj if isinstance(obj, dict) else None
+        ev = cast(dict[str, Any], obj) if isinstance(obj, dict) else None
         parsed.append((s, ev))
-        if ev and ev.get("t") == "clear":
+        if ev is not None and ev.get("t") == "clear":
             last_clear = i
     return parsed[last_clear:]
 
@@ -148,7 +152,6 @@ def _drop_chat_event(i: int, ev: dict[str, Any], idx: dict[str, Any]) -> bool:
 
 
 def compact_chat_lines(lines: list[bytes]) -> list[str]:
-    """Drop superseded events from a full-log replay while preserving DOM order and exact line count."""
     raw = [x.decode("utf-8", "replace") for x in lines if x.strip()]
     total = len(raw)
     if total <= 1:
@@ -167,26 +170,72 @@ def compact_chat_lines(lines: list[bytes]) -> list[str]:
     return out
 
 
+def _valid_json_lines(lines: list[bytes]) -> list[str]:
+    out: list[str] = []
+    for x in lines:
+        s = x.decode("utf-8", "replace").strip()
+        if not s:
+            continue
+        try:
+            json.loads(s)
+            out.append(s)
+        except ValueError:
+            continue
+    return out
+
+
+_COMPACT_CACHE: store.PathCache[tuple[int, str]] = store.PathCache(max_entries=32)
+
+
+def _read_initial_compact(path: Path) -> tuple[int, tuple[int, int], str]:
+    try:
+        st = path.stat()
+    except OSError:
+        return 0, (-1, -1), ""
+    sig = (st.st_mtime_ns, st.st_size)
+    if st.st_size <= 0:
+        return 0, sig, ""
+
+    def _build(p: Path) -> tuple[int, str]:
+        data = p.read_bytes()
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            return 0, ""
+        pos_end = cut + 1
+        items = compact_chat_lines(data[:pos_end].split(b"\n"))
+        return pos_end, ("[" + ",".join(items) + "]") if items else ""
+
+    try:
+        pos_end, frame = _COMPACT_CACHE.get(path, _build)
+        return pos_end, sig, frame
+    except OSError:
+        return 0, (-1, -1), ""
+
+
+async def _follow_chat_log(ws: web.WebSocketResponse, path: Path, log: str, seen: str, *, compact: bool) -> None:
+    pos = await asyncio.to_thread(chat_resume_at, path, log, seen)
+    buf, sig, last_active = b"", (-1, -1), time.monotonic()
+    if compact and pos == 0:
+        pos, sig, frame = await asyncio.to_thread(_read_initial_compact, path)
+        if frame:
+            last_active = time.monotonic()
+            await ws.send_str(frame)
+    while not ws.closed:
+        pos_before = pos
+        pos, buf, sig, lines = await asyncio.to_thread(_read_chat_delta, path, pos, buf, sig)
+        if lines:
+            last_active = time.monotonic()
+            items = (await asyncio.to_thread(compact_chat_lines, lines)
+                     if compact and (pos_before == 0 or pos < pos_before) else _valid_json_lines(lines))
+            if items:
+                await ws.send_str("[" + ",".join(items) + "]")
+        await asyncio.sleep(0.06 if time.monotonic() - last_active < 3.0 else 0.2)
+
+
 async def terminal_chat(ws: web.WebSocketResponse, request: web.Request, name: str,
                         log: str = "", seen: str = "", compact: bool = False) -> web.WebSocketResponse:
     path = config.CHAT_DIR / f"{name}.jsonl"
-
-    async def follow() -> None:
-        pos = await asyncio.to_thread(chat_resume_at, path, log, seen)
-        buf = b""
-        while not ws.closed:
-            pos_before = pos
-            pos, buf, lines = await asyncio.to_thread(_read_chat_delta, path, pos, buf)
-            if lines:
-                if compact and (pos_before == 0 or pos < pos_before):
-                    items = await asyncio.to_thread(compact_chat_lines, lines)
-                else:
-                    items = [x.decode("utf-8", "replace") for x in lines if x.strip()]
-                if items:
-                    await ws.send_str("[" + ",".join(items) + "]")
-            await asyncio.sleep(0.1)
-
-    task = asyncio.get_running_loop().create_task(follow())
+    task = asyncio.get_running_loop().create_task(_follow_chat_log(ws, path, log, seen, compact=compact))
     try:
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
@@ -234,7 +283,7 @@ async def chat_upload(request: web.Request) -> web.Response:
     data = await request.read()
     if not data:
         return bad_request("empty file")
-    base = re.sub(r"[^\w .,()+-]", "_", request.query.get("name", ""))[:150].strip(" .") or "file"
+    base = store.safe_filename(request.query.get("name", ""))
 
     def save() -> dict[str, Any]:
         d = config.CHAT_DIR / f"{name}.uploads"
@@ -384,15 +433,13 @@ async def terminal(request: web.Request) -> web.WebSocketResponse:
             ws, request, name, request.query.get("log", ""), request.query.get("from", ""),
             compact=request.query.get("compact") == "1",
         )
-    if sessions.bridges.exists(name):
+    if await asyncio.to_thread(sessions.bridges.exists, name):
         await ws.close(code=4004, message=b"chat session: no terminal")
         return ws
     return await (_terminal_windows(ws, name) if sys.platform == "win32" else _terminal_unix(ws, name))
 
 
 class _UnixTerminal:
-    """PTY attach/resize/backpressure controller for one Unix tmux WebSocket."""
-
     def __init__(self, ws: web.WebSocketResponse, fd: int, proc: subprocess.Popen[bytes]) -> None:
         self.ws = ws
         self.fd = fd
@@ -479,8 +526,6 @@ async def _terminal_unix(ws: web.WebSocketResponse, name: str) -> web.WebSocketR
 
 
 class _WinTerminal:
-    """ConPTY attach/resize/pump controller for one Windows tmux WebSocket."""
-
     def __init__(self, ws: web.WebSocketResponse, name: str, loop: asyncio.AbstractEventLoop) -> None:
         self.ws, self.name, self.loop = ws, name, loop
         self.out_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)

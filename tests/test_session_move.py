@@ -17,7 +17,6 @@ def chat(monkeypatch, tmp_path, kind, folder, state="your_turn"):
 
 
 def arrive(monkeypatch, tmp_path, body, folders=("work",)):
-    """Receive on the other host: its own home, with the folders it has."""
     dst = tmp_path / "dst"
     for f in folders:
         (dst / f).mkdir(parents=True)
@@ -34,7 +33,7 @@ def test_refuses_a_working_chat_and_bad_packages(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="finish"):
         session_move.pack("s")
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:  # a path escaping its folder is skipped
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name, data in (("item.json", json.dumps({"type": "claude", "state": {"resume": "c1"}}).encode()),
                            ("files/../../evil.jsonl", b"x"), ("files/c1/../../c1.jsonl", b"x")):
             info = tarfile.TarInfo(name)
@@ -90,12 +89,38 @@ def test_pi_session_file_is_refoldered_and_resumed_by_its_new_path(tmp_path, mon
 
 
 def test_opencode_export_is_imported_on_arrival(tmp_path, monkeypatch):
+    from deck import agents
+
+    monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
+    monkeypatch.setattr(agents, "find_binary", lambda _cmd: "")
     chat(monkeypatch, tmp_path, "opencode", "~/work")
     with pytest.raises(ValueError, match="hasn't saved"):
         session_move.pack("s")
     config.CHAT_DIR.mkdir(parents=True, exist_ok=True)
     (config.CHAT_DIR / "s.opencode.json").write_text(json.dumps({"info": {"id": "conv-9"}}))
     body = session_move.pack("s")[1]
+    imported = []
+    monkeypatch.setattr(session_move, "import_opencode", lambda f, folder: imported.append((f, folder)))
+    _dst, started, res = arrive(monkeypatch, tmp_path, body)
+    assert imported == [(config.CHAT_DIR / "moved" / "conv-9.json", res["folder"])]
+    assert started[0][1]["resume"] == "conv-9"
+
+
+def test_opencode_exports_on_demand_when_file_missing(tmp_path, monkeypatch):
+    from deck import agents
+
+    monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
+    chat(monkeypatch, tmp_path, "opencode", "~/work")
+    monkeypatch.setattr(agents, "find_binary", lambda cmd: "/usr/bin/opencode" if cmd == "opencode" else "")
+    exported = []
+
+    def fake_run(argv, **_kw):
+        exported.append(argv)
+        return type("R", (), {"returncode": 0, "stdout": json.dumps({"info": {"id": "conv-9"}, "messages": []}), "stderr": ""})()
+
+    monkeypatch.setattr(agents.subprocess, "run", fake_run)
+    body = session_move.pack("s")[1]
+    assert exported == [["/usr/bin/opencode", "export", "conv-9"]]
     imported = []
     monkeypatch.setattr(session_move, "import_opencode", lambda f, folder: imported.append((f, folder)))
     _dst, started, res = arrive(monkeypatch, tmp_path, body)

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Update Deck on every host in the machine notes inventory (inventory.toml entries with deck_url) and every linked
-PC: each pulls and restarts itself.
-
-Run after pushing to the Deck repo: `~/deck/deploy/update-all`. Works from any Deck host (or a Deck key).
-"""
 import json
 import os
 import sys
@@ -15,20 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from deck import auth, settings
 
 PORT = os.environ.get("DECK_PORT", "8787")
-# Decks only take updates from the user's hosts
 HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
 failed = False
-targets = settings.hosts()["hosts"] or [{"name": os.environ.get("DECK_HOST_NAME") or "local", "current": True, "url": ""}]
-for h in targets:
-    # This host goes direct: its own tailnet name may not route back to itself (WSL behind Windows).
+for h in settings.hosts()["hosts"]:
     url = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
     try:
         req = urllib.request.Request(f"{url}/api/update", method="POST", headers=HEADERS)
         with urllib.request.urlopen(req, timeout=60) as r:
             res = json.load(r)
         what = f"{res['old']} -> {res['new']}, restarting" if res["restarting"] else f"up to date ({res['new']})"
+        if installing := res.get("installing_acp"):
+            what += f", installing {', '.join(installing)}"
         print(f"{h['name']}: {what}")
-    except (OSError, ValueError, KeyError) as e:  # a down host, a bad answer: report and keep going
+    except (OSError, ValueError, KeyError) as e:
         body = e.read().decode() if isinstance(e, urllib.error.HTTPError) else ""
         print(f"{h['name']}: FAILED {e} {body}".rstrip())
         failed = True

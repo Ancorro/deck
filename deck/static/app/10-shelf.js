@@ -1,5 +1,4 @@
 // @ts-check
-// ---- the shelf: saved turns/docs beside the chat, and the global Board ----
 import {
   $, AGENT_NAME, api, closestEl, confirmTwice, copyText, errText, h, hostOf, popMenu, readJson, readKey, realName,
   renderList, S, since, startPointerDrag, toast, trashIcon, tryGet, uiZoom, wide, writeJson, writeKey,
@@ -13,7 +12,7 @@ import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./0
 import { docFileUrl, docTitle, editDoc, isTextDoc, openDoc, openLink, openSkillReview, saveDocText, setReview } from "./11-review.js";
 import { saveSetting } from "./13-settings.js";
 
-/** @typedef {HTMLElement & { blocks?: Block[]; _raw?: string }} ChatPart (07-chat.js keeps a reply's blocks and raw text on it) */
+/** @typedef {HTMLElement & { blocks?: Block[]; _raw?: string }} ChatPart */
 /** @typedef {{ name: string; description?: string; files: string[]; disabled?: boolean }} Skill */
 /** @typedef {{ path?: string; skills: Skill[]; notes?: { path: string; files: string[] }; error?: boolean }} SkillList */
 /** @typedef {"before" | "after" | "into"} Zone */
@@ -26,15 +25,12 @@ import { saveSetting } from "./13-settings.js";
 
 const markdown = /** @type {(text: string) => string} */ (chatMarkdown);
 
-// ---- saving a turn ----
-// The user's message a turn answers: the nearest one above its turn bar.
 /** @param {HTMLElement} box @param {number} n */
 function promptOf(box, n) {
   let head = box.querySelector(`.cturn[data-for="${n}"]`)?.previousElementSibling;
   while (head && !head.matches(".cmsg.user")) head = head.previousElementSibling;
   return head;
 }
-// A tool call: its name, its main argument and its output (cut at 4000 characters).
 /** @param {Extract<Block, { kind: "tool" }>} b @param {ChatView} v */
 function toolText(b, v) {
   const o = /** @type {HTMLElement | null | undefined} */ (v.tools.get(b.id)?.querySelector(".cout"));
@@ -57,11 +53,15 @@ function partText(el, v, nl) {
   if (!nl && el.matches(".cnote, .cask")) return [`*${el.querySelector(".cprose")?.textContent || el.textContent || ""}*`];
   return [];
 }
-// A turn as Markdown; "nl" keeps only the reply's own words (no prompt, tools or notes).
+/** @param {Element | null | undefined} head */
+function headAsked(head) {
+  if (head instanceof HTMLElement && head.dataset.said !== undefined) return head.dataset.said;
+  return head?.querySelector("span")?.textContent || "";
+}
 /** @param {number} n @param {string} kind @param {ChatView} v */
 function turnText(n, kind, v) {
   const nl = kind === "nl", head = promptOf(v.box, n), out = [];
-  const asked = head?.querySelector("span")?.textContent || "";
+  const asked = headAsked(head);
   if (head && !nl && asked) out.push(`**${head.matches(".cpeer") ? head.querySelector(".cfrom")?.textContent : "You"}:** ${asked}`);
   for (const el of v.box.querySelectorAll(`:scope > [data-turn="${n}"]`)) out.push(...partText(/** @type {ChatPart} */ (el), v, nl));
   return { text: out.join("\n\n"), title: asked.split("\n")[0].slice(0, 120) };
@@ -78,28 +78,46 @@ async function saveTurn(n, kind, btn, v) {
     void loadShelf();
   } catch (e) { btn.textContent = `Failed: ${errText(e)}`; }
 }
+/** @type {WeakMap<HTMLElement, ReturnType<typeof setTimeout>>} */
+const copyResetTimers = new WeakMap();
+/** @param {number} n @param {string} kind @param {EventTarget | null} btn @param {ChatView} v */
+async function copyTurn(n, kind, btn, v) {
+  if (!(btn instanceof HTMLElement)) return;
+  const label = btn.dataset.copyLabel || (btn.dataset.copyLabel = btn.textContent || "");
+  if (!wide.matches) {
+    clearTimeout(copyResetTimers.get(btn));
+    if (!btn.dataset.armed) btn.textContent = label;
+    if (!confirmTwice(btn)) return;
+  }
+  const { text } = turnText(n, kind, v);
+  if (!text) { toast("Nothing to copy"); return; }
+  try {
+    await copyText(text);
+    btn.textContent = "Copied ✓";
+  } catch {
+    btn.textContent = "Can't copy";
+  }
+  clearTimeout(copyResetTimers.get(btn));
+  copyResetTimers.set(btn, setTimeout(() => { btn.textContent = label; }, 1400));
+}
 
-// ---- the shelf list ----
 const savedShelf = readKey("deck-shelf");
-let shelfOpen = savedShelf ? savedShelf === "open" : !matchMedia("(max-width: 700px)").matches;
+let shelfOpen = wide.matches && (savedShelf ? savedShelf === "open" : !matchMedia("(max-width: 700px)").matches);
 /** @type {ShelfItem[]} */
 let shelfLive = [];
 let shelfTrashOpen = false, shelfSeq = 0, shelfDeferred = false, shelfDragging = false, shelfDragEnd = 0;
 /** @type {Set<string>} */
 const shelfOpenIds = new Set();
-// The list cuts long texts; a cut item is asked for whole.
 /** @param {ShelfItem} it @returns {Promise<ShelfItem>} */
 async function fullItem(it) {
   if (!it.cut) return it;
   return tryGet(`/api/shelf/${it.id}`, it);
 }
-// A change to the shelf, then the shelf as the host has it (a refused change shows as no change).
 /** @param {string} method @param {string} path @param {unknown} [body] */
 async function shelfDo(method, path, body) {
   await api(method, path, body).catch(() => undefined);
   await loadShelf();
 }
-// The list waits while a row is dragged or a folder named; it loads once that ends.
 const shelfBusy = () => shelfDragging || !!$("#shelflist input:focus");
 function syncShelfShut() {
   const shelf = $("#shelf");
@@ -130,7 +148,6 @@ function renderShelf(items) {
   listEl.scrollTop = keepScroll;
   renderProjBar();
 }
-// Delete takes a second tap within 3 seconds.
 /** @param {ShelfItem} it */
 function binBtn(it) {
   /** @type {ReturnType<typeof setTimeout> | 0} */
@@ -148,7 +165,6 @@ function keepOpen(el, it) {
   el.open = shelfOpenIds.has(it.id);
   el.addEventListener("toggle", () => { if (el.open) shelfOpenIds.add(it.id); else shelfOpenIds.delete(it.id); });
 }
-// A card's text, filled when it is first open.
 /** @param {HTMLDetailsElement} el @param {HTMLElement} body @param {ShelfItem} it */
 async function fillCard(el, body, it) {
   if (!el.open || body.innerHTML) return;
@@ -187,7 +203,6 @@ function copyBtn(it) {
 }
 /** @param {ShelfItem} it */
 const liveCard = (it) => shelfCard(it, copyBtn(it), ...docActs(it), ...mainAct(it));
-// A folder's name box: Enter or leaving it saves, Escape drops the change.
 /** @param {ShelfItem} f */
 function renameBox(f) {
   const name = h("input", { class: "shelfname", value: f.title || "Folder", hidden: "", "aria-label": "Folder name" });
@@ -233,7 +248,6 @@ function trashBox(trash) {
   return can;
 }
 
-// ---- Deck files (AGENTS, Skills) ----
 const deckFilesOpen = new Set(readJson("deck-files-open", /** @type {string[]} */ ([])));
 /** @type {SkillList | null} */
 let deckSkills = null;
@@ -264,7 +278,7 @@ async function openSkillFile(path) {
     void readFull({ id, kind: "doc", title: path.replace(/^@notes\//, ""), text });
   } catch (e) { toast(errText(e)); }
 }
-/** @param {string} path @param {string} f the file's path in its folder @param {string} title */
+/** @param {string} path @param {string} f @param {string} title */
 const fileRow = (path, f, title) => h("button", { type: "button", class: "dfile", title, onclick: () => void openSkillFile(path) },
   h("span", { class: "dfdir" }, f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : ""), f.split("/").pop());
 /** @param {Node[]} rows @param {string} none @param {string} unread */
@@ -273,7 +287,6 @@ function deckRows(rows, none, unread) {
   if (deckSkills.error) return [h("div", { class: "dnone" }, unread)];
   return rows.length ? rows : [h("div", { class: "dnone" }, none)];
 }
-// The AGENTS or Skills fold: the folder, its rows, or why there are none.
 /** @param {{ key: string; label: string; path?: string; rows: Node[]; none: string; unread: string }} f */
 const deckList = ({ key, label, path, rows, none, unread }) => deckFold(key, "dsub",
   [h("span", { class: "dfoldname" }, label), h("span", { class: "dcount" }, deckSkills ? String(rows.length) : "")],
@@ -307,12 +320,17 @@ function renderDeckFiles() {
   $("#deckfiles").replaceChildren(deckFold("deck", "deckarea", [h("span", { class: "dglyph", "aria-hidden": "true" }), h("span", { class: "dtitle" }, "Deck files"), reload], deckLists(deckSkills)));
 }
 
-// ---- Skill shelf (#skillshelf, PC Chat view): drag a skill into either chat to insert /skill, double-click to view & edit ----
-let skillShelfOpen = readKey("deck-skill-shelf") === "open";
+let skillShelfOpen = wide.matches && readKey("deck-skill-shelf") === "open";
+/** @param {boolean} open */
+function setSkillShelfOpen(open) {
+  skillShelfOpen = open;
+  if (wide.matches) writeKey("deck-skill-shelf", open ? "open" : "shut");
+  renderSkillShelf();
+  S.fit?.fit();
+}
 /** @type {Set<string>} */
 const skillShelfExpanded = new Set();
 let skillShelfQuery = "";
-// The setting once there is one, else the skills the host lists as off.
 const disabledSkillsSet = () => new Set(Array.isArray(S.prefs.disabled_skills) ? S.prefs.disabled_skills
   : (deckSkills?.skills ?? []).filter((x) => x.disabled).map((x) => x.name));
 /** @param {string} name @param {boolean} disable */
@@ -333,7 +351,11 @@ function skillContextMenu(e, s, path) {
   popMenu(e.clientX, e.clientY, (item) => [
     off ? null : item(`Insert /${s.name} into chat`, () => insertSkillIntoChat(s.name, "main")),
     side ? item(`Insert /${s.name} into side chat`, () => insertSkillIntoChat(s.name, "chat2")) : null,
-    item("Open & edit", () => (wide.matches ? openSkillReview(path) : openSkillFile(path))),
+    item("Open & edit", () => {
+      if (wide.matches) return openSkillReview(path);
+      setSkillShelfOpen(false);
+      return openSkillFile(path);
+    }),
     item(off ? "Enable" : "Disable", () => toggleSkillDisabled(s.name, !off)),
   ]);
 }
@@ -342,6 +364,11 @@ const SKILL_HINT = "double-click to view & edit, right-click for menu";
 const skillFileBtn = (s, f) => h("button", {
   type: "button", class: "skfile", "data-skill": s.name, "data-path": `${s.name}/${f}`,
   title: `${s.name}/${f}\nDrag to a chat to insert /${s.name}, ${SKILL_HINT}`,
+  onclick: () => {
+    if (wide.matches) return;
+    setSkillShelfOpen(false);
+    void openSkillFile(`${s.name}/${f}`);
+  },
   ondblclick: (/** @type {MouseEvent} */ e) => { e.preventDefault(); void openSkillReview(`${s.name}/${f}`); },
   oncontextmenu: (/** @type {MouseEvent} */ e) => skillContextMenu(e, s, `${s.name}/${f}`),
 }, f);
@@ -360,6 +387,11 @@ function skillItem(s, off, q) {
   const files = s.files, mainPath = skillMain(s);
   const isOpen = skillShelfExpanded.has(s.name) || (!!q && files.some((f) => f.toLowerCase().includes(q)));
   const row = h("div", { class: "skrow", "data-skill": s.name, "data-path": mainPath, title: skillTitle(s, off),
+    onclick: (/** @type {MouseEvent} */ e) => {
+      if (wide.matches || closestEl(e.target, ".sktog")) return;
+      insertSkillIntoChat(s.name, "main");
+      setSkillShelfOpen(false);
+    },
     ondblclick: (/** @type {MouseEvent} */ e) => {
       if (closestEl(e.target, ".sktog")) return;
       e.preventDefault();
@@ -390,12 +422,8 @@ function renderSkillShelf() {
   listEl.replaceChildren(...(matched.length ? matched.map((s) => skillItem(s, off.has(s.name), q))
     : [skEmpty(all.length ? "No matching skills" : "No skills (DECK_SKILLS)")]));
 }
-$("#skillshelfhead").addEventListener("click", () => {
-  skillShelfOpen = !skillShelfOpen;
-  writeKey("deck-skill-shelf", skillShelfOpen ? "open" : "shut");
-  renderSkillShelf();
-  S.fit?.fit();
-});
+$("#skillshelfhead").addEventListener("click", () => setSkillShelfOpen(!skillShelfOpen));
+wide.addEventListener("change", () => { if (!wide.matches && skillShelfOpen) setSkillShelfOpen(false); });
 $("#skillshelfreload").addEventListener("click", () => {
   deckSkills = null;
   void loadDeckFiles();
@@ -405,7 +433,6 @@ $("#skillshelfq").addEventListener("input", () => {
   renderSkillShelf();
 });
 
-// ---- dragging a shelf row or a skill ----
 const clearDropMarks = () => document.querySelectorAll(".drop-before, .drop-after, .drop-into, .drop-end, .dropchat")
   .forEach((x) => x.classList.remove("drop-before", "drop-after", "drop-into", "drop-end", "dropchat"));
 /** @template T @param {Element} el @param {string} cls @param {T} drop @returns {T} */
@@ -413,7 +440,6 @@ function mark(el, cls, drop) {
   el.classList.add(cls);
   return drop;
 }
-// A drag starts on a hold (touch) or a move (mouse), so a hold then a move starts it twice: the ghost is only moved.
 /** @param {{ el: HTMLElement; ghost: HTMLElement }} st */
 function beginDrag(st) {
   st.el.classList.add("dragging");
@@ -466,7 +492,6 @@ startPointerDrag($("#skillshelflist"), {
 });
 renderSkillShelf();
 
-// The shelf row under the pointer that the dragged row can go by; a folder only goes by top-level rows.
 /** @param {Element | null} under @param {HTMLElement} dragged */
 function shelfTargetEl(under, dragged) {
   const t = closestEl(under, "#shelflist details[data-id]");
@@ -488,7 +513,6 @@ function shelfDropAt(dragged, x, y) {
   if (under?.closest("#term.chat") && !under.closest("#shelf")) return mark($("#term"), "dropchat", { k: "chat" });
   return under ? placeAt(dragged, under, y) : null;
 }
-// Beside or into a shelf row, or the list's end.
 /** @param {HTMLElement} dragged @param {Element} under @param {number} y @returns {MoveDrop | null} */
 function placeAt(dragged, under, y) {
   const t = shelfTargetEl(under, dragged), dragFolder = dragged.classList.contains("shelffolder");
@@ -500,7 +524,6 @@ function placeAt(dragged, under, y) {
   return mark($("#shelflist"), "drop-end", { k: "end" });
 }
 
-// The shelf as rows: top-level items, a folder with its items.
 /** @returns {ShelfNode[]} */
 function shelfTree() {
   const folders = new Set(shelfLive.filter((x) => x.kind === "folder").map((x) => x.id));
@@ -516,7 +539,6 @@ function takeNode(top, id) {
   }
   return null;
 }
-// Into a row that is not a folder makes a new folder of the two; gives the folder made.
 /** @param {ShelfNode[]} top @param {number} ti @param {ShelfNode} node @param {Zone} zone @returns {ShelfItem | null} */
 function placeTop(top, ti, node, zone) {
   const t = top[ti];
@@ -527,7 +549,6 @@ function placeTop(top, ti, node, zone) {
   top.splice(ti, 1, { x: f, kids: [t.x, node.x] });
   return f;
 }
-// Beside a row in a folder; a folder does not go into another.
 /** @param {ShelfNode[]} top @param {ShelfNode} node @param {string} targetId @param {Zone} zone */
 function placeInFolder(top, node, targetId, zone) {
   const p = top.find((n) => n.kids?.some((c) => c.id === targetId));
@@ -618,19 +639,34 @@ $("#shelfhead").onclick = () => {
   $("#shelf").classList.toggle("shut", !shelfOpen);
   if (shelfOpen) void loadShelf();
 };
-// On a phone the open shelf shuts on a tap outside it or on its empty space, not just after a drag, nor as the reader's list.
 const shelfShuts = () => shelfOpen && !(S.pane.k === "review" && S.pane.shelf) && Date.now() - shelfDragEnd >= 500;
 $("#shelf").addEventListener("click", (e) => {
   if (wide.matches || !shelfShuts()) return;
   if (e.target === $("#shelf") || e.target === $("#shelflist")) $("#shelfhead").click();
 });
+$("#skillshelf").addEventListener("click", (e) => {
+  if (wide.matches || $("#skillshelf").hidden || !skillShelfOpen) return;
+  if (e.target === $("#skillshelf") || e.target === $("#skillshelflist")) setSkillShelfOpen(false);
+});
+/** @param {EventTarget | null} target */
+function shutDrawersOutside(target) {
+  /** @type {[boolean, string, () => void][]} */
+  const drawers = [
+    [padOpen, "#padcol", () => $("#padhead").click()],
+    [shelfShuts(), "#shelf", () => $("#shelfhead").click()],
+    [!$("#skillshelf").hidden && skillShelfOpen, "#skillshelf", () => setSkillShelfOpen(false)],
+  ];
+  let closed = false;
+  for (const [open, sel, close] of drawers) {
+    if (!open || closestEl(target, sel)) continue;
+    close();
+    closed = true;
+  }
+  return closed;
+}
 document.addEventListener("click", (e) => {
   if (wide.matches || closestEl(e.target, "dialog, #tabmenu, .fullread")) return;
-  const padShut = padOpen && !closestEl(e.target, "#padcol");
-  const shelfShut = shelfShuts() && !closestEl(e.target, "#shelf");
-  if (padShut) $("#padhead").click();
-  if (shelfShut) $("#shelfhead").click();
-  if (padShut || shelfShut) { e.preventDefault(); e.stopPropagation(); }
+  if (shutDrawersOutside(e.target)) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.chatView) void loadShelf(); });
 $("#shelfagents").onchange = () => void saveSetting({ shelfagents: $("#shelfagents").checked });
@@ -656,7 +692,6 @@ function metaBox(it) {
     h("dl", { class: "shelfmetafull" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 
-// ---- documents ----
 /** @param {File} f */
 const isPdf = (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -680,7 +715,7 @@ async function addDoc(file) {
   try {
     return await api("PUT", `/api/shelf/${it.id}/file?name=${encodeURIComponent(file.name)}&type=${encodeURIComponent(docType(file))}`, data);
   } catch (e) {
-    await api("DELETE", `/api/shelf/${it.id}?forever=1`).catch(() => undefined); // the error below says what failed
+    await api("DELETE", `/api/shelf/${it.id}?forever=1`).catch(() => undefined);
     throw e;
   }
 }
@@ -700,8 +735,6 @@ async function addPickedFiles() {
 }
 $("#docfile").onchange = () => void addPickedFiles();
 $("#shelffile").onclick = () => $("#docfile").click();
-// + Note: a new empty Markdown document on the shelf, opened to write in: the reader's editor on a wide screen, a full
-// screen editor on a phone (user 2026-12-11: "Let me add item to the shelf, Right now it does not open a text editor")
 const noteTitle = () => {
   const d = new Date(), p = (/** @type {number} */ n) => String(n).padStart(2, "0");
   return `Note ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.md`;
@@ -724,7 +757,6 @@ const projBar = h("div", { class: "projbar", hidden: "" });
 const chatProject = () => (chatShell ? S.sessions.find((x) => x.name === S.attached)?.project || "" : "");
 /** @param {ShelfItem} it @param {string} project */
 const setMain = (it, project) => api("POST", `/api/shelf/${it.id}/main`, { project }).then(loadShelf, (err) => toast(errText(err)));
-// The chat's project's main page: the newest link marked "Main for" it.
 function renderProjBar() {
   const p = chatProject();
   const it = p ? shelfLive.filter((x) => x.kind === "link" && x.main && x.project === p).sort((a, b) => (b.main ?? 0) - (a.main ?? 0))[0] : undefined;
@@ -763,7 +795,6 @@ async function readFull(it) {
   const box = h("div", { class: "fullread" }, h("div", { class: "fullhead" }, h("span", {}, docTitle(it)), edit, close), pre);
   document.body.append(box);
 }
-// A text document's full-screen editor (phones; the reader's editor on a wide screen): Save (or Ctrl+S) keeps it
 /** @param {ShelfItem} it */
 function writeFull(it) {
   const ta = h("textarea", { class: "doceditor fulledit", spellcheck: "true", "aria-label": `Edit ${docTitle(it)}` });
@@ -808,7 +839,6 @@ const base64Of = (blob) => new Promise((ok, bad) => {
   rd.onerror = () => bad(rd.error ?? new Error("can't read the file"));
   rd.readAsDataURL(blob);
 });
-// Documents/Deck in the phone app, else a browser download; gives where it went ("" for a download).
 /** @param {Blob} blob @param {string} name */
 async function saveFile(blob, name) {
   const fs = window.Capacitor?.Plugins.Filesystem;
@@ -822,7 +852,6 @@ async function saveFile(blob, name) {
   return "";
 }
 
-// ---- the board: structured responsive card dashboard (side split pane on PC, full view on phone) ----
 /** @type {BoardCard[]} */
 let boardCards = [];
 let boardTick = 0, boardStamp = "", boardFilter = "all", boardLoadSeq = 0;
@@ -835,14 +864,11 @@ const boardVisible = () => S.view === "board" || (S.view === "term" && S.pane.k 
 const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
 /** @type {Record<BoardKind, string>} */
 const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
-// "note" is every card that is not an alert or a status.
 /** @param {BoardCard} c @param {string} f */
 const matchesFilter = (c, f) => f === "all" || (f === "note" ? c.kind !== "alert" && c.kind !== "status" : c.kind === f);
 const boardCardsStamp = () => JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted ? 1 : 0, c.kind, c.title, c.text, c.url])]);
 /** @param {number} n */
 const countText = (n) => (n > 99 ? "99+" : String(n));
-// A card removed or restored here keeps that state until the host's list agrees (another host's copy may answer
-// first), for at most BOARD_SETTLE_MS after the host said yes; a refused change lets go at once.
 /** @param {string} id @param {number} deleted */
 function holdBoardDelete(id, deleted) {
   const entry = { deleted, until: Infinity };
@@ -872,7 +898,6 @@ function showNewCount(open) {
   $("#boardnew").hidden = !fresh || open;
   $("#boardnew").textContent = countText(fresh);
 }
-// Shut, the board is asked every fifth time.
 async function loadBoard(now = false) {
   const open = boardVisible();
   if (!now && !open && boardTick++ % 5) return;
@@ -909,7 +934,6 @@ function renderBoard() {
   $("#boardcards").replaceChildren(...shown.map(boardCard));
   markCutCards();
 }
-// a card with more text than fits fades at its end (a click reads it all); the pane's width changes what fits
 function markCutCards() {
   for (const t of document.querySelectorAll("#boardcards .boardtext")) t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2);
 }
@@ -918,7 +942,6 @@ for (const b of filterBtns) {
   b.dataset.label = b.textContent?.trim();
   b.onclick = () => { boardFilter = b.dataset.f ?? "all"; boardStamp = ""; renderBoard(); };
 }
-// Removes (deleted: the time) or restores (0) a card at once; the host's answer settles it.
 /** @param {BoardCard} c @param {number} deleted */
 async function setCardDeleted(c, deleted) {
   const done = holdBoardDelete(c.id, deleted);
@@ -954,7 +977,6 @@ function mdDiv(text) {
   d.innerHTML = markdown(text);
   return d;
 }
-// A note's text: a click (not on a link or a selection) reads it whole.
 /** @param {BoardCard} c @param {string} text */
 function noteText(c, text) {
   const d = mdDiv(text);
@@ -990,7 +1012,6 @@ function cardBody(c) {
     case "note": case "status": case "alert": return [head, c.text ? noteText(c, c.text) : null];
   }
 }
-// Who posted it: a button that opens the session, while it is there.
 /** @param {BoardCard} c */
 function cardFoot(c) {
   const from = cardFrom(c);
@@ -1025,7 +1046,6 @@ $("#boardadd").onclick = () => {
   $("#boardnew-dlg").showModal(); setBoardType(boardType);
 };
 $("#boardfcancel").onclick = () => $("#boardnew-dlg").close();
-// A list's items are its lines, trimmed, without blank ones.
 function newCard() {
   const kind = boardType, title = $("#boardftitle").value, text = $("#boardftext").value;
   if (kind === "link") return { kind, title, url: $("#boardfurl").value.trim() };
@@ -1040,4 +1060,4 @@ async function postCard() {
 }
 $("#boardform").onsubmit = (e) => { e.preventDefault(); void postCard(); };
 
-export { DOCX, addDoc, downloadItem, fullItem, loadBoard, loadShelf, projBar, renderProjBar, saveFile, saveTurn, shelfLive, shelfOpen, shortPath };
+export { DOCX, addDoc, copyTurn, downloadItem, fullItem, loadBoard, loadShelf, projBar, renderProjBar, saveFile, saveTurn, shelfLive, shelfOpen, shortPath };

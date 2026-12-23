@@ -1,5 +1,3 @@
-"""The column pushed, not polled (deck/api/sessions.py): one listing of this host's sessions for every page, a socket
-that sends the whole column when any of it changes, and other hosts' lists pushed in with the host key."""
 import asyncio
 import json
 
@@ -24,7 +22,7 @@ async def client(aiohttp_client, tmp_path, monkeypatch):
 
     def fake_list():
         calls["n"] += 1
-        return [dict(s, activity=calls["n"]) for s in state["list"]]  # activity moves each time: not a change
+        return [dict(s, activity=calls["n"]) for s in state["list"]]
     monkeypatch.setattr(sessions, "list_sessions", fake_list)
     c = await aiohttp_client(server.make_app())
     c.state, c.calls = state, calls
@@ -39,7 +37,7 @@ async def test_one_listing_serves_every_page(client):
     before = client.calls["n"]
     for _ in range(20):
         assert [s["name"] for s in await (await client.get("/api/sessions")).json()] == ["deck-a"]
-    assert client.calls["n"] - before < 5  # the requests read the listing; they do not each list the sessions
+    assert client.calls["n"] - before < 5
 
 
 async def test_the_socket_sends_the_column_now_and_again_only_on_a_change(client):
@@ -47,7 +45,7 @@ async def test_the_socket_sends_the_column_now_and_again_only_on_a_change(client
     first = await next_column(ws)
     here = next(h for h in first["hosts"] if h["name"] == "here")
     assert [s["name"] for s in here["sessions"]] == ["deck-a"]
-    with pytest.raises(TimeoutError):  # activity moving is no change: nothing more is sent
+    with pytest.raises(TimeoutError):
         await next_column(ws, 0.4)
     client.state["list"] = [{"name": "deck-a", "deck": True}, {"name": "deck-b", "deck": True}]
     got = await next_column(ws)
@@ -58,7 +56,7 @@ async def test_the_socket_sends_the_column_now_and_again_only_on_a_change(client
 async def test_another_hosts_push_reaches_the_open_pages(client):
     ws = await client.ws_connect("/api/sessions/stream")
     await next_column(ws)
-    assert (await client.post("/api/sessions/peer", json={"host": "there", "sessions": []})).status == 403  # host key only
+    assert (await client.post("/api/sessions/peer", json={"host": "there", "sessions": []})).status == 403
     r = await client.post("/api/sessions/peer", json={"host": "there", "sessions": [{"name": "deck-x", "deck": True}]},
                           headers=HOST)
     assert r.status == 200
@@ -66,12 +64,12 @@ async def test_another_hosts_push_reaches_the_open_pages(client):
     there = next(h for h in got["hosts"] if h["name"] == "there")
     assert there["online"] is True and [s["name"] for s in there["sessions"]] == ["deck-x"]
     r = await client.post("/api/sessions/peer", json={"host": "nobody", "sessions": []}, headers=HOST)
-    assert r.status == 404  # only this site's hosts
+    assert r.status == 404
     await ws.close()
 
 
 async def test_a_session_change_shows_at_once_not_at_the_next_tick(client, monkeypatch):
-    monkeypatch.setattr(live, "LIST_EVERY", 30)  # only a poke can list again within this test
+    monkeypatch.setattr(live, "LIST_EVERY", 30)
     await asyncio.sleep(0.1)
     ws = await client.ws_connect("/api/sessions/stream")
     await next_column(ws)

@@ -1,4 +1,3 @@
-"""The Settings sheet: choices, defaults, declarative field validation, recent folders, and inventory hosts."""
 import copy
 import itertools
 import math
@@ -17,7 +16,7 @@ _SETTINGS_CACHE: store.FileCache[dict[str, Any]] = store.FileCache()
 _INV_CACHE: store.FileCache[dict[str, dict[str, Any]]] = store.FileCache()
 
 RETIRED = ("look", "textterm", "pcsession2", "pidurable", "crop", "chat", "openrouter", "start",
-           "brain", "describe", "describer")
+           "brain", "describe", "describer", "agentlast")
 SAMPLING: dict[str, tuple[float, float]] = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000)}
 SAMPLING_AGENTS = ("plan", "build")
 CHOICES: dict[str, tuple[str, ...]] = {
@@ -34,13 +33,15 @@ STATUS_ITEMS = ("model", "context", "limits", "cost", "mode", "other", "folder",
 STATUS_DEFAULTS = ["model", "context", "limits", "cost", "mode", "other"]
 MODEL_LEVELS = ("weak", "medium", "big")
 DEFAULTS: dict[str, Any] = {
-    "agent": "claude", "agentlast": False, "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
+    "agent": "claude", "modellast": False, "agentpick": True, "folder": "", "yolo": False, "hosting": True, "debug": False,
     "theme": "system", "palette": "default", "font": 13, "pcfont": 13, "ui": 100, "pcui": 100, "uitext": 100,
     "pcuitext": 100, "composer": True, "statusbar": True, "statusitems": list(STATUS_DEFAULTS), "statusfmt": "",
     "shelfnew": "bottom", "shelfagents": False, "sessionagents": False, "chattools": True, "thinkopen": False,
-    "notesopen": False, "chatjump": True, "readernote": True, "sendmode": "queue", "padfullshut": False,
-    "git_checkpoints": False, "acp_command": "", "stt_model": "auto", "disabled_skills": [],
+    "notesopen": False, "chatjump": True, "readernote": True, "sendmode": "queue", "padfullshut": False, "mobileui": False,
+    "git_checkpoints": False, "acp_command": "", "stt_model": "auto", "disabled_skills": [], "recent_models": [],
 }
+MAX_RECENT_MODELS = 12
+EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$", re.I)
 _HEX_COLOR = re.compile(r"#[0-9a-f]{6}")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 _STT_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}")
@@ -50,10 +51,29 @@ def _known_layout(lay: Any) -> dict[str, Any]:
     return {k: v for k, v in cast(dict[str, Any], lay).items() if k in LAYOUT_KEYS} if isinstance(lay, dict) else {}
 
 
+def _read_settings(p: Path) -> dict[str, Any]:
+    return {k: v for k, v in store.read_dict(p).items() if k not in RETIRED}
+
+
+def _value(key: str, default: Any) -> Any:
+    """One setting without copying the whole file, unless settings() has been replaced."""
+    s = (settings() if settings is not _DEFAULT_SETTINGS
+         else _SETTINGS_CACHE.get(config.settings_path(), _read_settings))
+    return s.get(key, DEFAULTS.get(key, default))
+
+
+def flag(key: str, default: bool = False) -> bool:
+    return bool(_value(key, default))
+
+
+def scalar(key: str, default: str = "") -> str:
+    return str(_value(key, default) or "")
+
+
 def settings() -> dict[str, Any]:
-    """All settings with defaults filled in."""
-    s: dict[str, Any] = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hostnames": {}, "plugins": {},
-                         "disabled_skills": [], "model_levels": {}, **load_settings()}
+    s: dict[str, Any] = {**DEFAULTS, "alias": "", "led": "", "pad": [], "hidekeys": [], "hidemobiletabs": [],
+                         "hidemobilebar": [], "hostnames": {}, "plugins": {}, "disabled_skills": [],
+                         "model_levels": {}, **load_settings()}
     if "layout" in s:
         s["layout"] = _known_layout(s["layout"])
     if isinstance(s.get("layouts"), list):
@@ -62,16 +82,15 @@ def settings() -> dict[str, Any]:
     return s
 
 
+_DEFAULT_SETTINGS = settings
+
+
 def default_folder() -> str:
     return os.path.expanduser(str(load_settings().get("folder") or config.WORK))
 
 
 def load_settings() -> dict[str, Any]:
-    """This Deck's settings as saved; {} before anything was saved."""
-    def _read(p: Path) -> dict[str, Any]:
-        raw = store.read_json(p, {})
-        return {k: v for k, v in cast(dict[str, Any], raw).items() if k not in RETIRED} if isinstance(raw, dict) else {}
-    return _SETTINGS_CACHE.get(config.settings_path(), _read, clone=copy.deepcopy)
+    return _SETTINGS_CACHE.get(config.settings_path(), _read_settings, clone=copy.deepcopy)
 
 
 def _num(v: Any, *, as_float: bool = False) -> int | float:
@@ -102,8 +121,6 @@ def clean_sizes(raw: Any) -> dict[str, int]:
     except (TypeError, ValueError):
         raise ValueError("layout sizes must be numbers") from None
 
-
-# ---- declarative field table ----
 
 type FieldValidator = Callable[[dict[str, Any], Any], Any]
 
@@ -221,8 +238,9 @@ def _merge_effort(cur: dict[str, Any], v: Any) -> dict[str, str]:
         efforts = sp.efforts if (sp := agents.spec(kind)) else ()
         if not efforts or level not in ("", *efforts):
             raise ValueError(f"{kind} effort must be one of {efforts}")
-        eff[kind] = str(level) if level else eff.pop(kind, "")
-        if not level:
+        if level:
+            eff[kind] = str(level)
+        else:
             eff.pop(kind, None)
     return eff
 
@@ -266,6 +284,22 @@ def _clean_model_level(level: str, raw_e: Any) -> dict[str, str] | None:
         if not efforts or effort not in efforts:
             raise ValueError(f"{level} {agent} effort must be one of {efforts}")
     return {"agent": agent, **({"model": model} if model else {}), **({"effort": effort} if effort else {})}
+
+
+def _merge_workflow_hosts(cur: dict[str, Any], v: Any) -> dict[str, str]:
+    if not isinstance(v, dict):
+        raise ValueError("workflow_hosts must map workflow ids to Deck hosts")
+    merged = dict(cur.get("workflow_hosts") or {})
+    for key, host in cast(dict[str, Any], v).items():
+        if not re.fullmatch(r"[\w.-]{1,160}", key):
+            raise ValueError("Invalid workflow id")
+        if host is None or host == "":
+            merged.pop(key, None)
+        elif isinstance(host, str) and host in inventory():
+            merged[key] = host
+        else:
+            raise ValueError("Unknown workflow host")
+    return merged
 
 
 def _merge_model_levels(cur: dict[str, Any], v: Any) -> dict[str, dict[str, str]]:
@@ -343,9 +377,73 @@ def _merge_plugins(cur: dict[str, Any], v: Any) -> dict[str, dict[str, bool]]:
     return pmap
 
 
+def _recent_key(agent: str, model: str) -> tuple[str, str]:
+    low = model.lower()
+    if agent == "agy":
+        low = EFFORT_SUFFIX_RE.sub("", low)
+    return (agent, low)
+
+
+def _valid_recent_model(agent: str, model: str) -> bool:
+    if agent not in agents.AGENTS or not agents.valid_model(agent, model):
+        return False
+    return agent != "opencode" or ("/" in model and all(model.split("/", 1)))
+
+
+def _recent_models(_c: dict[str, Any], v: Any) -> list[dict[str, str]]:
+    if not isinstance(v, list):
+        raise ValueError("recent_models must be a list of {p, m} objects")
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in cast(list[Any], v):
+        if not isinstance(item, dict):
+            continue
+        ed = cast(dict[str, Any], item)
+        p, m = str(ed.get("p") or "").strip(), str(ed.get("m") or "").strip()
+        if not _valid_recent_model(p, m):
+            continue
+        key = _recent_key(p, m)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"p": p, "m": m})
+        if len(out) >= MAX_RECENT_MODELS:
+            break
+    return out
+
+
+def _prepend_recent(cur: Any, agent: str, model: str) -> list[dict[str, str]]:
+    items = _recent_models({}, cur if isinstance(cur, list) else [])
+    key = _recent_key(agent, model)
+    return [{"p": agent, "m": model}, *(x for x in items if _recent_key(x["p"], x["m"]) != key)][:MAX_RECENT_MODELS]
+
+
+def _valid_effort(agent: str, effort: str) -> bool:
+    sp = agents.spec(agent)
+    return bool(sp and sp.efforts and effort in sp.efforts)
+
+
+def _apply_last_model(s: dict[str, Any], agent: str, model: str = "", effort: str = "") -> None:
+    if not s.get("modellast"):
+        return
+    s["agent"] = agent
+    if model:
+        models: dict[str, str] = dict(s.get("model") or {})
+        models[agent] = model
+        s["model"] = models
+    if effort and _valid_effort(agent, effort):
+        effs: dict[str, str] = dict(s.get("effort") or {})
+        effs[agent] = effort
+        s["effort"] = effs
+    elif agent == "agy" and model and (m := EFFORT_SUFFIX_RE.search(model)):
+        effs = dict(s.get("effort") or {})
+        effs["agy"] = m.group(1).lower()
+        s["effort"] = effs
+
+
 _BOOLS = ("yolo", "debug", "hosting", "chatjump", "readernote", "chattools", "thinkopen", "notesopen", "shelfagents",
           "sessionagents", "composer", "padfullshut", "statusbar", "git_checkpoints", "scriptshut", "agentpick",
-          "agentlast", "scripts")
+          "modellast", "scripts", "mobileui")
 FIELDS: dict[str, FieldValidator] = {
     **{k: (lambda _c, v: bool(v)) for k in _BOOLS},
     "agent": _choice("agent", lambda: agents.AGENTS),
@@ -358,9 +456,12 @@ FIELDS: dict[str, FieldValidator] = {
     "hostshut": _str_list(80, 50, "hostshut must be a list of host names"),
     "tabs": _str_list(80, 200, "tabs must be a list of session names"),
     "statusitems": _subset("statusitems", STATUS_ITEMS), "hidekeys": _subset("hidekeys", QUICK_KEYS, ordered=True),
-    "disabled_skills": _disabled_skills, "layout": lambda _c, v: clean_layout(v),
+    "hidemobiletabs": _str_list(40, 40, "hidemobiletabs must be a list of tab ids"),
+    "hidemobilebar": _str_list(40, 40, "hidemobilebar must be a list of bar button ids"),
+    "disabled_skills": _disabled_skills, "recent_models": _recent_models, "layout": lambda _c, v: clean_layout(v),
     "layouts": _layouts, "tabfolders": _tabfolders, "hostnames": _merge_hostnames,
     "effort": _merge_effort, "model": _merge_model, "model_levels": _merge_model_levels,
+    "workflow_hosts": _merge_workflow_hosts,
     "sampling": _merge_sampling, "plugins": _merge_plugins,
     "font": _int_range(10, 36, "font"), "pcfont": _int_range(10, 36, "font"),
     "ui": _int_range(75, 150, "UI size"), "pcui": _int_range(75, 150, "UI size"),
@@ -368,20 +469,55 @@ FIELDS: dict[str, FieldValidator] = {
 }
 
 
+def _write_settings_locked(s: dict[str, Any], *, sync: bool) -> dict[str, Any]:
+    cleaned = {k: v for k, v in s.items() if k not in RETIRED
+               and (v not in ("", [], {}, None) or k == "statusitems") and DEFAULTS.get(k, object()) != v}
+    p = config.settings_path()
+    store.write_json(p, cleaned, indent=2)
+    _SETTINGS_CACHE.set(p, cleaned, clone=copy.deepcopy)
+    if sync:
+        site.note_write("settings.json")
+    return cleaned
+
+
+def _group_session(s: dict[str, Any], group: Any) -> None:
+    """Append under the settings lock so simultaneous launches keep sibling tabs."""
+    if not isinstance(group, dict):
+        raise ValueError("group_session requires parent and child tabs")
+    parent, child = group.get("parent"), group.get("child")
+    for tab in (parent, child):
+        if not isinstance(tab, str) or len(tab) > 120 or not re.fullmatch(r"[^/]+/[^/]+", tab):
+            raise ValueError("expected host/session")
+    folders = _tabfolders(s, s.get("tabfolders") or [])
+    if any(child in f["tabs"] for f in folders):
+        return
+    folder = next((f for f in folders if parent in f["tabs"]), None)
+    if folder is None:
+        if len(folders) >= 50:
+            raise ValueError("session folder limit reached")
+        folder = {"id": store.new_id(), "title": group.get("title") or "Agent sessions",
+                  "open": True, "tabs": [parent]}
+        folders.append(folder)
+    if len(folder["tabs"]) >= 200:
+        raise ValueError("session folder full")
+    folder["tabs"].append(child)
+    s["tabfolders"] = _tabfolders(s, folders)
+
+
 def save_settings(raw: dict[str, Any]) -> dict[str, Any]:
-    """Update only the fields given; an empty alias/led/pad clears that field."""
     with _lock:
         s = load_settings()
+        if "group_session" in raw:
+            _group_session(s, raw["group_session"])
+        prev_models = dict(s.get("model") or {})
         for key, validator in FIELDS.items():
             if key in raw:
                 s[key] = validator(s, raw[key])
-        s = {k: v for k, v in s.items() if k not in RETIRED
-             and (v not in ("", [], {}, None) or k == "statusitems") and DEFAULTS.get(k, object()) != v}
-        p = config.settings_path()
-        store.write_json(p, s, indent=2)
-        _SETTINGS_CACHE.set(p, s, clone=copy.deepcopy)
-        if any(k not in site.PER_NODE for k in raw):
-            site.note_write("settings.json")
+        if "model" in raw and "recent_models" not in raw and isinstance(raw["model"], dict):
+            for kind, model in cast(dict[str, Any], raw["model"]).items():
+                if isinstance(model, str) and model and model != prev_models.get(kind) and _valid_recent_model(kind, model):
+                    s["recent_models"] = _prepend_recent(s.get("recent_models"), kind, model)
+        s = _write_settings_locked(s, sync=any(k not in site.PER_NODE for k in raw))
         if "disabled_skills" in raw:
             try:
                 skills.apply_disabled()
@@ -390,13 +526,33 @@ def save_settings(raw: dict[str, Any]) -> dict[str, Any]:
         return s
 
 
-# ---- this Deck's hosts ----
+def record_model_use(agent: str, model: str = "", *, effort: str = "", set_default: bool = True) -> dict[str, Any]:
+    with _lock:
+        s = load_settings()
+        clean_model = model.strip()
+        clean_effort = effort.strip().lower()
+        valid_model = bool(clean_model) and _valid_recent_model(agent, clean_model)
+        valid_effort = bool(clean_effort) and _valid_effort(agent, clean_effort)
+        if valid_model or valid_effort:
+            before = copy.deepcopy(s)
+            if valid_model:
+                s["recent_models"] = _prepend_recent(s.get("recent_models"), agent, clean_model)
+            if set_default:
+                _apply_last_model(s, agent, clean_model if valid_model else "", clean_effort if valid_effort else "")
+            if s != before:
+                s = _write_settings_locked(s, sync=True)
+        return {
+            "agent": s.get("agent", DEFAULTS["agent"]),
+            "model": dict(s.get("model") or {}),
+            "effort": dict(s.get("effort") or {}),
+            "recent_models": list(s.get("recent_models") or []),
+        }
+
 
 LED_PALETTE = ["#ff4f12", "#31d158", "#3d8bff", "#b26bff", "#ffc21a", "#22c7b8", "#ff5c8a"]
 
 
 def inventory() -> dict[str, dict[str, Any]]:
-    """The machine notes inventory's Deck hosts (inventory.toml entries with deck_url), by name."""
     def _read(p: Path) -> dict[str, dict[str, Any]]:
         try:
             with open(p, "rb") as f:
@@ -409,7 +565,6 @@ def inventory() -> dict[str, dict[str, Any]]:
 
 
 def hosts() -> dict[str, Any]:
-    """Hosts that run Deck, from the machine notes inventory (inventory.toml entries with deck_url)."""
     decks = inventory()
     taken = {str(h["led"]).lower() for h in decks.values() if h.get("led")}
     spare = itertools.cycle([c for c in LED_PALETTE if c not in taken] + LED_PALETTE)
@@ -439,33 +594,56 @@ def hosts() -> dict[str, Any]:
 
 
 def peers() -> list[dict[str, Any]]:
-    """The other hosts in hosts()."""
     return [h for h in hosts()["hosts"] if not h["current"]]
 
 
 def peer_url(h: dict[str, Any], path: str) -> str:
-    """path on host h's Deck (path starts with /)."""
     return str(h["url"]).rstrip("/") + path
 
 
-# ---- folders: the ask sheet's chips ----
+def _read_recent() -> list[str]:
+    raw = store.read_json(config.recent_path(), [])
+    return [str(r) for r in cast(list[Any], raw)] if isinstance(raw, list) else []
+
 
 def remember_folder(cwd: str) -> None:
     with _lock:
-        raw = store.read_json(config.recent_path(), [])
-        recent = [str(r) for r in cast(list[Any], raw)] if isinstance(raw, list) else []
+        recent = _read_recent()
         store.write_json(config.recent_path(), [cwd, *(r for r in recent if r != cwd)][:8],
                          indent=None, trailing_newline=False)
 
 
+def _folder_roots() -> list[Path]:
+    roots = [config.HOME / "Desktop" / "projects", config.HOME / "projects", Path(config.WORK)]
+    out: list[Path] = []
+    seen: set[str] = set()
+    for r in roots:
+        try:
+            key = os.path.normcase(str(r.resolve()))
+        except OSError:
+            continue
+        if key not in seen and r.is_dir():
+            seen.add(key)
+            out.append(r)
+    return out
+
+
 def folders() -> dict[str, Any]:
-    """Folder chips for the ask sheet: default, recently used, and projects under WORK."""
-    raw = store.read_json(config.recent_path(), [])
-    recent = [str(r) for r in cast(list[Any], raw)] if isinstance(raw, list) else []
-    try:
-        projects = sorted(e.path for e in os.scandir(config.WORK) if e.is_dir() and not e.name.startswith("."))
-    except FileNotFoundError:
-        projects = []
+    recent = _read_recent()
+    projects: list[str] = []
+    seen: set[str] = set()
+    for root in _folder_roots():
+        try:
+            entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith(".") or e.name.endswith("-worktrees") or not e.is_dir():
+                continue
+            key = os.path.normcase(os.path.normpath(e.path))
+            if key not in seen:
+                seen.add(key)
+                projects.append(config.shorten_home(e.path))
     return {"default": config.shorten_home(default_folder()),
             "recent": [config.shorten_home(r) for r in recent if os.path.isdir(os.path.expanduser(r))],
-            "projects": [config.shorten_home(p) for p in projects]}
+            "projects": projects}

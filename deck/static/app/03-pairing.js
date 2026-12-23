@@ -1,5 +1,4 @@
 // @ts-check
-// ---- pairing: this device must be paired before it may use the Deck ----
 import { $, api, confirmTwice, errText, h, hostRow, onEvent, renderList, since, toast } from "./01-core.js";
 
 /** @typedef {{ enforced: boolean; local: boolean; device: { id: string; name: string } | null; pending: boolean }} Me */
@@ -49,7 +48,6 @@ const deviceName = (ua) => {
   if (/iPhone|iPad/.test(ua)) return "iPhone";
   return /Android/.test(ua) ? "Android phone" : "Browser";
 };
-// The phone app's link: over iroh when the code carries this host's key, else by this page's address.
 /** @param {URLSearchParams} q @param {string} code */
 function appLink(q, code) {
   const rawIroh = q.get("iroh") || "", enc = encodeURIComponent;
@@ -78,7 +76,6 @@ if (!pairFromHash()) {
   });
 }
 
-// Settings → General → More → Devices: list, remove, and pair a new device (QR + approve).
 async function renderDevices() {
   const list = /** @type {Device[]} */ (await api("GET", "/api/devices").catch(() => []));
   /** @param {number | null} t */

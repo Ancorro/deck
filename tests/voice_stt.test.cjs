@@ -15,7 +15,6 @@ test('09-composer.js connects directly to /ws/transcribe with ?model= and never 
   assert.match(js, /new AC\(\{ sampleRate: 16000 \}\)/);
 });
 
-
 test('index.html voice model options clearly display model size and streaming type', () => {
   const html = read('deck/static/index.html');
   const sel = html.slice(html.indexOf('<select name="stt_model"'), html.indexOf('</select>', html.indexOf('<select name="stt_model"')));
@@ -33,5 +32,13 @@ test('deck/api/app.py registers transcribe before terminal so /ws/transcribe is 
   const mods = m[1].split(',').map((s) => s.trim());
   assert.ok(mods.indexOf('transcribe') >= 0 && mods.indexOf('terminal') >= 0);
   assert.ok(mods.indexOf('transcribe') < mods.indexOf('terminal'), 'transcribe must precede terminal');
+});
+
+test('phone app does not silently auto-download the voice model on load and Settings surfaces download errors', () => {
+  const composer = read('deck/static/app/09-composer.js');
+  const settings = read('deck/static/app/13-settings.js');
+  assert.doesNotMatch(composer, /ensureAppVoiceModel|downloadModel\(/);
+  assert.match(settings, /plug\.downloadModel\(\{ baseUrl: `\$\{location\.origin\}\/api\/transcribe\/model-file\/` \}\)/);
+  assert.match(settings, /toast\(errText\(e\)\)/);
 });
 

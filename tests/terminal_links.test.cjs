@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Links in the terminal are clickable (user 2026-10-24: "make links in terminal clickable").
 const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
 const term = fs.readFileSync(path.join(__dirname, '../deck/static/app/06-terminal.js'), 'utf8');
 
@@ -15,5 +14,5 @@ test('the web-links addon loads after xterm.js, pinned and with an integrity has
 
 test('a terminal link opens like a chat link: the Web pane when open, else a tab', () => {
   assert.match(term, /term\.loadAddon\(new WebLinksAddon\.WebLinksAddon\(\(ev, url\) => \{ ev\.preventDefault\(\); void openLink\(url\); \}\)\)/);
-  assert.match(term, /if \(typeof WebLinksAddon !== "undefined"\)/); // a blocked CDN leaves the terminal working
+  assert.match(term, /if \(typeof WebLinksAddon !== "undefined"\)/);
 });

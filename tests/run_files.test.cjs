@@ -4,8 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// A script key hands files to the device that pressed it (user 2026-11-23: "it should try to go to the client machine,
-// (drive if cant)"): the key's window saves each offered file once, then tells Deck, which the script waits for.
 const pad = fs.readFileSync(path.join(__dirname, '../deck/static/app/04-pad.js'), 'utf8');
 
 test("the key's window downloads once and keeps a local save button after acknowledgement", async () => {

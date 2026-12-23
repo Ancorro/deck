@@ -1,4 +1,3 @@
-"""Authenticated external Web view probe and sandboxed HTML proxy for framing-restricted pages."""
 from __future__ import annotations
 
 import asyncio
@@ -46,22 +45,17 @@ def _is_blocked_hostname(hostname: str) -> bool:
 
 
 class _PinnedResolver(AbstractResolver):
-    """Pins aiohttp connections strictly to pre-validated public IPs (prevents DNS rebinding)."""
-
     def __init__(self, entries: list[ResolveResult]) -> None:
         self._entries = entries
 
     async def resolve(self, host: str, port: int = 0,
                       family: socket.AddressFamily = socket.AF_UNSPEC) -> list[ResolveResult]:
         hl = host.lower()
-        hits = [cast(ResolveResult, {**e, "port": port or e["port"]})
-                for e in self._entries if e["hostname"].lower() == hl and family in (socket.AF_UNSPEC, 0, e["family"])]
-        if not hits:
-            hits = [cast(ResolveResult, {**e, "port": port or e["port"]})
-                    for e in self._entries if e["hostname"].lower() == hl]
-        if not hits:
+        named = [e for e in self._entries if e["hostname"].lower() == hl]
+        if not named:
             raise OSError(f"host resolution mismatch for {host}")
-        return hits
+        hits = [e for e in named if family in (socket.AF_UNSPEC, e["family"])] or named
+        return [cast(ResolveResult, {**e, "port": port or e["port"]}) for e in hits]
 
     async def close(self) -> None:
         return None
@@ -105,7 +99,6 @@ async def _resolve_public_host(hostname: str, target_port: int) -> list[ResolveR
 
 
 async def _validate_external_url(raw_url: str) -> tuple[str, list[ResolveResult]]:
-    """Validate an external http(s) URL against SSRF rules and resolve public IP addresses."""
     url = str(raw_url or "").strip()
     if not url:
         raise ValueError("url is required")
@@ -132,7 +125,6 @@ def _header_values(headers: Any, name: str) -> list[str]:
 
 
 def framing_blocked(headers: Any) -> tuple[bool, str]:
-    """Return (blocked, reason) when X-Frame-Options or CSP frame-ancestors prevents foreign framing."""
     for raw in _header_values(headers, "X-Frame-Options"):
         if raw.strip():
             return True, "x-frame-options"
@@ -210,7 +202,6 @@ def _nav_script_bytes(base_url: str) -> bytes:
 
 
 def rewrite_proxy_html(body: bytes, final_url: str) -> bytes:
-    """Strip page-level framing/CSP meta tags and inject resolved <base> + link-navigation bridge."""
     cleaned = _META_POLICY_RE.sub(b"", body)
     base_url = final_url
     if bm := _BASE_RE.search(cleaned):

@@ -1,44 +1,37 @@
 // @ts-check
-// ---- the message box and its tools: slash keys and menus, Harness, Move host, Send, dictation,
-// drafts, and the shelf items attached to the next message ----
 import {
-  $, AGENT_NAME, AGENT_TYPES, AGENTS, api, clearSessionPatch, copyText, getDraft, h, HOME_HOST, hostBase, hostOf,
-  hostRow, isDraft, patchSession, poll, readJson, realName, renderList, S, toast, uiZoom, upsertSession, wide, writeJson,
+  $, AGENT_NAME, AGENT_TYPES, AGENTS, api, clearSessionPatch, copyText, errText, getDraft, h, HOME_HOST, hostBase,
+  hostOf, hostRow, isDraft, patchSession, poll, readJson, realName, renderList, S, toast, uiZoom,
+  upsertSession, wide, writeJson,
 } from "./01-core.js";
 import { syncToolbarVisibility } from "./02-prefs.js";
-import { loadTabTrash, materializeDraft } from "./05-tabs.js";
-import { VIA, say } from "./06-terminal.js";
+import { loadTabTrash, materializeDraft, startAgent } from "./05-tabs.js";
+import { VIA, openSession, say } from "./06-terminal.js";
 import {
-  chatShell, dismissOpenBtw, hasOpenBtw, mainPane, parseContextPct, queueChatPayload, renderDraftStatus, reopenBtw,
-  sendWaitingNow, setOptimisticWorking, setSendNowNext, sidePane, statusInfo, syncChat2HasText,
+  ATTACHED, chatShell, dismissOpenBtw, hasOpenBtw, mainPane, parseContextPct, queueChatPayload, renderDraftStatus,
+  reopenBtw, sendConnected, sendWaitingNow, setOptimisticWorking, setSendNowNext, sidePane, splitAttached, statusInfo,
+  stripMentionNote, syncChat2HasText,
 } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
-import { hostLabel, hostList, loadHosts, saveSetting } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, recordModelUse } from "./13-settings.js";
 
-// The terminal's send: the main socket, else the main chat's outbox (06-terminal.js, untyped there).
-const sayTo = /** @type {(d: string, extra?: { now: boolean } | null) => boolean} */ (say);
 /** @typedef {import("./07-chat.js").ChatPane} ChatPane */
 /** @typedef {import("./07-chat.js").StatusInfo} StatusInfo */
-/** @typedef {{ key: ComposerKey; pane: ChatPane; name: string | null; view: ChatView | null; pop: HTMLElement | null;
- *   msgbar: HTMLElement | null; bar: HTMLElement | null; upfile: HTMLInputElement | null }} ComposerCtx */
+/** @typedef {{ key: ComposerKey; pane: ChatPane; name: string | null; view: ChatView | null; pop: HTMLElement | null; msgbar: HTMLElement | null; bar: HTMLElement | null; upfile: HTMLInputElement | null }} ComposerCtx */
 
-// The two message boxes: main Chat and split chat. Everything that differs between them is here.
 const PANES = {
   main: { pop: "#msgmenu", msgbar: "#msgbar", bar: "#agentbar", upfile: "#upfile", ring: "#statusring", upbtn: "#upbtn",
-    box: "#msg", slash: "#slashmenu", form: "#say", mic: "#mic", attach: "#attach" },
+    folderbtn: "#folderbtn", box: "#msg", slash: "#slashmenu", form: "#say", mic: "#mic", attach: "#attach" },
   chat2: { pop: "#chat2msgmenu", msgbar: "#chat2say .msgbar", bar: "#chat2bar", upfile: "#chat2upfile", ring: "#chat2statusring",
-    upbtn: "#chat2upbtn", box: "#chat2msg", slash: "#chat2slashmenu", form: "#chat2say", mic: "#chat2mic", attach: "#chat2attach" },
+    upbtn: "#chat2upbtn", folderbtn: "#chat2folderbtn", box: "#chat2msg", slash: "#chat2slashmenu", form: "#chat2say", mic: "#chat2mic", attach: "#chat2attach" },
 };
 /** @type {ComposerKey[]} */
 const COMPOSER_KEYS = ["main", "chat2"];
 const msgBox = /** @type {HTMLTextAreaElement} */ ($("#msg"));
 const harnessEl = /** @type {HTMLElement} */ ($("#harness"));
 
-/** @param {unknown} err */
-const errText = (err) => (err instanceof Error ? err.message : String(err));
-// A Deck route's JSON answer, in the shape that route sends (deck/api); not checked field by field.
 /** @template T @param {string} method @param {string} path @param {unknown} [body] @returns {Promise<T>} */
 const apiAs = (method, path, body) => /** @type {Promise<T>} */ (api(method, path, body));
 
@@ -51,11 +44,10 @@ function paneCtx(key) {
 /** @param {HTMLElement} btn */
 const ctxFromBtn = (btn) => paneCtx(btn.closest("#chat2say") ? "chat2" : "main");
 
-// The main chat's session when it is a draft not yet started.
 const mainDraft = () => (S.chatView && S.attached && isDraft(S.attached) ? S.attached : null);
 /** @param {ComposerCtx} c @param {string} text */
 function sendToCtx(c, text) {
-  if (c.key === "main") { const d = mainDraft(); return d ? sendDraftCommand(d, text) : sayTo(text); }
+  if (c.key === "main") { const d = mainDraft(); return d ? sendDraftCommand(d, text) : say(text); }
   const target = c.name, v = c.view;
   if (!target || !v) return false;
   if (isDraft(target)) return sendDraftCommand(target, text, { view: v });
@@ -92,7 +84,7 @@ function onCmdKey(k) {
   if (inChat2 || (k.closest(".msgbar") && chatShell)) { toggleCmdMenu(k, paneCtx(inChat2 ? "chat2" : "main")); return; }
   const draft = mainDraft();
   if (draft) { if (!sendDraftCommand(draft, cmd)) toast("Chat not connected yet"); return; }
-  if (!sayTo(cmd)) toast("Terminal not connected yet");
+  if (!say(cmd)) toast("Terminal not connected yet");
 }
 /** @param {HTMLElement} k @param {ComposerCtx} c */
 function toggleCmdMenu(k, c) {
@@ -105,7 +97,6 @@ for (const k of document.querySelectorAll("#harness button[data-cmd], .msgbar bu
   key.onclick = () => onCmdKey(key);
 }
 
-// ---- model catalog: /api/models per host, kept in memory and localStorage ----
 /** @typedef {{ at: number; providers: Provider[] }} ProviderEntry */
 /** @type {Map<string, ProviderEntry>} */
 const providerCache = new Map();
@@ -164,6 +155,61 @@ function loadFavModels() {
 const saveFavModels = (set) => writeJson(FAV_MODELS_KEY, [...set]);
 /** @param {Set<string>} set @param {string} key */
 function toggleSet(set, key) { if (set.has(key)) set.delete(key); else set.add(key); }
+/** @typedef {{ p: string; m: string }} RecentModel */
+const MAX_RECENT_MODELS = 5;
+const MODEL_CMD_RE = /^\/model\s+([A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,255})\s*$/i;
+const EFFORT_CMD_RE = /^\/(?:effort|thinking)\s+([a-z]+)\s*$/i;
+const EFFORT_TOKEN_RE = /\b(off|minimal|low|medium|high|xhigh|max)\b/i;
+const MODEL_EFFORT_RE = /-(low|medium|high|xhigh|max|ultra)$/i;
+/** @param {string | undefined} type @param {string} value */
+function parseEffortOption(type, value) {
+  const allowed = AGENTS.find((a) => a.id === type)?.effort || [];
+  if (!allowed.length) return "";
+  const raw = String(value || "").trim().toLowerCase();
+  if (allowed.includes(raw)) return raw;
+  const tok = EFFORT_TOKEN_RE.exec(raw)?.[1]?.toLowerCase() || "";
+  return allowed.includes(tok) ? tok : "";
+}
+/** @param {ModelGroup} entry @param {string} modelId */
+function matchEntryModel(entry, modelId) {
+  const lower = modelId.toLowerCase();
+  if (entry.variants) return entry.variants.some((v) => v.model.toLowerCase() === lower);
+  return entry.model.toLowerCase() === lower;
+}
+/** @param {Provider} prov @param {string} modelId */
+function recordRecentModel(prov, modelId) {
+  if (!prov.id || !modelId) return;
+  const matched = groupProviderModels(prov.models).find((e) => matchEntryModel(e, modelId));
+  const lower = modelId.toLowerCase();
+  const drop = (/** @type {RecentModel} */ x) => x.p === prov.id
+    && (matched ? matchEntryModel(matched, x.m) : x.m.toLowerCase() === lower);
+  void recordModelUse(prov.id, modelId, drop);
+}
+/** @param {string} target @param {string} type @param {string} raw */
+function cachedModel(target, type, raw) {
+  const prov = getCachedProviders(hostBase(hostOf(target)))?.providers.find((p) => p.id === type);
+  const lower = raw.toLowerCase();
+  const model = prov?.models?.find((m) => (m.model || "").toLowerCase() === lower)?.model;
+  return prov && model ? { prov, model } : null;
+}
+/** @param {string | null} target @param {string} text */
+function recordTypedModel(target, text) {
+  if (!target) return;
+  const trimmed = text.trim();
+  const sess = S.sessions.find((x) => x.name === target);
+  if (!sess?.type || !AGENT_TYPES.includes(sess.type)) return;
+  const em = EFFORT_CMD_RE.exec(trimmed);
+  if (em) {
+    const eff = parseEffortOption(sess.type, em[1]);
+    if (eff) void recordEffortUse(sess.type, eff);
+    return;
+  }
+  const match = MODEL_CMD_RE.exec(trimmed);
+  if (!match) return;
+  const hit = cachedModel(target, sess.type, match[1]);
+  if (hit) recordRecentModel(hit.prov, hit.model);
+  else void recordModelUse(sess.type, match[1]);
+}
 /** @param {string} markup */
 function svgEl(markup) {
   const wrap = document.createElement("span");
@@ -174,6 +220,7 @@ function svgEl(markup) {
 }
 /** @type {Record<string, string>} */
 const PROVIDER_ICONS = {
+  recent: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8v3.4l2.3 1.4"/></svg>',
   all: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1.1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1.1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1.1"/></svg>',
   claude: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"/></svg>',
   codex: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 2.2l5 2.9v5.8L8 13.8l-5-2.9V5.1L8 2.2z"/><circle cx="8" cy="8" r="2.1"/></svg>',
@@ -223,33 +270,40 @@ function cleanModelTitle(name) {
   return name.includes("/") ? name.split("/").slice(1).join("/") : name;
 }
 
-// ---- the model picker: providers down the side, grouped models with effort variants, favorites, search ----
-/** @typedef {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; curType: string; curModel: string; curEffort: string;
- *   providers: Provider[]; ordered: Provider[]; favs: Set<string>; tab: string; query: string; focus: number;
- *   expanded: Set<string>; rows: { el: HTMLElement; pick: () => void }[]; hidden: number;
- *   rail: HTMLElement; list: HTMLElement; foot: HTMLElement }} Picker */
+/** @typedef {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; curType: string; curModel: string; curEffort: string; providers: Provider[]; ordered: Provider[]; favs: Set<string>; tab: string; query: string; focus: number; expanded: Set<string>; rows: { el: HTMLElement; pick: () => void }[]; hidden: number; rail: HTMLElement; list: HTMLElement; foot: HTMLElement }} Picker */
 /** @param {HTMLElement | null} msgbar @param {string} cmd */
 const keyRaw = (msgbar, cmd) => /** @type {HTMLElement | null} */ (msgbar?.querySelector(`button[data-cmd="${cmd}"]`))?.dataset.raw || "";
 const SEARCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></svg>';
 
-/** @param {HTMLElement} btn @param {ComposerCtx} c */
-async function openModelPicker(btn, c) {
+/** @param {HTMLElement} btn */
+function resetPopLayers(btn) {
+  if (S.menuReq?.btn === btn) { closeMenu(); return false; }
   showHarness(false);
   closeAllPalettes();
   closeMenu();
+  return true;
+}
+
+/** @param {HTMLElement} btn @param {ComposerCtx} c */
+async function openModelPicker(btn, c) {
+  if (!resetPopLayers(btn)) return;
   const target = c.name, pop = c.pop;
   if (!target || !pop) { toast("No session open"); return; }
   const rid = `mp${Date.now()}`, at = hostBase(hostOf(target));
   claimMenu(btn, c, pop, { rid });
   pop.classList.add("mmpicker");
-  const cached = getCachedProviders(at);
   pop.hidden = false;
+  const cached = getCachedProviders(at);
   const providers = cached ? cached.providers : await loadProviders(at, pop);
   if (S.menuReq?.rid !== rid) return;
+  mountPicker({ rid, c, btn, at, target, pop, providers, cachedAt: cached ? cached.at : 0 });
+}
+/** @param {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; target: string; pop: HTMLElement; providers: Provider[] | null; cachedAt: number }} opt */
+function mountPicker({ rid, c, btn, at, target, pop, providers, cachedAt }) {
   if (!providers?.length) { pop.classList.remove("mmpicker"); openMenu(btn); return; }
   const pk = newPicker({ rid, c, btn, at, target, providers });
   showPicker(pk, pop);
-  if (cached && Date.now() - cached.at >= MODELS_CLIENT_TTL) void refreshStalePicker(pk);
+  if (cachedAt && Date.now() - cachedAt >= MODELS_CLIENT_TTL) void refreshStalePicker(pk);
 }
 /** @param {string} at @param {HTMLElement} pop */
 function loadProviders(at, pop) {
@@ -262,7 +316,7 @@ function newPicker({ rid, c, btn, at, target, providers }) {
   /** @type {Picker} */
   const pk = { rid, c, btn, at, curType: S.sessions.find((x) => x.name === target)?.type || "",
     curModel: (keyRaw(c.msgbar, "/model") || c.bar?.dataset.model || "").toLowerCase(),
-    curEffort: keyRaw(c.msgbar, "/effort").toLowerCase(), providers, ordered: [], favs: loadFavModels(), tab: "all",
+    curEffort: keyRaw(c.msgbar, "/effort").toLowerCase(), providers, ordered: [], favs: loadFavModels(), tab: "recent",
     query: "", focus: -1, expanded: new Set(), rows: [], hidden: 0,
     rail: h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" }), list: h("div", { class: "mplist" }),
     foot: h("div", { class: "mpfoot", hidden: "" }) };
@@ -305,16 +359,24 @@ async function refreshStalePicker(pk) {
 }
 /** @param {Picker} pk @param {KeyboardEvent} e */
 function pickerKey(pk, e) {
-  const n = pk.rows.length;
-  if (e.key === "ArrowDown" && n) { e.preventDefault(); pk.focus = (pk.focus + 1) % n; syncPickerFocus(pk); return; }
-  if (e.key === "ArrowUp" && n) { e.preventDefault(); pk.focus = pk.focus <= 0 ? n - 1 : pk.focus - 1; syncPickerFocus(pk); return; }
+  if (arrowFocus(pk, e)) return;
   const row = pk.rows[pk.focus];
-  if (e.key === "Enter" && pk.focus >= 0 && row) { e.preventDefault(); row.pick(); }
+  if (e.key === "Enter" && row) { e.preventDefault(); row.pick(); }
 }
-/** @param {Picker} pk */
-function syncPickerFocus(pk) {
-  pk.rows.forEach((r, i) => r.el.classList.toggle("kbd", i === pk.focus));
-  if (pk.focus >= 0) pk.rows[pk.focus]?.el.scrollIntoView({ block: "nearest" });
+/** @param {Picker | FolderPick} list */
+function syncRowFocus(list) {
+  if (list.focus >= list.rows.length) list.focus = list.rows.length - 1;
+  list.rows.forEach((r, i) => r.el.classList.toggle("kbd", i === list.focus));
+  if (list.focus >= 0) list.rows[list.focus]?.el.scrollIntoView({ block: "nearest" });
+}
+/** @param {Picker | FolderPick} list @param {KeyboardEvent} e */
+function arrowFocus(list, e) {
+  const n = list.rows.length;
+  if (!n || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return false;
+  e.preventDefault();
+  list.focus = (e.key === "ArrowDown" ? list.focus + 1 : (list.focus <= 0 ? n : list.focus) - 1) % n;
+  syncRowFocus(list);
+  return true;
 }
 /** @param {Picker} pk */
 function renderPicker(pk) {
@@ -323,8 +385,7 @@ function renderPicker(pk) {
   renderRail(pk);
   const nodes = pickerNodes(pk, pk.query.trim().toLowerCase());
   pk.list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching models")]));
-  if (pk.focus >= pk.rows.length) pk.focus = pk.rows.length - 1;
-  syncPickerFocus(pk);
+  syncRowFocus(pk);
   pk.foot.hidden = pk.hidden <= 0;
   if (pk.hidden > 0) pk.foot.textContent = `${pk.hidden} more — search to find`;
   placeMenu();
@@ -334,14 +395,19 @@ function renderRail(pk) {
   /** @param {string} id @param {string} cls @param {string} title @param {string} label */
   const tab = (id, cls, title, label) => h("button", { type: "button", class: `mprailbtn${cls}`, title, "aria-label": label,
     onclick: () => { pk.tab = id; pk.focus = -1; renderPicker(pk); } }, providerSvg(id));
-  pk.rail.replaceChildren(tab("all", pk.tab === "all" ? " on" : "", "All providers", "All providers"), ...pk.ordered.map((p) => {
-    const cur = p.id === pk.curType;
-    return tab(p.id, `${pk.tab === p.id ? " on" : ""}${cur ? " cur" : ""}`, `${p.name}${cur ? " (current)" : ""}`, p.name);
-  }));
+  pk.rail.replaceChildren(
+    tab("recent", pk.tab === "recent" ? " on" : "", "Recently used", "Recently used"),
+    tab("all", pk.tab === "all" ? " on" : "", "All providers", "All providers"),
+    ...pk.ordered.map((p) => {
+      const cur = p.id === pk.curType;
+      return tab(p.id, `${pk.tab === p.id ? " on" : ""}${cur ? " cur" : ""}`, `${p.name}${cur ? " (current)" : ""}`, p.name);
+    }),
+  );
 }
 /** @param {Picker} pk @param {string} q @returns {HTMLElement[]} */
 function pickerNodes(pk, q) {
   if (q) return searchNodes(pk, q);
+  if (pk.tab === "recent") return recentNodes(pk);
   if (pk.tab === "all") return [...favoriteNodes(pk), ...pk.ordered.flatMap((p) => providerGroup(pk, p))];
   const p = pk.ordered.find((x) => x.id === pk.tab);
   return p ? providerNodes(pk, p) : [];
@@ -361,7 +427,7 @@ const searchText = (p, e) => `${p.name} ${p.id} ${e.baseName} ${e.model} ${(e.va
 function searchNodes(pk, q) {
   const nodes = [];
   let shown = 0;
-  for (const p of pk.ordered.filter((x) => pk.tab === "all" || pk.tab === x.id)) {
+  for (const p of pk.ordered.filter((x) => pk.tab === "recent" || pk.tab === "all" || pk.tab === x.id)) {
     const matched = groupProviderModels(p.models).filter((e) => searchText(p, e).includes(q));
     if (!matched.length) continue;
     nodes.push(staticHead(p.name, h("span", { class: "mpgcount" }, String(matched.length))));
@@ -376,7 +442,39 @@ function searchNodes(pk, q) {
 function favoriteNodes(pk) {
   const favs = pk.ordered.flatMap((p) => groupProviderModels(p.models).filter((e) => pk.favs.has(favKey(pk, p, e))).map((e) => ({ p, e })));
   if (!favs.length) return [];
-  return [staticHead("Favorites"), ...favs.map(({ p, e }) => makeRow(pk, p, e, true))];
+  return [staticHead("Favorites"), ...favs.map(({ p, e }) => makeRow(pk, p, e, { showProvTag: true }))];
+}
+/** @param {Picker} pk @returns {{ p: Provider; e: ModelGroup; m?: string }[]} */
+function recentMatches(pk) {
+  const byId = new Map(pk.ordered.map((p) => [p.id, { p, groups: groupProviderModels(p.models) }]));
+  /** @type {{ p: Provider; e: ModelGroup; m?: string }[]} */
+  const items = [];
+  const seen = new Set();
+  for (const r of loadRecentModels()) {
+    const hit = byId.get(r.p);
+    if (!hit) continue;
+    const idx = hit.groups.findIndex((e) => matchEntryModel(e, r.m));
+    if (idx < 0) continue;
+    const key = `${hit.p.id}\0${idx}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ p: hit.p, e: hit.groups[idx], m: r.m });
+    if (items.length >= MAX_RECENT_MODELS) break;
+  }
+  if (items.length) return items;
+  const cur = byId.get(pk.curType);
+  const curEntry = cur?.groups.find((e) => isCurrentEntry(pk, cur.p, e));
+  return cur && curEntry ? [{ p: cur.p, e: curEntry }] : [];
+}
+/** @param {Picker} pk */
+function recentNodes(pk) {
+  const items = recentMatches(pk);
+  const body = items.length
+    ? items.map(({ p, e, m }) => makeRow(pk, p, e, { showProvTag: true, pickId: m }))
+    : [h("div", { class: "mmnote" }, "Models you pick appear here.")];
+  const more = h("button", { type: "button", class: "mpmore", onclick: () => { pk.tab = "all"; pk.focus = -1; renderPicker(pk); } },
+    "Browse all models ›");
+  return [staticHead("Recently used"), ...body, more];
 }
 /** @param {Picker} pk @param {Provider} p */
 const currentBadge = (pk, p) => (p.id === pk.curType ? h("span", { class: "mmbadge" }, "current") : "");
@@ -400,7 +498,6 @@ function providerNodes(pk, p) {
   if (grouped.length > 20) return vendorNodes(pk, p, grouped);
   return [staticHead(p.name, currentBadge(pk, p)), ...grouped.map((e) => makeRow(pk, p, e))];
 }
-// A long single-provider list (OpenCode) splits by vendor; the two biggest start open until the user shuts them ("!").
 /** @param {Picker} pk @param {Provider} p @param {ModelGroup[]} grouped */
 function vendorNodes(pk, p, grouped) {
   /** @type {Map<string, ModelGroup[]>} */
@@ -429,9 +526,13 @@ const normModel = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, ""
 function isCurrentEntry(pk, prov, entry) {
   if (prov.id !== pk.curType || !pk.curModel) return false;
   const target = normModel(pk.curModel);
+  if (!target || target === normModel(prov.id) || target === normModel(prov.name)) return false;
   if (normModel(entry.baseName) === target) return true;
   if (!entry.variants) return normModel(entry.model) === target;
-  return entry.variants.some((v) => normModel(v.model).startsWith(target));
+  return entry.variants.some((v) => {
+    const m = normModel(v.model);
+    return m === target || normModel(v.model.replace(MODEL_EFFORT_RE, "")) === target;
+  });
 }
 /** @param {Picker} pk @param {ModelGroup} entry */
 function defaultVariant(pk, entry) {
@@ -442,35 +543,45 @@ function defaultVariant(pk, entry) {
 }
 /** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry */
 const favKey = (pk, prov, entry) => `${prov.id}:${defaultVariant(pk, entry) || entry.baseName}`;
-/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {boolean} [showProvTag] */
-function makeRow(pk, prov, entry, showProvTag = false) {
-  const pickId = defaultVariant(pk, entry), key = favKey(pk, prov, entry), isFav = pk.favs.has(key);
+/** @param {Picker} pk @param {ModelGroup} entry @param {string} [preferred] */
+function resolvePickId(pk, entry, preferred) {
+  if (!preferred || !entry.variants) return defaultVariant(pk, entry);
+  const hit = entry.variants.find((v) => v.model.toLowerCase() === preferred.toLowerCase());
+  return hit ? hit.model : defaultVariant(pk, entry);
+}
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {{ showProvTag?: boolean; pickId?: string }} [opts] */
+function makeRow(pk, prov, entry, opts = {}) {
+  const pickId = resolvePickId(pk, entry, opts.pickId), key = favKey(pk, prov, entry), isFav = pk.favs.has(key);
   const active = isCurrentEntry(pk, prov, entry), favLabel = isFav ? "Remove favorite" : "Pin to favorites";
   const pick = () => pickModel(pk, prov, pickId);
   const row = h("div", { class: `mprow${active ? " active" : ""}`, "data-pick": "1" },
     h("button", { type: "button", class: "mprowmain", onclick: pick },
       providerSvg(prov.id),
       h("span", { class: "mpname" }, cleanModelTitle(entry.baseName)),
-      showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
+      opts.showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
       active ? h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓") : ""),
-    entry.variants ? effortButtons(pk, prov, entry, active) : "",
+    entry.variants ? effortButtons(pk, prov, entry, { active, pickId: opts.pickId }) : "",
     h("button", { type: "button", class: `mpstar${isFav ? " on" : ""}`, title: favLabel, "aria-label": favLabel,
       onclick: (/** @type {Event} */ e) => { e.stopPropagation(); toggleSet(pk.favs, key); saveFavModels(pk.favs); renderPicker(pk); },
     }, isFav ? "★" : "☆"));
   pk.rows.push({ el: row, pick });
   return row;
 }
-/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {boolean} active */
-function effortButtons(pk, prov, { baseName, variants }, active) {
+/** @param {Picker} pk @param {Provider} prov @param {ModelGroup} entry @param {{ active: boolean; pickId?: string }} opts */
+function effortButtons(pk, prov, { baseName, variants }, { active, pickId = "" }) {
+  const savedLow = pickId.toLowerCase();
   return h("span", { class: "mpefforts" }, ...(variants || []).map((v) => {
     const on = active && (pk.curEffort === v.effort || pk.curModel === v.model.toLowerCase());
-    return h("button", { type: "button", class: `mpeff${on ? " on" : ""}`, title: `${baseName} (${v.effort})`,
+    const saved = Boolean(!active && savedLow && v.model.toLowerCase() === savedLow);
+    return h("button", { type: "button", class: `mpeff${on ? " on" : ""}${saved ? " saved" : ""}`,
+      title: `${baseName} (${v.effort})${saved ? " — recent" : ""}`,
       onclick: (/** @type {Event} */ e) => { e.stopPropagation(); pickModel(pk, prov, v.model); },
     }, EFFORT_SHORT[v.effort] || v.effort[0].toUpperCase());
   }));
 }
 /** @param {Picker} pk @param {Provider} prov @param {string} modelId */
 function pickModel(pk, prov, modelId) {
+  recordRecentModel(prov, modelId);
   closeMenu();
   const c = paneCtx(pk.c.key), target = c.name;
   if (target && isDraft(target)) { pickDraftModel(target, prov, modelId, pk.curType); return; }
@@ -486,16 +597,19 @@ function draftLabel(d, prov) {
   if (!d?.computer) return base;
   return prov.id === "claude" ? "Computer" : `Computer (${base})`;
 }
-/** @param {string} type */
-const rememberLastAgent = (type) => {
-  if (S.prefs.agentlast && type && type !== S.prefs.agent) void saveSetting({ agent: type });
-};
 /** @param {string} target @param {Provider} prov @param {string} modelId @param {string} curType */
 function pickDraftModel(target, prov, modelId, curType) {
   const label = draftLabel(getDraft(target), prov);
-  patchSession(target, { type: prov.id, model: modelId || "", label, ...(prov.id !== curType ? { effort: "" } : {}) });
-  rememberLastAgent(prov.id);
+  patchSession(target, {
+    type: prov.id, model: modelId || "", label,
+    ...(prov.id !== curType || MODEL_EFFORT_RE.test(modelId) ? { effort: "" } : {}),
+  });
   renderDraftStatus(target);
+}
+/** @param {Provider} prov */
+function recordDefaultModel(prov) {
+  const model = S.prefs.model?.[prov.id] || "";
+  if (model) void recordModelUse(prov.id, model);
 }
 /** @param {ComposerCtx} c @param {string} target @param {Provider} prov @param {string} modelId */
 async function swapAgent(c, target, prov, modelId) {
@@ -509,7 +623,7 @@ async function swapAgent(c, target, prov, modelId) {
     const res = await apiAs("POST", `${hostBase(host)}/api/sessions/${encodeURIComponent(realName(target))}/swap`, { agent: prov.id, model: modelId });
     clearSessionPatch(target);
     if (res.row) upsertSession(res.row, host);
-    rememberLastAgent(prov.id);
+    if (!modelId) recordDefaultModel(prov);
   } catch (err) {
     clearSessionPatch(target);
     if (prevStatus) showPaneStatus(c.pane, target, prevStatus);
@@ -524,7 +638,6 @@ function showPaneStatus(pane, target, ev) {
   pane.renderStatus(ev);
 }
 
-// ---- popovers under the message box: context ring, attach, split chat's ⋯ ----
 /** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop @param {{ rid: string } & Partial<MenuReq>} fields */
 function claimMenu(btn, c, pop, fields) {
   /** @type {MenuReq} */
@@ -560,10 +673,7 @@ function statusRows(info, effortRaw) {
 }
 /** @param {HTMLElement} btn @param {ComposerCtx} c */
 function openStatusPopover(btn, c) {
-  if (S.menuReq?.btn === btn) { closeMenu(); return; }
-  showHarness(false);
-  closeAllPalettes();
-  closeMenu();
+  if (!resetPopLayers(btn)) return;
   const info = statusInfo(c.view), pop = c.pop;
   if (!info || !pop) return;
   claimMenu(btn, c, pop, { rid: `st${Date.now()}` });
@@ -574,14 +684,10 @@ function openStatusPopover(btn, c) {
   placeMenu();
 }
 
-/** @typedef {{ c: ComposerCtx; target: string; rid: string; pop: HTMLElement; open: boolean; loading: boolean; query: string;
- *   wrap: HTMLElement; search: HTMLInputElement; list: HTMLElement; badge: HTMLElement }} ShelfPick */
+/** @typedef {{ c: ComposerCtx; target: string; rid: string; pop: HTMLElement; open: boolean; loading: boolean; query: string; wrap: HTMLElement; search: HTMLInputElement; list: HTMLElement; badge: HTMLElement }} ShelfPick */
 /** @param {HTMLElement} btn @param {ComposerCtx} c */
 function openAttachPicker(btn, c) {
-  if (S.menuReq?.btn === btn) { closeMenu(); return; }
-  showHarness(false);
-  closeAllPalettes();
-  closeMenu();
+  if (!resetPopLayers(btn)) return;
   const target = c.name, pop = c.pop;
   if (!target || !pop) return;
   const rid = `ap${Date.now()}`;
@@ -640,10 +746,7 @@ function renderShelfPick(sp) {
 const canMoveHost = (s) => Boolean(s?.chat && AGENT_TYPES.includes(s.type) && s.type !== "agy");
 /** @param {HTMLElement} btn */
 function openChat2Harness(btn) {
-  if (S.menuReq?.btn === btn) { closeMenu(); return; }
-  showHarness(false);
-  closeAllPalettes();
-  closeMenu();
+  if (!resetPopLayers(btn)) return;
   const c = paneCtx("chat2"), target = c.name, pop = c.pop;
   if (!target || !pop) return;
   claimMenu(btn, c, pop, { rid: `h2${Date.now()}` });
@@ -656,6 +759,7 @@ function openChat2Harness(btn) {
     item("New", () => sendOrToast(c, "/new")),
     ...(cur?.type === "opencode" ? [item("Sampling", () => void openSamplingFor(target))] : []),
     item("Project", () => openProjectFor(target)),
+    ...(cur?.type === "codex" ? [item("Fork chat", () => void forkChat(target))] : []),
     item("Restart", () => void restartSession(target)),
     item("Copy text", () => void copySessionText(target)),
     ...(canMoveHost(cur) ? [item("Move host", () => void openMoveHostFor(target))] : []),
@@ -663,7 +767,6 @@ function openChat2Harness(btn) {
   pop.hidden = false;
   placeMenu();
 }
-// Resume's list opens under the ⋯ button, as if it came from a Resume key there.
 /** @param {HTMLElement} btn */
 function resumeAnchor(btn) {
   const b = h("button", { type: "button" });
@@ -672,14 +775,158 @@ function resumeAnchor(btn) {
   return b;
 }
 for (const key of COMPOSER_KEYS) {
-  const ring = $(PANES[key].ring), up = $(PANES[key].upbtn);
+  const ring = $(PANES[key].ring), up = $(PANES[key].upbtn), fb = $(PANES[key].folderbtn);
   ring?.addEventListener("click", () => openStatusPopover(ring, paneCtx(key)));
   up?.addEventListener("click", () => openAttachPicker(up, paneCtx(key)));
+  fb?.addEventListener("click", () => openFolderPicker(fb, paneCtx(key)));
 }
 const chat2Harness = $("#chat2harnessbtn");
 chat2Harness?.addEventListener("click", () => openChat2Harness(chat2Harness));
 
-// ---- option menus the agent answers (/model, /effort, /mode, /resume...), cached per host, agent and key ----
+/** @typedef {{ default: string; recent: string[]; projects: string[] }} HostFolders */
+/** @typedef {{ rid: string; c: ComposerCtx; target: string; draft: boolean; cur: string; folders: HostFolders; query: string; focus: number; rows: { el: HTMLElement; pick: () => void }[]; list: HTMLElement }} FolderPick */
+/** @type {Map<string, HostFolders>} */
+const folderCache = new Map();
+/** @param {string} p */
+const pathLeaf = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+/** @param {string} p */
+const pathDir = (p) => {
+  const clean = p.replace(/[\\/]+$/, "");
+  const i = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  return i > 0 ? clean.slice(0, i) : "";
+};
+/** @param {string} at @returns {Promise<HostFolders>} */
+async function fetchHostFolders(at) {
+  const res = /** @type {Partial<HostFolders>} */ (await api("GET", `${at}/api/folders`));
+  const out = {
+    default: String(res.default || "~/work"),
+    recent: Array.isArray(res.recent) ? res.recent.map(String) : [],
+    projects: Array.isArray(res.projects) ? res.projects.map(String) : [],
+  };
+  folderCache.set(at, out);
+  return out;
+}
+/** @param {FolderPick} fp @param {string} path */
+async function pickFolderPath(fp, path) {
+  const v = path.trim();
+  if (!v) return;
+  closeMenu();
+  if (fp.draft) {
+    patchSession(fp.target, { cwd: v, folder: v });
+    renderDraftStatus(fp.target);
+    return;
+  }
+  try {
+    await api("PUT", `/api/sessions/${encodeURIComponent(fp.target)}/project`, { folder: v });
+    toast(`Folder: ${pathLeaf(v)}`);
+    void poll();
+  } catch (err) { toast(errText(err)); }
+}
+/** @param {FolderPick} fp @param {string} path */
+function startInFolder(fp, path) {
+  const cur = S.sessions.find((x) => x.name === fp.target);
+  closeMenu();
+  startAgent({
+    type: cur?.type && AGENT_TYPES.includes(cur.type) ? cur.type : S.prefs.agent,
+    host: hostOf(fp.target),
+    cwd: path,
+    pane: fp.c.key === "chat2" ? "chat2" : "",
+  });
+}
+/** @param {FolderPick} fp @param {string} path @param {string} [label] */
+function folderRowEl(fp, path, label = "") {
+  const active = fp.cur.toLowerCase() === path.toLowerCase();
+  const main = h("button", { type: "button", class: "mmitem", title: path, onclick: () => void pickFolderPath(fp, path) },
+    h("span", { class: "mmitemname" }, label || pathLeaf(path)),
+    h("span", { class: "mmitemsub" }, pathDir(path) || path));
+  const row = h("div", { class: `fprow${active ? " active" : ""}` }, main,
+    fp.draft ? "" : h("button", { type: "button", class: "fpnew", title: `New chat in ${path}`, onclick: () => startInFolder(fp, path) }, "+ New"));
+  fp.rows.push({ el: row, pick: () => void pickFolderPath(fp, path) });
+  return row;
+}
+/** @param {FolderPick} fp @param {string} title @param {string[]} paths @returns {HTMLElement[]} */
+function folderSection(fp, title, paths) {
+  if (!paths.length) return [];
+  return [h("div", { class: "mmgroup" }, title), ...paths.map((p) => folderRowEl(fp, p))];
+}
+/** @param {FolderPick} fp @param {string} q */
+function folderNodes(fp, q) {
+  const f = fp.folders, match = (/** @type {string} */ p) => !q || p.toLowerCase().includes(q);
+  const top = [...new Set([f.default, ...f.recent].filter(Boolean))].filter(match);
+  const topSet = new Set(top.map((p) => p.toLowerCase()));
+  const projs = f.projects.filter((p) => !topSet.has(p.toLowerCase()) && match(p)).slice(0, q ? 40 : 25);
+  const nodes = [...folderSection(fp, "Recent & default", top), ...folderSection(fp, "Projects", projs)];
+  if (q && /^([~/]|[A-Za-z]:[\\/])/.test(fp.query.trim()) && !topSet.has(q) && !projs.some((p) => p.toLowerCase() === q)) {
+    nodes.unshift(folderRowEl(fp, fp.query.trim(), `Use ${fp.query.trim()}`));
+  }
+  return nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching folders — type a full path")];
+}
+/** @param {FolderPick} fp */
+function renderFolderPicker(fp) {
+  fp.rows = [];
+  fp.list.replaceChildren(...folderNodes(fp, fp.query.trim().toLowerCase()));
+  syncRowFocus(fp);
+  placeMenu();
+}
+/** @param {FolderPick} fp @param {KeyboardEvent} e */
+function folderKey(fp, e) {
+  if (arrowFocus(fp, e) || e.key !== "Enter") return;
+  e.preventDefault();
+  const row = fp.rows[fp.focus] || fp.rows[0];
+  if (row) row.pick();
+  else if (fp.query.trim()) void pickFolderPath(fp, fp.query.trim());
+}
+/** @param {FolderPick} fp @param {HTMLElement} pop */
+function showFolderPicker(fp, pop) {
+  const search = h("input", { class: "mmsearch", type: "search", placeholder: "Filter projects or enter path…", autocomplete: "off" });
+  search.oninput = () => { fp.query = search.value; fp.focus = fp.query.trim() ? 0 : -1; renderFolderPicker(fp); };
+  search.onkeydown = (e) => folderKey(fp, e);
+  const wtBox = h("input", { type: "checkbox" });
+  wtBox.checked = Boolean(getDraft(fp.target)?.worktree);
+  wtBox.onchange = () => { patchSession(fp.target, { worktree: wtBox.checked }); renderDraftStatus(fp.target); };
+  const wtRow = fp.draft ? h("label", { class: "fpwt" }, wtBox, "Start in a new Git worktree") : "";
+  const foot = h("div", { class: "fpfoot" },
+    h("span", {}, fp.draft ? "Applies when chat starts" : "Updates project & Code folder"),
+    h("button", { type: "button", onclick: () => { closeMenu(); openProjectFor(fp.target); } }, "Custom…"));
+  pop.replaceChildren(search, wtRow, fp.list, foot);
+  renderFolderPicker(fp);
+  search.focus();
+}
+/** @param {string} rid @param {ComposerCtx} c @param {string} target @param {HostFolders | undefined} cached @returns {FolderPick} */
+function newFolderPick(rid, c, target, cached) {
+  const sess = S.sessions.find((x) => x.name === target);
+  const folders = cached || { default: S.prefs.folder || "~/work", recent: [], projects: [] };
+  const cur = sess?.folder || sess?.cwd || folders.default;
+  return { rid, c, target, draft: isDraft(target), cur, folders, query: "", focus: -1, rows: [], list: h("div", { class: "mmlist" }) };
+}
+/** @param {FolderPick} fp @param {HTMLElement} pop @param {string} at @param {boolean} hadCache */
+async function refreshFolderPicker(fp, pop, at, hadCache) {
+  try {
+    const fresh = await fetchHostFolders(at);
+    if (S.menuReq?.rid !== fp.rid) return;
+    fp.folders = fresh;
+    if (!hadCache) showFolderPicker(fp, pop);
+    else renderFolderPicker(fp);
+  } catch (err) {
+    if (S.menuReq?.rid === fp.rid && !hadCache) { pop.replaceChildren(h("div", { class: "mmnote" }, errText(err))); placeMenu(); }
+  }
+}
+/** @param {HTMLElement} btn @param {ComposerCtx} c */
+function openFolderPicker(btn, c) {
+  if (!resetPopLayers(btn)) return;
+  const target = c.name, pop = c.pop;
+  if (!target || !pop) { toast("No session open"); return; }
+  const rid = `fp${Date.now()}`, at = hostBase(hostOf(target));
+  claimMenu(btn, c, pop, { rid });
+  pop.classList.add("mmwide");
+  pop.hidden = false;
+  const cached = folderCache.get(at);
+  const fp = newFolderPick(rid, c, target, cached);
+  if (cached) showFolderPicker(fp, pop);
+  else { pop.replaceChildren(h("div", { class: "mmnote" }, "Loading folders…")); placeMenu(); }
+  void refreshFolderPicker(fp, pop, at, Boolean(cached));
+}
+
 /** @typedef {{ title: string; options: string[]; at: number }} MenuEntry */
 /** @type {Map<string, MenuEntry>} */
 const menuCache = new Map();
@@ -711,22 +958,30 @@ function dropOldest(all, max) {
   keys.sort((a, b) => (all[a]?.at || 0) - (all[b]?.at || 0));
   for (const old of keys.slice(0, keys.length - max)) delete all[old];
 }
-/** @param {string} key @param {string} title @param {string[]} options */
-function saveCachedMenu(key, title, options) {
-  const entry = { title: title || "", options: [...options], at: Date.now() };
+/** @param {string} key @param {EventOf<"menu">} ev @param {string[]} options */
+function cacheMenu(key, ev, options) {
+  if (!options.length) return;
+  const entry = { title: ev.title || "", options: [...options], at: Date.now() };
   menuCache.set(key, entry);
   const all = readStoredMenus();
   all[key] = entry;
-  dropOldest(all, 48); // keeps localStorage small across many sessions
+  dropOldest(all, 48);
   writeJson(MENU_CACHE_KEY, all);
 }
-/** @param {string} key @param {EventOf<"menu">} ev @param {string[]} options */
-function cacheMenu(key, ev, options) { if (options.length) saveCachedMenu(key, ev.title || "", options); }
+/** @param {MenuReq} req @param {string} o */
+function recordMenuEffort(req, o) {
+  if ((req.cmd !== "/effort" && req.cmd !== "/thinking") || !req.target) return;
+  const sess = S.sessions.find((x) => x.name === req.target);
+  if (!sess?.type || !AGENT_TYPES.includes(sess.type)) return;
+  const eff = parseEffortOption(sess.type, o);
+  if (eff) void recordEffortUse(sess.type, eff);
+}
 /** @param {MenuReq} req @param {string} o */
 function pickMenuOption(req, o) {
   const v = req.view || S.chatView;
   if (!req.liveId) pendingMenuPicks.set(req.rid, { value: o, cacheKey: req.cacheKey, view: v, at: Date.now() });
   else if (!queueChatPayload(v, { t: "answer", id: req.liveId, value: o })) { toast("Chat not connected yet"); return; }
+  recordMenuEffort(req, o);
   closeMenu();
 }
 /** @param {HTMLElement} pop @param {MenuReq} req @param {string} title @param {string[]} options */
@@ -753,7 +1008,6 @@ function openMenu(btn, c = ctxFromBtn(btn)) {
   if (draft && (cmd === "/effort" || cmd === "/thinking")) { openDraftEffort(btn, c, pop); return; }
   openAgentMenu(btn, c, pop, cmd);
 }
-// A draft has no agent yet, so its effort levels come from the agent spec.
 /** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop */
 function openDraftEffort(btn, c, pop) {
   const target = c.name || "";
@@ -774,7 +1028,7 @@ function openAgentMenu(btn, c, pop, cmd) {
   const payload = { t: "menu", text: cmd, rid };
   if (!queueChatPayload(v, payload)) { toast("Chat not connected yet"); return; }
   const cacheKey = menuCacheKey(cmd, target);
-  const req = claimMenu(btn, c, pop, { rid, cacheKey, liveId: null, answered: false });
+  const req = claimMenu(btn, c, pop, { rid, cmd, cacheKey, liveId: null, answered: false });
   pop.dataset.sig = "";
   const cached = getCachedMenu(cacheKey);
   pop.hidden = false;
@@ -793,12 +1047,11 @@ function openAgentMenu(btn, c, pop, cmd) {
 function menuTimedOut(rid, pop) {
   pendingMenuPicks.delete(rid);
   if (S.menuReq?.rid !== rid || S.menuReq.answered || pop.querySelector("button")) return;
-  pop.replaceChildren(h("div", { class: "mmnote" }, "No answer: Harness → Restart gives this chat the menus"));
+  pop.replaceChildren(h("div", { class: "mmnote" }, "No answer: Session → Restart gives this chat the menus"));
   placeMenu();
 }
 /** @param {string[]} options @param {string} want */
 const matchOption = (options, want) => options.find((o) => o === want) || options.find((o) => o.trim() === want.trim());
-// A pick made from the cached list before the agent's menu came: answer it now with the matching option.
 /** @param {EventOf<"menu">} ev @param {string[]} options */
 function answerPendingPick(ev, options) {
   const pending = pendingMenuPicks.get(ev.rid);
@@ -828,7 +1081,6 @@ function fillMenu(ev) {
   req.pop.replaceChildren(h("div", { class: "mmnote" }, ev.message || "Nothing to choose from"));
   placeMenu();
 }
-// Keys on the right of a wide key row open their menu leftwards; either way the menu stays inside the composer.
 function placeMenu() {
   const req = S.menuReq, pop = req?.pop, box = pop?.parentElement;
   if (!req || !pop || !box) return;
@@ -860,13 +1112,14 @@ function closeMenu() {
   S.menuReq = null;
 }
 
-// ---- Harness (main Chat's ⋯) and its dialogs ----
 /** @param {boolean} on */
 function showHarness(on) {
   if (on) { closeMenu(); closeSlash(); }
   const curType = S.sessions.find((x) => x.name === S.attached)?.type || "";
   const isOrch = curType === "agy" && Boolean(S.chatView?.orchestrator);
   syncToolbarVisibility(document.querySelectorAll("#harness .chatonly"), Boolean(S.chatView), curType, isOrch);
+  const fork = $("#forkchat");
+  if (fork) fork.hidden = curType !== "codex";
   const sampling = $("#sampling");
   if (sampling) sampling.hidden = curType !== "opencode";
   harnessEl.hidden = !on;
@@ -934,6 +1187,7 @@ async function saveProject(value) {
   const v = value.trim(), isFolder = /^([~/]|[A-Za-z]:[\\/])/.test(v);
   if (isDraft(target)) {
     patchSession(target, isFolder ? { cwd: v, folder: v } : { project: v });
+    renderDraftStatus(target);
     projDlg.close();
     return;
   }
@@ -986,7 +1240,23 @@ async function openMoveHostFor(target) {
   renderList(moveList, others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => void moveTo(x.name, s.name) })), "No other hosts.");
   moveDlg.showModal();
 }
-for (const [id, run] of /** @type {const} */ ([["#restartagent", restartSession], ["#copytext", copySessionText], ["#movesess", openMoveHostFor]])) {
+const pendingForks = new Set();
+/** @param {string | null} target */
+async function forkChat(target) {
+  showHarness(false);
+  if (!target || isDraft(target)) return toast("Send a message first");
+  if (pendingForks.has(target)) return;
+  pendingForks.add(target);
+  toast("Forking chat…");
+  try {
+    /** @type {{ session: string }} */
+    const { session } = await api("POST", `/api/sessions/${encodeURIComponent(target)}/fork`);
+    await poll();
+    openSession(target.slice(0, target.lastIndexOf("/") + 1) + session);
+  } catch (e) { toast(errText(e)); }
+  finally { pendingForks.delete(target); }
+}
+for (const [id, run] of /** @type {const} */ ([["#forkchat", forkChat], ["#restartagent", restartSession], ["#copytext", copySessionText], ["#movesess", openMoveHostFor]])) {
   const btn = $(id);
   if (btn) btn.onclick = () => void run(S.attached);
 }
@@ -1035,7 +1305,6 @@ function closeTopLayer() {
 }
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeTopLayer(); });
 
-// ---- / slash commands, skills & @ session mentions palette ----
 const SLASH_SKILLS_KEY = "deck-slash-skills";
 /** @type {SlashItem[]} */
 const SLASH_COMMANDS = [
@@ -1048,8 +1317,8 @@ const SLASH_COMMANDS = [
   { name: "resume", desc: "Resume an earlier conversation", menu: true },
   { name: "new", desc: "Start a fresh conversation in this tab" },
   { name: "clear", desc: "Clear conversation and start fresh", agents: ["claude"] },
-  { name: "plan", desc: "Step-by-step planning mode", agents: ["agy", "claude", "opencode"] },
-  { name: "goal", desc: "Autonomous long-running goal mode", agents: ["agy", "codex"] },
+  { name: "plan", desc: "Step-by-step planning mode", agents: ["agy", "claude", "codex", "opencode"] },
+  { name: "goal", desc: "Autonomous long-running goal mode", agents: ["agy", "claude", "codex"] },
   { name: "grill-me", desc: "Interactive design interview to align on a plan", agents: ["agy"] },
   { name: "boost", desc: "Deep thinking, multiple perspectives, and rigorous verification", agents: ["agy"] },
   { name: "learn", desc: "Persist a correction or setup behavior for future tasks", agents: ["agy"] },
@@ -1060,7 +1329,9 @@ const SLASH_COMMANDS = [
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
 ];
 const SLASH_WORKFLOWS_KEY = "deck-slash-workflows";
-/** @typedef {{ id: string; name: string; description?: string; category?: string; nodeCount?: number; edgeCount?: number; file?: string }} FlowSpecWorkflow */
+const WORKFLOW_TTL = 60e3;
+const WORKFLOW_EMPTY_TTL = 5e3;
+/** @typedef {{ id: string; name: string; description?: string; category?: string; nodeCount?: number; edgeCount?: number; file?: string; host?: string; runHost?: string }} FlowSpecWorkflow */
 /** @type {FlowSpecWorkflow[]} */
 let slashWorkflows = readJson(SLASH_WORKFLOWS_KEY, /** @type {FlowSpecWorkflow[]} */ ([]));
 if (!Array.isArray(slashWorkflows)) slashWorkflows = [];
@@ -1082,27 +1353,66 @@ const paletteState = { main: emptyPalette(), chat2: emptyPalette() };
 function invalidateSlashSkills() {
   slashLoadedAt = 0;
   slashWorkflowsLoadedAt = 0;
-  try { localStorage.removeItem(SLASH_SKILLS_KEY); localStorage.removeItem(SLASH_WORKFLOWS_KEY); } catch { return; } // a private window keeps none
+  try { localStorage.removeItem(SLASH_SKILLS_KEY); localStorage.removeItem(SLASH_WORKFLOWS_KEY); } catch { return; }
 }
 /** @param {ComposerKey} key */
 function paletteWanted(key) {
   const box = boxOf(key);
-  return !$(PANES[key].slash)?.hidden || (document.activeElement === box && /(?:^|[\s(\[])\/[a-z0-9_-]*$/i.test(box?.value || ""));
+  if (!$(PANES[key].slash)?.hidden) return true;
+  if (document.activeElement !== box || !box) return false;
+  const head = box.value.slice(0, box.selectionStart ?? box.value.length);
+  return /(?:^|[\s(\[])\/[a-z0-9_-]*$/i.test(head);
 }
-async function loadSlashWorkflows() {
+/** @param {string | null} target @returns {string[]} */
+function peerWorkflowHosts(target) {
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const name of [target ? hostOf(target) : "", ...S.hostsSeen.filter((h) => h.online !== false).map((h) => h.name)]) {
+    if (!name || name === HOME_HOST || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+/** @param {string} host @returns {Promise<FlowSpecWorkflow[]>} */
+async function fetchHostWorkflows(host) {
+  try {
+    /** @type {{ workflows?: FlowSpecWorkflow[] }} */
+    const res = await apiAs("GET", `${hostBase(host)}/api/flowspec/workflows?local=1`);
+    if (!Array.isArray(res.workflows)) return [];
+    return res.workflows.map((wf) => (wf.host ? wf : { ...wf, host }));
+  } catch { return []; }
+}
+/** @param {string | null} target @returns {Promise<FlowSpecWorkflow[]>} */
+async function fetchPeerWorkflows(target) {
+  /** @type {Map<string, FlowSpecWorkflow>} */
+  const found = new Map();
+  for (const host of peerWorkflowHosts(target)) {
+    for (const wf of await fetchHostWorkflows(host)) {
+      const key = (wf.id || "").toLowerCase();
+      if (key && !found.has(key)) found.set(key, wf);
+    }
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+/** @param {string | null} [target] */
+async function loadSlashWorkflows(target = null) {
   try {
     /** @type {{ workflows?: FlowSpecWorkflow[] }} */
     const res = await apiAs("GET", "/api/flowspec/workflows");
     if (!Array.isArray(res.workflows)) return;
-    slashWorkflows = res.workflows;
-    slashWorkflowsLoadedAt = Date.now();
+    const list = res.workflows.length ? res.workflows : await fetchPeerWorkflows(target);
+    slashWorkflows = list;
+    slashWorkflowsLoadedAt = list.length ? Date.now() : Date.now() - (WORKFLOW_TTL - WORKFLOW_EMPTY_TTL);
     writeJson(SLASH_WORKFLOWS_KEY, slashWorkflows);
     for (const key of COMPOSER_KEYS) if (paletteWanted(key)) updatePalette(key);
   } catch { return; }
 }
-function refreshSlashWorkflows() {
-  if (slashWorkflowsInflight || Date.now() - slashWorkflowsLoadedAt < 60e3) return;
-  slashWorkflowsInflight = loadSlashWorkflows().finally(() => { slashWorkflowsInflight = null; });
+/** @param {string | null} [target] */
+function refreshSlashWorkflows(target = null) {
+  if (slashWorkflowsInflight || Date.now() - slashWorkflowsLoadedAt < WORKFLOW_TTL) return;
+  slashWorkflowsInflight = loadSlashWorkflows(target).finally(() => { slashWorkflowsInflight = null; });
 }
 async function loadSlashSkills() {
   try {
@@ -1113,7 +1423,7 @@ async function loadSlashSkills() {
     slashLoadedAt = Date.now();
     writeJson(SLASH_SKILLS_KEY, slashSkills);
     for (const key of COMPOSER_KEYS) if (paletteWanted(key)) updatePalette(key);
-  } catch { return; } // the cached list stays
+  } catch { return; }
 }
 function refreshSlashSkills() {
   if (slashInflight || Date.now() - slashLoadedAt < 60e3) return;
@@ -1171,7 +1481,6 @@ function mentionCandidates(targetSession, query) {
   });
   return rows.slice(0, 24).map((r) => r.item);
 }
-// What a session is called and shown as in the @ list.
 /** @param {Session} s @param {string} curHost */
 function mentionWords(s, curHost) {
   const handle = mentionHandle(s, curHost);
@@ -1218,22 +1527,37 @@ function mentionNote(token, s, curHost) {
   const routes = s.type === "terminal" ? `read GET ${apiPath}` : `read GET ${apiPath}, send POST ${apiPath}/send`;
   return `@${token} -> "${title}" (${s.type}, ${sessionState(s)}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
 }
-/** @param {string} text @returns {Map<string, string>} */
-function workflowTagNotes(text) {
+/** @param {FlowSpecWorkflow} w */
+function workflowSlug(w) {
+  return w.name.toLowerCase().replace(/&/g, " and ").replace(/\+/g, " plus ").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+/** @param {FlowSpecWorkflow} w @param {FlowSpecWorkflow[]} rows */
+function workflowCommand(w, rows) {
+  const slug = workflowSlug(w);
+  return !slug || rows.some((other) => other.id !== w.id && (other.id.toLowerCase() === slug || workflowSlug(other) === slug)) ? w.id : slug;
+}
+/** @param {FlowSpecWorkflow} wf @param {string} curHost */
+function workflowMeta(wf, curHost) {
+  const remote = Boolean(wf.host && wf.host !== curHost);
+  return [
+    wf.nodeCount != null ? `${wf.nodeCount} roles` : "",
+    wf.edgeCount != null ? `${wf.edgeCount} edges` : "",
+    wf.runHost ? `run on ${wf.runHost}` : "",
+    remote ? `definition host ${wf.host}` : "",
+    wf.file || "",
+    remote ? "" : `API http://127.0.0.1:4173/api/workflows/${wf.id}/summary`,
+  ].filter(Boolean).join(", ");
+}
+/** @param {string} text @param {string} curHost @returns {Map<string, string>} */
+function workflowTagNotes(text, curHost) {
   /** @type {Map<string, string>} */
   const wfNotes = new Map();
   if (!slashWorkflows.length) return wfNotes;
   for (const m of text.matchAll(/(?:^|[\s(\[])\/([a-z0-9_-]+)/gi)) {
     const tok = m[1].toLowerCase();
-    const wf = slashWorkflows.find((w) => w.id.toLowerCase() === tok);
+    const wf = slashWorkflows.find((w) => w.id.toLowerCase() === tok || workflowCommand(w, slashWorkflows) === tok);
     if (!wf || wfNotes.has(wf.id)) continue;
-    const meta = [
-      wf.nodeCount != null ? `${wf.nodeCount} roles` : "",
-      wf.edgeCount != null ? `${wf.edgeCount} edges` : "",
-      wf.file || "",
-      `API http://127.0.0.1:4173/api/workflows/${wf.id}/summary`,
-    ].filter(Boolean).join(", ");
-    wfNotes.set(wf.id, `/${wf.id} -> "${wf.name}" (${meta})`);
+    wfNotes.set(wf.id, `/${tok} -> "${wf.name}" (${workflowMeta(wf, curHost)})`);
   }
   return wfNotes;
 }
@@ -1259,7 +1583,7 @@ function withMentions(text, targetSession) {
     const hit = findMentioned(pool, m[1], curHost);
     if (hit && !notes.has(hit.name)) notes.set(hit.name, mentionNote(m[1], hit, curHost));
   }
-  return appendMentionNotes(text, notes, workflowTagNotes(text));
+  return appendMentionNotes(text, notes, workflowTagNotes(text, curHost));
 }
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {string} value @param {number} caret */
 function setBoxText(key, box, value, caret) {
@@ -1268,7 +1592,6 @@ function setBoxText(key, box, value, caret) {
   box.setSelectionRange(caret, caret);
   boxChanged(key, box);
 }
-// After the box's text changes by code: size, Send state, history position and the saved draft.
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box */
 function boxChanged(key, box) {
   fitMsg(box);
@@ -1301,7 +1624,6 @@ function insertMention(key, box, item, range) {
   const sep = after.startsWith(" ") ? "" : " ";
   setBoxText(key, box, `${before}@${item.handle}${sep}${after}`, before.length + 1 + item.handle.length + 1);
 }
-// A slash command with a menu opens that key's menu instead of being typed, when the key is shown.
 /** @param {ComposerKey} key @param {HTMLTextAreaElement} box @param {SlashItem} item */
 function openSlashMenu(key, box, item) {
   if (!item.menu || (key === "chat2" ? !sidePane.view : !chatShell)) return false;
@@ -1359,30 +1681,44 @@ function updatePalette(key) {
   else if (mm) renderPalette(key, [{ label: "Sessions", list: mentionCandidates(pane.targetName(), mm.q), prefix: "@" }], "mention", mm);
   else closePalette(key);
 }
+/** @param {FlowSpecWorkflow} w */
+function workflowSource(w) {
+  if (w.runHost) return `Run on ${w.runHost}`;
+  return w.host && w.host !== HOME_HOST ? `FlowSpec · ${w.host}` : "FlowSpec";
+}
+/** @param {FlowSpecWorkflow} w @returns {SlashItem} */
+function workflowSlashItem(w) {
+  return {
+    name: workflowCommand(w, slashWorkflows),
+    desc: `${w.name}${w.nodeCount != null ? ` · ${w.nodeCount} roles` : ""}`,
+    description: w.description || "",
+    source: workflowSource(w),
+    keywords: ["workflow", "workflows", "flowspec", w.id, w.category || ""].filter(Boolean).join(" "),
+  };
+}
+/** @param {SlashItem} it @param {string} q */
+function slashMatches(it, q) {
+  if (!q) return true;
+  return [it.name, it.desc, it.description, it.source, it.keywords].filter(Boolean).join(" ").toLowerCase().includes(q);
+}
+/** @param {SlashItem} it @param {string} q */
+const slashPrefix = (it, q) => it.name.toLowerCase().startsWith(q) || (it.desc || "").toLowerCase().startsWith(q);
 /** @param {string | null} target @param {string} q @param {boolean} inline @returns {PaletteGroup[]} */
 function slashGroups(target, q, inline = false) {
   refreshSlashSkills();
-  refreshSlashWorkflows();
+  refreshSlashWorkflows(target);
   const curType = S.sessions.find((x) => x.name === target)?.type || "";
-  /** @param {SlashItem} it */
-  const match = (it) => !q || it.name.toLowerCase().includes(q) || (it.desc || it.description || "").toLowerCase().includes(q);
   /** @param {SlashItem} a @param {SlashItem} b */
-  const order = (a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name);
-  const cmds = inline ? [] : SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && match(c)).sort(order);
+  const order = (a, b) => Number(!slashPrefix(a, q)) - Number(!slashPrefix(b, q)) || a.name.localeCompare(b.name);
+  const cmds = inline ? [] : SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && slashMatches(c, q)).sort(order);
   const disabled = new Set(S.prefs.disabled_skills || []);
   const skills = slashSkills
-    .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && match(s))
+    .filter((s) => !disabled.has(s.name) && !cmds.some((c) => c.name === s.name) && slashMatches(s, q))
     .sort(order)
     .slice(0, 24);
-  /** @type {SlashItem[]} */
   const workflows = slashWorkflows
-    .map((w) => ({
-      name: w.id,
-      desc: `${w.name}${w.nodeCount != null ? ` · ${w.nodeCount} roles` : ""}`,
-      description: w.description || "",
-      source: "FlowSpec",
-    }))
-    .filter((w) => match(w))
+    .map(workflowSlashItem)
+    .filter((w) => slashMatches(w, q))
     .sort(order)
     .slice(0, 24);
   return [
@@ -1420,10 +1756,6 @@ function movePaletteFocus(pop, st, step) {
   rows.forEach((r, i) => { r.classList.toggle("on", i === st.idx); r.setAttribute("aria-selected", String(i === st.idx)); });
   rows[st.idx]?.scrollIntoView({ block: "nearest" });
 }
-const updateChat2Palette = () => updatePalette("chat2");
-/** @param {KeyboardEvent} ev */
-const handleChat2PaletteKey = (ev) => handlePaletteKey("chat2", ev);
-// A skill dropped or picked from the Skill shelf goes in at the caret, or at the end when the box is not focused.
 /** @param {string} val @param {string} token @param {HTMLTextAreaElement} box */
 function skillInsert(val, token, box) {
   if (!val.trim()) return { value: `${token} `, caret: token.length + 1 };
@@ -1450,7 +1782,6 @@ function insertSkillIntoChat(skillName, pane = "main") {
 }
 msgBox.addEventListener("input", () => updatePalette("main"));
 
-// ---- Send ----
 let touchSentAt = 0;
 const sendBtn = /** @type {HTMLButtonElement} */ ($("#say button[type=submit]"));
 const sayForm = /** @type {HTMLFormElement} */ ($("#say"));
@@ -1466,17 +1797,10 @@ sendBtn.addEventListener("pointerup", (ev) => {
 });
 sayForm.onsubmit = (/** @type {SubmitEvent} */ ev) => {
   ev.preventDefault();
-  if (ev.submitter && Date.now() - touchSentAt < 800) return;
+  if (Date.now() - touchSentAt < 1000) return;
   submitMsg();
 };
-$("#stopbtn")?.addEventListener("click", () => {
-  const sock = S.chatView?.socket;
-  if (sock?.readyState !== 1) { toast("Chat not connected yet"); return; }
-  /** @type {OutMsg} */
-  const abort = { t: "abort" };
-  sock.send(JSON.stringify(abort));
-});
-// Send lights up when the box has text or files waiting.
+$("#stopbtn")?.addEventListener("click", () => { sendConnected(S.chatView, { t: "abort" }); });
 /** @param {ComposerKey} key */
 function syncComposerText(key) {
   if (key === "chat2") { syncChat2HasText(); return; }
@@ -1484,18 +1808,18 @@ function syncComposerText(key) {
 }
 const syncHasText = () => syncComposerText("main");
 msgBox.addEventListener("input", syncHasText);
-// After a send: the box empties, its files go, and its saved draft with them.
 function clearMainBox() {
   resetHistoryNav("main");
   msgBox.value = ""; fitMsg(msgBox);
-  dropAttaches("main");
+  if (draftFor.main) sessionAttaches.delete(draftFor.main);
+  renderAttached();
   keepComposerDraft("main");
   syncHasText();
 }
 const BTW_RE = /^\/btw(?:\s+([\s\S]*))?$/i;
 /** @param {string} rawTyped @param {string} typed */
 function submitTerminalMsg(rawTyped, typed) {
-  if (!sayTo(withReader(typed), null)) { toast("Terminal not connected yet"); return false; }
+  if (!say(withReader(typed))) { toast("Terminal not connected yet"); return false; }
   recordSentMessage(S.attached, rawTyped);
   clearMainBox();
   return true;
@@ -1508,7 +1832,7 @@ function submitChatMsg(v, rawTyped, typed, sendNow) {
   if (BTW_RE.test(trimmed)) return submitMainBtw(v, S.attached, trimmed, rawTyped);
   const target = S.attached, text = withMentions(withReader(typed), target);
   if (target && isDraft(target)) { submitMainDraft(target, text, typed, sendNow); return true; }
-  if (!sayTo(text, { now: sendNow })) { toast("Terminal not connected yet"); return false; }
+  if (!say(text, { now: sendNow })) { toast("Terminal not connected yet"); return false; }
   recordSentMessage(target, rawTyped);
   if (target && sendNow && !trimmed.startsWith("/")) setSendNowNext({ at: Date.now(), name: target });
   clearMainBox();
@@ -1531,12 +1855,11 @@ function submitMainBtw(v, target, line, rawTyped) {
     return true;
   }
   if (isDraft(target)) { toast("Send a first message before using /btw"); return false; }
-  if (!sayTo(line)) { toast("Chat not connected yet"); return false; }
+  if (!say(line)) { toast("Chat not connected yet"); return false; }
   recordSentMessage(target, rawTyped);
   clearMainBox();
   return true;
 }
-// A draft's first message starts the chat; a slash command or a draft already starting goes through its outbox.
 /** @param {string} target @param {string} text @param {string} typed @param {boolean} sendNow */
 function submitMainDraft(target, text, typed, sendNow) {
   const rawMsg = msgBox.value;
@@ -1550,7 +1873,6 @@ function submitMainDraft(target, text, typed, sendNow) {
   else void materializeDraft(target, { text }).then((real) => { if (!real) restore(); });
 }
 
-// Phones: the keyboard opens on a tap in the box, not when code focuses it.
 if (window.matchMedia("(pointer: coarse)").matches) {
   msgBox.setAttribute("inputmode", "none");
   msgBox.addEventListener("pointerdown", () => msgBox.removeAttribute("inputmode"));
@@ -1569,7 +1891,6 @@ function editInBox(text) {
   updatePalette("main");
 }
 
-// ---- dictation: phone app plugin, browser speech, or Deck's own speech-to-text (streamed, else recorded) ----
 /** @typedef {(keep?: boolean) => void} Stopper */
 /** @type {Record<ComposerKey, Stopper>} */
 const stopDictation = { main: () => {}, chat2: () => {} };
@@ -1583,8 +1904,7 @@ function sepBase(s) {
   if (!s) return "";
   return /\s$/.test(s) ? s : `${s} `;
 }
-/** @typedef {{ key: ComposerKey; mic: HTMLButtonElement; msg: HTMLTextAreaElement; form: HTMLFormElement | null;
- *   send: HTMLElement | null; getSession: () => string | null }} Mic */
+/** @typedef {{ key: ComposerKey; mic: HTMLButtonElement; msg: HTMLTextAreaElement; form: HTMLFormElement | null; send: HTMLElement | null; getSession: () => string | null }} Mic */
 /** @param {Mic} m @param {string} text */
 function putDictated(m, text) {
   m.msg.value = text;
@@ -1593,11 +1913,11 @@ function putDictated(m, text) {
   syncComposerText(m.key);
   keepComposerDraft(m.key);
 }
-/** @param {Mic} m @param {(send?: boolean) => void} stop @param {boolean} sendFlag */
-function bindMicControls(m, stop, sendFlag) {
+/** @param {Mic} m @param {(send?: boolean) => void} stop */
+function bindMicControls(m, stop) {
   m.mic.hidden = false;
-  m.form?.addEventListener("submit", () => stop(sendFlag || undefined));
-  m.send?.addEventListener("pointerup", () => stop(sendFlag || undefined));
+  m.form?.addEventListener("submit", () => stop(true));
+  m.send?.addEventListener("pointerup", () => stop(true));
 }
 /** @param {Mic} m @returns {Stopper} */
 function bindDictation(m) {
@@ -1606,45 +1926,133 @@ function bindDictation(m) {
   if (Speech || "getUserMedia" in (navigator.mediaDevices || {})) return bindWebDictation(m);
   return () => {};
 }
-/** @typedef {{ start(o: { language: string }): Promise<unknown>; stop(): Promise<unknown>;
- *   addListener(name: string, fn: (d: { text?: string; code?: number; message?: string }) => void): unknown }} DictationPlugin */
+/** @typedef {{ start(o: { language: string; engine?: string }): Promise<unknown>; stop(): Promise<unknown>; cancel?(): Promise<unknown>; modelStatus?(): Promise<{ ready?: boolean; downloading?: boolean; bytes?: number }>; downloadModel?(o?: { baseUrl?: string }): Promise<{ ready?: boolean }>; addListener(name: string, fn: (d: { text?: string; code?: number; message?: string; file?: string; pct?: number }) => void): unknown }} DictationPlugin */
 const CapDictation = /** @type {DictationPlugin | undefined} */ (/** @type {unknown} */ (window.Capacitor?.Plugins.Dictation));
-// The phone app's plugin: partial text while speaking, segments once said; it ends on silence and restarts while on.
+/** @typedef {{ m: Mic; plugin: DictationPlugin; w: ReturnType<typeof newWebMic>; mode: "none" | "web" | "native"; listening: boolean; awaitingFinal: boolean; base: string; done: string; errStreak: number; restartTimer: ReturnType<typeof setTimeout> | undefined; targetSession: string | null }} AppMic */
+const SYSTEM_STT = new Set(["system", "android"]), SHERPA_STT = new Set(["auto", "parakeet-unified"]);
+/** @type {Set<number | undefined>} */
+const MIC_FATAL = new Set([9, -1]);
+/** @type {Set<number | undefined>} */
+const MIC_SILENCE = new Set([6, 7]);
+/** @param {AppMic} d */
+const nativeOn = (d) => d.listening && d.mode === "native";
+/** @param {AppMic} d @param {string} partial */
+function putAppText(d, partial) {
+  if (d.m.getSession() === d.targetSession) putDictated(d.m, d.base + [d.done, partial].filter(Boolean).join(" "));
+}
+/** @param {AppMic} d */
+function clearAppRestart(d) { clearTimeout(d.restartTimer); d.restartTimer = undefined; }
+/** @param {AppMic} d @param {boolean} discard */
+function stopAppMic(d, discard) {
+  clearAppRestart(d);
+  d.errStreak = 0;
+  if (d.mode === "web" || d.w.listening) {
+    d.mode = "none";
+    d.listening = false;
+    stopWeb(d.w, discard);
+    return;
+  }
+  if (!d.listening) { if (discard) d.awaitingFinal = false; return; }
+  d.mode = "none";
+  d.listening = false;
+  d.awaitingFinal = !discard;
+  d.m.mic.classList.remove("on");
+  const call = discard && d.plugin.cancel ? d.plugin.cancel() : d.plugin.stop();
+  void call.catch(() => { d.awaitingFinal = false; });
+}
+/** @param {AppMic} d @param {number} delayMs */
+function scheduleAppRestart(d, delayMs) {
+  if (!nativeOn(d)) return;
+  clearAppRestart(d);
+  d.restartTimer = setTimeout(() => {
+    d.restartTimer = undefined;
+    if (nativeOn(d)) startAppNative(d);
+  }, delayMs);
+}
+/** @param {AppMic} d */
+function backOffAppMic(d) {
+  d.errStreak = Math.min(d.errStreak + 1, 5);
+  scheduleAppRestart(d, Math.min(1500, 350 * d.errStreak));
+}
+/** @param {AppMic} d */
+function startAppNative(d) {
+  if (!nativeOn(d)) return;
+  clearAppRestart(d);
+  d.targetSession = d.m.getSession();
+  d.base = sepBase(d.m.msg.value); d.done = ""; d.awaitingFinal = false;
+  void d.plugin.start({ language: navigator.language || "en-US", engine: (S.prefs.stt_model || "auto").trim() }).catch((e) => {
+    if (!nativeOn(d)) return;
+    const msg = errText(e);
+    if (/denied|permission/i.test(msg)) { toast(`Mic: ${msg}`); stopAppMic(d, true); return; }
+    backOffAppMic(d);
+  });
+}
+/** @param {DictationPlugin} plugin */
+async function sherpaReady(plugin) {
+  if (!plugin.modelStatus) return false;
+  try { return Boolean((await plugin.modelStatus())?.ready); } catch { return false; }
+}
+/** @param {AppMic} d @returns {Promise<boolean>} whether nothing is left to start */
+async function startAppWeb(d) {
+  if (!S.prefs.transcribe || !("getUserMedia" in (navigator.mediaDevices || {}))) return false;
+  d.mode = "web";
+  d.w.listening = true;
+  await streamRecord(d.w);
+  return d.w.listening || !d.listening;
+}
+/** @param {AppMic} d */
+async function startAppMic(d) {
+  const engine = (S.prefs.stt_model || "auto").trim(), wantSystem = SYSTEM_STT.has(engine);
+  const ready = !wantSystem && await sherpaReady(d.plugin);
+  if (!d.listening) return;
+  const useWeb = !wantSystem && !(ready && SHERPA_STT.has(engine));
+  if (useWeb && await startAppWeb(d)) return;
+  d.mode = "native";
+  d.m.mic.classList.add("on");
+  startAppNative(d);
+}
+/** @param {AppMic} d @param {number | undefined} code @param {string} [message] */
+function onAppMicError(d, code, message) {
+  if (d.mode === "web") return;
+  if (d.awaitingFinal) { d.awaitingFinal = false; if (message) toast(`Mic: ${message}`); return; }
+  if (!nativeOn(d)) return;
+  if (MIC_FATAL.has(code)) { toast(`Mic: ${message || ""}`); stopAppMic(d, true); return; }
+  if (MIC_SILENCE.has(code)) { d.errStreak = 0; scheduleAppRestart(d, 150); return; }
+  backOffAppMic(d);
+}
+/** @param {AppMic} d */
+function bindAppMicEvents(d) {
+  d.plugin.addListener("partial", ({ text }) => {
+    if (!nativeOn(d)) return;
+    d.errStreak = 0;
+    putAppText(d, text || "");
+  });
+  d.plugin.addListener("segment", ({ text }) => {
+    if (d.mode === "web" || (!d.listening && !d.awaitingFinal) || !text) return;
+    d.errStreak = 0;
+    d.done = [d.done, text].filter(Boolean).join(" ");
+    putAppText(d, "");
+  });
+  d.plugin.addListener("end", () => {
+    if (d.mode === "web") return;
+    if (d.awaitingFinal) { d.awaitingFinal = false; return; }
+    scheduleAppRestart(d, 150);
+  });
+  d.plugin.addListener("error", ({ code, message }) => onAppMicError(d, code, message));
+}
 /** @param {Mic} m @param {DictationPlugin} plugin */
 function bindAppDictation(m, plugin) {
-  let listening = false, base = "", done = "";
-  /** @type {string | null} */
-  let targetSession = null;
-  /** @param {string} partial */
-  const put = (partial) => { if (m.getSession() === targetSession) putDictated(m, base + [done, partial].filter(Boolean).join(" ")); };
-  const stop = () => {
-    if (!listening) return;
-    listening = false; m.mic.classList.remove("on");
-    void plugin.stop().catch(() => null);
-  };
-  const start = () => {
-    targetSession = m.getSession();
-    base = sepBase(m.msg.value); done = "";
-    void plugin.start({ language: navigator.language || "en-US" }).catch((e) => { toast(`Mic: ${errText(e)}`); stop(); });
-  };
-  plugin.addListener("partial", ({ text }) => { if (listening) put(text || ""); });
-  plugin.addListener("segment", ({ text }) => {
-    if (!listening || !text) return;
-    done = [done, text].filter(Boolean).join(" ");
-    put("");
-  });
-  plugin.addListener("end", () => { if (listening) start(); });
-  plugin.addListener("error", ({ code, message }) => {
-    if (!listening) return;
-    if (code === 6 || code === 7) { start(); return; } // no match / speech timeout: keep listening
-    toast(`Mic: ${message || ""}`); stop();
-  });
+  /** @type {AppMic} */
+  const d = { m, plugin, w: newWebMic(m), mode: "none", listening: false, awaitingFinal: false, base: "", done: "", errStreak: 0, restartTimer: undefined, targetSession: null };
+  const stop = (discard = false) => stopAppMic(d, discard);
+  bindAppMicEvents(d);
   m.mic.onclick = () => {
-    if (listening) { stop(); return; }
+    if (d.listening || d.w.listening) { stop(false); return; }
     stopOtherDictations(stop);
-    listening = true; m.mic.classList.add("on"); start();
+    d.listening = true; d.errStreak = 0; m.mic.classList.add("on");
+    void startAppMic(d);
   };
-  bindMicControls(m, stop, false);
+  bindMicControls(m, stop);
   return stop;
 }
 const MIC_AUDIO = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
@@ -1668,10 +2076,11 @@ function downsample16k(input, fromRate) {
   return pcm;
 }
 /** @typedef {{ error?: string; status?: string; model?: string; text?: string; final?: boolean }} SttMsg */
-/** @typedef {{ m: Mic; listening: boolean; keep: boolean; seq: number; rec: Record<string, unknown> | null;
- *   media: MediaRecorder | null; ws: WebSocket | null; ctx: AudioContext | null; proc: ScriptProcessorNode | null;
- *   gain: GainNode | null; stream: MediaStream | null; flushTimer: ReturnType<typeof setTimeout> | undefined }} WebMic */
+/** @typedef {{ m: Mic; listening: boolean; keep: boolean; seq: number; errStreak: number; rec: Recognition | null; media: MediaRecorder | null; ws: WebSocket | null; ctx: AudioContext | null; proc: ScriptProcessorNode | null; gain: GainNode | null; stream: MediaStream | null; flushTimer: ReturnType<typeof setTimeout> | undefined; retryTimer: ReturnType<typeof setTimeout> | undefined }} WebMic */
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+/** @param {Mic} m @returns {WebMic} */
+const newWebMic = (m) => ({ m, listening: false, keep: true, seq: 0, errStreak: 0, rec: null, media: null, ws: null, ctx: null,
+  proc: null, gain: null, stream: null, flushTimer: undefined, retryTimer: undefined });
 /** @param {WebMic} w @param {boolean} busy */
 function setMicBusy(w, busy) {
   w.m.mic.classList.toggle("busy", busy);
@@ -1680,7 +2089,7 @@ function setMicBusy(w, busy) {
 }
 /** @param {() => unknown} fn */
 function quietly(fn) {
-  try { fn(); } catch { return; } // an audio node or socket already closed
+  try { fn(); } catch { return; }
 }
 /** @param {WebMic} w */
 function closeStreamAudio(w) {
@@ -1692,7 +2101,6 @@ function closeStreamAudio(w) {
   w.stream?.getTracks().forEach((t) => t.stop());
   w.stream = null;
 }
-// Is this answer still for the take that asked, in the session it started in?
 /** @param {WebMic} w @param {number} tok @param {string | null} target */
 const stillMine = (w, tok, target) => tok === w.seq && w.m.getSession() === target;
 /** @param {WebMic} w @param {number} tok @param {string | null} target */
@@ -1701,7 +2109,6 @@ const stillListening = (w, tok, target) => w.listening && stillMine(w, tok, targ
 async function openMic(w) {
   try { return await getMic(); } catch (e) { toast(`Mic: ${errText(e)}`); stopWeb(w); return null; }
 }
-// Deck's speech-to-text over a socket: 16 kHz PCM up, text back; a host without the socket falls back to recording.
 /** @param {WebMic} w */
 async function streamRecord(w) {
   const tok = ++w.seq, target = w.m.getSession();
@@ -1717,6 +2124,7 @@ async function streamRecord(w) {
   sock.onopen = () => {
     if (!stillListening(w, tok, target)) { sock.close(); closeStreamAudio(w); return; }
     opened = true;
+    w.errStreak = 0;
     pipeAudio(w, sock, stream);
   };
   sock.onmessage = (ev) => { if (stillMine(w, tok, target)) sttMessage(w, String(ev.data), committed); };
@@ -1728,8 +2136,17 @@ async function streamRecord(w) {
   };
   sock.onclose = () => {
     if (w.ws === sock) w.ws = null;
-    if (tok === w.seq) sttClosed(w);
     closeStreamAudio(w);
+    if (opened && stillListening(w, tok, target)) {
+      w.errStreak = Math.min(w.errStreak + 1, 5);
+      clearTimeout(w.retryTimer);
+      w.retryTimer = setTimeout(() => {
+        w.retryTimer = undefined;
+        if (stillListening(w, tok, target)) void streamRecord(w);
+      }, Math.min(2000, 400 * w.errStreak));
+      return;
+    }
+    if (tok === w.seq) sttClosed(w);
   };
 }
 /** @param {WebMic} w */
@@ -1776,7 +2193,6 @@ function sttMessage(w, raw, committed) {
   putDictated(w.m, committed.text + txt);
   if (d.final) committed.text = sepBase(w.m.msg.value);
 }
-// Record the whole take, then send it to /api/transcribe when the mic stops.
 /** @param {WebMic} w */
 async function record(w) {
   const tok = ++w.seq, target = w.m.getSession(), base = sepBase(w.m.msg.value);
@@ -1814,11 +2230,11 @@ async function transcribe(w, { tok, target, base, chunks }) {
   } catch (e) { toast(`Voice: ${errText(e)}`); }
   finally { if (tok === w.seq) setMicBusy(w, false); }
 }
-// stop(true) drops the take (a send or a switch); stop() keeps it, so a stream finishes its last words.
 /** @param {WebMic} w @param {boolean} [send] */
 function stopWeb(w, send) {
-  w.listening = false; w.m.mic.classList.remove("on");
-  /** @type {{ stop?: () => void } | null} */ (w.rec)?.stop?.();
+  w.listening = false; w.errStreak = 0; w.m.mic.classList.remove("on");
+  clearTimeout(w.retryTimer); w.retryTimer = undefined;
+  w.rec?.stop();
   w.keep = send !== true;
   if (!w.keep) { ++w.seq; setMicBusy(w, false); }
   if (w.media?.state === "recording") w.media.stop();
@@ -1832,16 +2248,13 @@ function stopWeb(w, send) {
   clearTimeout(w.flushTimer);
   w.flushTimer = setTimeout(() => { quietly(() => sock.close()); setMicBusy(w, false); }, 45000);
 }
-/** @typedef {{ lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void;
- *   onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
- *   onerror: ((ev: { error: string }) => void) | null; onend: (() => void) | null }} Recognition */
-// The browser's own speech recognition: one utterance at a time, restarted while the mic is on.
+/** @typedef {{ lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void; onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: ((ev: { error: string }) => void) | null; onend: (() => void) | null }} Recognition */
 /** @param {WebMic} w */
 function listen(w) {
   if (!Speech) return;
   const target = w.m.getSession(), base = sepBase(w.m.msg.value);
   const rec = /** @type {Recognition} */ (/** @type {unknown} */ (new Speech()));
-  w.rec = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (rec));
+  w.rec = rec;
   rec.lang = navigator.language || "en-US";
   rec.continuous = false;
   rec.interimResults = true;
@@ -1850,17 +2263,20 @@ function listen(w) {
     putDictated(w.m, base + ev.results[ev.results.length - 1][0].transcript.trim());
   };
   rec.onerror = (ev) => {
-    if (ev.error === "no-speech" || ev.error === "aborted") return;
+    if (ev.error === "no-speech" || ev.error === "aborted" || ev.error === "network") return;
     toast(`Mic: ${ev.error}`); stopWeb(w);
   };
-  rec.onend = () => { w.rec = null; if (w.listening) listen(w); };
+  rec.onend = () => {
+    w.rec = null;
+    if (!w.listening) return;
+    clearTimeout(w.retryTimer);
+    w.retryTimer = setTimeout(() => { w.retryTimer = undefined; if (w.listening) listen(w); }, 150);
+  };
   try { rec.start(); } catch (e) { toast(errText(e)); stopWeb(w); }
 }
 /** @param {Mic} m @returns {Stopper} */
 function bindWebDictation(m) {
-  /** @type {WebMic} */
-  const w = { m, listening: false, keep: true, seq: 0, rec: null, media: null, ws: null, ctx: null, proc: null, gain: null,
-    stream: null, flushTimer: undefined };
+  const w = newWebMic(m);
   /** @param {boolean} [send] */
   const stop = (send) => stopWeb(w, send);
   m.mic.onclick = () => {
@@ -1870,11 +2286,9 @@ function bindWebDictation(m) {
     w.listening = true; m.mic.classList.add("on");
     if (S.prefs.transcribe) void streamRecord(w); else listen(w);
   };
-  bindMicControls(m, stop, true);
+  bindMicControls(m, stop);
   return stop;
 }
-const mainMic = /** @type {HTMLButtonElement} */ ($("#mic"));
-mainMic.title ||= "Dictate";
 for (const key of COMPOSER_KEYS) {
   const mic = /** @type {HTMLButtonElement | null} */ ($(PANES[key].mic)), msg = boxOf(key);
   if (!mic || !msg) continue;
@@ -1882,7 +2296,6 @@ for (const key of COMPOSER_KEYS) {
   stopDictation[key] = bindDictation({ key, mic, msg, form, send: form?.querySelector("button[type=submit]") || null,
     getSession: () => draftFor[key] });
 }
-// Enter sends on a PC (Shift+Enter is a new line; a phone's Enter is a new line); Ctrl+Enter sends now.
 /** @param {KeyboardEvent} ev */
 function mainEnter(ev) {
   if (S.chatView && (ev.ctrlKey || ev.metaKey)) {
@@ -1909,15 +2322,11 @@ function fitMsg(m) {
   m.style.overflowY = m.scrollHeight > max ? "auto" : "hidden";
 }
 
-// ---- Up/Down arrow message history ----
 const MSG_HISTORY_KEY = "deck-msg-history";
 const MSG_HISTORY_MAX = 50;
 const MSG_HISTORY_SESSIONS = 40;
 const MONTH = 30 * 86400e3;
-const DECK_MENTION_NOTE_RE = /\n\n\[Deck: mentioned sessions: [^\n]+\]$/;
 const DECK_READER_NOTE_RE = /\n\n\[Deck: the (?:reader|code editor) beside this chat has open: [^\n]+\]$/;
-const ATTACHED_SPLIT = "\n\n---\nAttached:\n\n";
-const ATTACHED_PREFIX = "---\nAttached:\n\n";
 /** @typedef {{ items: string[]; at: number }} HistoryEntry */
 /** @type {Record<string, HistoryEntry | undefined>} */
 const msgHistory = readJson(MSG_HISTORY_KEY, {});
@@ -1928,26 +2337,22 @@ function saveMsgHistoryStore() {
   dropOldest(msgHistory, MSG_HISTORY_SESSIONS);
   writeJson(MSG_HISTORY_KEY, msgHistory);
 }
-// What the user typed, without the notes and attachments Deck added to it.
 /** @param {string | null | undefined} text */
 function cleanHistoryText(text) {
-  const s = String(text || "").replace(DECK_MENTION_NOTE_RE, "").replace(DECK_READER_NOTE_RE, "");
-  if (s.startsWith(ATTACHED_PREFIX)) return "";
-  const cut = s.indexOf(ATTACHED_SPLIT);
-  const t = (cut >= 0 ? s.slice(0, cut) : s).trim();
+  const t = splitAttached(stripMentionNote(String(text || "")).replace(DECK_READER_NOTE_RE, ""))[0].trim();
   return /^\[Request interrupted by user/.test(t) ? "" : t;
 }
 /** @param {string | null} name @param {string} text */
 function recordSentMessage(name, text) {
   const clean = cleanHistoryText(text);
   if (!name || !clean) return;
+  recordTypedModel(name, clean);
   const entry = msgHistory[name] || { items: [], at: 0 };
   msgHistory[name] = entry;
   if (entry.items[entry.items.length - 1] !== clean) entry.items = [...entry.items, clean].slice(-MSG_HISTORY_MAX);
   entry.at = Date.now();
   saveMsgHistoryStore();
 }
-// The chat's own history (any device) with this browser's sends (slash commands, /btw, unsent) merged in order.
 /** @param {string[] | undefined} chatList @param {string[] | undefined} localList */
 function mergeMsgHistory(chatList, localList) {
   /** @type {string[]} */
@@ -2034,7 +2439,6 @@ function applyHistoryValue(key, box, text) {
   keepComposerDraft(key);
 }
 const MODIFIERS = ["Shift", "Control", "Meta", "Alt"];
-// Up/Down recall sent messages when the caret could not move further that way, or right after a recall.
 /** @param {ComposerKey} key @param {KeyboardEvent} ev */
 function handleHistoryKey(key, ev) {
   const nav = historyNav[key], box = boxOf(key), target = paneOf(key).targetName();
@@ -2051,7 +2455,6 @@ function handleHistoryKey(key, ev) {
 }
 /** @param {KeyboardEvent} ev */
 const isRecallKey = (ev) => (ev.key === "ArrowUp" || ev.key === "ArrowDown") && !(ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.isComposing);
-// The caret is on the first (up) or last (down) visual line, so moving that way leaves the box.
 /** @param {HTMLTextAreaElement} box @param {boolean} up */
 function caretAtEdge(box, up) {
   const val = box.value;
@@ -2090,15 +2493,11 @@ function historyDown(key, box) {
   resetHistoryNav(key);
   applyHistoryValue(key, box, draft);
 }
-/** @param {KeyboardEvent} ev */
-const handleChat2HistoryKey = (ev) => handleHistoryKey("chat2", ev);
 
-// ---- drafts: what each session's box held, kept a month in localStorage ----
 const DRAFTS_KEY = "deck-drafts";
 /** @type {Record<string, { text: string; at: number } | undefined>} */
 const drafts = readJson(DRAFTS_KEY, {});
 for (const [k, d] of Object.entries(drafts)) if (!d || !(d.at > Date.now() - MONTH)) delete drafts[k];
-// The session each box's text and files belong to.
 /** @type {Record<ComposerKey, string | null>} */
 const draftFor = { main: null, chat2: null };
 /** @type {Record<ComposerKey, ReturnType<typeof setTimeout> | undefined>} */
@@ -2126,7 +2525,6 @@ function migrateComposerKey(oldName, newName) {
   for (const key of COMPOSER_KEYS) if (draftFor[key] === oldName) draftFor[key] = newName;
   if (S.menuSession === oldName) S.menuSession = newName;
 }
-// Point a box at another session: keep what it held, then show that session's text and files.
 /** @param {ComposerKey} key @param {string | null} name */
 function switchDraft(key, name) {
   if (name === draftFor[key]) return;
@@ -2160,7 +2558,6 @@ addEventListener("pagehide", keepAllDrafts);
 addEventListener("beforeunload", keepAllDrafts);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keepAllDrafts(); });
 
-// ---- a note naming the files open beside the chat, sent once each time that set changes ----
 /** @type {Map<string, string>} */
 const readerSent = new Map();
 /** @param {Element} t */
@@ -2189,10 +2586,8 @@ function withReader(text) {
   return note ? `${text.trim()}\n\n${note}` : text;
 }
 
-// ---- files and shelf items attached to the next message, per session ----
 /** @type {Map<string, Attachment[]>} */
 const sessionAttaches = new Map();
-// A session's list to read; listFor gives one to add to.
 /** @param {string | null} name @returns {Attachment[]} */
 const attachItemsOf = (name) => (name && sessionAttaches.get(name)) || [];
 /** @param {string} name */
@@ -2201,14 +2596,6 @@ function listFor(name) {
   sessionAttaches.set(name, list);
   return list;
 }
-const hasAnyAttachments = () => [...sessionAttaches.values()].some((a) => a.length > 0);
-/** @param {ComposerKey} key */
-function dropAttaches(key) {
-  const name = draftFor[key];
-  if (name) sessionAttaches.delete(name);
-  if (key === "main") renderAttached(); else renderChat2Attached();
-}
-// The box showing a session's files, if one does.
 /** @param {string} name @returns {ComposerKey | null} */
 function boxShowing(name) {
   if (name === draftFor.main) return "main";
@@ -2286,7 +2673,6 @@ for (const key of COMPOSER_KEYS) {
   const input = /** @type {HTMLInputElement | null} */ ($(PANES[key].upfile));
   input?.addEventListener("change", () => { const files = [...(input.files || [])]; input.value = ""; void uploadToChat(files, key); });
 }
-// Files dragged onto a chat attach to it.
 /** @param {HTMLElement | null} zone @param {ComposerKey} key @param {() => boolean} ready */
 function bindDrop(zone, key, ready) {
   if (!zone) return;
@@ -2331,32 +2717,28 @@ function renderAttachList(box, items, redraw) {
 function renderAttachedOf(key) {
   const name = key === "main" ? draftFor.main : sidePane.name;
   renderAttachList($(PANES[key].attach), attachItemsOf(name), () => { renderAttachedOf(key); syncComposerText(key); });
-  S.hasAttachments = hasAnyAttachments();
+  S.hasAttachments = [...sessionAttaches.values()].some((a) => a.length > 0);
 }
 const renderAttached = () => renderAttachedOf("main");
 const renderChat2Attached = () => renderAttachedOf("chat2");
-// How each kind of attachment is written into the message, numbered from 1.
 /** @type {Record<AttachKind, (it: Attachment, n: number, target: string | null) => string>} */
 const ATTACH_PART = {
-  doc: (it, n, target) => docPart(it, n, target),
+  doc: docPart,
   link: (it, n) => `## ${n}. Pinned page: ${it.title || ""}\n\n${it.url || ""}${it.text ? `\n\n${it.text}` : ""}`,
   upload: (it, n) => `## ${n}. File: ${it.title || ""}\n\n${it.text}`,
   quote: (it, n) => `## ${n}. Highlighted in ${it.from || ""}\n\n${it.text.split("\n").map((l) => `> ${l}`).join("\n")}`,
   nl: (it, n) => `## ${n}. ${it.title || "Saved reply"}\n\n${it.text}`,
   turn: (it, n) => `## ${n}. ${it.title || "Saved turn"}\n\n${it.text}`,
 };
-/** @param {Attachment} it @param {number} i @param {string | null} target */
-const attachPart = (it, i, target) => ATTACH_PART[it.kind](it, i + 1, target);
 /** @param {string} text @param {Attachment[]} items @param {string | null} target */
 function withAttachedItems(text, items, target) {
   if (!items.length) return text;
-  return `${text.trim()}${ATTACHED_SPLIT}${items.map((it, i) => attachPart(it, i, target)).join("\n\n")}`.trim();
+  return `${text.trim()}${ATTACHED}${items.map((it, i) => ATTACH_PART[it.kind](it, i + 1, target)).join("\n\n")}`.trim();
 }
 /** @param {string} text */
 const withAttached = (text) => (S.chatView ? withAttachedItems(text, attachItemsOf(draftFor.main), S.attached) : text);
 /** @param {string} name @param {string} text */
 const withAttachedFor = (name, text) => withAttachedItems(text, attachItemsOf(name), name);
-// A document on the session's own host is sent as its path; elsewhere as its text, cut at 100,000 characters.
 /** @param {Attachment} it @param {number} n @param {string | null} target */
 function docPart(it, n, target) {
   const head = `## ${n}. Document: ${it.title || it.file?.name || "untitled"}`;
@@ -2366,7 +2748,6 @@ function docPart(it, n, target) {
   const cut = 100000;
   return `${head}\n\n${it.text.slice(0, cut)}${it.text.length > cut ? "\n\n(cut here: the rest is on the shelf)" : ""}`;
 }
-// A highlight from the reader or code view: one at a time, attached to the main chat.
 /** @param {Attachment} item */
 function attachQuote(item) {
   const name = draftFor.main;
@@ -2377,9 +2758,8 @@ function attachQuote(item) {
 }
 
 export {
-  attachFromShelf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
-  handleChat2HistoryKey, handleChat2PaletteKey, hasAnyAttachments, insertSkillIntoChat, invalidateSlashSkills,
-  keepChat2Draft, migrateComposerKey, preloadModels, recordSentMessage, renderAttached, renderChat2Attached,
-  resetHistoryNav, sessionAttaches, stopChat2Dictation, updateChat2Palette, useChat2Draft, useDraft, withAttachedFor,
-  withMentions,
+  attachFromShelf, attachItemsOf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
+  handleHistoryKey, handlePaletteKey, insertSkillIntoChat, invalidateSlashSkills,
+  keepChat2Draft, migrateComposerKey, preloadModels, recordSentMessage, refreshSlashWorkflows, renderAttached,
+  renderChat2Attached, resetHistoryNav, sessionAttaches, stopChat2Dictation, updatePalette, useChat2Draft, useDraft, withAttachedFor, withMentions,
 };

@@ -6,15 +6,16 @@ const vm = require('node:vm');
 
 const page = fs.readFileSync(path.join(__dirname, '../app/www/index.html'), 'utf8');
 const start = page.indexOf('const WAIT =');
-const end = page.indexOf('function render()', start);
+const screen = () => { const els = {}; return (id) => (els[id] ||= { className: '', textContent: '', hidden: false }); };
+const end = page.indexOf('/** Goes straight to', start);
 assert.ok(start >= 0 && end > start, 'reach and open remain available');
 
 function run(hosts, upUrls, h, pair, setting, deck = null) {
-  const msg = { className: '', textContent: '' };
+  const $ = screen(), msg = $('waitmsg');
   let stored = JSON.stringify(hosts);
   const ctx = {
     location: { href: '' }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null }, setTimeout, clearTimeout, AbortController,
-    $: () => msg, Tunnel: null, Fs: null,
+    $, Tunnel: null, Fs: null,
     load: () => JSON.parse(stored), save: async (x) => { stored = JSON.stringify(x); },
     fetch: async (url) => { if (!upUrls.some((u) => url.startsWith(u))) throw new Error('down'); return {}; },
   };
@@ -113,31 +114,78 @@ test('the Add box and Scan take a pairing link, iroh key and code included', () 
   vm.createContext(ctx);
   vm.runInContext(`${page.slice(from, page.indexOf('\n}\n', from) + 2)}\nthis.p = pairingLink;`, ctx);
   assert.deepEqual({ ...ctx.p('https://desk.x.ts.net/#pair=C1&iroh=K1&name=desk') },
-    { name: 'desk', url: 'iroh:K1', key: 'K1', pair: 'C1' });
+    { name: 'desk', url: 'https://desk.x.ts.net', key: 'K1', pair: 'C1' });
   assert.deepEqual({ ...ctx.p('deck://pair?key=K2&name=box&code=C2') }, { name: 'box', url: 'iroh:K2', key: 'K2', pair: 'C2' });
   assert.deepEqual({ ...ctx.p('https://desk.x.ts.net/#pair=C3') }, { name: 'desk', url: 'https://desk.x.ts.net', pair: 'C3' });
   assert.equal(ctx.p('https://desk.x.ts.net/'), null);
   assert.equal(ctx.p('not a link'), null);
 });
 
-test('the whole host list script runs to the end on load', async () => {
+async function boot({ hosts = [], hash = '', up = [] } = {}) {
   const script = page.slice(page.indexOf('<script>') + 8, page.lastIndexOf('</script>'));
-  const els = new Map();
-  let rendered = false;
-  const el = () => ({ hidden: false, value: '', textContent: '', className: '', style: {}, checked: false, replaceChildren() { rendered = true; },
-    querySelector: () => el(), showModal() {}, close() {}, append() {} });
+  const els = new Map(), store = new Map(hosts.length ? [['deck-app-hosts', JSON.stringify(hosts)]] : []);
+  const el = () => ({ hidden: false, value: '', textContent: '', className: '', style: {}, showModal() {}, close() {}, kids: [],
+    append(...k) { this.kids.push(...k); }, replaceChildren(...k) { this.kids = k; } });
+  const get = (id) => els.get(id) || els.set(id, el()).get(id);
   const ctx = {
-    document: { getElementById: (id) => els.get(id) || els.set(id, el()).get(id), createElement: el, querySelectorAll: () => [] },
-    localStorage: { getItem: () => null, setItem() {} }, sessionStorage: { getItem: () => null, setItem() {} },
-    location: { hash: '', pathname: '/', href: '' }, history: { replaceState() {} }, window: { addEventListener() {} },
-    navigator: {}, fetch: async () => { throw new Error('none'); }, setTimeout, clearTimeout, URL, URLSearchParams, console,
+    document: { getElementById: get, createElement: el, addEventListener() {}, visibilityState: 'visible' },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    location: { hash, pathname: '/', href: '' }, history: { replaceState() {} }, window: { addEventListener() {} },
+    navigator: {}, setTimeout, clearTimeout, AbortController, URL, URLSearchParams, console,
+    fetch: async (url) => { if (up.some((u) => String(url).startsWith(u))) return {}; throw new Error('down'); },
   };
-  ctx.window = Object.assign(ctx.window, ctx);
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.ok(rendered, 'the startup code ran to render()');
-  assert.ok(!page.includes('id="failover"'), 'the failover switch lives in Settings → Hosts now, not on the start page');
+  await new Promise((r) => setTimeout(r, 30));
+  return { href: ctx.location.href, pairing: !get('home').hidden, failed: !get('waitacts').hidden, get, ctx, up };
+}
+
+test('the app goes straight to the last used Deck and never lists hosts', async () => {
+  assert.doesNotMatch(page, /id="list"/);
+  const r = await boot({ hosts, up: ['https://cloud', 'https://desk'] });
+  assert.equal(r.href, 'https://cloud/');
+  assert.equal(r.pairing, false);
+});
+
+test('with no Deck yet the app shows pairing', async () => {
+  const r = await boot();
+  assert.deepEqual([r.href, r.pairing, r.failed], ['', true, false]);
+});
+
+test('Deck pages can open pairing, also by the link older Decks use', async () => {
+  for (const hash of ['#pair', '#hosts']) {
+    const r = await boot({ hosts, hash, up: ['https://cloud'] });
+    assert.deepEqual([r.href, r.pairing], ['', true]);
+  }
+});
+
+test('the pairing screen can open or remove a saved machine; the start screen lists none', async () => {
+  const r = await boot({ hosts, hash: '#pair', up: ['https://desk'] });
+  const names = () => r.get('savedrows').kids.map((row) => row.kids[0].textContent);
+  assert.deepEqual(names(), ['cloud', 'desk', 'laptop']);
+  const drop = async (answer) => {
+    const done = r.get('savedrows').kids[2]?.kids[1].onclick();
+    r.get(answer).onclick();
+    await done;
+  };
+  await drop('askno');
+  assert.equal(names().length, 3);
+  await drop('askyes');
+  assert.deepEqual(names(), ['cloud', 'desk']);
+  assert.doesNotMatch(r.ctx.localStorage.getItem('deck-app-hosts'), /laptop/);
+  r.get('savedrows').kids[1].kids[0].onclick();
+  await new Promise((done) => setTimeout(done, 30));
+  assert.equal(r.ctx.location.href, 'https://desk/');
+  assert.equal((await boot()).get('saved').hidden, true);
+});
+
+test('when nothing answers the app offers Try again, which connects once a host is back', async () => {
+  const r = await boot({ hosts });
+  assert.deepEqual([r.href, r.pairing, r.failed], ['', false, true]);
+  r.up.push('https://desk');
+  r.get('retry').onclick();
+  await new Promise((done) => setTimeout(done, 30));
+  assert.equal(r.ctx.location.href, 'https://desk/');
 });
 
 test("the app's own QR reader decodes a host's pairing code (no Play Services needed)", () => {
@@ -151,7 +199,7 @@ test("the app's own QR reader decodes a host's pairing code (no Play Services ne
   assert.match(jsQR(px, n, n).data, /#pair=C1&iroh=814f.*&name=desk$/);
 });
 
-test('the host list asks in its own dialog, never the system confirm', () => {
+test('the app asks in its own dialog, never the system confirm', () => {
   const script = page.slice(page.indexOf('<script>'));
   assert.doesNotMatch(script, /\bconfirm\(/);
   assert.match(page, /<dialog id="ask">/);
@@ -168,10 +216,11 @@ test('the Deck\'s hosts show as one row named after the Deck; other hosts keep t
   assert.equal(list.find((r) => !r.deck).name, 'laptop');
 });
 
-test('a Deck host falls back only to the Deck\'s other hosts', async () => {
+test("a Deck host falls back only to the Deck's other hosts", async () => {
+  assert.equal((await run(hosts, ['https://desk', 'https://laptop'], hosts[0], undefined, undefined, deck)).href, 'https://desk/');
   const r = await run(hosts, ['https://laptop'], hosts[0], undefined, undefined, deck);
   assert.equal(r.href, '');
-  assert.match(r.msg.textContent, /No host is answering \(cloud, desk\)/);
+  assert.match(r.msg.textContent, /Can't reach your Deck \(cloud, desk\)/);
 });
 
 const hosts = [
@@ -191,10 +240,10 @@ test('a host that is down hands over to the most recently used one that answers'
   assert.ok(r.hosts.find((x) => x.name === 'desk').used > 3, 'the host that opened becomes the last used');
 });
 
-test('nothing answering says so and stays on the list', async () => {
+test('nothing answering says so', async () => {
   const r = await run(hosts, [], hosts[0]);
   assert.equal(r.href, '');
-  assert.match(r.msg.textContent, /No host is answering/);
+  assert.match(r.msg.textContent, /Can't reach your Deck/);
 });
 
 test('pairing never fails over to another host', async () => {
@@ -205,5 +254,5 @@ test('pairing never fails over to another host', async () => {
 test('with the setting off, a down host just says so', async () => {
   const r = await run(hosts, ['https://desk'], hosts[0], undefined, 'off');
   assert.equal(r.href, '');
-  assert.match(r.msg.textContent, /No host is answering \(cloud\)/);
+  assert.match(r.msg.textContent, /Can't reach your Deck \(cloud\)/);
 });

@@ -18,7 +18,7 @@ function outsidePc(text) {
 }
 
 test("the shut tab strip hides each host's name and + (the + stuck out half cut)", () => {
-  assert.match(css, /#padcol\.shut \.chiphost :is\(\.chname, em, \.fchev, \.chnew\) \{ display: none; \}/);
+  assert.match(css, /#padcol\.shut \.chiphost :is\(\.chname, \.chtemp, em, \.fchev, \.chnew\) \{ display: none; \}/);
 });
 
 test("a reply's buttons stay one line each; the row wraps instead", () => {
@@ -190,7 +190,7 @@ test("mobile UI polish: snug tabbar, zero-jump 14px edge strips, two-row logins 
   assert.match(css, /\.termwrap:has\(#padcol:not\(\.shut\)\) \{ padding-left: 14px; \}/);
   assert.match(css, /\.termwrap:has\(#shelf:not\(\.shut\)\) \{ padding-right: 14px; \}/);
   assert.match(css, /\.setlogin-head \{ display: flex; align-items: center; justify-content: space-between;/);
-  assert.match(css, /\.boardfilters \{ order: 3; flex: 1 0 100%; \}/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "plugins", "board", "page", "style.css"), "utf8"), /\.boardfilters \{ order: 3; flex: 1 0 100%; \}/);
 });
 
 test("mobile CSS: slashmenu anchors to .composer, skillshelf is a 14px/overlay drawer, and webpane shows in plugging mode", () => {

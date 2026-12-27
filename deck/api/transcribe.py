@@ -10,12 +10,14 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import web
 
-from .. import agents, config, settings
+from ..agents import agent_programs
+from ..core import config, settings
 from . import ws_close_timeout, ws_pipe
 
 STT_START_WAIT = 15.0
 STT_START_POLL = 0.25
 STT_START_COOLDOWN = 10.0
+_STT_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}")
 
 
 def _sibling_url(url: str, endpoint: str) -> str:
@@ -36,7 +38,7 @@ def _with_stt_model(url: str, model: str = "") -> str:
 
 
 def _split_transcribe_cmd(cmd: str) -> list[str]:
-    return [p for raw in agents.split_command(cmd) if (p := os.path.expanduser(raw))]
+    return [p for raw in agent_programs.split_command(cmd) if (p := os.path.expanduser(raw))]
 
 
 def _spawn_transcribe_cmd() -> bool:
@@ -45,8 +47,7 @@ def _spawn_transcribe_cmd() -> bool:
         return False
     detach: dict[str, Any] = {"start_new_session": True}
     if config.WINDOWS:
-        detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                  | subprocess.CREATE_NO_WINDOW}
+        detach = {"creationflags": config.DETACHED}
     try:
         subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True, **detach)
@@ -210,3 +211,13 @@ def routes() -> list[web.RouteDef]:
         web.get("/api/transcribe/model-file/{name}", transcribe_model_file),
         web.get("/ws/transcribe", transcribe_ws),
     ]
+
+
+def _stt_model(_c: dict[str, Any], v: Any) -> str:
+    val = str(v or "auto").strip()[:120]
+    if val and not _STT_MODEL_RE.fullmatch(val):
+        raise ValueError("invalid stt_model")
+    return val or "auto"
+
+
+settings.register(stt_model=_stt_model)

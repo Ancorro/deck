@@ -1,7 +1,7 @@
 import json
 
-from deck import config
 from deck.api.terminal import chat_media_file, chat_media_headers, chat_resume_at, compact_chat_lines
+from deck.core import config
 
 
 def test_chat_files(tmp_path, monkeypatch):
@@ -65,3 +65,11 @@ def test_compact_chat_lines(tmp_path):
     log = tmp_path / "s.jsonl"
     log.write_bytes(b"".join(lines))
     assert chat_resume_at(log, "42", str(compacted[-1]["seen"])) == log.stat().st_size
+
+
+def test_a_log_id_rounded_by_the_page_still_resumes(tmp_path):
+    log = tmp_path / "s.jsonl"
+    first = b'{"t": "clear", "log": 1797990234146369400}\n'
+    log.write_bytes(first + b'{"t": "user", "text": "hi"}\n')
+    assert chat_resume_at(log, "1797990234146369300", "1") == len(first), "JavaScript prints this id with its last digits rounded"
+    assert chat_resume_at(log, "1797990234999999999", "1") == 0

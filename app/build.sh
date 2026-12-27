@@ -7,8 +7,8 @@ export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v
 VERSION="${DECK_APP_VERSION:-}"
 if [ -n "$VERSION" ]; then echo "[]" > www/hosts.json; else PYTHONPATH=.. python3 -c '
 import json
-from deck import settings
-print(json.dumps([{"name": h["name"], "url": h["url"]} for h in settings.hosts()["hosts"]]))' > www/hosts.json; fi
+from deck.hosts import host_list
+print(json.dumps([{"name": h["name"], "url": h["url"]} for h in host_list.hosts()["hosts"]]))' > www/hosts.json; fi
 
 [ -d node_modules ] || npm install --no-audit --no-fund -s
 [ -d android ] || npx cap add android

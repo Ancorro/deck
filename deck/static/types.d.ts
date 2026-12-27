@@ -16,7 +16,7 @@ type ChatEvent = { ts?: number } & (
   | { t: "note"; text: string; err?: boolean }
   | { t: "name"; text: string }
   | { t: "status"; parts: string[]; mode?: string; orchestrator?: boolean }
-  | { t: "ask"; id: string; title: string; options?: string[]; multi?: boolean; other?: boolean; skip?: boolean }
+  | { t: "ask"; id: string; title: string; options?: string[]; multi?: boolean; other?: boolean; skip?: boolean; hints?: string[] }
   | { t: "answered"; id: string; choice?: string; how?: string }
   | { t: "queued"; id: string; text: string; keys?: boolean | ("sendnow" | "edit")[]; from?: string }
   | { t: "unqueued"; id: string }
@@ -48,16 +48,21 @@ type OutMsg =
 
 type AgentType = "claude" | "codex" | "opencode" | "pi" | "agy" | "acp";
 type SessionType = AgentType | "shell" | "terminal";
+type WorkspaceSpec = {
+  repo?: string; branch?: string; worktree?: boolean;
+  sourceHost?: string; sourceRoot?: string; syncLocal?: boolean;
+};
 type Session = {
   name: string; host: string; type: SessionType | string; label: string; title?: string; button?: string;
-  chat?: boolean; deck?: boolean; running?: boolean; offline?: boolean; computer?: boolean; worktree?: boolean;
+  chat?: boolean; deck?: boolean; running?: boolean; offline?: boolean; computer?: boolean; worktree?: boolean; brain?: boolean;
+  workspace?: WorkspaceSpec;
   created: number; activity?: number; state?: string; preview?: string; snippet?: string;
   project?: string; cwd?: string; folder?: string; model?: string; effort?: string;
   status?: string[]; options?: string[]; customTitle?: boolean;
   draft?: boolean; committing?: boolean; commitPromise?: Promise<string | null> | null;
 };
 type HostSeen = { name: string; online: boolean | null; sessions: Session[] };
-type HostInfo = { name: string; aka?: string; led?: string; url?: string; web?: string; iroh?: string; current?: boolean; linked?: boolean; via?: string };
+type HostInfo = { name: string; aka?: string; led?: string; url?: string; web?: string; iroh?: string; current?: boolean; linked?: boolean; via?: string; temp?: boolean; expires?: number; spot?: boolean };
 type AgentSpec = { id: string; name: string; glyph: string; effort?: string[]; modelHint?: string; noYolo?: boolean; noModelList?: boolean };
 type ModelLevelKey = "weak" | "medium" | "big";
 type ModelLevelSpec = { agent?: string; model?: string; effort?: string };
@@ -72,27 +77,28 @@ type Pane =
   | { k: "review"; shelf: boolean }
   | { k: "web" }
   | { k: "code" }
-  | { k: "board" }
   | { k: "screen"; auto: boolean }
   | { k: "plugin"; id: string }
+  | { k: "custom"; id: string }
   | { k: "chat2" };
 type PaneKind = Pane["k"];
-type ViewMode = "deck" | "term" | "board";
+type ViewMode = "deck" | "term";
 type PairMode = "claim" | "wait" | "help";
 
 type Layout = { name: string; id: string; layout?: Record<string, unknown>; sizes?: Record<string, number> };
 type TabFolder = { id: string; title: string; open: boolean; tabs: string[] };
 type Prefs = {
-  agent: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
+  customui?: string; custom_uis?: { id: string; name: string; description: string; version: string; css: boolean; js: boolean; undo: boolean }[];
+  agent: string; workflow_agent?: string; workflow_model?: string; folder: string; yolo: boolean; theme: string; palette: string; font: number; pcfont: number;
   ui?: number; pcui?: number; uitext?: number; pcuitext?: number; session?: string; pcsession?: string;
-  agents?: string[]; agent_specs?: AgentSpec[]; agentpick?: boolean; modellast?: boolean; recent_models?: { p: string; m: string }[]; acp_command?: string; model?: Record<string, string>; model_levels?: Partial<Record<ModelLevelKey, ModelLevelSpec>>; effort?: Record<string, string>;
+  agents?: string[]; agent_specs?: AgentSpec[]; modellast?: boolean; recent_models?: { p: string; m: string }[]; acp_command?: string; model?: Record<string, string>; model_levels?: Partial<Record<ModelLevelKey, ModelLevelSpec>>; effort?: Record<string, string>;
   chatjump?: boolean; chattools?: boolean; composer?: boolean; debug?: boolean; disabled_skills?: string[];
   fresh?: boolean; git_checkpoints?: boolean; hidekeys?: string[]; hidemobilebar?: string[]; hidemobiletabs?: string[]; hosting?: boolean; hostshut?: string[]; js?: boolean;
   layout?: { nobottom?: boolean; [k: string]: unknown }; layouts?: Layout[]; notesname?: string; notesopen?: boolean;
   order?: string[]; padfullshut?: boolean; mobileui?: boolean; readernote?: boolean; scripts?: unknown; sendmode?: "now" | "queue" | string;
   sessionagents?: boolean; shelfagents?: boolean; shelfnew?: string; statusbar?: boolean; statusfmt?: string;
   statusitems?: string[]; stt_model?: string; tabfolders?: TabFolder[]; tabs?: string[]; thinkopen?: boolean;
-  transcribe?: boolean; computer?: boolean; sampling?: Record<string, Record<string, unknown>>;
+  transcribe?: boolean; computer?: boolean; brain?: boolean; temphosts?: boolean; sampling?: Record<string, Record<string, unknown>>;
   [k: string]: unknown;
 };
 
@@ -119,7 +125,7 @@ type ComposerCtx = {
   isChat2: boolean; name: string | null; view: ChatView | null; pop: HTMLElement | null; msgbar: HTMLElement | null;
   bar: HTMLElement | null; upfile: HTMLInputElement | null;
 };
-type ModelInfo = { model?: string; displayName?: string };
+type ModelInfo = { model?: string; displayName?: string; supportedReasoningEfforts?: { reasoningEffort?: string }[] };
 type Provider = { id: string; name: string; glyph?: string; models?: ModelInfo[] };
 type ModelVariant = { effort: string; model: string; displayName: string };
 type ModelGroup = { baseName: string; model: string; variants: ModelVariant[] | null };
@@ -157,10 +163,14 @@ type SessionMeta = {
   host?: string; session?: string; agent?: string; label?: string; title?: string; folder?: string; started?: number;
   conversation?: string; project?: string; computer?: boolean; model?: string;
 };
-type BoardKind = "note" | "link" | "list" | "status" | "alert";
-type BoardCard = {
-  id: string; key?: string; kind: BoardKind; title?: string; text?: string; url?: string; session?: string;
-  x?: number; y?: number; z?: number; s?: number; at: number; deleted?: number; meta?: SessionMeta;
+/** What a bundled plugin's page.js returns: see plugins/README.md. */
+type PluginPage = { el: HTMLElement; icon: string; shown: () => void; update: (changed: boolean) => void; stop: () => void };
+/** What Deck gives a bundled plugin's page. */
+type DeckPage = {
+  h: <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, unknown>, ...kids: unknown[]) => HTMLElementTagNameMap[K];
+  api: (method: string, path: string, body?: unknown) => Promise<unknown>;
+  toast: (text: string) => void; errText: (err: unknown) => string; since: (seconds: number) => string; markdown: (text: string) => string;
+  readonly sessions: Session[]; visible: () => boolean; open: (session: string) => void; setCount: (n: number) => void;
 };
 type ShelfKind = "turn" | "nl" | "doc" | "link" | "folder";
 type ShelfFile = { name: string; type?: string; size?: number; host: string; path: string; linked?: boolean };

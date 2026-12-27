@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from ..prompts import prompt as _prompt
+from ..core.prompts import prompt as _prompt
 from . import util
 from .bridge import AGENT_FROM, STAMP, Bridge
 from .protocol import (
@@ -103,7 +103,6 @@ class Side:
     aborted: bool = False
     turn: str = ""
     err: str = ""
-    kinds: dict[str, str] = field(default_factory=dict[str, str])
     done: threading.Event = field(default_factory=threading.Event)
 
     def add(self, b: Bridge, delta: str) -> None:
@@ -137,7 +136,7 @@ class Adapter:
         self.wlock = threading.Lock()
         self.hold_lock = threading.Lock()
         self.held: list[tuple[str, Say]] = []
-        self.pending_notes: list[str] = []
+        self.pending_notes: list[tuple[str, str]] = []
         self.aborted = False
         self.sides: dict[str, Side] = {}
         self.sides_lock = threading.Lock()
@@ -253,7 +252,9 @@ class Adapter:
         hdr = f"[Deck: {tag} from {src}]" if src else f"[Deck: {tag}]"
         note = f"{hdr}\n{text}\n[/Deck: attached note]"
         with self.hold_lock:
-            self.pending_notes.append(note)
+            if c.key:
+                self.pending_notes = [n for n in self.pending_notes if n[0] != c.key]
+            self.pending_notes.append((c.key, note))
 
     def say(self, c: Say) -> None:
         self.menu = None
@@ -281,7 +282,7 @@ class Adapter:
                 with self.hold_lock:
                     notes, self.pending_notes = self.pending_notes, []
                 if notes:
-                    stamped = stamped + "\n\n" + "\n\n".join(notes)
+                    stamped = stamped + "\n\n" + "\n\n".join(n for _, n in notes)
             self.queue_say(replace(c, text=stamped), text, src)
 
     def queue_say(self, c: Say, text: str, src: str) -> None:
@@ -381,22 +382,21 @@ class Adapter:
         first, nl, rest = str(q.get("question", "")).partition("\n")
         title = first + (f" ({z.i + 1} of {n})" if n > 1 else "") + nl + rest
         self.b.ask(z.aid, title, [str(o) for o in util.arr(q.get("options"))], multi=bool(q.get("multi")),
-                   other=bool(q.get("other", True)), skip=True)
+                   other=bool(q.get("other", True)), skip=True, hints=q.get("hints"))
 
     def quiz_answer(self, v: Any) -> None:
         z, self.quiz = self.quiz, None
         assert z
         self.b.answered(z.aid, value=v)
-        if v is not None:
-            z.answers.append([str(util.obj(v).get("other", "")).strip()] if isinstance(v, dict) else
-                             [str(x) for x in util.arr(v)] if isinstance(v, list) else [str(v)])
-            z.i += 1
-            if z.i < len(z.qs):
-                self.quiz = z
-                self.quiz_card()
-                return
+        z.answers.append([] if v is None else [str(util.obj(v).get("other", "")).strip()] if isinstance(v, dict) else
+                         [str(x) for x in util.arr(v)] if isinstance(v, list) else [str(v)])
+        z.i += 1
+        if z.i < len(z.qs):
+            self.quiz = z
+            self.quiz_card()
+            return
         self.idle_state()
-        z.then(z.answers if v is not None else None)
+        z.then(z.answers if any(z.answers) else None)
 
     def quiz_drop(self, key: AskId, how: str = "") -> None:
         if self.quiz and self.quiz.key == key:

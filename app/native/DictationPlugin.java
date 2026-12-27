@@ -150,8 +150,8 @@ public class DictationPlugin extends Plugin {
                 r.put("ready", true);
                 r.put("model", "parakeet-unified");
                 call.resolve(r);
-            } catch (Exception e) {
-                call.reject("Model download failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Model download failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             } finally {
                 downloading.set(false);
             }
@@ -227,6 +227,15 @@ public class DictationPlugin extends Plugin {
     }
 
     private void startSherpa(PluginCall call) {
+        if (usingSherpa && recording.get()) {
+            if (call != null) {
+                JSObject r = new JSObject();
+                r.put("onDevice", true);
+                r.put("model", "parakeet-unified");
+                call.resolve(r);
+            }
+            return;
+        }
         usingSherpa = true;
         int minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -249,14 +258,35 @@ public class DictationPlugin extends Plugin {
             beginLang(Locale.getDefault().toLanguageTag(), call, true);
             return;
         }
-        pcmBuf = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 10);
+        final AudioRecord ar = audioRecord;
+        final ByteArrayOutputStream buf = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 10);
+        pcmBuf = buf;
+        try {
+            ar.startRecording();
+        } catch (Exception e) {
+            usingSherpa = false;
+            audioRecord = null;
+            pcmBuf = null;
+            ar.release();
+            beginLang(Locale.getDefault().toLanguageTag(), call, true);
+            return;
+        }
         recording.set(true);
-        audioRecord.startRecording();
+        // The thread keeps its own references: stopSherpa clears the fields while read() may still be blocked,
+        // and a NullPointerException on this thread would kill the whole app.
         recordThread = new Thread(() -> {
             byte[] tmp = new byte[4096];
-            while (recording.get()) {
-                int n = audioRecord.read(tmp, 0, tmp.length);
-                if (n > 0) pcmBuf.write(tmp, 0, n);
+            try {
+                while (recording.get()) {
+                    int n = ar.read(tmp, 0, tmp.length);
+                    if (n > 0) {
+                        synchronized (buf) { buf.write(tmp, 0, n); }
+                    } else if (n < 0) {
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                recording.set(false);
             }
         }, "deck-stt-rec");
         recordThread.start();
@@ -266,6 +296,28 @@ public class DictationPlugin extends Plugin {
             r.put("model", "parakeet-unified");
             call.resolve(r);
         }
+    }
+
+    // Match the server: lowest energy 120 ms window centered near 25 seconds.
+    static int dictationLength(float[] samples, int off) {
+        int left = samples.length - off;
+        if (left <= SAMPLE_RATE * 28) return left;
+        int best = CHUNK_SAMPLES;
+        double minimum = Double.POSITIVE_INFINITY;
+        for (int delta = -97; delta <= 97; delta++) {
+            int center = CHUNK_SAMPLES + delta * 320;
+            double energy = 0;
+            for (int i = off + center - 960; i < off + center + 960; i++) {
+                double value = samples[i];
+                energy += value * value;
+            }
+            if (energy < minimum || (energy == minimum &&
+                    Math.abs(delta * 320) < Math.abs(best - CHUNK_SAMPLES))) {
+                best = center;
+                minimum = energy;
+            }
+        }
+        return best;
     }
 
     private void stopSherpa(PluginCall call, boolean discard) {
@@ -282,16 +334,19 @@ public class DictationPlugin extends Plugin {
             try {
                 if (ar != null) {
                     try { ar.stop(); } catch (Exception ignored) {}
-                    ar.release();
                 }
                 if (rt != null) {
                     try { rt.join(1000); } catch (InterruptedException ignored) {}
+                }
+                if (ar != null && (rt == null || !rt.isAlive())) {
+                    try { ar.release(); } catch (Exception ignored) {}
                 }
                 if (discard || buf == null) {
                     notifyListeners("end", new JSObject());
                     return;
                 }
-                byte[] raw = buf.toByteArray();
+                byte[] raw;
+                synchronized (buf) { raw = buf.toByteArray(); }
                 int nSamples = raw.length / 2;
                 if (nSamples < 2400) {
                     notifyListeners("end", new JSObject());
@@ -305,10 +360,11 @@ public class DictationPlugin extends Plugin {
                 OfflineRecognizer recognizer = ensureSherpa();
                 StringBuilder sb = new StringBuilder();
                 if (nSamples > SAMPLE_RATE * 28) {
-                    for (int off = 0; off < nSamples; off += CHUNK_SAMPLES) {
-                        int len = Math.min(CHUNK_SAMPLES, nSamples - off);
+                    for (int off = 0; off < nSamples; ) {
+                        int len = dictationLength(samples, off);
                         float[] chunk = new float[len];
                         System.arraycopy(samples, off, chunk, 0, len);
+                        off += len;
                         String part = decodeChunk(recognizer, chunk);
                         if (!part.isEmpty()) {
                             if (sb.length() > 0) sb.append(' ');
@@ -325,10 +381,15 @@ public class DictationPlugin extends Plugin {
                     notifyListeners("segment", seg);
                 }
                 notifyListeners("end", new JSObject());
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Includes UnsatisfiedLinkError / OutOfMemoryError from loading the 661 MB model: report, don't crash.
+                if (e instanceof OutOfMemoryError || e instanceof LinkageError) {
+                    synchronized (this) { sherpaRec = null; }
+                }
                 JSObject err = new JSObject();
                 err.put("code", -1);
-                err.put("message", e.getMessage() != null ? e.getMessage() : "on-device transcription failed");
+                err.put("message", "On-device voice model failed: "
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 notifyListeners("error", err);
             }
         });
@@ -382,11 +443,19 @@ public class DictationPlugin extends Plugin {
             audioRecord.release();
             audioRecord = null;
         }
-        if (sherpaRec != null) {
-            try { sherpaRec.release(); } catch (Exception ignored) {}
-            sherpaRec = null;
-        }
-        sttExec.shutdownNow();
+        // Free the recognizer on the decode thread, after any decode in flight: releasing it here while
+        // sttExec is mid-decode is a native use-after-free that takes the app down.
+        try {
+            sttExec.execute(() -> {
+                synchronized (this) {
+                    if (sherpaRec != null) {
+                        try { sherpaRec.release(); } catch (Throwable ignored) {}
+                        sherpaRec = null;
+                    }
+                }
+            });
+        } catch (Exception ignored) {}
+        sttExec.shutdown();
         if (getActivity() != null) getActivity().runOnUiThread(this::release);
         else release();
     }

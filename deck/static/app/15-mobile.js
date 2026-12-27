@@ -3,10 +3,11 @@
 // with left host/folder rail, rounded Messages sheet, swipeable active cards, bottom host bar,
 // and compact chat header + composer. Phone only.
 import { $, h, HOME_HOST, ICON, icon, isRecord, onEvent, S, since, tint, toast, wide } from "./01-core.js";
-import { show } from "./02-prefs.js";
-import { openNew } from "./05-tabs.js";
+import { setPane, show } from "./02-prefs.js";
+import { hostMenu, openNew } from "./05-tabs.js";
 import { openSession } from "./06-terminal.js";
-import { hostLabel } from "./13-settings.js";
+import { hostLabel, tempLeft } from "./13-settings.js";
+import { countBadge, readyPages } from "./17-pages.js";
 
 let hubOpen = true;
 let hubKey = "";
@@ -38,7 +39,6 @@ function svgIcon(d, size = 18) {
 
 const I_CHAT = "M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z";
 const I_SEARCH = "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35";
-const I_BOARD = "M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z";
 const I_PLUS = "M12 5v14M5 12h14";
 const I_BACK = "M19 12H5M12 19l-7-7 7-7";
 const I_GEAR = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
@@ -110,6 +110,41 @@ function sessionsShown() {
   return list.sort((a, b) => (b.activity || b.created) - (a.activity || a.created));
 }
 
+/** @param {string} hname @param {boolean} active */
+function railHostPress(hname, active) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let held = false;
+  let sx = 0;
+  let sy = 0;
+  /** @type {HTMLElement | null} */
+  let target = null;
+  const cancel = () => { clearTimeout(timer); if (target) { target.onpointermove = null; target = null; } };
+  return {
+    onpointerdown: (/** @type {PointerEvent} */ e) => {
+      held = false; cancel();
+      if (e.button > 0 || !(e.currentTarget instanceof HTMLElement)) return;
+      target = e.currentTarget;
+      sx = e.clientX; sy = e.clientY;
+      timer = setTimeout(() => {
+        held = true; cancel(); navigator.vibrate?.(25);
+        hostMenu(hname, sx, sy, { hideToggle: true });
+      }, 450);
+      target.onpointermove = (m) => { if (Math.hypot(m.clientX - sx, m.clientY - sy) > 8) cancel(); };
+    },
+    onpointerup: cancel, onpointercancel: cancel, onpointerleave: cancel,
+    oncontextmenu: (/** @type {MouseEvent} */ e) => {
+      e.preventDefault();
+      if (!held) hostMenu(hname, e.clientX, e.clientY, { hideToggle: true });
+      held = true;
+    },
+    onclick: () => {
+      if (held) { held = false; return; }
+      railFilter = active ? "" : `host:${hname}`; hubKey = ""; renderHub();
+    },
+  };
+}
+
 /** @param {string} hname */
 function railHostButton(hname) {
   const hSess = S.sessions.filter((s) => s.host === hname && s.running);
@@ -117,12 +152,13 @@ function railHostButton(hname) {
   const hasWork = hSess.some((s) => s.state === "working");
   const online = S.hostsSeen.find((x) => x.name === hname)?.online !== false;
   const active = railFilter === `host:${hname}`;
+  const left = tempLeft(hname), name = hostLabel(hname) + (left ? ` (temporary, ${left})` : "");
   return h("button", {
     type: "button",
-    class: `mobrailbtn${active ? " on" : ""}${!online ? " off" : ""}`,
+    class: `mobrailbtn${active ? " on" : ""}${!online ? " off" : ""}${left ? " temp" : ""}`,
     style: `--tint: ${tint(hname)}`,
-    title: hostLabel(hname), "aria-label": hostLabel(hname),
-    onclick: () => { railFilter = active ? "" : `host:${hname}`; hubKey = ""; renderHub(); },
+    title: name, "aria-label": name,
+    ...railHostPress(hname, active),
   }, h("span", { class: "mobrail-lbl" }, initials(hostLabel(hname))),
   ...(hasNeeds || hasWork ? [h("i", { class: `mobrail-badge ${hasNeeds ? "c-needs_you" : "c-working"}` })] : []));
 }
@@ -139,6 +175,23 @@ function railFolderButton(f) {
     title: f.title, "aria-label": f.title,
     onclick: () => { railFilter = active ? "" : `folder:${f.id}`; hubKey = ""; renderHub(); },
   }, grid);
+}
+
+function mobNewPress() {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let held = false;
+  const cancel = () => { clearTimeout(timer); };
+  return {
+    onpointerdown: (/** @type {PointerEvent} */ e) => {
+      held = false; cancel();
+      if (e.button > 0) return;
+      timer = setTimeout(() => { held = true; navigator.vibrate?.(25); void openNew("", true); }, 450);
+    },
+    onpointerup: cancel, onpointercancel: cancel, onpointerleave: cancel,
+    oncontextmenu: (/** @type {MouseEvent} */ e) => { e.preventDefault(); if (!held) void openNew("", true); held = true; },
+    onclick: () => { if (held) { held = false; return; } hubOpen = false; history.pushState({ deckMob: true }, ""); void openNew(); sync(); },
+  };
 }
 
 function renderRail() {
@@ -163,13 +216,16 @@ function renderRail() {
 
   items.push(h("button", {
     type: "button", class: "mobrailbtn mobrail-add", title: "New session", "aria-label": "New session",
-    onclick: () => { hubOpen = false; history.pushState({ deckMob: true }, ""); void openNew(); sync(); },
+    ...mobNewPress(),
   }, svgIcon(I_PLUS, 20)));
   rail.replaceChildren(...items);
 }
 
 function currentHeading() {
-  if (railFilter.startsWith("host:")) return hostLabel(railFilter.slice(5));
+  if (railFilter.startsWith("host:")) {
+    const name = railFilter.slice(5), left = tempLeft(name);
+    return hostLabel(name) + (left ? ` · temp, ${left}` : "");
+  }
   if (railFilter.startsWith("folder:")) {
     const f = (S.prefs.tabfolders || []).find((x) => x.id === railFilter.slice(7));
     return f?.title || "Folder";
@@ -204,7 +260,7 @@ const mobEl = (sel) => /** @type {HTMLElement} */ (document.querySelector(sel));
 
 function renderHub() {
   const list = sessionsShown();
-  const key = `${railFilter}|${searchOpen}|${searchQuery}|${S.hostsSeen.map((x) => `${x.name}:${x.online}`).join(",")}|`
+  const key = `${railFilter}|${searchOpen}|${searchQuery}|${S.hostsSeen.map((x) => `${x.name}:${x.online}:${tempLeft(x.name)}`).join(",")}|${readyPages().map((p) => `${p.id}:${p.count}`).join(",")}|`
     + list.map((s) => `${s.name}|${s.title}|${s.state}|${s.preview}|${since(s.activity || s.created)}|${String(s.offline)}`).join("\n") + S.attached;
   if (key === hubKey) return;
   hubKey = key;
@@ -214,12 +270,9 @@ function renderHub() {
   if (heading) heading.textContent = currentHeading();
   const searchWrap = $("#mobsearchwrap");
   if (searchWrap) searchWrap.hidden = !searchOpen;
-  const boardBadge = $("#boardnew");
-  const mobBoardBadge = $("#mobboardnew");
-  if (mobBoardBadge && boardBadge) {
-    mobBoardBadge.textContent = boardBadge.textContent || "";
-    mobBoardBadge.hidden = boardBadge.hidden;
-  }
+  mobEl("#mobpages").replaceChildren(...readyPages().map((p) => h("button", {
+    type: "button", class: "mobact-pill", onclick: () => openPage(p.id),
+  }, svgIcon(p.icon, 16), h("span", {}, p.name), countBadge(p.count))));
 
   const cards = list.filter((s) => s.state === "needs_you" || s.state === "working");
   mobEl("#mobpinned").replaceChildren(...cards.slice(0, 6).map((s) => h("button", {
@@ -232,7 +285,27 @@ function renderHub() {
   mobEl("#moblist").replaceChildren(...(list.length ? list.map(row) : [h("p", { class: "mobempty" }, searchQuery ? "No matching sessions." : "No sessions yet. Tap + to start one.")]));
 }
 
+/** @param {string} id */
+function openPage(id) {
+  hubOpen = false;
+  history.pushState({ deckMob: true }, "");
+  setPane({ k: "plugin", id });
+  show("term");
+  sync();
+}
+
+/** Buttons for the other pages. Returns the name of the open one. */
+function renderBarPages() {
+  const pages = readyPages(), open = S.pane.k === "plugin" ? S.pane.id : "", page = pages.find((p) => p.id === open);
+  mobEl("#mobbarpages").replaceChildren(...pages.filter((p) => p !== page).map((p) => h("button", {
+    type: "button", class: "mobicon", "aria-label": p.name, title: p.name, onclick: () => openPage(p.id),
+  }, svgIcon(p.icon, 18))));
+  return page?.name ?? "";
+}
+
 function renderBar() {
+  const page = renderBarPages();
+  if (page) { mobEl("#mobbartitle").replaceChildren(h("b", {}, page)); return; }
   const s = S.sessions.find((x) => x.name === S.attached);
   mobEl("#mobbartitle").replaceChildren(...(s ? [avatar(s), h("span", { class: "mobbarname" },
     h("b", {}, `${s.title || s.label} ›`),
@@ -261,6 +334,7 @@ function sync() {
 }
 
 function back() {
+  if (S.pane.k === "plugin") setPane({ k: "none" });
   hubOpen = true;
   hubKey = "";
   sync();
@@ -297,13 +371,10 @@ function build() {
               if (searchOpen) searchIn.focus();
             },
           }, svgIcon(I_SEARCH, 17)),
-          h("button", {
-            type: "button", class: "mobact-pill",
-            onclick: () => { hubOpen = false; history.pushState({ deckMob: true }, ""); show("board"); sync(); },
-          }, svgIcon(I_BOARD, 16), h("span", {}, "Board"), h("span", { id: "mobboardnew", class: "boardnew", hidden: "" })),
+          h("span", { id: "mobpages", class: "mobpages" }),
           h("button", {
             type: "button", class: "mobact-add", "aria-label": "New session", title: "New session",
-            onclick: () => { hubOpen = false; history.pushState({ deckMob: true }, ""); void openNew(); sync(); },
+            ...mobNewPress(),
           }, svgIcon(I_PLUS, 19))),
         h("div", { id: "mobsearchwrap", class: "mobsearchwrap", hidden: "" }, searchIn),
         h("div", { id: "mobpinned", class: "mobpinned", hidden: "" }),
@@ -320,10 +391,7 @@ function build() {
       onclick: () => $("#harnessbtn")?.click(),
     }),
     h("span", { class: "mobbar-acts" },
-      h("button", {
-        type: "button", class: "mobicon", "aria-label": "Board", title: "Board",
-        onclick: () => { history.pushState({ deckMob: true }, ""); show("board"); sync(); },
-      }, svgIcon(I_BOARD, 18)),
+      h("span", { id: "mobbarpages", class: "mobbar-acts" }),
       h("button", {
         type: "button", class: "mobicon", "aria-label": "Session actions", title: "Session actions",
         onclick: () => $("#harnessbtn")?.click(),
@@ -343,4 +411,3 @@ wide.addEventListener("change", sync);
 setInterval(() => { if (on() && hubOpen) renderHub(); }, 30000);
 sync();
 
-export { sync as syncMobile };

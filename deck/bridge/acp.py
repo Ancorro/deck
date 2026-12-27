@@ -8,7 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from . import util
 from .adapter import JsonRpcAdapter, Side, btw_prompt, fuzzy, read_text
@@ -16,7 +16,7 @@ from .bridge import GOAL_SET, Bridge
 from .protocol import Abort, Answer, Command, Json, Rename, Say, text_block, tool_block
 from .util import WINDOWS
 
-EFFORT_SUFFIX_RE = re.compile(r"^(.*)-(low|medium|high|xhigh|max|ultra)$", re.I)
+EFFORT_SUFFIX_RE = re.compile(r"^(.*)-(low|medium|high|xhigh|max|ultra|persistent)$", re.I)
 
 
 def fuzzy_models(query: str, models: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -39,27 +39,37 @@ def _safe_path(cwd: str, raw_path: str) -> Path:
     return target
 
 
-def _is_custom_answer_prop(key: str, prop: Json) -> bool:
-    if key.endswith(("_other", "_note")):
+def _is_custom_answer_prop(key: str, prop: Json, props: Json) -> bool:
+    if key.endswith(("_other", "_note")) or (key.endswith("_custom") and key.removesuffix("_custom") in props):
         return True
     meta = util.obj(prop.get("_meta"))
     air = util.obj(util.obj(meta.get("jetbrains")).get("air"))
     return bool(meta.get("_askUserQuestionCustomAnswer") or air.get("customAnswer"))
 
 
-def _parse_elicitation(schema: Json) -> list[Json]:
+def _question_text(key: str, prop: Json, other_key: str, message: str) -> str:
+    """Claude puts a short header in `title` and the question in `description`, or in the form's message when alone."""
+    if other_key.endswith("_custom") and (text := str(prop.get("description") or message)):
+        return text
+    return str(prop.get("title") or prop.get("description") or key)
+
+
+def _parse_elicitation(schema: Json, message: str = "") -> list[Json]:
     props = util.obj(schema.get("properties"))
     out: list[Json] = []
     for key, raw_prop in props.items():
-        if not (prop := util.obj(raw_prop)) or _is_custom_answer_prop(key, prop):
+        if not (prop := util.obj(raw_prop)) or _is_custom_answer_prop(key, prop, props):
             continue
-        other_key = next((cand for cand in (f"{key}_other", f"{key}_note") if cand in props), "")
+        other_key = next((cand for cand in (f"{key}_other", f"{key}_note", f"{key}_custom") if cand in props), "")
         is_multi = prop.get("type") == "array" and isinstance(prop.get("items"), dict)
         src = util.obj(prop.get("items")) if is_multi else prop
         choices = [c for raw in util.arr(src.get("anyOf") or src.get("oneOf")) if (c := util.obj(raw))]
         cmap = {str(c.get("title") or c.get("const")): c.get("const", c.get("title")) for c in choices}
-        out.append({"key": key, "other_key": other_key, "question": str(prop.get("title") or prop.get("description") or key),
-                    "options": list(cmap), "multi": is_multi, "other": bool(other_key) or (not is_multi and not cmap),
+        by_name = {str(c.get("title") or c.get("const")): str(c.get("description") or "") for c in choices}
+        hints = [by_name[name] for name in cmap]
+        out.append({"key": key, "other_key": other_key, "question": _question_text(key, prop, other_key, message),
+                    "options": list(cmap), "hints": hints if any(hints) else None,
+                    "multi": is_multi, "other": bool(other_key) or (not is_multi and not cmap),
                     "map": cmap})
     return out
 
@@ -132,7 +142,7 @@ def _format_quota_pools(pools: list[Any]) -> list[str]:
                 continue
             win = str(m.get("window") or "")
             lbl = {"PT5H": "5h", "P7D": "wk"}.get(win, str(m.get("label") or m.get("meterId") or pid))
-            chips.append(f"{lbl} {pct}% used")
+            chips.append(util.limit_chip(f"{lbl} {pct}% used", m.get("resetsAt")))
         if chips:
             break
     return chips
@@ -190,6 +200,7 @@ class Acp(JsonRpcAdapter):
         self._shown_first = ""
         self._resume_failed = False
         self._mode_sync_error = ""
+        self._want_effort = ""
 
     def spawn(self) -> None:
         parts = split_cmd(self.cmd_str)
@@ -270,6 +281,7 @@ class Acp(JsonRpcAdapter):
 
     def set_goal(self, goal: Any) -> None:
         if isinstance(goal, dict):
+            goal = cast(dict[str, Any], goal)
             status = str(goal.get("status") or "")
             if status == "complete" and self.goal:
                 self.b.note("Goal met")
@@ -401,8 +413,9 @@ class Acp(JsonRpcAdapter):
             return ""
         self.config_options[oid] = opt
         val = str(opt.get("currentValue") or "")
-        if oid == "model" and val:
-            self.model = val
+        if oid == "model":
+            if val:
+                self.model = val
             if items := util.arr(opt.get("options")):
                 self.available_models = [(str(o.get("name") or o.get("value")), str(o.get("value")))
                                          for o in map(util.obj, items) if o.get("value")]
@@ -440,26 +453,56 @@ class Acp(JsonRpcAdapter):
         actual = self._display_mode()
         self._mode_sync_error = f"Couldn't switch mode to {target} ({err.get('message', err)}); still in {actual}"
 
-    def _pref_calls(self) -> list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]]:
+    def _on_pref_model_err(self, target: str, err: Json) -> None:
+        if self.model == target:
+            self.model = self.current_model
+            self.b.pref(model=self.model)
+        self.b.note(f"Couldn't set model to {target}: {err.get('message', err)}", err=True)
+
+    def _normalize_startup_model_effort(self, want_effort: str) -> str:
+        live_ids = {mid for _, mid in self.available_models}
+        if live_ids and self.model and self.model not in live_ids:
+            base, maybe_eff = self.split_model_effort(self.model)
+            if maybe_eff and base in live_ids:
+                self.model = base
+                want_effort = want_effort or maybe_eff
+        if not want_effort and (m := EFFORT_SUFFIX_RE.match(self.model)):
+            want_effort = m.group(2).lower()
+        if want_effort:
+            self.effort = want_effort
+        return want_effort
+
+    def _model_pref_call(self) -> tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None] | None:
+        sid = self.session_id
+        if not sid or not self.model:
+            return None
+        if "model" in self.config_options:
+            if self.model != str(self.config_options["model"].get("currentValue") or ""):
+                return ("session/set_config_option", {"sessionId": sid, "configId": "model", "value": self.model},
+                        self._on_config_reply, None)
+            return None
+        if self.model != self.current_model and (
+                not self.available_models or any(m == self.model for _, m in self.available_models)):
+            return ("session/set_model", {"sessionId": sid, "modelId": self.model},
+                    lambda _r, target=self.model: setattr(self, "current_model", target),
+                    lambda e, target=self.model: self._on_pref_model_err(target, e))
+        return None
+
+    def _tail_pref_calls(
+        self, want_e: str,
+    ) -> list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]]:
         if not self.session_id:
             return []
         calls: list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]] = []
-        sid = self.session_id
-        if "model" in self.config_options:
-            if self.model and self.model != str(self.config_options["model"].get("currentValue") or ""):
-                calls.append(("session/set_config_option", {"sessionId": sid, "configId": "model", "value": self.model},
-                              self._on_config_reply, None))
-        elif self.model and self.model != self.current_model and any(m == self.model for _, m in self.available_models):
-            calls.append(("session/set_model", {"sessionId": sid, "modelId": self.model}, lambda _: None, None))
-        ecid = self._effort_cfg_id
+        sid, ecid = self.session_id, self._effort_cfg_id
         if ecid in self.config_options:
             cur_e = str(self.config_options[ecid].get("currentValue") or "")
-            m = EFFORT_SUFFIX_RE.match(self.model)
-            want_e = self.effort or (m.group(2).lower() if m else "")
             avail = {str(o.get("value")) for o in map(util.obj, util.arr(self.config_options[ecid].get("options")))}
             if want_e and want_e != cur_e and (not avail or want_e in avail):
                 calls.append(("session/set_config_option", {"sessionId": sid, "configId": ecid, "value": want_e},
                               self._on_config_reply, None))
+            elif avail and want_e and want_e not in avail:
+                self.effort = cur_e
         if (wm := self._desired_mode()) and wm != self.current_mode:
             calls.append((
                 "session/set_mode",
@@ -469,9 +512,11 @@ class Acp(JsonRpcAdapter):
             ))
         return calls
 
-    def _sync_session_prefs(self, done: Callable[[], object]) -> None:
-        self._mode_sync_error = ""
-        calls = self._pref_calls()
+    def _run_pref_calls(
+        self,
+        calls: list[tuple[str, Json, Callable[[Any], object], Callable[[Json], object] | None]],
+        done: Callable[[], object],
+    ) -> None:
         if not calls:
             done()
             return
@@ -500,6 +545,15 @@ class Acp(JsonRpcAdapter):
 
             self.request(method, params, ok, fail)
 
+    def _sync_session_prefs(self, done: Callable[[], object]) -> None:
+        self._mode_sync_error = ""
+        want_e = self._normalize_startup_model_effort(self._want_effort)
+        model_call = self._model_pref_call()
+        if model_call is None:
+            self._run_pref_calls(self._tail_pref_calls(want_e), done)
+            return
+        self._run_pref_calls([model_call], lambda: self._run_pref_calls(self._tail_pref_calls(want_e), done))
+
     def session_ready(self, res: Any) -> None:
         self.replaying = False
         self._flush_user()
@@ -518,10 +572,10 @@ class Acp(JsonRpcAdapter):
             self.available_modes = [(str(m.get("name") or m.get("id")), str(m.get("id")))
                                     for m in map(util.obj, raw_mo) if m.get("id")]
         self.current_mode = str(modes.get("currentModeId") or self.current_mode)
-        want_model, want_effort = self.model, self.effort
+        want_model, self._want_effort = self.model, self.effort
         if "configOptions" in data:
             self._apply_config_options(util.arr(data.get("configOptions")))
-        self.model, self.effort = want_model or self.model, want_effort or self.effort
+        self.model = want_model or self.model
         self._sync_session_prefs(self._finish_ready)
 
     def _finish_ready(self) -> None:
@@ -745,10 +799,10 @@ class Acp(JsonRpcAdapter):
         self.b.ask(aid, _permission_prompt(util.obj(params.get("toolCall"))), list(opt_map), skip=True)
 
     def _on_elicitation(self, rid: Any, params: Json) -> None:
-        if not (specs := _parse_elicitation(util.obj(params.get("requestedSchema")))):
+        if not (specs := _parse_elicitation(util.obj(params.get("requestedSchema")), str(params.get("message") or ""))):
             self.reply(rid, {"action": "decline"})
             return
-        qs: list[Json] = [{"question": s["question"], "options": s["options"],
+        qs: list[Json] = [{"question": s["question"], "options": s["options"], "hints": s["hints"],
                            "multi": s["multi"], "other": s["other"]} for s in specs]
         self.questions(f"acp-elicit-{rid}", qs, lambda ans: self.reply(
             rid, {"action": "decline"} if ans is None else {"action": "accept", "content": _elicitation_content(specs, ans)}))
@@ -936,8 +990,12 @@ class Acp(JsonRpcAdapter):
         return (m.group(1), m.group(2).lower()) if m else (raw.strip(), "")
 
     def slash_model(self, arg: str) -> None:
+        arg = arg.strip()
         if not (models := list(self.available_models) or self._fallback_models()):
-            self.b.note("This ACP agent did not advertise selectable models")
+            if arg:
+                self.set_model(arg)
+            else:
+                self.b.note("This ACP agent did not advertise selectable models")
             return
         if not arg:
             self.pick("Which model?", models, self.set_model)
@@ -976,7 +1034,8 @@ class Acp(JsonRpcAdapter):
                              {"sessionId": self.session_id, "configId": "model", "value": model},
                              self._on_config_reply, refused)
             else:
-                self.request("session/set_model", {"sessionId": self.session_id, "modelId": model})
+                self.request("session/set_model", {"sessionId": self.session_id, "modelId": model},
+                             None, refused)
         self.bar()
         self.b.note(f"Model: {model}")
         if eff:
@@ -1069,7 +1128,7 @@ class NativeModeAcp(Acp):
         resolved = util.resolve(self.b.custom_bin)
         if len(resolved) == 1:
             return resolved[0]
-        return str(importlib.import_module("..agents", __package__).find_binary(self.b.custom_bin) or resolved[-1])
+        return str(importlib.import_module("..agents.agent_programs", __package__).find_binary(self.b.custom_bin) or resolved[-1])
 
     def _desired_mode(self) -> str:
         if self.yolo:

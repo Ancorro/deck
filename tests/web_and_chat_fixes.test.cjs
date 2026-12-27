@@ -8,7 +8,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 test("peer messages are sent now, not queued", () => {
   const sessionsApi = read("deck/api/sessions.py");
-  assert.match(sessionsApi, /sessions\.chat_command,\s*name,\s*\{"t": "say", "text": text, "from": who, "now": True\}/);
+  assert.match(sessionsApi, /bridges\.chat_command,\s*name,\s*\{"t": "say", "text": text, "from": who, "now": True\}/);
 });
 
 test("Split Chat #chat2say submit does not wipe input before reading and fixes Resume TypeError", () => {

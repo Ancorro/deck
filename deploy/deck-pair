@@ -1,2 +1,4 @@
 #!/bin/sh
-PYTHONPATH="$(dirname "$(dirname "$(readlink -f "$0")")")" exec python3 -m deck.auth "$@"
+D="$(dirname "$(dirname "$(readlink -f "$0")")")"
+PY="$D/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+PYTHONPATH="$D" exec "$PY" -m deck.auth "$@"

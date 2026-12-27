@@ -192,3 +192,46 @@ def test_attach_notes_concat_with_next_user_or_agent_message(tmp_path):
     assert "handoff" in sent[1].text
     assert "diff 3" in sent[1].text
     assert a.pending_notes == []
+
+
+def test_a_keyed_note_replaces_the_pending_one_with_its_key(tmp_path):
+    from deck.bridge.adapter import Adapter
+    from deck.bridge.bridge import Bridge
+    from deck.bridge.protocol import Say, decode_command
+
+    sent = []
+
+    class DummyAdapter(Adapter):
+        def command(self, c):
+            sent.append(c)
+
+    a = DummyAdapter(Bridge(tmp_path, "s1"), [], False, str(tmp_path))
+    for text, key in (("brain on", "brain"), ("rule diff", ""), ("brain off", "brain")):
+        a.handle(decode_command({"t": "attach", "text": text, "from": "x", "key": key}))
+    a.handle(Say("hi"))
+    assert "brain off" in sent[0].text and "rule diff" in sent[0].text and "brain on" not in sent[0].text
+
+
+def test_generic_acknowledgement_title_refreshes_on_substantive_message(tmp_path):
+    b = Bridge(str(tmp_path), "titles")
+    try:
+        b.name("Brief conversation acknowledgment")
+        assert b.status["name"] == "Brief conversation acknowledgment"
+        b.user("ok")
+        assert b.status["name"] == "Brief conversation acknowledgment"
+        b.user("Fix the model picker race in composer")
+        assert b.status["name"] == "Fix the model picker race in composer"
+        b.name("Initial greeting")
+        assert b.status["name"] == "Fix the model picker race in composer"
+    finally:
+        b.out.close()
+
+
+def test_one_echo_removes_one_exact_message(tmp_path):
+    bridge = Bridge(str(tmp_path), "echo")
+    try:
+        bridge.waiting = [("1", "go"), ("2", "please go"), ("3", "please go")]
+        bridge.user("please go")
+        assert bridge.waiting == [("1", "go"), ("3", "please go")]
+    finally:
+        bridge.out.close()

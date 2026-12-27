@@ -17,7 +17,7 @@ function importMap() {
   return JSON.parse(m[1]);
 }
 
-test('Code, Web, and Stream are separate view tabs between Chat and Board, with Scripts above Trash', () => {
+test('Code, Web, and Stream are separate view tabs after Chat, with Scripts above Trash', () => {
   assert.match(html, /data-view="term"[\s\S]*?<button data-view="code" id="codetab">[\s\S]*?<button data-view="web" id="webtab">[\s\S]*?<button data-view="screen" id="screentab"/);
   assert.doesNotMatch(html, /data-view="review"/);
   assert.match(html, /<section id="codepane" hidden>[\s\S]*?<div id="codetabs"><\/div>[\s\S]*?<div id="codebody">/);
@@ -30,9 +30,9 @@ test('Code, Web, and Stream are separate view tabs between Chat and Board, with 
   assert.match(css, /#app\.coding #codetree:not\(\[hidden\]\) \{ display: flex; order: 3; \}/);
 });
 
-test('every view switch goes through the unified Pane state machine so Code, Web, Review, Stream, Board, and Plugins never overlap', () => {
+test('every view switch goes through the unified Pane state machine so Code, Web, Review, Stream, and Plugins never overlap', () => {
   assert.match(prefs, /const PANES = \{/);
-  for (const k of ['none:', 'review:', 'web:', 'code:', 'board:', 'screen:', 'plugin:', 'chat2:']) {
+  for (const k of ['none:', 'review:', 'web:', 'code:', 'screen:', 'plugin:', 'chat2:']) {
     assert.ok(prefs.includes(k), `PANES handles ${k}`);
   }
   assert.match(prefs, /PANES\[S\.pane\.k\]\.leave\(\);[\s\S]*?S\.pane = next;[\s\S]*?PANES\[next\.k\]\.enter\(next, opts\);/);

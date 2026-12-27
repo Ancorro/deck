@@ -4,10 +4,15 @@ import re
 
 import pytest
 
-from deck import config, server, site
+from deck import server
+from deck.agents import agent_models, agent_programs, bridges
+from deck.api import assets, live, update
 from deck.api import host as host_api
 from deck.api import terminal as terminal_api
 from deck.api.app import ROUTE_MODULES
+from deck.core import config
+from deck.features import plugin_process, plugin_runtime, session_info, session_restore, session_text
+from deck.hosts import host_list, peer_models, site
 
 
 @pytest.fixture
@@ -46,11 +51,11 @@ async def test_page_settings_and_script_answer(client):
 
 
 def test_script_parts_match_the_folder_and_load_as_es_modules():
-    files = sorted(p.stem for p in host_api.APP_PARTS.glob("*.js"))
+    files = sorted(p.stem for p in assets.APP_PARTS.glob("*.js"))
     assert files[0].endswith("core") and any(f.endswith("start") for f in files)
     assert all(re.fullmatch(r"\d\d-[a-z]+", f) for f in files)
-    assert json.loads((host_api.APP_PARTS / "package.json").read_text(encoding="utf-8")) == {"type": "module"}
-    index_html = (host_api.STATIC / "index.html").read_text(encoding="utf-8")
+    assert json.loads((assets.APP_PARTS / "package.json").read_text(encoding="utf-8")) == {"type": "module"}
+    index_html = (assets.STATIC / "index.html").read_text(encoding="utf-8")
     assert '<script type="module" src="/static/app/14-start.js"></script>' in index_html
 
 
@@ -67,7 +72,7 @@ async def test_page_and_lists_go_gzipped(client):
 
 async def test_shelf_list_cuts_every_long_text(client):
     long = "x" * 10_000
-    from deck import shelf
+    from deck.features import shelf
     turn = shelf.add({"kind": "turn", "text": long}, {})
     short = shelf.add({"kind": "turn", "text": "hi"}, {})
     gone = shelf.add({"kind": "turn", "text": long}, {})
@@ -182,9 +187,8 @@ async def test_skills_list_read_and_save(client, tmp_path, monkeypatch):
 
 
 async def test_script_hands_files_to_the_device_that_pressed_it(client, tmp_path, monkeypatch):
-    from deck import sessions
-    monkeypatch.setattr(sessions, "session_exists", lambda name: True)
-    monkeypatch.setattr(sessions, "session_output", lambda name: "done\n")
+    monkeypatch.setattr(session_info, "session_exists", lambda name: True)
+    monkeypatch.setattr(session_text, "session_output", lambda name: "done\n")
     assert await (await client.get("/api/sessions/deck-a/text")).json() == {"text": "done\n"}
     out = config.run_files("deck-a")
     out.mkdir(parents=True)
@@ -199,7 +203,7 @@ async def test_script_hands_files_to_the_device_that_pressed_it(client, tmp_path
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     for bad in ("..%2Fsecret.txt", ".clip%202.mp4.part", "nope.mp4", "%2E%2E"):
         assert (await client.get(f"/api/sessions/deck-a/files/{bad}")).status == 404, bad
-    assert sessions.run_file("..", "deck-a.files") is None and sessions.run_file("a/b", "x") is None
+    assert session_text.run_file("..", "deck-a.files") is None and session_text.run_file("a/b", "x") is None
     assert (await client.post("/api/sessions/deck-a/files/nope.mp4/saved")).status == 404
     assert (await client.post("/api/sessions/deck-a/files/clip%201.mp4/saved")).status == 200
     assert (out / ".clip 1.mp4.saved").exists()
@@ -216,9 +220,9 @@ async def test_origin_guard_checks_all_websocket_upgrades(client):
 async def test_peer_proxy_blocks_traversal_internal_routes_and_preserves_headers(client, monkeypatch):
     from yarl import URL
 
-    from deck import auth, settings
+    from deck.core import auth
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [
         {"name": config.HOST_NAME, "url": "http://me", "current": True},
         {"name": "p", "url": "http://peer.invalid", "current": False},
     ]})
@@ -259,7 +263,7 @@ async def test_peer_proxy_blocks_traversal_internal_routes_and_preserves_headers
 
 
 async def test_shelf_file_adds_sandbox_csp_and_forces_html_attachment(client, tmp_path):
-    from deck import shelf
+    from deck.features import shelf
     f = tmp_path / "note.html"
     f.write_text("<script>alert(1)</script>", encoding="utf-8")
     it = shelf.link_file({"path": str(f), "title": "HTML"}, info={
@@ -276,7 +280,7 @@ async def test_shelf_file_adds_sandbox_csp_and_forces_html_attachment(client, tm
 
 
 async def test_hosting_false_blocks_logins_restore_and_move_in(client):
-    from deck import settings
+    from deck.core import settings
     settings.save_settings({"hosting": False})
     assert (await client.post("/api/logins/claude", json={})).status == 409
     assert (await client.post("/api/session-trash/x/restore", json={})).status == 409
@@ -293,11 +297,10 @@ async def test_read_json_obj_rejects_malformed_or_non_dict_json(client):
 async def test_peer_proxy_blocks_obfuscated_internal_paths_and_uses_dummy_cookie_jar(client, monkeypatch):
     import aiohttp
 
-    from deck import settings
 
     assert isinstance(client.app["peer_http"].cookie_jar, aiohttp.DummyCookieJar)
     monkeypatch.setattr(
-        settings,
+        host_list,
         "hosts",
         lambda: {"hosts": [{"name": "p", "url": "http://127.0.0.1:9", "current": False}]},
     )
@@ -313,7 +316,7 @@ async def test_session_routes_reject_traversal_and_backslash(client):
 
 
 async def test_shelf_file_csp_for_pdf_vs_docx_and_skill_shelf_stat(client, tmp_path):
-    from deck import shelf
+    from deck.features import shelf
 
     pdf_f = tmp_path / "doc.pdf"
     pdf_f.write_bytes(b"%PDF-1.4\n")
@@ -358,7 +361,8 @@ async def test_shelf_file_csp_for_pdf_vs_docx_and_skill_shelf_stat(client, tmp_p
 
 
 async def test_new_agent_accepts_model_effort_and_returns_row_and_swap_returns_row(client, tmp_path, monkeypatch):
-    from deck import bridges, sessions
+    from deck.agents import bridges
+    from deck.features import sessions
 
     started = []
 
@@ -395,16 +399,15 @@ async def test_new_agent_accepts_model_effort_and_returns_row_and_swap_returns_r
 
 
 async def test_agent_session_send_passes_now_and_plugin_ui_escapes_errors(client, monkeypatch):
-    from deck import plugins as plugin_mgr
-    from deck import sessions, settings
+    from deck.core import settings
 
-    monkeypatch.setattr(settings, "settings", lambda: {**settings.load_settings(), "sessionagents": True})
-    monkeypatch.setattr(sessions, "session_exists", lambda _n: True)
-    monkeypatch.setattr(sessions, "session_meta", lambda _n: {"agent": "codex"})
-    monkeypatch.setattr(sessions, "list_sessions", lambda: [{"name": "s1", "state": "working"}])
-    monkeypatch.setattr(sessions, "is_chat", lambda _n: True)
+    monkeypatch.setattr(settings, "flag", lambda key, default=False: key == "sessionagents" or default)
+    monkeypatch.setattr(session_info, "session_exists", lambda _n: True)
+    monkeypatch.setattr(session_info, "session_meta", lambda _n: {"agent": "codex"})
+    monkeypatch.setattr(live, "local", lambda _app: [{"name": "s1", "state": "working"}])
+    monkeypatch.setattr(session_info, "is_chat", lambda _n: True)
     cmds = []
-    monkeypatch.setattr(sessions, "chat_command", lambda n, c: cmds.append((n, c)))
+    monkeypatch.setattr(bridges, "chat_command", lambda n, c: cmds.append((n, c)))
 
     r = await client.post("/api/agent/sessions/s1/send", json={"text": "ping", "from": "me/s0"})
     assert r.status == 200
@@ -435,9 +438,9 @@ async def test_agent_session_send_passes_now_and_plugin_ui_escapes_errors(client
     assert (await r_board.json())["title"] == "BOM"
 
     async def boom(*_a, **_kw):
-        raise plugin_mgr.McpError("bad <script>alert(1)</script>")
+        raise plugin_process.McpError("bad <script>alert(1)</script>")
 
-    monkeypatch.setattr(plugin_mgr, "read_ui_html", boom)
+    monkeypatch.setattr(plugin_runtime, "read_ui_html", boom)
     err = await client.get("/api/plugins/demo/ui")
     assert err.status == 502
     assert err.headers.get("Content-Security-Policy") == "sandbox; default-src 'none'; frame-ancestors 'self'"
@@ -469,7 +472,7 @@ def _make_docx_bytes() -> bytes:
 
 
 async def test_review_mode_shelf_images_docx_and_json_edit(client, tmp_path):
-    from deck import shelf
+    from deck.features import shelf
 
     png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
     doc = shelf.add({"kind": "doc", "title": "Chart", "text": "(image)"})
@@ -519,7 +522,7 @@ async def test_review_mode_shelf_images_docx_and_json_edit(client, tmp_path):
 
 
 async def test_model_levels_settings_and_session_launch_endpoints(client, monkeypatch):
-    from deck import buttons, sessions
+    from deck.features import buttons, sessions
 
     started = []
     monkeypatch.setattr(sessions, "start_run", lambda b: (started.append(dict(b)), "deck-run-1")[1])
@@ -583,20 +586,21 @@ async def test_model_levels_settings_and_session_launch_endpoints(client, monkey
 
 
 async def test_agent_models_falls_back_to_stale_disk_cache(monkeypatch):
-    from deck import agents, auth, site
+    from deck.core import auth
+    from deck.hosts import site
 
     cached = [{"model": "gpt-cached", "displayName": "GPT Cached"}]
     monkeypatch.setattr(auth, "host_key", lambda: "test-key")
     monkeypatch.setattr(site, "order", lambda: ["home"])
     monkeypatch.setattr(site, "host_of", lambda name: {"name": name, "current": True})
-    monkeypatch.setattr(agents, "_load_models_disk", lambda: None)
-    monkeypatch.setattr(agents, "_models_cache", {"codex": (0.0, cached, "home")})
+    monkeypatch.setattr(agent_models, "load_model_cache", lambda: None)
+    monkeypatch.setattr(agent_models, "model_cache", {"codex": (0.0, cached, "home")})
 
     async def empty_local(_kind):
         return None
 
-    monkeypatch.setattr(agents, "_local_models", empty_local)
-    payload, status = await agents.agent_models_payload("codex", None)
+    monkeypatch.setattr(agent_models, "local_models", empty_local)
+    payload, status = await peer_models.agent_models_payload("codex", None)
     assert status == 200
     assert payload == {"data": cached, "host": "home", "stale": True}
 
@@ -604,7 +608,6 @@ async def test_agent_models_falls_back_to_stale_disk_cache(monkeypatch):
 async def test_api_update_ensures_acp_only_when_not_restarting(client, monkeypatch):
     import asyncio
 
-    from deck import agents
     from deck.api import host as host_api
 
     head = {"rev": "abc123"}
@@ -623,9 +626,9 @@ async def test_api_update_ensures_acp_only_when_not_restarting(client, monkeypat
             return FakeProc(f"{head['rev']}\n".encode())
         return FakeProc(b"")
 
-    monkeypatch.setattr(host_api, "_running_commit", "abc123")
+    monkeypatch.setattr(update, "_running_commit", "abc123")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(agents, "ensure_acp_adapters_bg", lambda: (bg_calls.append(1), ["codex-acp"])[1])
+    monkeypatch.setattr(agent_programs, "ensure_acp_adapters_bg", lambda: (bg_calls.append(1), ["codex-acp"])[1])
 
     r1 = await client.post("/api/update")
     assert r1.status == 200
@@ -649,7 +652,7 @@ async def test_api_update_ensures_acp_only_when_not_restarting(client, monkeypat
 async def test_start_restore_sessions_installs_missing_acp_first(monkeypatch):
     import threading
 
-    from deck import agents, server, sessions
+    from deck import server
 
     order = []
     done = threading.Event()
@@ -663,10 +666,10 @@ async def test_start_restore_sessions_installs_missing_acp_first(monkeypatch):
         done.set()
         return ["deck-codex-1"]
 
-    monkeypatch.setattr(agents, "missing_acp_packages", lambda: [("codex-acp", "@agentclientprotocol/codex-acp")])
-    monkeypatch.setattr(agents, "find_binary", lambda cmd: "/usr/bin/npm" if cmd == "npm" else "")
-    monkeypatch.setattr(agents, "ensure_acp_adapters", fake_install)
-    monkeypatch.setattr(sessions, "restore_open_sessions", fake_restore)
+    monkeypatch.setattr(agent_programs, "missing_acp_packages", lambda: [("codex-acp", "@agentclientprotocol/codex-acp")])
+    monkeypatch.setattr(agent_programs, "find_binary", lambda cmd: "/usr/bin/npm" if cmd == "npm" else "")
+    monkeypatch.setattr(agent_programs, "ensure_acp_adapters", fake_install)
+    monkeypatch.setattr(session_restore, "restore_open_sessions", fake_restore)
 
     await server.start_restore_sessions(None)  # type: ignore[arg-type]
     assert done.wait(timeout=5)
@@ -675,10 +678,15 @@ async def test_start_restore_sessions_installs_missing_acp_first(monkeypatch):
 
 
 async def test_mcp_launch_neon_and_group(client, tmp_path, monkeypatch):
-    from deck import deck_mcp, sessions
+    from deck import deck_mcp
+    from deck.features import sessions
 
     started = []
     monkeypatch.setattr(sessions, "start_run", lambda b: (started.append(dict(b)), "deck-child")[1])
+    monkeypatch.setattr(session_info, "session_exists", lambda n: n == "parent")
+    monkeypatch.setattr(sessions.bridges, "exists", lambda n: n == "parent")
+    monkeypatch.setattr(sessions.bridges, "meta", lambda _n: {"brain": True})
+    monkeypatch.setattr(config, "BRAIN", str(tmp_path))
     cli = deck_mcp.DeckClient(base_url=str(client.make_url("/")), session="parent", host="desk")
     before = await (await client.get("/api/settings")).json()
     result = await asyncio.to_thread(cli.call, "session_launch", {
@@ -688,20 +696,81 @@ async def test_mcp_launch_neon_and_group(client, tmp_path, monkeypatch):
     assert json.loads(result) == {"session": "deck-child", "host": "desk"}
     assert len(started) == 1 and started[0]["model"] == "gemini-4-neon-high"
     assert started[0]["type"] == "agy" and started[0]["text"] == "Check the order"
+    assert started[0]["brain"] is True
     after = await (await client.get("/api/settings")).json()
     assert after["tabfolders"][0]["tabs"] == ["desk/parent", "desk/deck-child"]
     assert after.get("model") == before.get("model")
+    monkeypatch.setattr(config, "BRAIN", "")
+    r = await client.post("/api/agent", json={"agent": "agy", "text": "x", "cwd": str(tmp_path), "brain": "inherit"})
+    assert r.status == 200 and "brain" not in started[1]
 
 
 def test_restart_unix_uses_launchd_when_it_runs_deck(monkeypatch):
-    from deck.api import host
-
     raised = []
-    monkeypatch.setattr(host.signal, "raise_signal", raised.append)
-    monkeypatch.setattr(host.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(update.signal, "raise_signal", raised.append)
+    monkeypatch.setattr(update.shutil, "which", lambda _name: None)
     monkeypatch.setenv("XPC_SERVICE_NAME", "0")
-    host.restart_unix()
+    update.restart_unix()
     assert raised == []
-    monkeypatch.setenv("XPC_SERVICE_NAME", host.LAUNCHD_LABEL)
-    host.restart_unix()
-    assert raised == [host.signal.SIGINT]
+    monkeypatch.setenv("XPC_SERVICE_NAME", update.LAUNCHD_LABEL)
+    update.restart_unix()
+    assert raised == [update.signal.SIGINT]
+
+
+async def test_brain_endpoint_sets_the_flag_and_reports_bad_input(client, monkeypatch, tmp_path):
+    from deck.features import sessions
+
+    calls = []
+    monkeypatch.setattr(session_info, "session_exists", lambda n: n == "s1")
+    monkeypatch.setattr(sessions, "set_session_brain", lambda n, on: calls.append((n, on)) or on)
+    r = await client.put("/api/sessions/s1/brain", json={"on": True})
+    assert r.status == 200 and await r.json() == {"brain": True} and calls == [("s1", True)]
+    assert (await client.put("/api/sessions/s1/brain", json={"on": "yes"})).status == 400
+    assert (await client.put("/api/sessions/nope/brain", json={"on": True})).status == 404
+    monkeypatch.setattr(config, "BRAIN", "")
+    assert (await (await client.get("/api/settings")).json())["brain"] is False
+    r = await client.post("/api/agent", json={"agent": "claude", "brain": True, "worktree": True, "cwd": str(tmp_path)})
+    assert r.status == 400 and "DECK_BRAIN" in (await r.json())["error"]
+    monkeypatch.setattr(config, "BRAIN", str(tmp_path))
+    assert (await (await client.get("/api/settings")).json())["brain"] is True
+
+
+async def test_new_agent_takes_a_role(client, monkeypatch, tmp_path):
+    from deck.features import sessions
+
+    started = []
+    monkeypatch.setattr(sessions, "start_run", lambda b, state=None: started.append(b) or "deck-x")
+    body = {"agent": "claude", "cwd": str(tmp_path), "system_prompt": " Audit only. "}
+    assert (await client.post("/api/agent", json=body)).status == 200
+    assert started[0]["system_prompt"] == "Audit only."
+    assert (await client.post("/api/agent", json={**body, "clean": True})).status == 400
+    assert (await client.post("/api/agent", json={**body, "system_prompt": 5})).status == 400
+
+
+async def test_codex_efforts_api_settings_recent_and_launch(client, monkeypatch, tmp_path):
+    from deck.features import sessions
+
+    catalog = [
+        {"model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra",
+         "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")]},
+        {"model": "gpt-6-luna", "displayName": "GPT-6-Luna",
+         "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("low", "medium", "high", "xhigh", "max")]},
+    ]
+    monkeypatch.setattr(agent_models, "load_model_cache", lambda: None)
+    monkeypatch.setattr(agent_models, "model_cache", {"codex": (0.0, catalog, "home")})
+
+    specs = (await (await client.get("/api/settings")).json())["agent_specs"]
+    codex_spec = next(s for s in specs if s["id"] == "codex")
+    assert codex_spec["effort"] == ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+
+    assert (await client.put("/api/settings", json={"effort": {"codex": "persistent"}})).status == 200
+    assert (await client.put("/api/settings", json={"effort": {"codex": "minimal"}})).status == 400
+    assert (await client.post("/api/models/recent", json={"agent": "codex", "model": "gpt-6.3-astra", "effort": "ultra"})).status == 200
+    assert (await client.post("/api/models/recent", json={"agent": "codex", "effort": "persistent"})).status == 200
+
+    started = []
+    monkeypatch.setattr(sessions, "start_run", lambda b, state=None: started.append(b) or "deck-codex-1")
+    r_ok = await client.post("/api/agent", json={"agent": "codex", "model": "gpt-6.3-astra", "effort": "persistent", "cwd": str(tmp_path)})
+    assert r_ok.status == 200 and started[-1]["effort"] == "persistent"
+    r_drop = await client.post("/api/agent", json={"agent": "codex", "model": "gpt-6-luna", "effort": "persistent", "cwd": str(tmp_path)})
+    assert r_drop.status == 200 and "effort" not in started[-1]

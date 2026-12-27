@@ -26,7 +26,7 @@ function showPairGate(mode) {
 }
 $("#pairgate").addEventListener("cancel", (e) => e.preventDefault());
 $("#pairleave").hidden = !window.Capacitor;
-$("#pairleavebtn").onclick = () => { location.href = "https://localhost/#hosts"; };
+$("#pairleavebtn").onclick = () => { location.href = "https://localhost/#pair"; };
 function waitForApproval() {
   if (approvalTimer) return;
   approvalTimer = setInterval(() => void fetchMe().then((me) => {
@@ -158,5 +158,3 @@ $("#pairdeny").onclick = () => decide(false);
 $("#pairapprove").addEventListener("cancel", (e) => e.preventDefault());
 
 onEvent("pair", (mode) => showPairGate(mode));
-
-export { showPairGate };

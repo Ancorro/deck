@@ -13,7 +13,8 @@ Deck is small on purpose; changes that keep it small are the easiest to accept.
 ## Ground rules
 
 - **Dependencies.** Backend: Python standard library plus `aiohttp` and `qrcode` (and `pywinpty` on Windows). The page is static files with no build step. Compiled parts: the tunnel (`tunnel/`, Rust), the Android app (`app/`) and the PC app (`desktop/`, Go). A new dependency needs a reason in the pull request.
-- **Tests.** Run the relevant `bash tests/run.sh frontend|bridge|server|core|lint` group or explicit pytest paths; `all` for shared changes. Add regression tests for features when practical. Fix or remove broken or skipped tests; never keep them.
+- **Backend layers.** `deck/` is split into layers that import downwards only. See [docs/backend.md](docs/backend.md) for where new code goes.
+- **Tests.** Run the relevant `bash tests/run.sh frontend|bridge|server|core|lint` group or explicit pytest paths; `all` and `lint` for shared changes; `lint` runs everything CI lints. Add regression tests for features when practical. Fix or remove broken or skipped tests; never keep them.
 - **Live check.** Check user interface (UI) and agent changes on a running Deck, and say in the pull request how you checked.
 - **Content delivery network (CDN) libraries.** Pin every jsDelivr or cdnjs file with Subresource Integrity (SRI) hashes from `deploy/cdn-sri`.
 - **No machine facts.** No addresses, host names or who-runs-what in the repo; those belong in your own machine notes.

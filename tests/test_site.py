@@ -4,7 +4,8 @@ import tarfile
 
 import pytest
 
-from deck import auth, config, settings, site, store
+from deck.core import auth, config, settings, store
+from deck.hosts import host_list, site
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def nodes(tmp_path, monkeypatch):
     sents = {n: {} for n in dirs}
     for d in dirs.values():
         (d / "chat").mkdir(parents=True)
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "a", "url": "http://a", "current": config.HOST_NAME == "a"},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "a", "url": "http://a", "current": config.HOST_NAME == "a"},
                                                           {"name": "b", "url": "http://b", "current": config.HOST_NAME == "b"}]})
 
     def on(name):
@@ -317,7 +318,9 @@ def test_restore_and_replay_tar_are_atomic_on_corrupt_or_oversized_archive(nodes
 
 
 def test_board_delete_and_restore_bump_site_rev_and_invalidate_snapshot(nodes):
-    from deck import board
+    from deck.core import bundled
+
+    board = bundled.get("board").load("server")
 
     nodes("a")
     site.become_writer()
@@ -329,7 +332,7 @@ def test_board_delete_and_restore_bump_site_rev_and_invalidate_snapshot(nodes):
 
     board.delete(card["id"])
     rev_del = site.rev()
-    assert rev_del > rev_post, "board.delete must advance site rev via site.note_write"
+    assert rev_del > rev_post, "board.delete must advance site rev when it saves"
     snap_del = site.snapshot()
 
     b = nodes("b")
@@ -342,7 +345,7 @@ def test_board_delete_and_restore_bump_site_rev_and_invalidate_snapshot(nodes):
     site.become_writer()
     board.restore(card["id"])
     rev_restore = site.rev()
-    assert rev_restore > rev_del, "board.restore must advance site rev via site.note_write"
+    assert rev_restore > rev_del, "board.restore must advance site rev when it saves"
     snap_restore = site.snapshot()
     nodes("b")
     site.become_follower("a")

@@ -1,16 +1,19 @@
 // @ts-check
 import {
-  $, AGENT_NAME, AGENTS, agentsOn, api, copyText, errText, field, font, fontKey, h, HOME_HOST, hostBase,
+  $, AGENT_NAME, agentsOn, api, copyText, errText, field, font, fontKey, h, HOME_HOST, hostBase,
   isRecord, readJson, readKey, S, toast, tryCapture, tryGet, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
   writeKey,
 } from "./01-core.js";
-import { applyLayout, applyPrefs, holdPrefs, saveState } from "./02-prefs.js";
+import { applyLayout, applyPrefs, holdPrefs, saveState, serializeSettings } from "./02-prefs.js";
 import { renderPad, setPadOrder } from "./04-pad.js";
 import { loadTabTrash, renderChips, warmHostSettings } from "./05-tabs.js";
 import { termTheme } from "./06-terminal.js";
 import { refreshStatusBar, thinkBlock } from "./07-chat.js";
+import { modelLabel, openModelChoice } from "./09-composer.js";
 import { loadShelf, shelfLive } from "./10-shelf.js";
 import { loadPlugins } from "./13-plugins.js";
+import { renderCustoms } from "./16-custom.js";
+import { openTempHosts, syncHostsDialog } from "./18-temphosts.js";
 
 /** @typedef {{ writer?: string | null }} SiteInfo */
 /** @typedef {{ id: string; label: string; account?: string; saved_at?: number; active?: boolean }} LoginProfile */
@@ -18,7 +21,6 @@ import { loadPlugins } from "./13-plugins.js";
 /** @typedef {{ tool: string; name: string; what: string; optional?: boolean; signedin: boolean; account?: string; source?: string; token_hint?: string; token_providers?: string[]; hosts?: string[]; missing?: string[]; per_host?: LoginHostState[]; mismatch?: boolean; profiles?: LoginProfile[] }} Login */
 /** @typedef {{ id: string; tool: string; name: string; status: string; url?: string; code?: string; needs_input?: boolean; output?: string; error?: string; account?: string; synced_hosts?: string[]; failed_hosts?: string[] }} LoginFlow */
 /** @typedef {{ installed: boolean; account?: string | null }} ChromeState */
-/** @typedef {{ model: string; displayName?: string }} ModelRow */
 /** @typedef {{ id: string; label: string; size: string; mode: string }} SttOption */
 
 const form = $("#setform");
@@ -47,10 +49,20 @@ function setPower(c) {
 /** @type {HostInfo[]} */
 let hostList = [];
 let hostCurrent = "", deckName = "";
-let siteWriter = "";
+/** The last host known to serve the site: a brief gap in the answer keeps it, so the name and colour stay put. */
+let siteWriter = "", headerWriter = "", missingSince = 0;
+/** @param {SiteInfo | null} site */
+function observeWriter(site) {
+  if (site?.writer === undefined) return;
+  siteWriter = site.writer || "";
+  if (siteWriter) { headerWriter = siteWriter; missingSince = 0; return; }
+  // Clear the Settings claim immediately. Give the header one failover window.
+  missingSince ||= Date.now();
+  if (Date.now() - missingSince >= 10000) headerWriter = "";
+}
 
 function headerHost() {
-  const active = hostList.find((x) => x.name === siteWriter) || hostList.find((x) => x.current);
+  const active = hostList.find((x) => x.name === headerWriter) || hostList.find((x) => x.current);
   const names = hostList.length > 1
     ? [active?.aka, active?.name, deckName, siteWriter, hostCurrent]
     : [active?.aka, deckName, active?.name, hostCurrent];
@@ -64,8 +76,8 @@ function applyHeaderHost() {
     setPower(led);
     if (S.term) S.term.options.theme = termTheme();
   }
-  $("#hostname").textContent = shown;
-  document.title = `${shown} deck`;
+  if ($("#hostname").textContent !== shown) $("#hostname").textContent = shown;
+  if (document.title !== `${shown} deck`) document.title = `${shown} deck`;
   writeJson("deck-name", { name: shown, led });
 }
 async function loadHosts() {
@@ -78,13 +90,14 @@ async function loadHosts() {
   const before = hostList.map((x) => x.name).join();
   hostList = info.hosts; hostCurrent = info.current; deckName = info.alias || "";
   S.remoteHost = hostList.find((x) => !x.current && x.url)?.name || "";
-  if (site) siteWriter = site.writer || "";
+  observeWriter(site);
   if (hostList.map((x) => x.name).join() !== before) { void loadTabTrash(); void loadPlugins(hostList.map((x) => x.name)); warmHostSettings(hostList); }
   setPadOrder(info.pad || []); renderPad();
   if (info.led) S.led = info.led;
   applyHeaderHost();
   renderOrder();
   renderChips();
+  syncHostsDialog();
   refreshStatusBar();
 }
 {
@@ -97,6 +110,15 @@ $("#hostbtn").onclick = () => openSettings();
 const hexColor = (c, fallback = "#ff4f12") => (c && /^#[0-9a-f]{6}$/i.test(c) ? c : fallback);
 /** @param {string} name */
 const hostLabel = (name) => hostList.find((x) => x.name === name)?.aka || name;
+/** How long a temporary host has left ("42m left"), or "" for a permanent one. @param {string} name */
+function tempLeft(name) {
+  const end = hostList.find((x) => x.name === name)?.expires;
+  if (!end) return "";
+  const min = Math.max(0, Math.ceil((end - Date.now() / 1000) / 60));
+  return min < 60 ? `${min}m left` : `${Math.floor(min / 60)}h ${min % 60}m left`;
+}
+/** @param {string} name */
+const tempTag = (name) => (tempLeft(name) ? " (temporary)" : "");
 function renderSwatches() {
   const list = $("#sethosts");
   const active = document.activeElement;
@@ -111,7 +133,8 @@ function renderSwatches() {
     alias.onchange = () => void save(x.name, alias.value, pick.value);
     pick.onchange = () => void save(x.name, alias.value, pick.value);
     const where = x.current ? " · this PC" : (x.via && ` · ${x.via}`) || "";
-    return h("div", { class: "sethost" }, wheel, h("div", { class: "sethostname" }, alias, h("small", { class: "sethint" }, x.name + where)));
+    const ends = x.expires ? ` · temporary, ${tempLeft(x.name)}` : "";
+    return h("div", { class: "sethost" }, wheel, h("div", { class: "sethostname" }, alias, h("small", { class: "sethint" }, x.name + where + ends)));
   }));
 }
 /** @param {string[]} order @param {number} i */
@@ -119,7 +142,6 @@ async function moveHostUp(order, i) {
   const next = [...order];
   [next[i - 1], next[i]] = [next[i], next[i - 1]];
   if (!await saveSetting({ order: next })) return;
-  S.prefs.order = next;
   renderOrder();
   void loadSite();
   setTimeout(() => void loadSite(), 2500);
@@ -127,16 +149,20 @@ async function moveHostUp(order, i) {
 function renderOrder() {
   const order = [...(S.prefs.order || [])].filter((n) => hostList.some((x) => x.name === n));
   for (const x of hostList) if (!order.includes(x.name)) order.push(x.name);
-  $("#setorder").replaceChildren(...order.map((name, i) =>
+  const box = $("#setorder");
+  const key = JSON.stringify([siteWriter, hostCurrent, order.map((n) => [n, hostLabel(n), tempTag(n)])]);
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren(...order.map((name, i) =>
     h("div", { class: "sethost" },
       h("button", { type: "button", class: "ghost small", title: "Move up", disabled: i === 0 ? "" : null, onclick: () => void moveHostUp(order, i) }, "▲"),
-      h("div", { class: "sethostname" }, h("b", {}, `${i + 1}. ${hostLabel(name)}`),
+      h("div", { class: "sethostname" }, h("b", {}, `${i + 1}. ${hostLabel(name)}${tempTag(name)}`),
         h("small", { class: "sethint" }, name + (name === siteWriter ? " · serves the site now" : "") + (name === hostCurrent ? " · this PC" : ""))))));
 }
 async function loadSite() {
   /** @type {SiteInfo} */
   const s = await tryGet("/api/site", {});
-  siteWriter = s.writer || "";
+  observeWriter(s);
   applyHeaderHost();
   renderOrder();
 }
@@ -592,61 +618,9 @@ async function chromeSignin(box, btn) {
   finally { if (btn.isConnected) btn.disabled = false; }
 }
 
-/** @typedef {{ id: string; name: string; hint?: string; blank?: string }} ModelEntry */
-/** @type {ModelEntry} */
-const COMPUTER = { id: "computer", name: "Computer", hint: "Claude Computer sessions; blank: Claude's (other agents use their own)", blank: "Claude's model" };
-/** @type {Record<string, string>} */
-const MODEL_LIST = { computer: "claude" };
-/** @returns {ModelEntry[]} */
-const modelEntries = () => [...AGENTS.filter((a) => !a.noModelList).map((a) => ({ id: a.id, name: a.name, hint: a.modelHint })), COMPUTER];
-function renderAgentDefaults() {
-  $("#setmodels").replaceChildren(...modelEntries().map((a) => h("label", { class: "setrow" },
-    a.name,
-    a.hint ? h("small", { class: "sethint" }, a.hint) : null,
-    h("select", { name: `model-${a.id}`, "aria-label": `${a.name}${a.id === "computer" ? " session" : ""} default model` },
-      h("option", { value: "" }, a.blank || "Agent default")))));
-  $("#setefforts").replaceChildren(...AGENTS.flatMap((a) => (a.effort ? [h("label", { class: "setrow" },
-    a.name,
-    h("select", { name: `effort-${a.id}`, "aria-label": `${a.name} default effort` },
-      h("option", { value: "" }, "Agent default"),
-      ...a.effort.map((lvl) => h("option", {}, lvl))))] : [])));
-}
-renderAgentDefaults();
-
 let settingsOpenSeq = 0;
-/** @param {HTMLSelectElement} select @param {string} kind @param {ModelRow[]} models @param {string} first */
-function fillModels(select, kind, models, first) {
-  const current = S.prefs.model?.[kind] || "";
-  select.replaceChildren(h("option", { value: "" }, first),
-    ...models.map((m) => h("option", { value: m.model }, m.displayName || m.model)));
-  if (current && !models.some((m) => m.model === current)) select.append(h("option", { value: current }, current));
-  select.value = current;
-}
-/** @typedef {Promise<{ data?: ModelRow[] }>} ModelsAnswer */
-/** @param {ModelsAnswer} answer */
-async function modelsOf(answer) {
-  try {
-    const { data } = await answer;
-    return (data || []).filter((m) => m.model);
-  } catch {
-    return null;
-  }
-}
-/** @param {string} kind @param {ModelsAnswer | null} [sharedFetch] */
-async function loadModelDefaults(kind, sharedFetch = null) {
-  const seq = settingsOpenSeq;
-  const select = optField(`model-${kind}`);
-  if (!(select instanceof HTMLSelectElement)) return;
-  const list = MODEL_LIST[kind] || kind;
-  fillModels(select, kind, [], "Loading…"); select.disabled = true;
-  const models = await modelsOf(sharedFetch || api("GET", `/api/models/${list}`));
-  if (seq !== settingsOpenSeq) return;
-  fillModels(select, kind, models ?? [], kind === "computer" ? "Claude's model" : "Agent default");
-  if (!models) $("#seterr").textContent = `Could not load ${AGENT_NAME[list] || list} models on any host.`;
-  select.disabled = false;
-}
-const CHECKS_ON = ["chatjump", "chattools", "composer", "statusbar", "agentpick", "hosting"];
-const CHECKS_OFF = ["yolo", "thinkopen", "notesopen", "sessionagents", "padfullshut", "mobileui", "debug", "scripts", "git_checkpoints", "modellast"];
+const CHECKS_ON = ["chatjump", "chattools", "composer", "statusbar", "hosting"];
+const CHECKS_OFF = ["yolo", "thinkopen", "notesopen", "sessionagents", "padfullshut", "mobileui", "debug", "scripts", "git_checkpoints"];
 /** @type {[string, string][]} */
 const TEXTS = [["theme", "system"], ["palette", "default"], ["shelfnew", "bottom"], ["sendmode", "queue"], ["folder", ""], ["statusfmt", ""], ["acp_command", ""]];
 function fillControls() {
@@ -659,8 +633,7 @@ function fillControls() {
   $("#setfontval").textContent = `${font()}px`;
 }
 const RECENT_MODELS_KEY = "deck-recent-models";
-const RECENT_MIGRATED_KEY = "deck-recent-migrated";
-const MAX_RECENT_STORED = 12;
+const MAX_RECENT_STORED = 30;
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
 /** @param {string} p @param {string} m */
 const recentKey = (p, m) => `${p}\0${p === "agy" ? m.toLowerCase().replace(EFFORT_SUFFIX_RE, "") : m.toLowerCase()}`;
@@ -695,14 +668,7 @@ function writeRecentLocal(list) {
 }
 function syncRecentMirror() {
   if (!Array.isArray(S.prefs.recent_models)) return;
-  const server = cleanRecentModels(S.prefs.recent_models);
-  if (server.length) { writeJson(RECENT_MODELS_KEY, server); return; }
-  if (readKey(RECENT_MIGRATED_KEY)) { writeJson(RECENT_MODELS_KEY, []); return; }
-  const local = cleanRecentModels(readJson(RECENT_MODELS_KEY, /** @type {unknown} */ ([])));
-  if (!local.length) return;
-  writeKey(RECENT_MIGRATED_KEY, "1");
-  writeRecentLocal(local);
-  void saveSetting({ recent_models: local });
+  writeJson(RECENT_MODELS_KEY, cleanRecentModels(S.prefs.recent_models));
 }
 /** @param {string} p @param {string} m @param {((x: { p: string; m: string }) => boolean) | null} [drop] */
 function prependRecentLocal(p, m, drop = null) {
@@ -711,19 +677,6 @@ function prependRecentLocal(p, m, drop = null) {
   next.unshift({ p, m });
   writeRecentLocal(next.slice(0, MAX_RECENT_STORED));
   return next.slice(0, MAX_RECENT_STORED);
-}
-function modelLastText() {
-  const agent = S.prefs.agent || "claude";
-  const who = AGENT_NAME[agent] || agent;
-  const model = S.prefs.model?.[agent] || "";
-  const effort = S.prefs.effort?.[agent] || "";
-  const base = model ? `${who} · ${model}` : `${who} (agent default)`;
-  return effort ? `now: ${base} · ${effort}` : `now: ${base}`;
-}
-function syncModelLastHint() {
-  const hint = $("#setmodellasthint");
-  if (!hint) return;
-  hint.textContent = S.prefs.modellast ? modelLastText() : "on: + starts the last agent, model, and effort you picked";
 }
 /** @param {string} agent @param {string} model @param {string} effort */
 function applyLastUsed(agent, model, effort) {
@@ -757,7 +710,7 @@ const trimmed = (v) => (v || "").trim();
 /** @param {string} agent @param {string} [model] @param {((x: { p: string; m: string }) => boolean) | null} [drop] @param {string} [effort] */
 async function recordModelUse(agent, model = "", drop = null, effort = "") {
   const cleanAgent = trimmed(agent), cleanModel = trimmed(model), cleanEffort = trimmed(effort).toLowerCase();
-  if (!cleanAgent || (!cleanModel && !cleanEffort)) return;
+  if (!cleanAgent || ![cleanModel, cleanEffort, S.prefs.modellast].some(Boolean)) return;
   /** @type {Record<string, unknown>} */
   const optimistic = {};
   if (cleanModel) optimistic.recent_models = prependRecentLocal(cleanAgent, cleanModel, drop);
@@ -784,20 +737,81 @@ function recordEffortUse(agent, effort) {
 }
 /** @param {string[]} here @param {string[]} agents */
 function defaultAgentValue(here, agents) {
+  if (S.prefs.modellast) return "last";
   return agents.includes(S.prefs.agent) ? S.prefs.agent : here[0] || "claude";
+}
+function lastAgentLabel() {
+  const name = AGENT_NAME[S.prefs.agent];
+  return name ? `Last used (now ${name})` : "Last used";
 }
 function fillAgentControls() {
   const here = agentsOn(S.prefs), agents = Object.keys(AGENT_NAME);
   $("#setagent").replaceChildren(
+    h("option", { value: "last" }, lastAgentLabel()),
     ...agents.map((a) => h("option", { value: a },
       here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)),
   );
   f("agent").value = defaultAgentValue(here, agents);
-  $("#setagentwrap").hidden = S.prefs.agentpick !== false;
-  syncModelLastHint();
-  for (const a of AGENTS) if (a.effort) f(`effort-${a.id}`).value = S.prefs.effort?.[a.id] || "";
-  for (const a of modelEntries()) f(`model-${a.id}`).value = S.prefs.model?.[a.id] || "";
+  fillWorkflowAgentControl(here, agents);
 }
+function workflowInheritLabel() {
+  const base = S.prefs.agent || "claude";
+  return `Same as Default agent (${AGENT_NAME[base] || base})`;
+}
+/** @param {string[]} [here] @param {string[]} [agents] */
+function fillWorkflowAgentControl(here = agentsOn(S.prefs), agents = Object.keys(AGENT_NAME)) {
+  const sel = optField("workflow_agent");
+  if (!(sel instanceof HTMLSelectElement)) return;
+  sel.replaceChildren(
+    h("option", { value: "" }, workflowInheritLabel()),
+    ...agents.map((a) => h("option", { value: a },
+      here.includes(a) ? AGENT_NAME[a] : `${AGENT_NAME[a]} (not on this host)`)),
+  );
+  const saved = typeof S.prefs.workflow_agent === "string" ? S.prefs.workflow_agent : "";
+  sel.value = agents.includes(saved) ? saved : "";
+}
+/** The model an agent starts with; Gemini's saved effort replaces the one in its model ID, as at launch. @param {string} agent */
+function savedModel(agent) {
+  const model = S.prefs.model?.[agent] || "", effort = S.prefs.effort?.[agent] || "";
+  return agent === "agy" && effort ? model.replace(EFFORT_SUFFIX_RE, `-${effort}`) : model;
+}
+/** @param {string} agent */
+const savedModelLabel = (agent) => { const m = savedModel(agent); return m ? modelLabel(agent, m) : "agent default"; };
+const workflowAgent = () => S.prefs.workflow_agent || "";
+function defaultModelText() {
+  const agent = S.prefs.agent || "claude";
+  if (S.prefs.modellast) return `Last used (now ${savedModelLabel(agent)})`;
+  return savedModel(agent) ? savedModelLabel(agent) : "Agent default";
+}
+function workflowModelText() {
+  const agent = workflowAgent();
+  if (!agent) return `Same (${savedModelLabel(S.prefs.agent || "claude")})`;
+  return S.prefs.workflow_model ? modelLabel(agent, S.prefs.workflow_model) : `Same (${savedModelLabel(agent)})`;
+}
+function syncModelButtons() {
+  for (const [btn, label, name] of /** @type {const} */ ([
+    [$("#setmodel"), defaultModelText(), "Default model"], [$("#setworkflowmodel"), workflowModelText(), "Default workflow model"]])) {
+    btn.replaceChildren(h("span", {}, label));
+    btn.title = label;
+    btn.setAttribute("aria-label", `${name}: ${label}`);
+  }
+}
+/** @param {string} agent @param {string} model */
+function saveDefaultModel(agent, model) {
+  const effort = agent === "agy" ? EFFORT_SUFFIX_RE.exec(model)?.[1].toLowerCase() : "";
+  if (model) prependRecentLocal(agent, model);
+  void saveSetting({ agent, modellast: false, model: { [agent]: model }, ...(effort ? { effort: { [agent]: effort } } : {}) });
+}
+$("#setmodel").onclick = () => {
+  const agent = S.prefs.agent || "claude";
+  void openModelChoice($("#setmodel"), { agent, model: savedModel(agent), reset: S.prefs.modellast ? "" : "Agent default", pick: saveDefaultModel });
+};
+$("#setworkflowmodel").onclick = () => {
+  const agent = workflowAgent();
+  void openModelChoice($("#setworkflowmodel"), { agent, model: (agent && S.prefs.workflow_model) || "",
+    reset: agent ? `Same as new chats (${savedModelLabel(agent)})` : "",
+    pick: (a, m) => void saveSetting({ workflow_agent: a, workflow_model: m }) });
+};
 const MOBILE_STT_OPTIONS = [
   { id: "parakeet-unified", label: "Parakeet Unified [0.6B · Not streaming] — On-device SOTA (661 MB)", size: "0.6B", mode: "Not streaming" },
   { id: "system", label: "Android SpeechRecognizer — System built-in", size: "System", mode: "Streaming" },
@@ -874,7 +888,6 @@ async function loadSttModels(seq) {
 function openSettings() {
   const seq = ++settingsOpenSeq;
   pendingSttOptions = null;
-  renderAgentDefaults();
   $("#setform").querySelector("details.setsec")?.toggleAttribute("open", wide.matches);
   const saved = readKey("deck-settab");
   setTab(["general", "plugins", "hosts"].includes(saved) ? saved : "look");
@@ -884,16 +897,9 @@ function openSettings() {
   $("#seterr").textContent = "";
   fillControls();
   fillAgentControls();
+  syncModelButtons();
   fillStt(seq);
-  /** @type {ModelsAnswer} */
-  const claudeModels = api("GET", "/api/models/claude");
-  claudeModels.catch(() => undefined);
-  for (const a of modelEntries()) {
-    const shared = (a.id === "claude" || a.id === "computer") ? claudeModels : null;
-    const answer = shared || api("GET", `/api/models/${a.id}`);
-    if (!shared) answer.catch(() => undefined);
-    void loadModelDefaults(a.id, answer);
-  }
+  renderCustoms();
   renderStatusChips();
   renderKeyChips();
   renderMobileTabChips();
@@ -974,6 +980,12 @@ function applySttModelOptions(list, items) {
 $("#sttmodels").addEventListener("blur", () => {
   if (pendingSttOptions) applySttModelOptions($("#sttmodels"), pendingSttOptions);
 });
+const voicePhrases = $("#voicephrases");
+voicePhrases.value = readKey("deck-voice-phrases") || "";
+voicePhrases.addEventListener("input", () => {
+  writeKey("deck-voice-phrases", voicePhrases.value);
+  if (readKey("deck-voice-phrases") !== voicePhrases.value) toast("Could not save dictation corrections");
+});
 $("#sttmodels").addEventListener("change", updateSttHint);
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -981,13 +993,11 @@ let savedTimer;
 const showFont = () => { f("font").value = String(font()); $("#setfontval").textContent = `${font()}px`; };
 const showUi = () => { f("ui").value = String(Math.round(uiZoom() * 100)); };
 const showUiText = () => { f("uitext").value = String(Math.round(uiText() * 100)); };
-/** @param {string} k @returns {(v: unknown) => void} */
-const showMap = (k) => (v) => { if (isRecord(v)) for (const [m, mv] of Object.entries(v)) syncValue(`${k}-${m}`, mv); };
 /** @type {Map<string, (v: unknown) => void>} */
 const SHOW = new Map([
   ["font", showFont], ["pcfont", showFont], ["ui", showUi], ["pcui", showUi], ["uitext", showUiText], ["pcuitext", showUiText],
-  ["statusitems", renderStatusChips], ["model", showMap("model")], ["effort", showMap("effort")],
-  ["agent", () => {}], ["stt_model", (v) => { f("stt_model").value = text(v) || "auto"; updateSttHint(); }],
+  ["statusitems", renderStatusChips], ["agent", () => {}], ["workflow_agent", () => {}],
+  ["stt_model", /** @param {unknown} v */ (v) => { f("stt_model").value = text(v) || "auto"; updateSttHint(); }],
 ]);
 /** @param {string} k @param {unknown} v */
 function syncControl(k, v) {
@@ -1007,34 +1017,26 @@ function refreshThinkBlocks() {
 }
 function syncAgentSelect() {
   const sel = optField("agent");
-  if (sel) sel.value = S.prefs.agent || "claude";
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const last = [...sel.options].find((o) => o.value === "last");
+  if (last) last.textContent = lastAgentLabel();
+  sel.value = S.prefs.modellast ? "last" : S.prefs.agent || "claude";
 }
-function syncModelSelects() {
-  for (const a of modelEntries()) {
-    const sel = optField(`model-${a.id}`);
-    if (!(sel instanceof HTMLSelectElement)) continue;
-    const val = S.prefs.model?.[a.id] || "";
-    if (val && ![...sel.options].some((o) => o.value === val)) sel.append(h("option", { value: val }, val));
-    sel.value = val;
-  }
-}
-function syncEffortSelects() {
-  for (const a of AGENTS) {
-    if (!a.effort) continue;
-    const sel = optField(`effort-${a.id}`);
-    if (sel) sel.value = S.prefs.effort?.[a.id] || "";
-  }
+function syncWorkflowAgentSelect() {
+  const sel = optField("workflow_agent");
+  if (!(sel instanceof HTMLSelectElement)) return;
+  const inherit = [...sel.options].find((o) => o.value === "");
+  if (inherit) inherit.textContent = workflowInheritLabel();
+  sel.value = typeof S.prefs.workflow_agent === "string" ? S.prefs.workflow_agent : "";
 }
 /** @param {Record<string, unknown>} fields */
 function syncSettingControls(fields) {
   for (const [k, v] of Object.entries(fields)) syncControl(k, v);
-  if ("agent" in fields) syncAgentSelect();
-  if ("model" in fields) syncModelSelects();
-  if ("effort" in fields) syncEffortSelects();
-  if (["agent", "model", "effort", "modellast"].some((k) => k in fields)) syncModelLastHint();
+  if ("agent" in fields || "modellast" in fields) syncAgentSelect();
+  if ("workflow_agent" in fields || "agent" in fields) syncWorkflowAgentSelect();
+  syncModelButtons();
   if ("thinkopen" in fields) refreshThinkBlocks();
   if ("notesopen" in fields) for (const d of document.querySelectorAll(".ctool.cnotes")) d.toggleAttribute("open", !!S.prefs.notesopen);
-  if ("agentpick" in fields) $("#setagentwrap").hidden = !!S.prefs.agentpick;
 }
 const MERGED = new Set(["hostnames", "model", "effort"]);
 /** @param {unknown} cur @param {Record<string, unknown>} v */
@@ -1069,42 +1071,67 @@ function rollBack(before, err) {
 async function putSettings(fields) {
   try {
     await api("PUT", "/api/settings", fields);
+    return fields;
   } catch (err) {
     const e = /** @type {{ retry?: boolean; status?: number }} */ (err);
     if (!e.retry && e.status !== 503) throw err;
     await new Promise((r) => setTimeout(r, 700));
-    await api("PUT", "/api/settings", fields);
+    const retry = Object.fromEntries(Object.entries(fields).filter(([k]) => MERGED.has(k) || latest.get(k) === fields));
+    if (Object.keys(retry).length) await api("PUT", "/api/settings", retry);
+    return retry;
   }
+}
+/** @type {Map<string, Record<string, unknown>>} */
+const latest = new Map();
+/** @type {Map<string, unknown>} */
+const confirmed = new Map();
+/** @param {Record<string, unknown>} fields @param {Record<string, unknown>} held */
+async function persistSetting(fields, held) {
+  const saved = await putSettings(fields);
+  for (const k of Object.keys(saved)) confirmed.set(k, held[k]);
+  return true;
+}
+/** @param {Record<string, unknown>} fields */
+function releaseSetting(fields) {
+  /** @type {Record<string, unknown>} */
+  const current = {};
+  for (const k of Object.keys(fields)) {
+    if (latest.get(k) !== fields) continue;
+    current[k] = confirmed.get(k);
+    latest.delete(k);
+    confirmed.delete(k);
+  }
+  return current;
 }
 /** @param {Record<string, unknown>} fields */
 async function saveSetting(fields) {
   $("#seterr").textContent = "";
   const before = applyLocally(fields);
   const held = Object.fromEntries(Object.keys(fields).map((k) => [k, /** @type {unknown} */ (structuredClone(S.prefs[k]))]));
+  const keys = Object.keys(fields);
+  for (const k of keys) {
+    if (!latest.has(k)) confirmed.set(k, before[k]);
+    latest.set(k, fields);
+  }
   const done = holdPrefs(held);
   applyPrefs();
   syncSettingControls(fields);
   try {
-    await putSettings(fields);
+    await serializeSettings(keys, () => persistSetting(fields, held));
   } catch (err) {
     done(false);
-    rollBack(before, err);
+    const rollback = releaseSetting(fields);
+    if (Object.keys(rollback).length) rollBack(rollback, err);
     return false;
   }
   done(true);
+  if (!Object.keys(releaseSetting(fields)).length) return true;
   if ("alias" in fields || "led" in fields || "hostnames" in fields) { await loadHosts(); renderSwatches(); renderChips(); }
   clearTimeout(savedTimer);
   $("#setsaved").textContent = "Saved";
   $("#setsaved").classList.add("on");
   savedTimer = setTimeout(() => $("#setsaved").classList.remove("on"), 1200);
   return true;
-}
-/** @param {"model" | "effort"} key @param {string} kind @param {string} value */
-function saveDefault(key, kind, value) {
-  const map = { ...S.prefs[key] };
-  if (value) map[kind] = value; else delete map[kind];
-  if (key === "model" && value) prependRecentLocal(kind, value);
-  return saveSetting({ [key]: { ...map, [kind]: value } });
 }
 /** @param {HTMLInputElement | HTMLSelectElement} el */
 function controlValue(el) {
@@ -1123,9 +1150,8 @@ function prefKey(name) {
 }
 /** @param {HTMLInputElement | HTMLSelectElement} el */
 function saveControl(el) {
-  const m = /^(model|effort)-(.+)$/.exec(el.name);
-  if (m?.[1] === "model") el.value = el.value.trim();
-  if (m) return saveDefault(m[1] === "model" ? "model" : "effort", m[2], el.value);
+  if (el.name === "agent") return saveSetting(el.value === "last" ? { modellast: true } : { agent: el.value, modellast: false });
+  if (el.name === "workflow_agent" && S.prefs.workflow_model) return saveSetting({ workflow_agent: el.value, workflow_model: "" });
   return saveSetting({ [prefKey(el.name)]: controlValue(el) });
 }
 form.addEventListener("change", (e) => {
@@ -1170,25 +1196,26 @@ range.oninput = () => { $("#setfontval").textContent = `${range.value}px`; };
 }
 $("#setclose").onclick = () => $("#settings").close();
 
-const ONE_HOST = "Hosts applies once this Deck has more than one host configured.";
 const oneHost = () => hostList.length < 2;
 /** @param {string} tab */
 function setTab(tab) {
   const one = oneHost();
   const hostsTab = $("#settabs").querySelector('[data-tab="hosts"]');
-  hostsTab?.classList.toggle("off", one);
-  hostsTab?.setAttribute("title", one ? ONE_HOST : "");
+  hostsTab?.classList.remove("off");
+  hostsTab?.setAttribute("title", "");
   $("#sethostsone").hidden = !one; $("#sethostsmany").hidden = one;
-  if (one && tab === "hosts") tab = "look";
   form.dataset.tab = tab;
   for (const b of $("#settabs").querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", String(b.getAttribute("data-tab") === tab));
   writeKey("deck-settab", tab);
 }
 for (const b of $("#settabs").querySelectorAll("[data-tab]")) b.addEventListener("click", () => {
   const tab = b.getAttribute("data-tab") || "look";
-  if (tab === "hosts" && oneHost()) { toast(ONE_HOST); return; }
   setTab(tab); $("#settings").scrollTop = 0;
 });
+$("#sethostsmanage").onclick = () => {
+  $("#settings").close();
+  openTempHosts(oneHost() ? "connect" : "connected");
+};
 function renderAccent() {
   const me = hostList.find((x) => x.current) || { name: hostCurrent, aka: "", led: S.led };
   const cur = hexColor(me.led, "#f1690e");
@@ -1217,10 +1244,10 @@ $("#applinkcopy").onclick = () => copyText($("#applinkurl").value).then(
   () => { $("#applinkcopy").textContent = "Copied ✓"; }, () => { $("#applinkerr").textContent = "Can't copy: select the link and copy it"; });
 $("#applinkurl").onclick = () => $("#applinkurl").select();
 $("#hostsbtn").hidden = !window.Capacitor;
-$("#hostsbtn").onclick = () => { location.href = "https://localhost/#hosts"; };
+$("#hostsbtn").onclick = () => { location.href = "https://localhost/#pair"; };
 $("#guideclose").onclick = () => $("#guide").close();
 
 $("#docsendon").onchange = () => saveState({ readernote: $("#docsendon").checked });
 $("#codesendon").onchange = () => saveState({ readernote: $("#codesendon").checked });
 
-export { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, recordModelUse, renderLogins, saveSetting, syncRecentMirror };
+export { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, recordModelUse, renderLogins, saveSetting, syncRecentMirror, tempLeft, tempTag };

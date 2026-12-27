@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any, Protocol, TypedDict, cast
 
 if __package__:
-    from .prompts import prompt as _prompt
-    from .prompts import tool_descriptions as _tool_descriptions
+    from .core.prompts import computer_instructions as _instructions
+    from .core.prompts import tool_descriptions as _tool_descriptions
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from deck.prompts import prompt as _prompt
-    from deck.prompts import tool_descriptions as _tool_descriptions
+    from deck.core.prompts import computer_instructions as _instructions
+    from deck.core.prompts import tool_descriptions as _tool_descriptions
 
 PROTOCOL = "2025-06-18"
 MAX_SIDE = 1568
@@ -316,12 +316,6 @@ def tools_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [{**t, "description": descs[t["name"]]} for t in specs]
 
 
-def instructions(cfg: dict[str, Any]) -> str:
-    where = cfg.get("about") or "this host's desktop"
-    goal_note = " " if cfg.get("goal") else f" {_prompt('computer_run_goal_missing')} "
-    return _prompt("computer_instructions").format(where=where, run_goal_note=goal_note)
-
-
 def hold(path: str) -> Any:
     import fcntl  # noqa: PLC0415
     p = Path(os.path.expanduser(path))
@@ -361,7 +355,7 @@ def _rpc_dispatch(pc: Computer, cfg: dict[str, Any], tools: list[dict[str, Any]]
     match method:
         case "initialize":
             return {"protocolVersion": params.get("protocolVersion", PROTOCOL), "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "deck-computer", "version": "1"}, "instructions": instructions(cfg)}, None
+                    "serverInfo": {"name": "deck-computer", "version": "1"}, "instructions": _instructions(cfg)}, None
         case "tools/list":
             return {"tools": tools}, None
         case "tools/call":

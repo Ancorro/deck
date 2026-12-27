@@ -6,14 +6,27 @@ if [ "$#" -eq 0 ]; then
   group=all
 else
   case "$1" in
-    frontend|bridge|server|core|lint|live|all) group=$1; shift ;;
+    frontend|browser|bridge|server|core|lint|live|all) group=$1; shift ;;
   esac
 fi
 uv=$(command -v uv || echo "$(cd .. && pwd)/uv.exe")
+if [ "$group" = browser ]; then
+  exec "$uv" run --no-project --with playwright python tests/browser_speed.py
+fi
 if [ "$group" = lint ]; then
-  "$uv" run --no-project --python 3.12 --with ruff ruff check deck deploy tests
-  for f in deck/static/app/*.js deck/static/*.js; do node --check "$f"; done
-  exit 0
+  # Everything CI lints, so a clean run here means a clean run there. Pinned: a new release must not break old code.
+  [ -d node_modules ] || npm ci
+  jobs=()
+  "$uv" run --no-project --python 3.12 --with ruff==0.17.8 ruff check deck deploy plugins tests & jobs+=($!)
+  for platform in Linux Windows; do
+    "$uv" run --no-project --python 3.12 --with pyright==1.1.414 --with aiohttp --with qrcode pyright --pythonplatform $platform & jobs+=($!)
+  done
+  npx --no-install tsc --noEmit & jobs+=($!)
+  npx --no-install eslint deck/static/app/*.js plugins/*/page/*.js deck/static/screen.js deck/static/sw.js & jobs+=($!)
+  for f in deck/static/app/*.js deck/static/*.js plugins/*/page/*.js; do node --check "$f"; done
+  status=0
+  for job in "${jobs[@]}"; do wait "$job" || status=1; done
+  exit $status
 fi
 mktemp_dir() {
   local d
@@ -43,8 +56,8 @@ if [ "$group" = live ]; then
     TMUX_TMPDIR="$DECK_LIVE_TMUX" tmux kill-server 2>/dev/null || true
   fi
   "$uv" run --no-project --python 3.12 --with aiohttp --with qrcode $win python -c 'import sys; sys.path.insert(0, ".")
-from deck import bridges
-for n in bridges.names(): bridges.remove(n)' 2>/dev/null || true
+from deck.agents import bridges
+for n in bridges.names(): bridges.remove(n)' || echo "run.sh: bridge cleanup failed; live test bridges may still be running" >&2
   rm -rf "$live"
   exit $status
 fi

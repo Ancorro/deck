@@ -2,7 +2,10 @@ import subprocess
 
 import pytest
 
-from deck import config, logins, server, sessions
+from deck import server
+from deck.core import config
+from deck.features import logins, sessions
+from deck.hosts import host_list
 
 
 @pytest.fixture(autouse=True)
@@ -10,6 +13,7 @@ def fresh_cache(tmp_path, monkeypatch):
     logins._cache.update(at=0.0, list=[])
     monkeypatch.setattr(config, "HOME", tmp_path / "home")
     monkeypatch.setattr(config, "DATA", tmp_path / "data")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # gh keeps the real login there on Windows
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -18,8 +22,11 @@ def fresh_cache(tmp_path, monkeypatch):
 
 def fake_tools(monkeypatch, installed: dict[str, int], opencode_out: str = ""):
     monkeypatch.setattr(logins, "find", lambda t: f"/bin/{t}" if t in installed else "")
+    real_run = subprocess.run
 
-    def run(argv, **_):
+    def run(argv, **kw):
+        if str(argv[0]).lower().endswith(("icacls.exe", "whoami.exe")):
+            return real_run(argv, **kw)
         tool = argv[0].rsplit("/", 1)[-1]
         out = opencode_out if tool == "opencode" else ""
         return subprocess.CompletedProcess(argv, installed.get(tool, 1), out, "")
@@ -125,7 +132,8 @@ def test_merge_combines_per_host_logins_in_tools_order():
 
 
 async def test_route_merges_peers_and_supports_here_param(client, monkeypatch):
-    from deck import auth, site
+    from deck.core import auth
+    from deck.hosts import site
 
     fake_tools(monkeypatch, {"claude": 0, "gh": 0})
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
@@ -235,7 +243,7 @@ def test_fast_file_status_extracts_accounts_without_spawning_cli(monkeypatch):
 
 
 async def test_profiles_token_login_and_host_only_apply(client, monkeypatch):
-    from deck import auth, store
+    from deck.core import auth, store
 
     r1 = await client.post("/api/logins/opencode/token", json={"token": "sk-1", "label": "work", "provider": "openrouter"})
     assert r1.status == 200
@@ -266,10 +274,11 @@ async def test_profiles_token_login_and_host_only_apply(client, monkeypatch):
 
 
 async def test_export_sync_pulls_from_peer_and_applies_synced_profiles(client, monkeypatch):
-    from deck import auth, settings, site, store
+    from deck.core import auth, store
+    from deck.hosts import site
 
-    fake_tools(monkeypatch, {"codex": 0})
     store.write_bytes(auth.host_key_path(), b"secret-host-key\n", mode=0o600)
+    fake_tools(monkeypatch, {"codex": 0})
     assert (await client.get("/api/logins/hf/export")).status == 403
     assert (await client.get("/api/logins/hf/export", headers=auth.host_headers())).status == 404
 
@@ -278,7 +287,7 @@ async def test_export_sync_pulls_from_peer_and_applies_synced_profiles(client, m
         config.HOST_NAME: {"name": config.HOST_NAME, "url": "http://me", "current": True},
         "laptop": {"name": "laptop", "url": "http://laptop", "current": False},
     }.get(name))
-    monkeypatch.setattr(settings, "peers", lambda: [{"name": "laptop", "url": "http://laptop", "current": False}])
+    monkeypatch.setattr(host_list, "peers", lambda: [{"name": "laptop", "url": "http://laptop", "current": False}])
 
     pushed = []
 

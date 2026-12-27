@@ -1,21 +1,22 @@
 // @ts-check
 import {
   $, AGENT_NAME, api, closeSocket, copyText, dropDraft, fmtSize, getDraft, h, HOME_HOST, hostBase, hostOf, ICON,
-  icon, isDraft, popMenu, route, S, toast, uiZoom, upsertSession, wide, wsPath,
+  icon, isDraft, modelTitle, popMenu, readKey, route, S, toast, uiZoom, upsertSession, wide, writeKey, wsPath,
 } from "./01-core.js";
 import { placeHarness, saveState, sessionKey, setPane, syncToolbarVisibility } from "./02-prefs.js";
-import { materializeDraft, openNew } from "./05-tabs.js";
+import { hostHasBrain, materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
 import {
-  attachItemsOf, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleHistoryKey,
-  handlePaletteKey, keepChat2Draft, migrateComposerKey, recordSentMessage, renderAttached, renderChat2Attached,
+  agentEfforts, attachItemsOf, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg, handleHistoryKey,
+  handlePaletteKey, keepChat2Draft, migrateComposerKey, modelEfforts, modelLabel, recordSentMessage, renderAttached, renderChat2Attached,
   resetHistoryNav, sessionAttaches, stopChat2Dictation, updatePalette, useChat2Draft, withAttachedFor,
   withMentions,
 } from "./09-composer.js";
 import { copyTurn, loadShelf, projBar, renderProjBar, saveTurn } from "./10-shelf.js";
 import { refreshGit } from "./12-code.js";
 import { hostLabel } from "./13-settings.js";
+import { runCustomCommand } from "./16-custom.js";
 
 /** @typedef {{ model: string; context: string[]; limits: string[]; cost: string[]; other: string[]; mode: string; folder: string; host: string; limitKey: string; limitsUpdated: boolean }} StatusInfo */
 /** @typedef {HTMLElement & { _atEnd?: boolean; _w?: number; _h?: number; _hot?: string; _scrollRaf?: number; _scrollTarget?: number | null; _raw?: string; _user?: boolean; blocks?: Block[]; _lazyArgs?: Record<string, unknown>; _lazyOut?: string }} ChatEl */
@@ -33,14 +34,38 @@ const MODE_LABELS = {
   "workspace-write": "Workspace write", "read-only": "Read-only", dontAsk: "Don't ask", build: "Build", plan: "Plan", default: "Ask",
 };
 /** @type {Record<string, string>} */
-const EFFORT_LABELS = { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
-const EFFORT_RE = /^(?:off|minimal|low|medium|high|xhigh|max)$/i;
-const MODEL_EFFORT_SUFFIX_RE = /^(?:(.+?)-(off|minimal|low|medium|high|xhigh|max)|(.+?)\s+\((off|minimal|low|medium|high|xhigh|max)\))$/i;
+const EFFORT_LABELS = {
+  off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High",
+  xhigh: "Extra high", max: "Max", ultra: "Ultra", persistent: "Persistent",
+};
+const EFFORT_RE = /^(?:off|minimal|low|medium|high|xhigh|max|ultra|persistent)$/i;
+const MODEL_EFFORT_SUFFIX_RE = /^(?:(.+?)-(off|minimal|low|medium|high|xhigh|max|ultra|persistent)|(.+?)\s+\((off|minimal|low|medium|high|xhigh|max|ultra|persistent)\))$/i;
 
-/** @param {string} p */
+/** @param {string} iso */
+function resetText(iso) {
+  const at = new Date(iso), now = new Date();
+  if (Number.isNaN(at.getTime())) return "";
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = at.toDateString() === now.toDateString() ? "" : `${at.toLocaleDateString([], { weekday: "short" })} `;
+  return `, ${at < now ? "reset" : "resets"} ${day}${time}`;
+}
+
+/** A role nobody picked runs at High, or at its model's highest effort when it has no High (agy's own rule; it reports no effort for these).
+ * @param {string} val */
+function presetEffort(val) {
+  const name = / \(Default\)$/.test(val) ? val.replace(/ \(Default\)$/, "") : "";
+  if (!name) return val;
+  const has = agentEfforts("agy", name);
+  const effort = !has.length || has.includes("high") ? "high" : has[has.length - 1];
+  return `${name} (${EFFORT_LABELS[effort] || effort}, default)`;
+}
+
+/** @param {string} p @returns {string} */
 function fullStatusPart(p) {
   const s = String(p || "").trim();
   if (!s) return "";
+  const timed = /^(.*), resets (\S+Z)$/.exec(s);
+  if (timed) return fullStatusPart(timed[1]) + resetText(timed[2]);
   const withUsed = (/** @type {string} */ tail) => (/^\s*\d+%$/.test(tail) ? `${tail} used` : tail);
   /** @type {[RegExp, (m: RegExpMatchArray) => string][]} */
   const rules = [
@@ -48,7 +73,7 @@ function fullStatusPart(p) {
     [/^(\S+\s+)?5h\b(.*)$/i, (m) => `${m[1] || ""}5-hour${withUsed(m[2])}`],
     [/^(\S+\s+)?(?:wk|7d)\b(.*)$/i, (m) => `${m[1] || ""}Weekly${withUsed(m[2])}`],
     [/^(\S+\s+)?(\d+)([dh])\b(.*)$/i, (m) => `${m[1] || ""}${m[2]}-${m[3].toLowerCase() === "d" ? "day" : "hour"}${withUsed(m[4])}`],
-    [/^(plan|exec):\s*(.+)$/i, (m) => `${m[1].toLowerCase() === "plan" ? "Planner" : "Executor"}: ${m[2]}`],
+    [/^(plan|exec):\s*(.+)$/i, (m) => `${m[1].toLowerCase() === "plan" ? "Planner" : "Executor"}: ${presetEffort(m[2])}`],
   ];
   for (const [re, fn] of rules) { const m = s.match(re); if (m) return fn(m); }
   return /^med$/i.test(s) ? "Medium" : s;
@@ -112,19 +137,6 @@ function classifyStatus(ev, sessName = S.attached) {
   return Object.assign(out, { limits: synced.limits, limitKey: synced.key, limitsUpdated: synced.updated });
 }
 
-/** @param {string} raw */
-function prettyModelLabel(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return "Model";
-  const base = s.includes("/") ? s.split("/").pop() || s : s;
-  const nice = /\s/.test(base) && /[A-Z]/.test(base)
-    ? base
-    : base.replace(/[-_]+/g, " ").replace(/\b(gpt)\b/gi, "GPT")
-      .replace(/\b(o[1-9]\w*)\b/gi, (m) => m.toLowerCase()).replace(/\b(xhigh)\b/gi, "XHigh")
-      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
-  return nice.replace(/^Gemini(?:\s+Pro)?\s+(Orchestrator\b.*)$/i, "$1");
-}
-
 /** @param {string[] | undefined} list */
 function parseContextPct(list) {
   for (const p of list || []) {
@@ -179,7 +191,7 @@ function statusFieldItems(info, key, skip) {
   if (TEXT_STATUS_KEYS.has(key)) {
     const text = info[/** @type {"model" | "mode" | "folder" | "host"} */ (key)];
     const shown = key !== "host" && skip[/** @type {"model" | "mode" | "folder"} */ (key)];
-    return text && !shown ? [{ text, cls: key === "model" || key === "mode" ? key : "" }] : [];
+    return text && !shown ? [{ text: key === "model" ? modelTitle(text) : text, cls: key === "model" || key === "mode" ? key : "" }] : [];
   }
   if (LIST_STATUS_KEYS.has(key)) {
     const vals = info[/** @type {"context" | "limits" | "cost" | "other"} */ (key)].filter(Boolean);
@@ -285,19 +297,43 @@ function applyFolderButton(btn, target) {
   btn.classList.toggle("picked", Boolean(s?.draft && (s.cwd || s.worktree)));
 }
 
+/** @param {HTMLElement | null} btn @param {string | null} target */
+function applyBrainButton(btn, target) {
+  if (!btn) return;
+  const s = target ? S.sessions.find((x) => x.name === target) : null;
+  const usable = Boolean(s && (s.draft ? hostHasBrain(s.host) : typeof s.brain === "boolean")), on = Boolean(usable && s?.brain);
+  btn.classList.toggle("nobrain", !usable);
+  btn.setAttribute("aria-pressed", String(on));
+  btn.title = on ? "Attached to your second brain: click to detach" : "Attach this chat to your second brain";
+}
+
+const ORCH_EXEC_KEY = "deck-orch-exec:";
+/** The model a preset uses for a role nobody picked: the planner is in the preset's name, the executor is the last one a session reported.
+ * @param {string} model @param {"Planner" | "Executor"} role */
+function presetRole(model, role) {
+  if (!/orchestrator/i.test(model)) return "";
+  if (role === "Executor") return presetEffort(readKey(ORCH_EXEC_KEY + model));
+  const name = /\((.+)\)$/.exec(modelLabel("agy", model))?.[1];
+  return name ? presetEffort(`${name} (Default)`) : "";
+}
+
 /** @param {HTMLElement} msgbar @param {StatusInfo | null} info @param {"Planner" | "Executor"} role @param {string} short */
 function applyRoleButton(msgbar, info, role, short) {
   const cmd = role.toLowerCase(), val = roleStatusVal(info, new RegExp(`^${role}:\\s*`, "i"));
-  const unset = info ? `${short}: Default` : role;
+  if (info && role === "Executor" && /, default\)$/.test(val)) writeKey(ORCH_EXEC_KEY + info.model, val);
+  const unset = info ? `${short}: ${presetRole(info.model, role) || "Default"}` : role;
   setCmdBtn(msgbar.querySelector(`button[data-cmd="/${cmd}"]`), val ? `${short}: ${val}` : unset, val ? `${role}: ${val}` : `Choose ${cmd} model`, val);
 }
+
+/** @param {string} base */
+const modelBtnText = (base) => modelTitle(base) || "Model";
 
 /** @param {StatusInfo | null} info @param {{ msgbar: HTMLElement | null; ring: HTMLElement | null; folderBtn: HTMLElement | null; target: string | null }} els */
 function applyStatusButtons(info, { msgbar, ring, folderBtn, target }) {
   const { effortVal, modelBase } = resolveEffortVal(info, target);
   const rawModel = info?.model || "", rawMode = info?.mode || "", eff = effortDisplay(effortVal);
   if (msgbar) {
-    setCmdBtn(msgbar.querySelector('button[data-cmd="/model"]'), prettyModelLabel(modelBase), rawModel ? `Model: ${rawModel}` : "Choose model", rawModel);
+    setCmdBtn(msgbar.querySelector('button[data-cmd="/model"]'), modelBtnText(modelBase), rawModel ? `Model: ${rawModel}` : "Choose model", rawModel);
     setCmdBtn(msgbar.querySelector('button[data-cmd="/effort"]'), eff, effortVal ? `Effort: ${eff}` : "Choose effort", effortVal);
     applyRoleButton(msgbar, info, "Planner", "Plan");
     applyRoleButton(msgbar, info, "Executor", "Exec");
@@ -309,7 +345,7 @@ function applyStatusButtons(info, { msgbar, ring, folderBtn, target }) {
 
 /** @type {Map<string, ChatView>} */
 const chatCache = new Map();
-const CHAT_KEEP = 4;
+const chatKeep = () => (wide.matches ? 12 : 4);
 const CHAT2_SESS_KEY = "deck-chat2-session";
 let chatShell = false;
 let swappingChats = false;
@@ -354,6 +390,7 @@ class ChatPane {
   barEl() { return $(this.id === "main" ? "#agentbar" : "#chat2bar"); }
   msgbarEl() { return $(this.id === "main" ? "#msgbar" : "#chat2say .msgbar"); }
   ringEl() { return $(this.id === "main" ? "#statusring" : "#chat2statusring"); }
+  brainEl() { return $(this.id === "main" ? "#brainbtn" : "#chat2brainbtn"); }
   folderEl() { return $(this.id === "main" ? "#folderbtn" : "#chat2folderbtn"); }
   sayEl() { return $(this.id === "main" ? "#say" : "#chat2say"); }
   stopEl() { return $(this.id === "main" ? "#stopbtn" : "#chat2stop"); }
@@ -373,6 +410,7 @@ class ChatPane {
   }
 
   syncToolbar() {
+    applyBrainButton(this.brainEl(), this.targetName());
     if (this.id === "main") { placeHarness(); return; }
     const msgbar = this.msgbarEl();
     if (!msgbar) return;
@@ -438,6 +476,14 @@ class ChatPane {
 const mainPane = new ChatPane("main");
 const sidePane = new ChatPane("chat2");
 const ALL_PANES = [mainPane, sidePane];
+function syncBrainButtons() {
+  for (const p of ALL_PANES) {
+    const btn = p.brainEl();
+    if (!btn) continue;
+    applyBrainButton(btn, p.targetName());
+    btn.hidden = !p.view || btn.classList.contains("nobrain");
+  }
+}
 
 /** @param {ChatView | null} [v] */
 const statusInfo = (v = null) => (v && v === sidePane.view ? sidePane.lastStatusInfo : mainPane.lastStatusInfo);
@@ -528,7 +574,7 @@ function chatViewFor(name) {
   chatCache.delete(name);
   chatCache.set(name, v);
   for (const [n, old] of chatCache) {
-    if (chatCache.size <= CHAT_KEEP) break;
+    if (chatCache.size <= chatKeep()) break;
     if (old === mainPane.view || old === sidePane.view) continue;
     closeChatRecord(old);
     chatCache.delete(n);
@@ -673,8 +719,10 @@ async function pruneChatCopies() {
 
 /** @param {Session} d @param {string} model */
 function draftEffort(d, model) {
-  if (d.effort) return d.effort;
-  return MODEL_EFFORT_SUFFIX_RE.test(model) ? "" : S.prefs.effort?.[d.type] || "";
+  const raw = d.effort || (MODEL_EFFORT_SUFFIX_RE.test(model) ? "" : S.prefs.effort?.[d.type] || "");
+  if (!raw) return "";
+  const supported = modelEfforts(d.type, model, hostBase(d.host));
+  return !supported.length || supported.includes(raw.toLowerCase()) ? raw : "";
 }
 
 /** @param {Session} d @param {string} model @returns {EventOf<"status">} */
@@ -701,6 +749,7 @@ function renderDraftStatus(name) {
 /** @param {ChatView | null} v @param {string} text */
 function showOptimisticSending(v, text) {
   if (!v || !text || text.trim().startsWith("/")) return null;
+  if (v.box.querySelector(".cask button, .cask input.cother")) return null; // the text answers the open question
   const [said, rest] = splitAttached(stripMentionNote(text));
   const el = h("div", { class: "cmsg user cqueued csending", "data-local": "1", "data-raw": text },
     h("span", {}, said), attachedFold(rest),
@@ -734,11 +783,14 @@ function sendConnected(v, msg) {
 /** @param {ChatView | null} v @param {OutMsg} payload */
 function queueChatPayload(v, payload) {
   if (!v) return false;
-  if (v.socket?.readyState === 1) { v.socket.send(JSON.stringify(payload)); return true; }
-  if (S.sessions.find((x) => x.name === v.name)?.offline) return false;
-  v.outbox.push(payload);
+  if (v.socket?.readyState === 1) {
+    v.socket.send(JSON.stringify(payload));
+  } else {
+    if (S.sessions.find((x) => x.name === v.name)?.offline) return false;
+    v.outbox.push(payload);
+    if (!isDraft(v.name)) connectChat(v.name);
+  }
   if (payload.t === "say" && payload.d) showOptimisticSending(v, payload.d);
-  if (!isDraft(v.name)) connectChat(v.name);
   return true;
 }
 
@@ -1420,16 +1472,16 @@ function dismissOpenBtw() {
   return false;
 }
 
-/** @param {EventOf<"ask">} ev @param {(v: AnswerValue, shown: string) => void} answer */
-function askOtherControls(ev, answer) {
+/** @param {EventOf<"ask">} ev @param {(v: AnswerValue, shown: string) => void} answer @param {{ submit: HTMLButtonElement; sync: () => void } | null} multi */
+function askOtherControls(ev, answer, multi) {
   const hasOpts = Array.isArray(ev.options) && ev.options.length > 0;
   if (!ev.other && hasOpts) return [];
   const own = h("input", {
-    type: "text", class: "cother", placeholder: "Type something…",
+    type: "text", class: "cother", placeholder: "Type something…", oninput: multi ? multi.sync : null,
     onkeydown: (/** @type {KeyboardEvent} */ e) => {
       if (e.key !== "Enter" || e.isComposing || !own.value.trim()) return;
       e.preventDefault();
-      answer({ other: own.value.trim() }, own.value);
+      if (multi) multi.submit.click(); else answer({ other: own.value.trim() }, own.value);
     },
   });
   const sendOwn = !hasOpts ? h("button", { type: "button", class: "csubmit", onclick: () => { if (own.value.trim()) answer({ other: own.value.trim() }, own.value); } }, "Send") : null;
@@ -1449,20 +1501,22 @@ function handleAsk(v, ev) {
   const options = Array.isArray(ev.options) ? ev.options : [];
   const submit = ev.multi && options.length ? h("button", {
     type: "button", class: "csubmit", disabled: "",
-    onclick: () => { const list = options.filter((o) => picked.has(o)); answer(list, list.join(", ")); },
+    onclick: () => { const list = [...options.filter((o) => picked.has(o)), ...[typed()].filter(Boolean)]; answer(list, list.join(", ")); },
   }, "Submit") : null;
-  const opts = options.map((o) => h("button", {
+  const typed = () => /** @type {HTMLInputElement | null} */ (card.querySelector(".cother"))?.value.trim() || "";
+  const sync = () => { if (submit) submit.disabled = !picked.size && !typed(); };
+  const opts = options.map((o, i) => h("button", {
     type: "button", "aria-pressed": ev.multi ? "false" : null,
     onclick: (/** @type {MouseEvent} */ e) => {
       if (!ev.multi) { answer(o, o); return; }
       if (picked.has(o)) picked.delete(o); else picked.add(o);
       /** @type {HTMLElement} */ (e.currentTarget).setAttribute("aria-pressed", String(picked.has(o)));
-      if (submit) submit.disabled = !picked.size;
+      sync();
     },
-  }, o));
+  }, ev.hints?.[i] ? h("span", { class: "copt" }, h("b", {}, o), h("span", { class: "chint" }, ev.hints[i])) : o));
   const skip = ev.skip ? h("button", { type: "button", class: "cskip", onclick: () => answer(null, "Skipped") }, "Skip") : null;
-  const stacked = options.length > 4 || options.some((o) => String(o).length > 28);
-  const card = h("div", { class: `cask${stacked ? " stack" : ""}`, "data-id": ev.id }, title, h("div", {}, ...opts, ...[submit, ...askOtherControls(ev, answer), skip].filter(Boolean)));
+  const stacked = Boolean(ev.hints?.length) || options.length > 4 || options.some((o) => String(o).length > 28);
+  const card = h("div", { class: `cask${stacked ? " stack" : ""}`, "data-id": ev.id }, title, h("div", {}, ...opts, ...[submit, ...askOtherControls(ev, answer, submit && { submit, sync }), skip].filter(Boolean)));
   v.box.append(card);
 }
 
@@ -1520,7 +1574,7 @@ function queuedActions(v, ev, keys) {
 /** @param {ChatView} v @param {string} qtxt */
 function dropLocalSending(v, qtxt) {
   for (const q of v.box.querySelectorAll('.csending[data-local="1"]')) {
-    if (flatText(stripMentionNote(/** @type {HTMLElement} */ (q).dataset.raw || "")) === qtxt) q.remove();
+    if (flatText(stripMentionNote(/** @type {HTMLElement} */ (q).dataset.raw || "")) === qtxt) { q.remove(); return; }
   }
 }
 
@@ -1539,26 +1593,29 @@ function queuedBubble(ev, qSaid, qRest, acts) {
 function handleQueued(v, ev) {
   const keys = queuedKeys(ev.keys), acts = queuedActions(v, ev, keys);
   const stripped = stripMentionNote(ev.text), [qSaid, qRest] = splitAttached(stripped);
-  dropLocalSending(v, flatText(stripped));
+  if (!ev.from) dropLocalSending(v, flatText(stripped));
   v.box.append(queuedBubble(ev, qSaid, qRest, acts));
   const due = !ev.from && keys.includes("sendnow") && sendNowNext?.name === v.name && Date.now() - sendNowNext.at < 10e3;
   if (due && !chatBatch) { sendNowNext = null; sendWaitingNow(v); }
 }
 
-/** @param {ChatView} v @param {string} said */
-function dropMatchingSending(v, said) {
-  if (v.pendingStart && said.includes(flatText(v.pendingStart))) v.pendingStart = null;
-  for (const raw of v.box.querySelectorAll(".csending")) {
+/** @param {ChatView} v @param {string} said @param {string} from */
+function dropMatchingSending(v, said, from) {
+  if (!from && v.pendingStart && said === flatText(stripMentionNote(v.pendingStart))) v.pendingStart = null;
+  // A queued copy has already been acknowledged, even if a second local copy appears first.
+  for (const raw of v.box.querySelectorAll(".csending[data-id]")) {
     const q = /** @type {HTMLElement} */ (raw);
-    if (said.includes(flatText(q.dataset.raw ?? q.firstChild?.textContent ?? ""))) q.remove();
+    if ((q.dataset.from || "") !== from) continue;
+    if (flatText(stripMentionNote(q.dataset.raw || "")) === said) { q.remove(); return; }
   }
+  if (!from) dropLocalSending(v, said);
 }
 
 /** @param {ChatView} v @param {EventOf<"user">} ev */
 function handleUser(v, ev) {
   clearChatFailure(v);
-  dropMatchingSending(v, flatText(ev.text));
   const peerFrom = AGENT_FROM.test(ev.from || "") ? (ev.from || "") : "";
+  dropMatchingSending(v, flatText(stripMentionNote(ev.text)), peerFrom);
   if (!peerFrom) {
     const clean = String(cleanHistoryText(ev.text) || "");
     if (clean && v.userHistory[v.userHistory.length - 1] !== clean) v.userHistory.push(clean);
@@ -2156,24 +2213,80 @@ function swapChats() {
 $("#chat2head")?.addEventListener("click", () => setChat2(true));
 $("#chat2close")?.addEventListener("click", () => setChat2(false));
 $("#chat2swap")?.addEventListener("click", () => swapChats());
-$("#chat2new")?.addEventListener("click", () => void openNew("", false, { pane: "chat2" }));
-$("#chat2new")?.addEventListener("contextmenu", (e) => { e.preventDefault(); void openNew("", true, { pane: "chat2" }); });
-/** @param {Session} s */
-function chat2Tag(s) {
-  if (s.name === sidePane.name) return " ✓";
-  return s.name === S.attached ? " (left)" : "";
+/** The host a new right-pane chat opens on: the left chat's, else the right chat's, else this Deck's. */
+function chat2NewHost() {
+  const near = [S.attached, sidePane.name].find((n) => n && S.sessions.some((s) => s.name === n && !s.offline));
+  return near ? hostOf(near) : HOME_HOST;
+}
+/** @param {boolean} [pick] */
+const newChat2 = (pick = false) => void openNew(chat2NewHost(), pick, { pane: "chat2" });
+$("#chat2new")?.addEventListener("click", () => newChat2());
+$("#chat2new")?.addEventListener("contextmenu", (e) => { e.preventDefault(); newChat2(true); });
+/** @param {Session} s @param {boolean} multiHost */
+function chat2RowNote(s, multiHost) {
+  const where = s.name === S.attached ? "left pane" : "";
+  return [where, multiHost ? hostLabel(s.host) : ""].filter(Boolean).join(" · ");
+}
+/** @param {HTMLButtonElement} btn @param {Session} s @param {boolean} multiHost */
+function fillChat2Row(btn, s, multiHost) {
+  const title = s.title || s.label, note = chat2RowNote(s, multiHost), working = s.state === "working";
+  btn.classList.add("c2row");
+  btn.classList.toggle("on", s.name === sidePane.name);
+  if (s.name === sidePane.name) btn.setAttribute("aria-current", "true");
+  btn.title = title;
+  btn.dataset.find = `${title} ${hostLabel(s.host)} ${AGENT_NAME[s.type] || s.type}`.toLowerCase();
+  btn.replaceChildren(
+    h("span", { class: `chat2icon t-${s.type}`, "aria-hidden": "true" }, sessionIconNode(s)),
+    h("span", { class: "c2title" }, title),
+    ...(working ? [h("span", { class: "c2busy", title: "Working", role: "img", "aria-label": "Working" })] : []),
+    ...(note ? [h("span", { class: "c2note" }, note)] : []),
+  );
+  return btn;
+}
+/** @param {HTMLElement} menu @param {string} text */
+function filterChat2Menu(menu, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const row of /** @type {NodeListOf<HTMLElement>} */ (menu.querySelectorAll(".c2row"))) {
+    row.hidden = !words.every((w) => (row.dataset.find || "").includes(w));
+    if (!row.hidden) shown++;
+  }
+  const none = /** @type {HTMLElement | null} */ (menu.querySelector(".c2none"));
+  if (none) none.hidden = shown > 0;
+}
+/** @param {HTMLElement} menu @param {KeyboardEvent} e */
+function chat2MenuKey(menu, e) {
+  if (e.isComposing) return;
+  const rows = /** @type {HTMLElement[]} */ ([...menu.querySelectorAll(".c2row:not([hidden])")]);
+  const input = menu.querySelector("input"), at = rows.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+  if (e.key === "Enter" && e.target === input) { e.preventDefault(); rows[0]?.click(); return; }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const next = at + step;
+  if (next < 0) input?.focus(); else rows[Math.min(next, rows.length - 1)]?.focus();
 }
 
 $("#chat2titlebtn")?.addEventListener("click", (e) => {
-  const btn = /** @type {HTMLElement} */ (e.currentTarget), list = chat2Candidates(), r = btn.getBoundingClientRect();
-  const multiHost = new Set(list.map((s) => s.host)).size > 1;
-  popMenu(r.left, r.bottom + 4, (item) => [
-    ...list.map((s) => {
-      const label = `${chat2HeaderTitle(s, list, multiHost)}${chat2Tag(s)}`;
-      return item(label, () => { if (s.name === S.attached) swapChats(); else attachChat2(s.name); });
-    }),
-    item("+ New chat", () => void openNew("", false, { pane: "chat2" })),
-  ], btn);
+  const btn = /** @type {HTMLElement} */ (e.currentTarget), r = btn.getBoundingClientRect();
+  const list = chat2Candidates().sort((a, b) => (b.activity || 0) - (a.activity || 0));
+  const host = chat2NewHost(), multiHost = new Set([...list.map((s) => s.host), host]).size > 1;
+  const find = h("input", { type: "search", placeholder: "Find a chat", autocomplete: "off", "aria-label": "Find a chat" });
+  const menu = popMenu(r.left, r.bottom + 4, (item) => {
+    const fresh = item("", () => newChat2());
+    fresh.classList.add("c2new");
+    fresh.replaceChildren(h("span", { class: "c2title" }, "+ New chat"), ...(multiHost ? [h("span", { class: "c2note" }, `on ${hostLabel(host)}`)] : []));
+    return [
+      h("div", { class: "c2top" }, fresh, find),
+      ...list.map((s) => fillChat2Row(item("", () => { if (s.name === S.attached) swapChats(); else attachChat2(s.name); }), s, multiHost)),
+      h("div", { class: "c2none", hidden: list.length > 0 }, "No matching chats"),
+    ];
+  }, btn);
+  if (!menu) return;
+  menu.classList.add("chat2menu");
+  find.addEventListener("input", () => filterChat2Menu(menu, find.value));
+  menu.addEventListener("keydown", (ev) => chat2MenuKey(menu, ev));
+  find.focus();
 });
 $("#chat2stop")?.addEventListener("click", () => { sendConnected(sidePane.view, { t: "abort" }); });
 $("#chat2msg")?.addEventListener("input", (e) => { fitMsg(/** @type {HTMLElement} */ (e.target)); syncChat2HasText(); updatePalette("chat2"); });
@@ -2241,7 +2354,6 @@ function sendLiveChat2(v, text, now) {
   if (now && v.working) sendNowNext = { name: v.name, at: Date.now() };
   /** @type {OutMsg} */
   const payload = { t: "say", d: text, via: VIA, ...(now ? { now: true } : {}) };
-  if (v.socket?.readyState === 1) { v.socket.send(JSON.stringify(payload)); showOptimisticSending(v, text); return true; }
   return queueChatPayload(v, payload);
 }
 
@@ -2266,7 +2378,9 @@ $("#chat2say")?.addEventListener("submit", (e) => {
   const form = /** @type {HTMLFormElement & { _sendNow?: boolean }} */ (e.currentTarget);
   const inp = chat2Box(), v = sidePane.view;
   const forceNow = Boolean(form._sendNow); form._sendNow = false;
-  if (v && inp) submitChat2(v, inp, forceNow);
+  if (!v || !inp) return;
+  if (runCustomCommand(inp.value)) clearChat2Box(v, inp);
+  else submitChat2(v, inp, forceNow);
 });
 
 /** @param {boolean} v */
@@ -2279,5 +2393,5 @@ export {
   dismissOpenBtw, enterChat2, evictChat, hasOpenBtw, leaveChat2, migrateDraftChat, noteChats, openChat2, parkChat,
   parseContextPct, pruneChatCopies, queueChatPayload, refreshBars, refreshStatusBar, renderDraftStatus, reopenBtw,
   sendConnected, sendWaitingNow, setChatShell, setOptimisticWorking, setSendNowNext, showOptimisticSending,
-  splitAttached, statusInfo, stripMentionNote, swapChats, syncChat2HasText, syncChat2Picker, thinkBlock, toolArg,
+  splitAttached, statusInfo, stripMentionNote, swapChats, syncChat2HasText, syncChat2Picker, thinkBlock, toolArg, syncBrainButtons,
 };

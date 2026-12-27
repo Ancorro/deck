@@ -10,7 +10,7 @@ const KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", ctrlc: "\x03", up: "\x1b[
 /** @type {AgentSpec[]} */
 const AGENTS = [
   { id: "claude", name: "Claude", glyph: "✳", effort: ["low", "medium", "high", "xhigh", "max"] },
-  { id: "codex", name: "Codex", glyph: "❖", effort: ["minimal", "low", "medium", "high", "xhigh"] },
+  { id: "codex", name: "Codex", glyph: "❖", effort: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
   { id: "opencode", name: "OpenCode", glyph: "▣", modelHint: "provider/model" },
   { id: "pi", name: "Pi", glyph: "π", effort: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], noYolo: true },
   { id: "agy", name: "Gemini", glyph: "✦", modelHint: "agy", effort: ["low", "medium", "high", "xhigh", "max"] },
@@ -364,7 +364,7 @@ function route(path) {
 }
 /** @param {string} n */
 const wsPath = (n) => `${viaHost(n)}/ws/${encodeURIComponent(realName(n))}`;
-const STARTS = /^\/api\/(agent|shell|bug|build|run\/[^/?]+)$/;
+const STARTS = /^\/api\/(agent|shell|bug|build|build-ui|run\/[^/?]+)$/;
 
 /** @param {unknown} body */
 const isRawBody = (body) => body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || body instanceof FormData;
@@ -640,6 +640,21 @@ function startPointerDrag(box, opts) {
   }, true);
 }
 
+/** @type {[RegExp, string][]} */
+const MODEL_WORDS = [[/\b(gpt|glm|oss|vl)\b/gi, ""], [/\bdeepseek\b/gi, "DeepSeek"], [/\bminimax\b/gi, "MiniMax"], [/\bxhigh\b/gi, "XHigh"]];
+/** One name for a model wherever the page shows it: "GPT-6.3 Astra", "Opus 5.6". @param {string | undefined} raw */
+function modelTitle(raw) {
+  let s = String(raw || "").trim();
+  s = s.slice(s.lastIndexOf("/") + 1).replace(/[-_](20\d{6}|\d+b)\b/gi, " $1");
+  if (/^claude\b/i.test(s)) s = s.replace(/(?<!\d-)\b(\d{1,2})-(\d{1,2})(?![\da-z])/i, "$1.$2");
+  s = s.replace(/(?<!\d)[-_:]+|[-_:]+(?!\d)/g, " ").replace(/\s+/g, " ").trim();
+  s = s.replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/\bO(?=\d)/g, "o").replace(/\b(A?\d+)b\b/g, "$1B");
+  for (const [re, to] of MODEL_WORDS) s = s.replace(re, (m) => to || m.toUpperCase());
+  return s.replace(/\b(GPT|GLM) (?=\d|OSS)/g, "$1-").replace(/^Claude (?=[A-Z])/, "")
+    .replace(/^Gemini \d+ (?!Flash|Pro|Ultra|Nano)(?=[A-Z])/, "Gemini ")
+    .replace(/^Gemini(?: Pro)? (?=Orchestrator\b)/, "").replace(/^Orchestrator (?=[A-Z])(\w+)/, "Orchestrator ($1)");
+}
+
 /** @type {Map<string, Session>} */
 const draftSessions = new Map();
 /** @type {Map<string, number>} */
@@ -698,7 +713,7 @@ function draftLabel(type, computer) {
   return type === "claude" ? "Computer" : `Computer (${base})`;
 }
 
-/** @param {{ host?: string; type?: string; computer?: boolean; worktree?: boolean; cwd?: string }} [opts] */
+/** @param {{ host?: string; type?: string; computer?: boolean; worktree?: boolean; cwd?: string; workspace?: WorkspaceSpec }} [opts] */
 function createDraft(opts = {}) {
   const type = opts.type || "claude";
   const targetHost = opts.host || (S.prefs.hosting === false ? S.remoteHost : HOME_HOST) || HOME_HOST;
@@ -708,6 +723,7 @@ function createDraft(opts = {}) {
   const draft = {
     name, host: targetHost, label: draftLabel(type, Boolean(opts.computer)), title: "New chat", type, model: "", effort: "",
     computer: Boolean(opts.computer), worktree: Boolean(opts.worktree), cwd: opts.cwd || "",
+    ...(opts.workspace ? { workspace: opts.workspace } : {}),
     chat: true, deck: true, running: true, created: nowSec, activity: nowSec,
     state: "your_turn", preview: "", snippet: "", status: [], options: [],
     draft: true, customTitle: false, committing: false,
@@ -838,7 +854,7 @@ export {
   listSessions, takeSessions, h, field, hostRow, renderList, trashIcon, archiveIcon, reloadWhenIdle,
   HOME_HOST, fullName, hostOf, realName, hostBase, route, wsPath, api, tryGet, limit,
   toast, confirmTwice, copyText, popMenu, since, clock, startPointerDrag, tryCapture,
-  shown, poll, connectLive, liveOn, dropLive, setPulse, render,
-  isDraft, getDraft, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
+  shown, poll, connectLive, liveOn, dropLive, render,
+  isDraft, getDraft, modelTitle, createDraft, dropDraft, markPendingDelete, clearPendingDelete,
   patchSession, clearSessionPatch, upsertSession,
 };

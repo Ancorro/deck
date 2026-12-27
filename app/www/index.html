@@ -12,14 +12,6 @@
   h1 { display: flex; align-items: center; gap: 8px; margin: 8px 2px 18px; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
   h1 span { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
   button { font: inherit; color: inherit; cursor: pointer; border: none; background: none; }
-  .host { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; margin-bottom: 8px; border-radius: 10px; background: var(--card);
-    box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); text-align: left; }
-  .host:active { background: #262626; }
-  .host b { font-weight: 600; font-size: 15px; }
-  .host small { margin-left: auto; color: var(--ink3); font-size: 12px; }
-  .host .x { margin-left: 8px; padding: 4px 8px; border-radius: 6px; color: var(--ink3); }
-  .host.member { padding: 10px 16px 10px 28px; margin: -2px 0 8px; background: none; }
-  .host.member b { font-size: 14px; font-weight: 500; }
   form { display: flex; gap: 8px; margin-top: 18px; }
   input { flex: 1; min-width: 0; padding: 12px; border: none; border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink);
     font: 14px ui-monospace, Menlo, monospace; outline: none; }
@@ -28,7 +20,14 @@
   p { color: var(--ink2); font-size: 13px; }
   .err { color: #f0564c; }
   button.scan { width: 100%; margin-top: 10px; padding: 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font-weight: 500; }
-  #home[hidden] { display: none; }
+  #wait[hidden], #home[hidden], #waitacts[hidden] { display: none; }
+  #wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; text-align: center;
+    min-height: calc(100vh - max(24px, env(safe-area-inset-top)) - max(24px, env(safe-area-inset-bottom))); }
+  #wait p { margin: 0; max-width: 300px; font-size: 14px; }
+  #waitacts { display: flex; gap: 8px; }
+  #saved[hidden] { display: none; }
+  .savedrow { display: flex; gap: 8px; margin-bottom: 8px; }
+  .savedrow .go { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #home:not([hidden]) { display: flex; flex-direction: column; min-height: calc(100vh - max(24px, env(safe-area-inset-top)) - max(24px, env(safe-area-inset-bottom))); }
   .legal { margin-top: auto; padding-top: 28px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--ink3); font-size: 12px; }
   .legal a { color: var(--ink2); text-decoration: none; }
@@ -47,15 +46,18 @@
 </style>
 </head>
 <body>
-<div id="home">
+<div id="wait"><p id="waitmsg">Connecting…</p>
+  <div id="waitacts" hidden><button class="primary" id="retry">Try again</button><button class="ghost" id="repair">Pair again</button></div></div>
+<div id="home" hidden>
 <h1><span></span>deck</h1>
-<div id="list"></div>
+<p>On your PC open Deck → Settings → General → More → Devices → Pair a device, then scan its code here.</p>
 <button class="scan" id="scanbtn">Scan a pairing code</button>
 <form id="addform">
-  <input id="url" placeholder="Pairing link or host address" inputmode="url" autocomplete="off" autocapitalize="off">
-  <button class="add">Add</button>
+  <input id="url" placeholder="Pairing link or Deck address" inputmode="url" autocomplete="off" autocapitalize="off">
+  <button class="add">Connect</button>
 </form>
 <p id="msg"></p>
+<div id="saved" hidden><p>Other saved machines</p><div id="savedrows"></div></div>
 <footer class="legal">
   <span>Elk Rock AI LLC</span>
   <a href="https://elkrockai.com/deck/privacy" target="_blank" rel="noopener">Privacy Policy</a>
@@ -74,7 +76,7 @@ const KEY = "deck-app-hosts";
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
 const Hosts = window.Capacitor?.Plugins?.Hosts;
 const trust = () => Hosts?.sync({ origins: load().filter((h) => /^https:/.test(h.url)).map((h) => h.url) }).catch(() => {});
-const save = (hosts) => { localStorage.setItem(KEY, JSON.stringify(hosts)); return trust(); };
+const save = async (hosts) => { localStorage.setItem(KEY, JSON.stringify(hosts)); await trust(); };
 const nameOf = (url) => new URL(url).hostname.split(".")[0];
 
 const Tunnel = window.Capacitor?.Plugins?.Tunnel;
@@ -97,14 +99,22 @@ async function probe(url, ms) {
 }
 
 async function reach(h) {
-  if (/^https:/.test(h.url)) {
-    try { return await probe(h.url, WAIT); } catch {  }
+  if (h.key && Tunnel) {
+    try { return await probe(`http://127.0.0.1:${(await Tunnel.open({ key: h.key })).port}`, TUNNEL_WAIT); }
+    catch (e) { if (!/^https:/.test(h.url)) throw e; }
   }
-  if (!h.key || !Tunnel) throw new Error("not answering");
-  return probe(`http://127.0.0.1:${(await Tunnel.open({ key: h.key })).port}`, TUNNEL_WAIT);
+  if (/^https:/.test(h.url)) return probe(h.url, WAIT);
+  throw new Error("not answering");
 }
 
 const say = (text, cls = "") => { $("msg").className = cls; $("msg").textContent = text; };
+/** One view at a time: connecting (with buttons once it failed) or pairing. */
+function show(view, text = "") {
+  $("home").hidden = view !== "pair";
+  $("wait").hidden = view === "pair";
+  $("waitacts").hidden = view !== "failed";
+  if (view === "pair") { say(text); showSaved(); } else $("waitmsg").textContent = text;
+}
 const byUsed = (a, b) => (b.used || 0) - (a.used || 0);
 function deckOrder(deck) {
   const rank = new Map((deck?.order || []).map((n, i) => [n, i]));
@@ -112,16 +122,18 @@ function deckOrder(deck) {
 }
 
 let openSeq = 0;
+let again = () => {};
 async function open(h, pair) {
   const mine = ++openSeq;
-  sessionStorage.setItem("chosen", "1");
+  again = () => open(h, pair);
   const inDeck = new Set((deck?.hosts || []).map((d) => d.url));
   const same = (x) => !inDeck.has(h.url) || inDeck.has(x.url);
-  const tries = [h, ...(pair || !failover() ? [] : load().filter((x) => x.url !== h.url && same(x)).sort(deckOrder(deck)))];
+  const others = load().filter((x) => x.url !== h.url && same(x)).sort(deckOrder(deck));
+  const tries = [h, ...(pair || !failover() ? [] : others)];
   const down = [];
   for (const x of tries) {
     if (mine !== openSeq) return;
-    say(down.length ? `${down.join(", ")} not answering; trying ${x.name}…` : `Connecting to ${x.name}…`);
+    show("connecting", down.length ? `${down.join(", ")} not answering; trying ${x.name}…` : "Connecting…");
     let url;
     try { url = await reach(x); } catch { down.push(x.name); continue; }
     if (mine !== openSeq) return;
@@ -133,7 +145,7 @@ async function open(h, pair) {
     return;
   }
   if (mine !== openSeq) return;
-  say(`No host is answering (${down.join(", ")}).`, "err");
+  show("failed", `Can't reach your Deck (${down.join(", ")}). Check that it is on and this phone is online.`);
 }
 
 let deck = null;
@@ -161,28 +173,36 @@ function rows(hosts, deck) {
   return [...(members.length ? [{ deck: true, name: deck.name || "deck", first: members[0], count: members.length,
     members, used: members[0].used || 0 }] : []), ...rest].sort(byUsed);
 }
-const urlHost = (u) => { try { return new URL(u).host; } catch { return String(u || ""); } };
-function hostButton(name, where, onclick, extra = "") {
-  const b = document.createElement("button");
-  b.className = "host";
-  b.innerHTML = `<b></b><small></small>${extra}`;
-  b.querySelector("b").textContent = name;
-  b.querySelector("small").textContent = where;
-  b.onclick = onclick;
-  return b;
+/** Saved hosts outside this phone's Deck, on the pairing screen only: open or remove one. */
+function showSaved() {
+  const others = rows(load(), deck).filter((r) => !r.deck);
+  $("saved").hidden = !others.length;
+  $("savedrows").replaceChildren(...others.map((h) => {
+    const row = document.createElement("div"), go = document.createElement("button"), drop = document.createElement("button");
+    row.className = "savedrow";
+    go.className = "ghost go"; go.textContent = h.name; go.onclick = () => open(h);
+    drop.className = "ghost"; drop.textContent = "Remove";
+    drop.onclick = async () => {
+      if (!(await ask(`Remove ${h.name} from this phone?`, "Remove"))) return;
+      await save(load().filter((x) => x.url !== h.url));
+      showSaved();
+    };
+    row.append(go, drop);
+    return row;
+  }));
 }
-function deckRows(d) {
-  return [hostButton(`${d.name} (auto)`, `Connect to first online of ${d.count}`, () => open(d.first)),
-    ...d.members.map((m) => hostButton(m.name, m.url.startsWith("iroh:") ? "iroh tunnel" : urlHost(m.url), () => open(m)))];
+/** Goes straight to the last used Deck; asks to pair only when there is none. */
+function start() {
+  const last = rows(load(), deck)[0];
+  if (last) return open(last.deck ? last.first : last);
+  show("pair");
+  return undefined;
 }
-function render() {
-  const hosts = load();
-  $("list").replaceChildren(...rows(hosts, deck).flatMap((h) => h.deck ? deckRows(h) : hostButton(h.name, h.key ? "iroh" : urlHost(h.url), (e) => {
-    if (!e.target.classList.contains("x")) { open(h); return; }
-    ask(`Remove ${h.name}?`, "Remove").then((yes) => { if (yes) { save(load().filter((x) => x.url !== h.url)); render(); } });
-  }, "<span class='x' role='button' aria-label='Remove'>✕</span>")));
-  say(hosts.length ? "" : "On your PC open Deck → Settings → General → More → Devices → Pair a device, then scan its code here.");
-}
+$("retry").onclick = () => again();
+$("repair").onclick = () => { openSeq++; show("pair"); };
+const retryIfFailed = () => { if (!$("waitacts").hidden && document.visibilityState !== "hidden") again(); };
+window.addEventListener("online", retryIfFailed);
+document.addEventListener("visibilitychange", retryIfFailed);
 
 function ask(text, yes = "OK") {
   $("asktext").textContent = text;
@@ -202,19 +222,21 @@ function pairingLink(raw) {
   const q = new URLSearchParams(u.protocol === "deck:" ? u.search : u.hash.slice(1));
   const key = q.get(u.protocol === "deck:" ? "key" : "iroh"), pair = q.get(u.protocol === "deck:" ? "code" : "pair");
   if (!pair) return null;
-  if (key) return { name: q.get("name") || "host", url: `iroh:${key}`, key, pair };
-  if (u.protocol !== "https:") return null;
-  return { name: nameOf(u.origin), url: u.origin, pair };
+  const k = key || "";
+  if (u.protocol === "https:") return { name: q.get("name") || nameOf(u.origin), url: u.origin, ...(k ? { key: k } : {}), pair };
+  if (k) return { name: q.get("name") || "host", url: `iroh:${k}`, key: k, pair };
+  return null;
 }
 
 async function addAndOpen(h, pair) {
+  openSeq++;
   const hosts = load();
   const known = hosts.find((x) => x.url === h.url || (h.key && x.key === h.key));
+  if (known && h.key && !known.key) { known.key = h.key; await save(hosts); }
   if (!known) {
-    if (!(await ask(`Add ${h.name} to your hosts and open it?`, "Add"))) { render(); return; }
+    if (!(await ask(`Connect to ${h.name}?`, "Connect"))) { start(); return; }
     await save([...hosts, { name: h.name, url: h.url, ...(h.key ? { key: h.key } : {}), used: 0 }]);
   }
-  render();
   open(known || h, pair);
 }
 
@@ -230,11 +252,9 @@ function addHost(raw) {
     const u = new URL(/^https:\/\//i.test(trimmed) ? trimmed : /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
     if (u.protocol !== "https:") throw new Error("https required");
     const url = u.origin;
-    const hosts = load().filter((x) => x.url !== url);
-    hosts.push({ name: nameOf(url), url, used: 0 });
-    save(hosts);
+    const h = load().find((x) => x.url === url) || { name: nameOf(url), url, used: 0 };
     $("url").value = "";
-    render();
+    save([...load().filter((x) => x.url !== url), h]).then(() => open(h));
     return true;
   } catch {
     say("That isn't a pairing link or an https:// address.", "err");
@@ -302,20 +322,22 @@ const Fs = window.Capacitor?.Plugins?.Filesystem;
 
 function addFromHash() {
   const q = new URLSearchParams(location.hash.slice(1));
-  if (location.hash === "#hosts") {
+  if (location.hash === "#pair" || location.hash === "#hosts") {
     history.replaceState(null, "", location.pathname);
-    sessionStorage.setItem("chosen", "1");
-    return false;
+    openSeq++;
+    show("pair");
+    return true;
   }
   if (!q.get("add") && !q.get("open")) return false;
   history.replaceState(null, "", location.pathname);
   let h;
+  const key = q.get("iroh") || "";
   if (q.get("add")) h = { name: q.get("name") || "host", url: `iroh:${q.get("add")}`, key: q.get("add") };
   else {
     try {
       const u = new URL(q.get("open"));
       if (u.protocol !== "https:") return false;
-      h = { name: nameOf(u.origin), url: u.origin };
+      h = { name: q.get("name") || nameOf(u.origin), url: u.origin, ...(key ? { key } : {}) };
     } catch { return false; }
   }
   addAndOpen(h, q.get("pair"));
@@ -328,14 +350,10 @@ window.addEventListener("hashchange", addFromHash);
     const seed = await (await fetch("hosts.json")).json();
     const hosts = load();
     for (const s of seed) if (!hosts.some((x) => x.url === s.url)) hosts.push({ name: s.name, url: s.url, used: 0 });
-    save(hosts);
+    await save(hosts);
   } catch {  }
   if (Fs) { await loadDeck(); await loadAppPrefs(); }
-  render();
-  if (addFromHash()) return;
-  if (sessionStorage.getItem("chosen")) return;
-  const d = rows(load(), deck).find((r) => r.deck), last = load().sort(byUsed)[0];
-  if (d) open(d.first); else if (last?.used) open(last);
+  if (!addFromHash() && !openSeq) start();
 })();
 </script>
 </body>

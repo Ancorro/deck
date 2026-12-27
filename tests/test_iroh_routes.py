@@ -5,7 +5,8 @@ import time
 
 import pytest
 
-from deck import config, links, settings
+from deck.core import config
+from deck.hosts import host_list, links
 
 KX, KY = "a" * 64, "b" * 64
 
@@ -26,11 +27,11 @@ def inv(tmp_path, monkeypatch):
 
 
 def by_name():
-    return {h["name"]: h for h in settings.hosts()["hosts"]}
+    return {h["name"]: h for h in host_list.hosts()["hosts"]}
 
 
 def test_only_other_hosts_with_a_real_key_are_routed(inv):
-    assert links.inventory_keys() == {"x": KX}
+    assert links.inventory_keys(host_list.inventory()) == {"x": KX}
 
 
 def test_a_host_goes_over_iroh_after_answers_in_a_row_and_back_at_the_first_miss(inv):
@@ -48,7 +49,7 @@ def test_a_host_goes_over_iroh_after_answers_in_a_row_and_back_at_the_first_miss
 
 
 def test_the_switch_back_beats_the_sites_takeover():
-    from deck import site
+    from deck.hosts import site
     assert links.ROUTE_POLL * 2 < site.POLL * site.MISSES / 2
 
 
@@ -72,7 +73,7 @@ async def test_a_failed_check_counts_as_a_miss(inv, aiohttp_client):
     import aiohttp
     from aiohttp import web
 
-    from deck import auth, store
+    from deck.core import auth, store
     store.write_bytes(auth.host_key_path(), b"test-host-key\n", mode=0o600)
 
     async def role(_):
@@ -96,7 +97,8 @@ def test_a_forwarder_ends_when_its_server_is_killed(tmp_path):
     code = f"""
 import asyncio, sys
 sys.path.insert(0, {str(config.REPO)!r})
-from deck import config, links
+from deck.core import config
+from deck.hosts import links
 async def main():
     p = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)",
                                              preexec_fn=links._die_with_parent())
@@ -134,3 +136,24 @@ def alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     return open(f"/proc/{pid}/stat").read().split()[2] != "Z"
+
+
+def test_stopping_the_server_with_forwarders_open_prints_no_tracebacks():
+    code = f"""
+import asyncio, gc, sys
+sys.path.insert(0, {str(config.REPO)!r})
+from deck.hosts import links
+async def main():
+    for key in ("a", "b"):
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(60)",
+                                                    stdout=asyncio.subprocess.PIPE)
+        links._fwd[key] = {{"url": None, "proc": proc, "task": asyncio.ensure_future(proc.stdout.readline())}}
+    await asyncio.sleep(0.2)
+    links.stop("a")
+    await links.stop_all()
+    assert not links._fwd
+asyncio.run(main())
+gc.collect()
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr) == (0, "")

@@ -1,5 +1,4 @@
 import contextlib
-import importlib
 import json
 import os
 import re
@@ -8,7 +7,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -70,6 +69,21 @@ def repo_root(path: str, cwd: str) -> str:
         return ""
 
 
+_GENERIC_TITLES = frozenset({
+    "brief conversation acknowledgment",
+    "conversation acknowledgment",
+    "initial greeting",
+    "new chat",
+    "untitled",
+    "ok", "okay", "yes", "no", "hi", "hello", "hey", "thanks", "thank you", "got it", "k", "sure",
+})
+
+
+def _is_generic_title(text: str) -> bool:
+    norm = re.sub(r"[.!?\s…]+$", "", " ".join(text.casefold().split()))
+    return not norm or norm in _GENERIC_TITLES
+
+
 def name_from(text: str) -> str:
     line = " ".join(text.strip().split("\n")[0].split())
     if len(line) <= 40:
@@ -127,6 +141,7 @@ class Bridge:
         self.waiting: list[tuple[str, str]] = []
         self.clean = False
         self.custom_bin = ""
+        self.take_checkpoint: Callable[[str, str], Any] | None = None
         self._was_working = False
 
     def clear_waiting(self, ids: set[str] | None = None) -> list[tuple[str, str]]:
@@ -181,14 +196,13 @@ class Bridge:
             self.checkpoint()
 
     def checkpoint(self) -> None:
-        root = self.repo or os.getcwd()
-        if not repo_root(root, os.getcwd()):
+        root, take = self.repo or os.getcwd(), self.take_checkpoint
+        if take is None or not repo_root(root, os.getcwd()):
             return
 
         def snap() -> None:
             with contextlib.suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                deck_git = importlib.import_module("..git", __package__)
-                res = util.obj(deck_git.maybe_checkpoint_cwd(root, self.session))
+                res = util.obj(take(root, self.session))
                 if res:
                     self.emit(Checkpoint(res["ref"], res["turn"]))
         threading.Thread(target=snap, daemon=True).start()
@@ -201,8 +215,13 @@ class Bridge:
         text = re.sub(r"\n\n\[Deck: attached note[^\]]*\]\n[\s\S]*?\n\[/Deck: attached note\]", "", text)
         said = " ".join(text.split())
         with self.lock:
-            self.waiting = [w for w in self.waiting if " ".join(w[1].split()) not in said]
-        if not self.status["name"] and said and not said.startswith(("/", "[Deck]")):
+            for i, (_, pending) in enumerate(self.waiting):
+                if " ".join(pending.split()) == said:
+                    self.waiting.pop(i)
+                    break
+        cur_name = str(self.status["name"] or "")
+        if ((not cur_name or _is_generic_title(cur_name)) and said
+                and not said.startswith(("/", "[Deck]")) and not _is_generic_title(said)):
             self.name(name_from(said))
         ts = round(datetime.strptime(m[1], "%a %Y-%m-%d %H:%M %z").timestamp()) if m else None
         self.emit(User(text, raw if raw != text else None, ts, (m[2] or "") if m else None))
@@ -260,7 +279,10 @@ class Bridge:
         self.emit(Note(text, err))
 
     def name(self, name: str | None) -> None:
-        if name and name != self.status["name"]:
+        cur = str(self.status["name"] or "")
+        if name and name != cur:
+            if cur and not _is_generic_title(cur) and _is_generic_title(name):
+                return
             self.emit(Name(name))
             self.save(name=name)
 
@@ -276,8 +298,8 @@ class Bridge:
             self.msg(msg_key, [{"kind": "steps", "items": clean}], final=False)
 
     def ask(self, id_: AskId, title: str, options: list[str], *, multi: bool | None = None,
-            other: bool | None = None, skip: bool | None = None) -> None:
-        self.emit(Ask(id_, title, options, multi, other, skip))
+            other: bool | None = None, skip: bool | None = None, hints: list[str] | None = None) -> None:
+        self.emit(Ask(id_, title, options, multi, other, skip, hints))
         self.state("needs_you", title)
 
     def answered(self, id_: AskId, how: str = "", value: Any = False) -> None:

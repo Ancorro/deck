@@ -10,10 +10,13 @@ from typing import Any, cast
 
 import aiohttp
 from aiohttp import web
+from yarl import URL
 
-from .. import auth, config, settings
-from .. import plugins as mod
-from . import bad_request, read_json_obj
+from ..core import auth, bundled, config, settings, store
+from ..features import plugin_install, plugin_process, plugin_runtime
+from ..features import plugins as mod
+from ..hosts import host_list, site
+from . import bad_request, identity, mirror, read_json_obj
 
 
 def _flowspec_workflows_dir() -> Path | None:
@@ -70,23 +73,19 @@ async def _peer_flowspec_workflows(app: web.Application, peer: dict[str, Any]) -
         return []
     try:
         async with app["peer_http"].get(
-            settings.peer_url(peer, "/api/flowspec/workflows?local=1"),
+            host_list.peer_url(peer, "/api/flowspec/workflows?local=1"),
             timeout=aiohttp.ClientTimeout(total=3, sock_connect=2),
             headers=auth.host_headers(),
+            allow_redirects=False,
         ) as r:
             if r.status != 200:
                 return []
-            payload = await r.json()
+            payload = store.as_dict(await r.json())
     except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
         return []
-    raw = payload.get("workflows") if isinstance(payload, dict) else None
-    if not isinstance(raw, list):
-        return []
     out: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        row = dict(cast(dict[str, Any], item))
+    for item in store.dict_list(payload.get("workflows")):
+        row = dict(item)
         if not str(row.get("id") or "").strip():
             continue
         row.setdefault("host", peer_name)
@@ -135,7 +134,7 @@ async def init_peer_workflow(request: web.Request) -> web.Response:
 async def list_flowspec_workflows(request: web.Request) -> web.Response:
     local = await asyncio.to_thread(_read_flowspec_workflows)
     include_peers = request.query.get("local") != "1" and auth.host_key() and "peer_http" in request.app
-    peers = await asyncio.to_thread(settings.peers) if include_peers else []
+    peers = await asyncio.to_thread(host_list.peers) if include_peers else []
     remote_groups = await asyncio.gather(*(_peer_flowspec_workflows(request.app, p) for p in peers))
     groups = [local, *remote_groups]
     preferred = (await asyncio.to_thread(settings.load_settings)).get("workflow_hosts", {})
@@ -150,6 +149,31 @@ async def list_flowspec_workflows(request: web.Request) -> web.Response:
 async def list_plugins(_request: web.Request) -> web.Response:
     items = await asyncio.to_thread(mod.discover)
     return web.json_response({"plugins": [mod.public_info(p) for p in items]})
+
+
+async def add_plugin_route(request: web.Request) -> web.Response:
+    body = await read_json_obj(request)
+    source = str(body.get("source") or "").strip()
+    pid = str(body.get("id") or "").strip()
+    try:
+        info = await asyncio.to_thread(plugin_install.install_plugin, source, pid)
+    except ValueError as e:
+        return bad_request(e)
+    return web.json_response({"plugin": info}, status=201)
+
+
+async def delete_plugin_route(request: web.Request) -> web.Response:
+    pid = request.match_info["id"]
+    try:
+        res = await plugin_install.remove_plugin(pid)
+    except FileNotFoundError as e:
+        return web.json_response({"error": str(e)}, status=404)
+    except ValueError as e:
+        return bad_request(e)
+    cur_plugins = settings.load_settings().get("plugins")
+    if isinstance(cur_plugins, dict) and pid in cur_plugins and (site.role() == "writer" or not host_list.peers()):
+        settings.save_settings({"plugins": {pid: None}})
+    return web.json_response(res)
 
 
 async def plugin_logo(request: web.Request) -> web.StreamResponse:
@@ -173,7 +197,9 @@ async def toggle_plugin(request: web.Request) -> web.Response:
     except ValueError as e:
         return bad_request(e)
     if not enabled:
-        await mod.stop_plugin(pid)
+        await plugin_runtime.stop_plugin(pid, clear_cache=True)
+    else:
+        mod.note_enabled(pid)
     updated = await asyncio.to_thread(mod.get_plugin, pid)
     return web.json_response({"plugin": mod.public_info(updated) if updated else None})
 
@@ -183,30 +209,60 @@ def _str(body: dict[str, Any], key: str) -> str | None:
     return v if isinstance(v, str) else None
 
 
+async def _web_app(request: web.Request, url: str) -> dict[str, str] | None:
+    """Where this browser loads a plugin's web app from, and the origin its messages come from."""
+    if not url:
+        return None
+    # A request passed on by a peer Deck comes from a browser that cannot use this host's mirror.
+    direct = identity.via_tunnel(request) and not request.headers.get("X-Deck-Proxy")
+    if direct and (mirrored := await mirror.address(request, url)):
+        return mirrored
+    return {"url": url, "origin": str(URL(url).origin())}
+
+
 async def open_plugin(request: web.Request) -> web.Response:
     body = await read_json_obj(request, optional=True)
     args = body.get("arguments")
     try:
-        return web.json_response(await mod.open_plugin_ui(
+        opened = dict(await plugin_runtime.open_plugin_ui(
             request.match_info["id"], server_name=_str(body, "server"), tool_name=_str(body, "tool"),
-            arguments=cast(dict[str, Any], args) if isinstance(args, dict) else None))
+            arguments=cast(dict[str, Any], args) if isinstance(args, dict) else None,
+            fresh=bool(body.get("fresh")), fast=bool(body.get("fast"))))
+        raw_web_app = opened.get("webApp")
+        opened["webApp"] = await _web_app(request, raw_web_app if isinstance(raw_web_app, str) else "")
+        return web.json_response(opened)
     except ValueError as e:
         return bad_request(e)
-    except (mod.McpError, OSError) as e:
+    except (plugin_process.McpError, OSError) as e:
         return web.json_response({"error": str(e)}, status=502)
+
+
+def _etag_matches(header: str, etag: str) -> bool:
+    if not header:
+        return False
+    target = etag.removeprefix("W/").strip()
+    for part in header.split(","):
+        tok = part.strip()
+        if tok == "*" or tok.removeprefix("W/").strip() == target:
+            return True
+    return False
 
 
 async def plugin_ui(request: web.Request) -> web.Response:
     pid = request.match_info["id"]
     try:
-        html_text, _, _ = await mod.read_ui_html(pid, server_name=request.query.get("server") or None,
-                                                 uri=request.query.get("uri") or None)
-        return web.Response(text=html_text, content_type="text/html", charset="utf-8",
-                            headers={"Cache-Control": "no-store", "X-Frame-Options": "SAMEORIGIN",
-                                     "Content-Security-Policy": "frame-ancestors 'self'"})
+        html_text, _, _, etag = await plugin_runtime.read_ui_html(
+            pid, server_name=request.query.get("server") or None,
+            uri=request.query.get("uri") or None,
+            fresh=request.query.get("fresh") == "1")
+        headers = {"ETag": etag, "Cache-Control": "private, no-cache", "X-Frame-Options": "SAMEORIGIN",
+                   "Content-Security-Policy": "frame-ancestors 'self'"}
+        if request.query.get("fresh") != "1" and _etag_matches(request.headers.get("If-None-Match", ""), etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=html_text, content_type="text/html", charset="utf-8", headers=headers)
     except ValueError as e:
         return bad_request(e)
-    except (mod.McpError, OSError) as e:
+    except (plugin_process.McpError, OSError) as e:
         return web.Response(
             text=f"<!doctype html><html><body><pre>{html.escape(str(e))}</pre></body></html>",
             content_type="text/html", status=502,
@@ -225,28 +281,67 @@ async def plugin_rpc(request: web.Request) -> web.Response:
     if params is not None and not isinstance(params, dict):
         return bad_request("params must be an object")
     try:
-        res = await mod.rpc_call(pid, method, params=cast(dict[str, Any] | None, params), server_name=_str(body, "server"))
+        res = await plugin_runtime.rpc_call(
+            pid, method, params=cast(dict[str, Any] | None, params), server_name=_str(body, "server"))
         return web.json_response({"result": res})
     except ValueError as e:
         return bad_request(e)
-    except (mod.McpError, OSError) as e:
-        code = e.code if isinstance(e, mod.McpError) else -32000
+    except (plugin_process.McpError, OSError) as e:
+        code = e.code if isinstance(e, plugin_process.McpError) else -32000
         return web.json_response({"error": {"code": code, "message": str(e)}}, status=200)
 
 
 async def stop_plugin_route(request: web.Request) -> web.Response:
-    return web.json_response({"stopped": await mod.stop_plugin(request.match_info["id"])})
+    pid = request.match_info["id"]
+    if not mod.VALID_ID.fullmatch(pid):
+        return bad_request(f"invalid plugin id: {pid}")
+    return web.json_response({"stopped": await plugin_runtime.stop_plugin(pid, clear_cache=True)})
+
+
+async def warm_plugins_route(request: web.Request) -> web.Response:
+    single = request.match_info.get("id")
+    pids = [single] if single else None
+    targets = await asyncio.to_thread(plugin_runtime.warm_targets, pids)
+    if targets:
+        task = asyncio.get_running_loop().create_task(plugin_runtime.warm_plugins(targets))
+        if (bg := request.app.get("bg_tasks")) is not None:
+            bg.add(task)
+            task.add_done_callback(bg.discard)
+    return web.json_response({"warming": targets})
+
+
+def _while_on(b: bundled.Bundled, handler: Any) -> Any:
+    async def run(request: web.Request) -> web.StreamResponse:
+        if not await asyncio.to_thread(mod.is_on, b.id):
+            return web.json_response({"error": f"{b.name} is off: turn it on in Settings, Plugins"}, status=409)
+        return await handler(request)
+    return run
+
+
+def _bundled_routes() -> list[web.RouteDef]:
+    """The web routes of plugins that come with Deck. They answer only while the plugin is on."""
+    out: list[web.RouteDef] = []
+    for b in bundled.found():
+        if server := b.load("server"):
+            out += [web.RouteDef(r.method, r.path, _while_on(b, r.handler), r.kwargs)
+                    for r in cast(list[web.RouteDef], server.routes())]
+    return out
 
 
 def routes() -> list[web.RouteDef]:
     return [
+        *_bundled_routes(),
         web.get("/api/plugins", list_plugins),
+        web.post("/api/plugins/add", add_plugin_route),
+        web.post("/api/plugins/warm", warm_plugins_route),
         web.get("/api/plugins/{id}/logo", plugin_logo),
         web.post("/api/plugins/{id}/toggle", toggle_plugin),
         web.post("/api/plugins/{id}/open", open_plugin),
         web.get("/api/plugins/{id}/ui", plugin_ui),
         web.post("/api/plugins/{id}/rpc", plugin_rpc),
         web.post("/api/plugins/{id}/stop", stop_plugin_route),
+        web.post("/api/plugins/{id}/warm", warm_plugins_route),
+        web.delete("/api/plugins/{id}", delete_plugin_route),
         web.get("/api/flowspec/workflows", list_flowspec_workflows),
         web.post("/api/flowspec/init", init_peer_workflow),
     ]

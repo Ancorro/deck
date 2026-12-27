@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, cast
 
@@ -25,7 +26,7 @@ _CMD_TARGET_RE = re.compile(r'%~?dp0%?\\?([^"%\r\n]+?\.(js|cjs|mjs|exe))\b', re.
 _PY_SHIM_RE = re.compile(r'^\s*(python(?:3)?(?:\.exe)?)\s+"%~dp0([^"\r\n]+\.py)"([^\r\n]*)', re.I | re.M)
 
 
-def _resolve_cmd_shim(path: str) -> list[str]:
+def resolve_cmd_shim(path: str) -> list[str]:
     text = Path(path).read_text(errors="replace")
     base = Path(path).parent
     if pm := _PY_SHIM_RE.search(text):
@@ -47,11 +48,11 @@ def _resolve_cmd_shim(path: str) -> list[str]:
 
 
 def resolve(cmd: str) -> list[str]:
-    path = importlib.import_module("..agents", __package__).find_binary(cmd)
+    path = importlib.import_module("..agents.agent_programs", __package__).find_binary(cmd)
     if not path:
         raise SystemExit(f"{cmd} not found")
     if WINDOWS and path.lower().endswith(".cmd"):
-        return _resolve_cmd_shim(path)
+        return resolve_cmd_shim(path)
     return [path]
 
 
@@ -74,6 +75,27 @@ def run_text(argv: list[str], *, cwd: str | None = None, timeout: float = 30, ch
     kw: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           cwd=cwd, timeout=timeout, check=check, **kw).stdout
+
+
+_VERSION_RE = re.compile(r"(\d+(?:\.\d+)+)")
+
+
+def parse_version(text: str) -> tuple[int, ...] | None:
+    m = _VERSION_RE.search(text)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def cli_version(argv: list[str], timeout: float = 3) -> tuple[int, ...] | None:
+    try:
+        out = run_text([*argv, "--version"], timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_version(out)
+
+
+def exe_argv(path: str) -> list[str]:
+    """argv that runs `path` directly from Python: Windows npm .cmd shims become node + script."""
+    return resolve_cmd_shim(path) if WINDOWS and path.lower().endswith(".cmd") else [path]
 
 
 def show(text: str) -> None:
@@ -253,6 +275,16 @@ def acp_tool_output(u: Json, *, strip_headers: bool = False) -> str:
         text = re.sub(r"^(?:Created At:[^\n]*\n)?(?:Completed At:[^\n]*\n)?", "", text)
         text = re.sub(r"^Command exited with code 0\.(?:\n+(?:Command output:\n)?)?", "", text)
     return text.strip("\n")
+
+
+def limit_chip(text: str, resets_at: Any) -> str:
+    try:
+        when = datetime.fromisoformat(str(resets_at or ""))
+    except ValueError:
+        return text
+    if when.tzinfo is None:
+        return text
+    return f"{text}, resets {when.astimezone(UTC):%Y-%m-%dT%H:%MZ}"
 
 
 class JsonCache:

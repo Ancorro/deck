@@ -116,6 +116,7 @@ class Attach:
     t: ClassVar[Literal["attach"]] = "attach"
     text: str
     src: str = ""
+    key: str = ""
 
 
 type Command = Say | Abort | Quit | Answer | SendNow | Unhold | Menu | BtwAbort | BtwDismiss | Rename | Attach
@@ -131,7 +132,7 @@ _DECODERS: dict[str, Callable[[Json], Command]] = {
     "btw_abort": lambda d: BtwAbort(str(d.get("id") or "")),
     "btw_dismiss": lambda d: BtwDismiss(str(d.get("id") or "")),
     "rename": lambda d: Rename(str(d.get("title") or "")),
-    "attach": lambda d: Attach(str(d.get("text") or ""), str(d.get("from") or "")),
+    "attach": lambda d: Attach(str(d.get("text") or ""), str(d.get("from") or ""), str(d.get("key") or "")),
 }
 
 
@@ -228,6 +229,7 @@ class Ask:
     multi: bool | None = None
     other: bool | None = None
     skip: bool | None = None
+    hints: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)

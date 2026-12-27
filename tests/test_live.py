@@ -3,8 +3,11 @@ import json
 
 import pytest
 
-from deck import auth, config, server, sessions, settings
-from deck.api import sessions as live
+from deck import server
+from deck.api import live
+from deck.core import auth, config
+from deck.features import session_info, sessions
+from deck.hosts import host_list
 
 HOST = {"Authorization": "Bearer k-test"}
 
@@ -15,15 +18,15 @@ async def client(aiohttp_client, tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
     monkeypatch.setattr(live, "LIST_EVERY", 0.05)
     monkeypatch.setattr(live, "PAGE_EVERY", 0.02)
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "here", "url": "http://here", "current": True},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "here", "url": "http://here", "current": True},
                                                           {"name": "there", "url": "http://127.0.0.1:9", "current": False}]})
     state = {"list": [{"name": "deck-a", "deck": True, "activity": 1}]}
     calls = {"n": 0}
 
-    def fake_list():
+    def fake_list(*, polled=False):
         calls["n"] += 1
         return [dict(s, activity=calls["n"]) for s in state["list"]]
-    monkeypatch.setattr(sessions, "list_sessions", fake_list)
+    monkeypatch.setattr(session_info, "list_sessions", fake_list)
     c = await aiohttp_client(server.make_app())
     c.state, c.calls = state, calls
     return c
@@ -75,7 +78,7 @@ async def test_a_session_change_shows_at_once_not_at_the_next_tick(client, monke
     await next_column(ws)
     client.state["list"] = [{"name": "deck-new", "deck": True}]
     monkeypatch.setattr(sessions, "kill_session", lambda name: None)
-    monkeypatch.setattr("deck.session_trash.keep", lambda name: None)
+    monkeypatch.setattr("deck.features.session_trash.keep", lambda name: None)
     await client.delete("/api/sessions/deck-a")
     got = await next_column(ws, 1.0)
     assert [s["name"] for s in next(h for h in got["hosts"] if h["name"] == "here")["sessions"]] == ["deck-new"]

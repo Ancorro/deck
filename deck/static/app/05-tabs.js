@@ -14,7 +14,9 @@ import {
 } from "./07-chat.js";
 import { shortPath } from "./10-shelf.js";
 import { loadPlugins } from "./13-plugins.js";
-import { hostLabel, hostList, recordModelUse } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts, recordModelUse, tempLeft } from "./13-settings.js";
+import { openTempHosts, syncHostsBadge, tempJob, tempMenuItems } from "./18-temphosts.js";
+import { initNewWorkspace, isRepoMode, prepareWorkspaceForHost, selectedWorkspace } from "./19-workspace.js";
 
 /** @typedef {NonNullable<Window["deckScreen"]> & { refresh?: () => Promise<void> }} DeckScreen */
 /** @type {Map<string, boolean>} */
@@ -28,6 +30,7 @@ function syncHostOnline() {
     hostOnline.set(x.name, on);
   }
   if (!cameOnline) return;
+  warmHostSettings(hostList);
   void loadPlugins();
   void (/** @type {DeckScreen | undefined} */ (window.deckScreen))?.refresh?.();
 }
@@ -65,9 +68,25 @@ function orderedTabs() {
     .sort((a, b) => a.created - b.created).sort((a, b) => rank(a) - rank(b) || 0);
 }
 
+const FOLDER_OPEN_KEY = "deck-folders-open";
+/** Each browser keeps its own open folders: the shared list is rewritten by other devices and agents.
+ * @type {Record<string, boolean>} */
+const foldersOpen = readJson(FOLDER_OPEN_KEY, {});
+/** @param {string} id @param {boolean} open */
+function setFolderOpen(id, open) {
+  foldersOpen[id] = open;
+  for (const old of Object.keys(foldersOpen).slice(0, -300)) delete foldersOpen[old];
+  writeJson(FOLDER_OPEN_KEY, foldersOpen);
+}
+/** @param {TabFolder} f */
+function folderOpen(f) {
+  if (!(f.id in foldersOpen)) setFolderOpen(f.id, f.open);
+  return foldersOpen[f.id];
+}
+
 /** @param {Session[]} order */
 function chipStyler(order) {
-  const folders = (S.prefs.tabfolders || []).map((f) => ({ ...f, tabs: order.filter((s) => f.tabs.includes(s.name)).map((s) => s.name) }))
+  const folders = (S.prefs.tabfolders || []).map((f) => ({ ...f, open: folderOpen(f), tabs: order.filter((s) => f.tabs.includes(s.name)).map((s) => s.name) }))
     .filter((f) => f.tabs.length);
   /** @type {Map<string, TabFolder>} */
   const folderOf = new Map(folders.flatMap((f) => f.tabs.map((n) => /** @type {const} */ ([n, f]))));
@@ -87,15 +106,18 @@ function chipStyler(order) {
 function chipsKey(order, folders) {
   return order.map((s) => `${s.name}\t${s.label}\t${s.title || ""}\t${tint(s.name)}`).join("\n") +
     `\n${JSON.stringify(folders.map((f) => [f.id, f.title, f.open, f.tabs]))}\n${JSON.stringify(S.prefs.hostshut || [])}` +
-    `\n${S.hostsSeen.map((x) => `${x.name}:${String(x.online)}`).join(",")}|${hostList.map((x) => `${x.name}:${x.aka || ""}:${x.led || ""}`).join(",")}|${String(S.prefs.hosting)}`;
+    `\n${S.hostsSeen.map((x) => `${x.name}:${String(x.online)}`).join(",")}|${hostList.map((x) => `${x.name}:${x.aka || ""}:${x.led || ""}:${tempLeft(x.name)}:${tempJob(x.name)?.state || ""}`).join(",")}|${String(S.prefs.hosting)}`;
 }
 
 /** @param {string} host @param {boolean} shut @param {number} count */
 function hostFold(host, shut, count) {
   const x = hostList.find((y) => y.name === host);
+  const job = x?.temp ? tempJob(host) : null;
+  const tempText = job ? `${job.state}…` : `temporary · ${tempLeft(host)}`;
   return h("button", { type: "button", class: "chfold", title: `${shut ? "Show" : "Hide"} ${hostLabel(host)}'s sessions`,
     "aria-expanded": String(!shut), onclick: () => toggleHost(host) },
     h("span", { class: "chled" }), h("span", { class: "chname" }, x?.aka || host),
+    x?.temp ? h("span", { class: "chtemp", title: "Temporary machine: it stops at its end time, or earlier" }, tempText) : null,
     shut ? h("em", {}, String(count)) : null,
     h("span", { class: "fchev" }, "›"));
 }
@@ -105,7 +127,7 @@ function hostHeader(host, mine) {
   const shut = (S.prefs.hostshut || []).includes(host);
   const count = mine.reduce((k, u) => k + u.els.filter((e) => e.dataset.name).length, 0);
   const canStart = !off && !(host === HOME_HOST && S.prefs.hosting === false);
-  return h("div", { class: `chiphost${host === HOME_HOST ? " here" : ""}${shut ? " shut" : ""}`, style: `--hostled: ${hostLed(host)}` },
+  return h("div", { class: `chiphost${tempLeft(host) && " temp"}${host === HOME_HOST ? " here" : ""}${shut ? " shut" : ""}`, "data-host": host, style: `--hostled: ${hostLed(host)}` },
     hostFold(host, shut, count),
     off ? h("em", {}, "offline") : null,
     canStart ? h("button", { class: "chnew", title: `New session on ${hostLabel(host)}`,
@@ -156,7 +178,7 @@ function chipUnits(order, { folderOf, cls, fcls }) {
     h("span", { class: "ctext" }, h("span", { class: "csub" }, h("span", {}, s.title || s.label))));
   /** @param {TabFolder} f */
   const header = (f) => h("button", { class: fcls(f), "data-folder": f.id, title: `${f.title} (${f.tabs.length})`,
-    onclick: () => saveFolders((S.prefs.tabfolders || []).map((x) => x.id === f.id ? { ...x, open: !x.open } : x)) },
+    onclick: () => { setFolderOpen(f.id, !f.open); renderChips(); } },
     h("span", { class: "cicon fchev" }, "›"),
     h("span", { class: "ctext" }, h("span", { class: "fname" }, f.title), h("span", { class: "fcount" }, f.tabs.length)));
   /** @type {ChipUnit[]} */
@@ -179,8 +201,19 @@ function chipUnits(order, { folderOf, cls, fcls }) {
   }
   return units;
 }
+let hostsAsked = "";
+/** A temporary host joins and drops off while the page is open. */
+function followHosts() {
+  const seen = S.hostsSeen.map((x) => x.name), known = hostList.map((x) => x.name), now = seen.join();
+  if (!known.length || !now || now === hostsAsked) return;
+  if (seen.length === known.length && seen.every((n) => known.includes(n))) return;
+  hostsAsked = now;
+  void loadHosts();
+}
 function renderChips() {
+  syncHostsBadge();
   syncHostOnline();
+  followHosts();
   if (tabDrag || S.renaming) return;
   const order = orderedTabs();
   const styler = chipStyler(order);
@@ -213,10 +246,17 @@ function toggleHost(host) {
   renderChips();
 }
 
+/** @param {TabFolder[]} fs */
+function prunedFolders(fs) {
+  const live = new Set(S.sessions.map((s) => s.name));
+  const online = new Set(S.hostsSeen.filter((x) => x.online === true).map((x) => x.name));
+  /** @param {string} n */
+  const keep = (n) => live.has(n) || !online.has(hostOf(n));
+  return fs.map((f) => ({ ...f, tabs: f.tabs.filter(keep) })).filter((f) => f.tabs.length);
+}
 /** @param {TabFolder[]} fs @param {Partial<Prefs>} [extra] */
 function saveFolders(fs, extra = {}) {
-  const live = new Set(S.sessions.map((s) => s.name));
-  saveState({ ...extra, tabfolders: fs.map((f) => ({ ...f, tabs: f.tabs.filter((n) => live.has(n)) })).filter((f) => f.tabs.length) });
+  saveState({ ...extra, tabfolders: prunedFolders(fs) });
   $("#chips").dataset.key = "";
   renderChips();
 }
@@ -286,6 +326,19 @@ function aimAtPane(st, e) {
   st.dropPane = aim ? aim[2] : null;
   aim?.[1].classList.add("dropchat");
 }
+/** A folder's rows, header first. @param {string} id @returns {HTMLElement[]} */
+const folderRows = (id) => [...$("#chips").querySelectorAll(`.chip[data-folder="${CSS.escape(id)}"]`)]
+  .map((c) => /** @type {HTMLElement} */ (c));
+/** Moves a whole folder past the session or folder under the pointer. @param {HTMLElement} head @param {HTMLElement} over @param {PointerEvent} e */
+function moveFolder(head, over, e) {
+  const id = head.dataset.folder || "";
+  if (over.dataset.folder === id) return;
+  const rows = over.dataset.folder ? folderRows(over.dataset.folder) : [over];
+  const shown = rows.filter((r) => !r.hidden);
+  const top = shown[0].getBoundingClientRect().top, bottom = shown[shown.length - 1].getBoundingClientRect().bottom;
+  const mine = folderRows(id);
+  if (e.clientY < (top + bottom) / 2) rows[0].before(...mine); else rows[rows.length - 1].after(...mine);
+}
 /** @param {TabDrag & { pid: number }} st @param {PointerEvent} e */
 function aimInColumn(st, e) {
   const box = $("#chips"), r = st.target.getBoundingClientRect();
@@ -293,6 +346,7 @@ function aimInColumn(st, e) {
   box.querySelector(".dropinto")?.classList.remove("dropinto");
   st.into = null;
   if (!over || over === st.target) return;
+  if (!st.target.dataset.name) { moveFolder(st.target, over, e); tryCapture(st.target, st.pid); return; }
   const o = over.getBoundingClientRect();
   if (e.clientY > o.top + o.height * .3 && e.clientY < o.bottom - o.height * .3) { st.into = over; over.classList.add("dropinto"); return; }
   box.insertBefore(st.target, e.clientY < o.top + o.height / 2 ? over : over.nextSibling);
@@ -329,6 +383,12 @@ function saveTabOrder() {
     && (S.sessions.some((s) => s.name === n) || S.hostsSeen.some((x) => x.name === hostOf(n) && x.online !== true)));
   tabOrder = [...vis, ...hiddenKept];
 }
+/** @param {HTMLElement} row @param {HTMLElement | null} into */
+function saveDrop(row, into) {
+  const fs = row.dataset.name ? foldersAfterDrop(row, into) : S.prefs.tabfolders || [];
+  saveTabOrder();
+  saveFolders(fs, { tabs: tabOrder });
+}
 /** @param {string} name @param {"left" | "right"} side */
 function dropOnPane(name, side) {
   if (side === "right") openChat2(name);
@@ -338,7 +398,7 @@ function dropOnPane(name, side) {
 startPointerDrag($("#chips"), {
   holdMs: 400, dist: 6, waitMove: true,
   onDown(e) {
-    const c = closestEl(e.target, ".chip[data-name]");
+    const c = closestEl(e.target, ".chip[data-name], .tabfolder");
     if (!c) return null;
     const s = S.sessions.find((x) => x.name === c.dataset.name);
     return { target: c, into: null, dropPane: null, isLiveChat: Boolean(s?.chat && !s.offline) };
@@ -381,13 +441,9 @@ startPointerDrag($("#chips"), {
       dropOnPane(name, st.dropPane);
       return;
     }
-    if (st.moved) {
-      const fs = foldersAfterDrop(st.target, st.into);
-      saveTabOrder();
-      saveFolders(fs, { tabs: tabOrder });
-    }
+    if (st.moved) saveDrop(st.target, st.into);
     renderChips();
-    if (!st.held || st.moved) return;
+    if (!name || !st.held || st.moved) return;
     const chip = closestEl(box.querySelector(`.chip[data-name="${CSS.escape(name)}"]`), ".chip");
     if (chip) tabMenu(chip, st.x, st.y);
   },
@@ -397,6 +453,13 @@ $("#chips").addEventListener("contextmenu", (e) => {
   if (!chip) return;
   e.preventDefault();
   if (!coarse()) tabMenu(chip, e.clientX, e.clientY);
+});
+$("#chips").addEventListener("contextmenu", (e) => {
+  if (closestEl(e.target, ".chnew")) return;
+  const head = closestEl(e.target, ".chiphost[data-host]");
+  if (!head?.dataset.host) return;
+  e.preventDefault();
+  hostMenu(head.dataset.host, e.clientX, e.clientY);
 });
 
 /** @param {string} name @param {MouseEvent | null} [ev] */
@@ -423,6 +486,21 @@ function closeTab(name) {
   api("DELETE", `/api/sessions/${encodeURIComponent(name)}`)
     .then(() => { clearPendingDelete(name); return loadTabTrash(); })
     .catch((e) => { clearPendingDelete(name); toast(errText(e)); return poll(); });
+}
+
+/** @param {string} host @param {number} x @param {number} y @param {{ hideToggle?: boolean }} [opts] */
+function hostMenu(host, x, y, opts) {
+  const info = hostList.find((v) => v.name === host);
+  const off = S.hostsSeen.find((v) => v.name === host)?.online === false;
+  const canStart = !off && !(host === HOME_HOST && S.prefs.hosting === false);
+  const shut = (S.prefs.hostshut || []).includes(host);
+  const foldLabel = shut ? "Show sessions" : "Hide sessions";
+  const showFold = !opts?.hideToggle;
+  popMenu(x, y, (item) => [
+    canStart ? item("New session", () => void openNew(host, true)) : null,
+    showFold ? item(foldLabel, () => toggleHost(host)) : null,
+    ...(info?.temp ? tempMenuItems(item, host) : []),
+    item("Manage hosts…", () => openTempHosts())]);
 }
 
 /** @param {HTMLElement} chip @param {number} x @param {number} y */
@@ -494,8 +572,9 @@ function renameTab(chip) {
   });
 }
 
-/** @typedef {{ agents: string[]; computer?: boolean; at?: number }} HostAgents */
+/** @typedef {{ agents: string[]; computer?: boolean; brain?: boolean; temphosts?: boolean; at?: number }} HostAgents */
 let newSessionRequest = 0;
+let newDialogInited = 0;
 const HOST_SETTINGS_KEY = "deck-host-settings";
 /** @type {Map<string, HostAgents>} */
 const hostSettingsCache = new Map();
@@ -511,10 +590,13 @@ function getCachedHostSettings(host) {
 /** @param {string} host @param {Partial<HostAgents>} data */
 function saveCachedHostSettings(host, data) {
   if (!Array.isArray(data.agents)) return;
-  const slim = { agents: [...data.agents], computer: Boolean(data.computer), at: Date.now() };
+  const slim = { agents: [...data.agents], computer: Boolean(data.computer), brain: Boolean(data.brain), temphosts: Boolean(data.temphosts), at: Date.now() };
   hostSettingsCache.set(host, slim);
   writeJson(HOST_SETTINGS_KEY, { ...readJson(HOST_SETTINGS_KEY, {}), [host]: slim });
+  if (slim.temphosts) syncHostsBadge();
 }
+/** @param {string} host */
+const hostHasBrain = (host) => Boolean(!host || host === HOME_HOST ? S.prefs.brain : getCachedHostSettings(host)?.brain);
 /** @param {string} host @returns {Promise<HostAgents>} */
 async function fetchHostAgents(host) {
   /** @type {HostAgents} */
@@ -536,10 +618,12 @@ async function startOn(path, body, host = "") {
   const res = await api("POST", `${here ? "" : hostBase(host)}${path}`, body);
   return { session: here ? res.session : `${host}/${res.session}`, row: res.row || null };
 }
-/** @typedef {{ type: string; computer?: boolean; host?: string; worktree?: boolean; cwd?: string; pane?: string }} NewAgent */
+/** @typedef {{ type: string; computer?: boolean; host?: string; worktree?: boolean; cwd?: string; pane?: string; workspace?: WorkspaceSpec | null }} NewAgent */
+/** Only what was chosen, so a draft keeps its own defaults. @param {string} cwd @param {WorkspaceSpec | null} workspace */
+const draftPlace = (cwd, workspace) => ({ ...(cwd ? { cwd } : {}), ...(workspace ? { workspace } : {}) });
 /** @param {NewAgent} opts */
-function startAgent({ type, computer = false, host = "", worktree = false, cwd = "", pane = "" }) {
-  const draft = createDraft({ host, type, computer, worktree, ...(cwd ? { cwd } : {}) });
+function startAgent({ type, computer = false, host = "", worktree = false, cwd = "", pane = "", workspace = null }) {
+  const draft = createDraft({ host, type, computer, worktree, ...draftPlace(cwd, workspace) });
   if (pane === "chat2") openChat2(draft.name); else openSession(draft.name);
   if (wide.matches) $(pane === "chat2" ? "#chat2msg" : "#msg").focus();
   return draft.name;
@@ -577,16 +661,17 @@ function showChoices(dlg, { host, pane, heading, available }) {
   const head = /** @type {HTMLElement} */ (dlg.querySelector("h2"));
   /** @param {unknown} glyph @param {string} title @param {() => unknown} run @param {boolean} [keepOpen] */
   const row = (glyph, title, run, keepOpen = false) => hostRow({ glyph, title, onclick: () => { if (!keepOpen) dlg.close(); return run(); } });
-  const worktree = () => $("#newwt").checked;
-  const cwd = () => /** @type {HTMLInputElement | null} */ ($("#newcwd"))?.value.trim() || "";
+  const workspace = () => selectedWorkspace();
+  const worktree = () => (isRepoMode() && !workspace() ? false : $("#newwt").checked);
+  const cwd = () => (isRepoMode() ? "" : (/** @type {HTMLInputElement | null} */ ($("#newcwd"))?.value.trim() || ""));
   /** @param {boolean} computer */
   const agentRows = (computer) => agents.map((a) => row(icon(a), AGENT_NAME[a], () => startAgent({
-    type: a, computer, host, worktree: worktree(), cwd: cwd(), pane: computer ? "" : pane,
+    type: a, computer, host, worktree: worktree(), cwd: cwd(), workspace: workspace(), pane: computer ? "" : pane,
   })));
   const pickComputer = () => {
     if (agents.length === 1) {
       dlg.close();
-      return startAgent({ type: agents[0], computer: true, host, worktree: worktree(), cwd: cwd() });
+      return startAgent({ type: agents[0], computer: true, host, worktree: worktree(), cwd: cwd(), workspace: workspace() });
     }
     head.textContent = host ? `Computer on ${host}` : "Computer session";
     $("#newlist").replaceChildren(...agentRows(true), row("←", "Back", showMain, true));
@@ -595,7 +680,7 @@ function showChoices(dlg, { host, pane, heading, available }) {
   function showMain() {
     head.textContent = heading;
     $("#newlist").replaceChildren(
-      ...(inRight ? [] : [row("$", "Terminal", () => newShell(host, cwd()))]),
+      ...(inRight ? [] : [row("$", "Terminal", () => newShell(host, cwd(), workspace()))]),
       ...agentRows(false),
       ...(!inRight && available.computer && agents.length ? [row(ICON.computer, "Computer", pickComputer, agents.length > 1)] : []),
       ...(agents.length ? [] : [h("p", {}, "No agents are set up on this host yet. Install Claude Code, Codex, OpenCode, Pi or Gemini (agy), then reopen.")]));
@@ -607,7 +692,7 @@ function showChoices(dlg, { host, pane, heading, available }) {
 async function openNew(host = "", pick = false, { pane = "" } = {}) {
   const request = ++newSessionRequest;
   const remote = isRemote(host);
-  const straight = !pick && S.prefs.agentpick === false;
+  const straight = !pick;
   if (straight && !remote) return startDefault({ host, pane, straight, request });
   const ask = prepPicker({ host, pane, straight, request });
   if (!remote) return renderChoices(ask, S.prefs);
@@ -661,11 +746,19 @@ function prepPicker(o) {
 }
 /** @param {HostAgents | Prefs} available */
 const defaultReady = (available) => agentsOn(available).includes(S.prefs.agent);
+/** @param {NewAsk} ask */
+function initNewDialog(ask) {
+  if (newDialogInited === ask.request) return;
+  newDialogInited = ask.request;
+  loadNewFolders(ask.host, ask.request);
+  initNewWorkspace(ask.host, ask.request);
+}
 /** @param {NewAsk} ask @param {HostAgents | Prefs} available */
 function renderChoices(ask, available) {
   const { dlg, host, pane, straight } = ask;
   if (straight && defaultReady(available)) { dlg.close(); return startAgent({ type: S.prefs.agent, host, pane }); }
-  if (!dlg.open) { dlg.showModal(); loadNewFolders(host, ask.request); }
+  if (!dlg.open) dlg.showModal();
+  initNewDialog(ask);
   showChoices(dlg, { ...ask, available });
   return undefined;
 }
@@ -683,7 +776,7 @@ function showCached(ask, cached) {
 async function loadChoices(ask) {
   const { dlg, straight, request } = ask;
   $("#newlist").replaceChildren(h("p", {}, "Loading agents…"));
-  if (!straight) dlg.showModal();
+  if (!straight) { dlg.showModal(); initNewDialog(ask); }
   try {
     /** @type {Promise<never>} */
     const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error(`${ask.host} is not answering`)), 8000));
@@ -716,6 +809,7 @@ function draftBody(draft, text) {
     ...(text.trim() ? { text } : {}),
     ...(draft.computer ? { computer: true } : {}),
     ...(draft.worktree ? { worktree: true } : {}),
+    ...(draft.brain ? { brain: true } : {}),
     ...(draft.model ? { model: draft.model } : {}),
     ...(draft.effort ? { effort: draft.effort } : {}),
     ...(draft.cwd ? { cwd: draft.cwd } : {}),
@@ -738,23 +832,32 @@ function showFirstMessage(draft, v, text) {
 function recordDraftModel(draft) {
   const usedModel = draft.model || S.prefs.model?.[draft.type] || "";
   const usedEffort = draft.effort || S.prefs.effort?.[draft.type] || "";
-  if (draft.type && (usedModel || usedEffort)) void recordModelUse(draft.type, usedModel, null, usedEffort);
+  if (draft.type) void recordModelUse(draft.type, usedModel, null, usedEffort);
 }
 /** @param {Session} draft @param {string} name @param {boolean} working @returns {Session} */
 const startedRow = (draft, name, working) => ({
   name, host: draft.host, label: draft.label, title: draft.title, type: draft.type,
-  computer: draft.computer, chat: true, deck: true, running: true,
+  computer: draft.computer, brain: draft.brain, chat: true, deck: true, running: true,
   created: draft.created, activity: Math.floor(Date.now() / 1000),
   state: working ? "working" : "your_turn", preview: "", snippet: "", status: [], options: [],
 });
+/** @param {Record<string, unknown>} body @param {string} host @param {WorkspaceSpec} ws @param {string} hint */
+async function applyWorkspace(body, host, ws, hint) {
+  const prep = await prepareWorkspaceForHost(host, ws, hint);
+  delete body.worktree;
+  if (prep.cwd) body.cwd = prep.cwd;
+  if (prep.workspacePayload) body.workspace = prep.workspacePayload;
+}
 /** @param {Session} draft @param {string} text */
 async function commitDraft(draft, text) {
   const v = chatCache.get(draft.name);
   const prevTitle = draft.title;
   const cleanText = text.trim();
   if (cleanText) showFirstMessage(draft, v, text);
+  /** @type {Record<string, unknown>} */
   const body = draftBody(draft, text);
   try {
+    if (draft.workspace) await applyWorkspace(body, draft.host, draft.workspace, draft.type);
     const { session: rawSession, row } = await startOn("/api/agent", body, draft.host);
     recordDraftModel(draft);
     const realFull = fullName(rawSession);
@@ -780,10 +883,13 @@ function unsend(v) {
   setOptimisticWorking(v, false);
 }
 
-/** @param {string} [host] @param {string} [cwd] */
-async function newShell(host = "", cwd = "") {
+/** @param {string} [host] @param {string} [cwd] @param {WorkspaceSpec | null} [workspace] */
+async function newShell(host = "", cwd = "", workspace = null) {
   try {
-    const { session, row } = await startOn("/api/shell", { new: true, ...(cwd ? { cwd } : {}) }, host);
+    /** @type {Record<string, unknown>} */
+    const body = { new: true, ...(cwd ? { cwd } : {}) };
+    if (workspace) await applyWorkspace(body, host || HOME_HOST, workspace, "shell");
+    const { session, row } = await startOn("/api/shell", body, host);
     if (row) upsertSession(row, host || HOME_HOST);
     openSession(session);
     await poll();
@@ -801,7 +907,7 @@ function killCurrent() {
   else void attachNewest();
 }
 
-/** @typedef {{ id: string; host: string; type: string; label: string; title: string; folder: string; deleted: number }} TrashItem */
+/** @typedef {{ id: string; host: string; type: string; label: string; title: string; folder: string; deleted: number; from?: string }} TrashItem */
 /** @type {TrashItem[]} */
 let trashItems = [];
 let trashHost = "", trashQuery = "";
@@ -814,7 +920,7 @@ const trashAgo = (t) => {
 };
 /** @param {TrashItem} it @param {string} q */
 const trashMatches = (it, q) => (!trashHost || it.host === trashHost)
-  && `${it.title} ${it.label} ${it.folder} ${it.type} ${AGENT_NAME[it.type] || ""} ${hostLabel(it.host)}`.toLowerCase().includes(q);
+  && `${it.title} ${it.label} ${it.from || ""} ${it.folder} ${it.type} ${AGENT_NAME[it.type] || ""} ${hostLabel(it.host)}`.toLowerCase().includes(q);
 /** @param {string[]} hosts */
 function renderTrashHosts(hosts) {
   const bar = $("#tabtrashhosts");
@@ -854,6 +960,7 @@ const trashRow = (it) => h("div", { class: "trashrow" },
     h("div", { class: "trashname" }, it.title || it.label || AGENT_NAME[it.type] || it.type),
     h("div", { class: "trashmeta" },
       h("span", { class: "trashhost", style: `--hostled: ${hostLed(it.host)}` }, hostLabel(it.host)),
+      it.from ? ` · from ${it.from}` : "",
       it.folder ? ` · ${shortPath(it.folder)}` : "",
       ` · ${trashAgo(it.deleted)}`)),
   h("div", { class: "trashacts" },
@@ -911,4 +1018,4 @@ async function loadTabTrash() {
 /** @param {string[]} v */
 const setTabOrder = (v) => { tabOrder = v; };
 
-export { loadTabTrash, materializeDraft, openNew, renderChips, scriptMenu, setTabOrder, startAgent, tabDrag, warmHostSettings };
+export { getCachedHostSettings, hostHasBrain, hostMenu, loadTabTrash, materializeDraft, openNew, renderChips, scriptMenu, setTabOrder, startAgent, tabDrag, warmHostSettings };

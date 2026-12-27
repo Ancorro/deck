@@ -5,11 +5,15 @@ import time
 
 import pytest
 
-from deck import auth, bridges, computer_mcp, config, logins, server, sessions, settings, shelf, site, store
-from deck.api import access
+from deck import computer_mcp, server
+from deck.agents import bridges
+from deck.api import identity
 from deck.bridge import claude as claude_mod
 from deck.bridge import pi as pi_mod
 from deck.bridge.bridge import Bridge
+from deck.core import auth, config, store
+from deck.features import logins, session_info, sessions, shelf, tmux
+from deck.hosts import host_list, site
 
 
 def test_store_read_json_default_copy_and_trash_store(tmp_path):
@@ -113,7 +117,7 @@ def test_computer_mcp_guard_respects_monitor_origin():
     c2.guard()
 
 
-def test_bridges_starting_flag_and_kill_session_cleanup(tmp_path, monkeypatch):
+def test_bridges_starting_flag_and_kill_session_keeps_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
     (tmp_path / "chat").mkdir()
@@ -140,12 +144,31 @@ def test_bridges_starting_flag_and_kill_session_cleanup(tmp_path, monkeypatch):
     up.mkdir()
     (up / "a.png").write_bytes(b"png")
     monkeypatch.setattr(bridges, "stop", lambda name: None)
-    monkeypatch.setattr(sessions, "tmux", lambda *a: type("R", (), {"returncode": 0, "stdout": ""})())
+    monkeypatch.setattr(tmux, "run", lambda *a: type("R", (), {"returncode": 0, "stdout": ""})())
+    (tmp_path / "chat" / "s1.jsonl").write_text("chat")
+    (tmp_path / "runs" / "s1.files").mkdir(parents=True)
+    (tmp_path / "runs" / "s1.log").write_text("log")
     sessions.kill_session("s1")
-    assert not (tmp_path / "chat" / "s1.statusline").exists()
-    assert not up.exists()
-    assert not (tmp_path / "s1-context.md").exists()
-    assert not (tmp_path / "s1-opencode-context.md").exists()
+    assert not bridges.exists("s1")
+    assert (tmp_path / "chat" / "s1.jsonl").read_text() == "chat"
+    assert (tmp_path / "chat" / "s1.statusline").exists()
+    assert (up / "a.png").read_bytes() == b"png"
+    assert (tmp_path / "s1-context.md").exists() and (tmp_path / "s1-opencode-context.md").exists()
+    assert (tmp_path / "runs" / "s1.log").exists() and (tmp_path / "runs" / "s1.files").is_dir()
+
+
+def test_a_new_session_never_reuses_a_closed_sessions_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
+    monkeypatch.setattr(session_info, "session_exists", lambda name: False)
+    monkeypatch.setattr(sessions.time, "strftime", lambda *_a: "101112")
+    base = f"{config.PREFIX}claude-101112"
+    assert sessions.session_name({"label": "Claude"}) == base
+    (tmp_path / "chat").mkdir()
+    (tmp_path / "chat" / f"{base}.jsonl").write_text("old chat")
+    assert sessions.session_name({"label": "Claude"}) == f"{base}-2"
+    (tmp_path / "chat" / f"{base}-2.uploads").mkdir()
+    assert sessions.session_name({"label": "Claude"}) == f"{base}-3"
 
 
 async def test_peer_no_trailing_slash_logins_offline_and_ws_bad_json(aiohttp_client, tmp_path, monkeypatch):
@@ -157,9 +180,9 @@ async def test_peer_no_trailing_slash_logins_offline_and_ws_bad_json(aiohttp_cli
     async def idle(app):
         await asyncio.Event().wait()
     monkeypatch.setattr(site, "loop", idle)
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [
         {"name": config.HOST_NAME, "url": "http://me", "current": True},
         {"name": "there", "url": "http://127.0.0.1:9", "current": False},
     ]})
@@ -181,7 +204,7 @@ async def test_peer_no_trailing_slash_logins_offline_and_ws_bad_json(aiohttp_cli
     r = await client.get("/api/logins?fresh=1")
     assert r.status == 200 and isinstance(await r.json(), list)
 
-    monkeypatch.setattr(sessions, "session_exists", lambda n: False)
+    monkeypatch.setattr(session_info, "session_exists", lambda n: False)
     ws = await client.ws_connect("/api/sessions/stream")
     await ws.receive()
     await ws.send_str("{bad json")

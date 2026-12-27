@@ -10,8 +10,8 @@ test("Settings lists no hosts, and the name is the whole Deck's", () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   assert.doesNotMatch(html, /id="hostlist"/);
   assert.match(html, /<h3 class="setgroup">Deck<\/h3>[\s\S]{0,200}<label class="setrow stack">Name <small[^>]*>[^<]*<\/small><input id="setalias" name="alias"/);
-  const site = fs.readFileSync(path.join(__dirname, '../deck/site.py'), 'utf8');
-  assert.doesNotMatch(site.match(/^PER_NODE = .*$/m)[0], /"alias"/);
+  const settings = fs.readFileSync(path.join(__dirname, '../deck/core/settings.py'), 'utf8');
+  assert.doesNotMatch(settings.match(/^PER_HOST = .*$/m)[0], /"alias"/);
 });
 
 test('Build on another host goes through the peer proxy, never to its site', () => {
@@ -37,15 +37,15 @@ test('Settings groups: Deck, Hosts, Logins, New sessions, Chat, Appearance, Proj
     ['Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Projects', 'Plugins', 'More', 'Advanced']);
 });
 
-test("in the phone app, Back on a host's page closes a dialog, else leaves the app; the host list is in Settings", () => {
+test("in the phone app, Back on a host's page closes a dialog, else leaves the app; Settings can pair with another Deck", () => {
   const main = fs.readFileSync(path.join(__dirname, '../app/native/MainActivity.java'), 'utf8');
   assert.match(main, /if \(url == null \|\| url\.startsWith\("https:\/\/localhost"\)\)/);
   assert.match(main, /if \(!"1"\.equals\(closed\)\) moveTaskToBack\(true\);/);
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
-  assert.match(html, /<button type="button" id="hostsbtn" hidden class="setrow link">Hosts /);
-  assert.match(source, /\$\("#hostsbtn"\)\.onclick = \(\) => \{ location\.href = "https:\/\/localhost\/#hosts"; \};/);
+  assert.match(html, /<button type="button" id="hostsbtn" hidden class="setrow link">Pair with another Deck /);
+  assert.match(source, /\$\("#hostsbtn"\)\.onclick = \(\) => \{ location\.href = "https:\/\/localhost\/#pair"; \};/);
   const app = fs.readFileSync(path.join(__dirname, '../app/www/index.html'), 'utf8');
-  assert.match(app, /if \(location\.hash === "#hosts"\)/);
+  assert.match(app, /if \(location\.hash === "#pair" \|\| location\.hash === "#hosts"\)/);
   assert.doesNotMatch(html, /id="sitenote"/);
 });
 

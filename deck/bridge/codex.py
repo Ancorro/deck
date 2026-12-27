@@ -1,13 +1,15 @@
+import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import tomllib
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, override
+from typing import Any, cast, override
 
 from . import util
 from .acp import NativeModeAcp
@@ -19,6 +21,98 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     @override
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
+
+
+_ACP_PKG = ("@agentclientprotocol", "codex-acp")
+_CODEX_JS = Path("node_modules") / "@openai" / "codex" / "bin" / "codex.js"
+
+
+def _codex_acp_pkg(acp_argv: list[str]) -> Path | None:
+    """The codex-acp package dir behind `acp_argv` (symlink, Windows node+js, or a global npm root)."""
+    target = next((a for a in reversed(acp_argv) if a.lower().endswith((".js", ".mjs", ".cjs"))),
+                  acp_argv[-1] if acp_argv else "")
+    cands = [Path(target)] if target and (os.sep in target or (os.altsep and os.altsep in target)) else []
+    roots = ([Path(a) / "npm" for a in (os.environ.get("APPDATA"),) if a] + [Path.home() / "AppData" / "Roaming" / "npm"]
+             if util.WINDOWS else [Path.home() / ".local" / "lib", Path("/usr/local/lib"), Path("/usr/lib")])
+    cands += [r / "node_modules" / _ACP_PKG[0] / _ACP_PKG[1] / "package.json" for r in roots]
+    for cand in cands:
+        try:
+            entry = cand.resolve()
+        except OSError:
+            continue
+        for parent in [entry, *entry.parents][:5]:
+            if (parent / "package.json").is_file() and \
+                    util.obj(util.read_json(parent / "package.json")).get("name") == "/".join(_ACP_PKG):
+                return parent
+    return None
+
+
+def _bundled_codex(acp_argv: list[str]) -> Path | None:
+    """The codex.js codex-acp runs without CODEX_PATH: Node's require.resolve from its package dir."""
+    pkg = _codex_acp_pkg(acp_argv)
+    if pkg is None:
+        return None
+    return next((js for d in [pkg, *pkg.parents] if (js := d / _CODEX_JS).is_file()), None)
+
+
+def _codex_version(argv: list[str]) -> tuple[int, ...] | None:
+    """npm installs: read package.json (no process start, which can pass 3 s on a loaded small VM)."""
+    try:
+        js = Path(argv[-1]).resolve()
+    except OSError:
+        js = Path(argv[-1])
+    if js.name == "codex.js":
+        data = util.obj(util.read_json(js.parent.parent / "package.json"))
+        if data.get("name") == "@openai/codex" and (ver := util.parse_version(str(data.get("version") or ""))):
+            return ver
+    if js.suffix.lower() in (".js", ".mjs", ".cjs") and len(argv) == 1:
+        argv = [shutil.which("node") or "node", str(js)]
+    return util.cli_version(argv, timeout=10)
+
+
+def _codex_min_version(pkg: Path | None) -> tuple[int, ...] | None:
+    if pkg is None:
+        return None
+    data = util.obj(util.read_json(pkg / "package.json"))
+    return util.parse_version(str(data.get("minimumCodexVersion") or ""))
+
+
+def _newer_native_codex(acp_argv: list[str]) -> str | None:
+    """Native codex (PATH or ~/.local/bin) when it is newer than the copy bundled with codex-acp."""
+    native = importlib.import_module("..agents.agent_programs", __package__).find_binary("codex")
+    pkg = _codex_acp_pkg(acp_argv)
+    bundled = _bundled_codex(acp_argv)
+    if not native or bundled is None:
+        return None
+    argv = util.exe_argv(native)
+    try:
+        if Path(argv[-1]).resolve() == bundled.resolve():
+            return None
+    except OSError:
+        pass
+    native_ver = _codex_version(argv)
+    bundled_ver = _codex_version([str(bundled)])
+    min_ver = _codex_min_version(pkg)
+    if native_ver is None or (bundled_ver is not None and native_ver <= bundled_ver):
+        return None
+    if min_ver is not None and native_ver < min_ver:
+        return None
+    return native
+
+
+def chat_codex_argv() -> list[str]:
+    """argv of the codex binary Deck's Codex chats run (CODEX_PATH, newer native, or codex-acp's own copy)."""
+    if raw := os.environ.get("CODEX_PATH"):
+        return util.exe_argv(raw)
+    try:
+        acp_argv = util.resolve("codex-acp")
+    except SystemExit:
+        acp_argv = []
+    if newer := _newer_native_codex(acp_argv):
+        return util.exe_argv(newer)
+    if bundled := _bundled_codex(acp_argv):
+        return [shutil.which("node") or "node", str(bundled)]
+    return util.resolve("codex")
 
 
 _live_models_cache: tuple[float, Json] | None = None
@@ -41,7 +135,7 @@ def live_models(args: list[str]) -> Json | None:
             return None
         tokens = util.obj(auth["tokens"])
         token = str(tokens["access_token"])
-        version = util.run_text([*util.resolve("codex"), "--version"], timeout=10, check=True).strip().split()[-1]
+        version = util.run_text([*chat_codex_argv(), "--version"], timeout=10, check=True).strip().split()[-1]
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.\-]+)?", version):
             return None
         url = "https://chatgpt.com/backend-api/codex/models?" + urllib.parse.urlencode({"client_version": version})
@@ -67,7 +161,7 @@ def _merge_config(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]
     out = dict(base)
     for k, v in patch.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _merge_config(out[k], v)
+            out[k] = _merge_config(out[k], cast(dict[str, Any], v))
         else:
             out[k] = v
     return out
@@ -105,7 +199,7 @@ class Codex(NativeModeAcp):
         self._goal_objective = ""
         self.spawn()
 
-    def _spawn_env(self) -> dict[str, str] | None:
+    def _spawn_env(self, acp_argv: list[str]) -> dict[str, str] | None:
         overrides: dict[str, Any] = {}
         kept: list[str] = []
         i = 0
@@ -121,11 +215,13 @@ class Codex(NativeModeAcp):
                 i += 1
         self.args = kept
         desired = self._desired_mode()
-        if not overrides and not self.b.custom_bin and not desired:
+        codex_path = self._custom_bin_path() if self.b.custom_bin else \
+            None if os.environ.get("CODEX_PATH") else _newer_native_codex(acp_argv)
+        if not overrides and not codex_path and not desired:
             return None
         env = dict(os.environ)
-        if self.b.custom_bin:
-            env["CODEX_PATH"] = self._custom_bin_path()
+        if codex_path:
+            env["CODEX_PATH"] = codex_path
         if desired:
             env["INITIAL_AGENT_MODE"] = desired
         if overrides:
@@ -138,8 +234,9 @@ class Codex(NativeModeAcp):
         return env
 
     def spawn(self) -> None:
-        env = self._spawn_env()  # first: it moves the -c overrides out of self.args
-        self.start([*util.resolve("codex-acp"), *self.args], env=env)
+        acp_argv = util.resolve("codex-acp")
+        env = self._spawn_env(acp_argv)  # first: it moves the -c overrides out of self.args
+        self.start([*acp_argv, *self.args], env=env)
 
     def slash_plan(self, arg: str) -> None:
         if "collaboration_mode" in self.config_options and self.ready and self.session_id:
@@ -154,6 +251,7 @@ class Codex(NativeModeAcp):
 
     def set_goal(self, goal: Any) -> None:
         if isinstance(goal, dict):
+            goal = cast(dict[str, Any], goal)
             if not goal or str(goal.get("status") or "") == "complete":
                 self._goal_objective = ""
             elif obj := str(goal.get("objective") or "").strip():

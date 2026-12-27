@@ -41,6 +41,8 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
     },
     poll: async () => {}, openSession: (name) => calls.push({ opened: name }),
     openChat2: (name) => calls.push({ openedChat2: name }),
+    tempLauncher: () => prefs.temphosts ? 'cloud' : '', openTempHosts: () => calls.push({ temp: true }),
+    initNewWorkspace: () => {}, isRepoMode: () => false, selectedWorkspace: () => null,
     newShell: () => {}, toast: (message) => calls.push({ error: message }),
     saveSetting: async (fields) => { calls.push({ saved: fields }); Object.assign(prefs, fields); },
     opened: [],
@@ -52,7 +54,7 @@ function picker(remote, prefs = { agents: ['claude', 'codex', 'opencode', 'pi'] 
 
 test('cloud page offers agy installed on the selected PC and opens a local draft for it immediately', async () => {
   const { ctx, calls, list } = picker(async () => ({ agents: ['claude', 'codex', 'opencode', 'agy'] }));
-  await ctx.openNew('desk');
+  await ctx.openNew('desk', true);
   assert.equal(calls[0].url, '/peer/desk/api/settings');
   const agy = list.children.find((row) => row.children[1].children[0] === 'Gemini');
   assert.ok(agy);
@@ -71,9 +73,9 @@ test('remote host picker renders immediately from cache on repeat opens while re
     if (fetches === 1) return Promise.resolve({ agents: ['claude', 'agy'] });
     return new Promise((resolve) => { releaseSecond = resolve; });
   });
-  await ctx.openNew('desk');
+  await ctx.openNew('desk', true);
   dialog.close();
-  const second = ctx.openNew('desk');
+  const second = ctx.openNew('desk', true);
   assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Gemini']);
   assert.equal(fetches, 2);
   releaseSecond({ agents: ['claude', 'codex'] });
@@ -84,7 +86,7 @@ test('remote host picker renders immediately from cache on repeat opens while re
 
 test('home picker uses home capabilities without a peer request', async () => {
   const { ctx, calls, list } = picker(() => assert.fail('unexpected peer request'));
-  await ctx.openNew();
+  await ctx.openNew('', true);
   assert.equal(calls.length, 0);
   assert.ok(!list.children.some((row) => row.children[1].children[0] === 'Gemini'));
 });
@@ -92,8 +94,8 @@ test('home picker uses home capabilities without a peer request', async () => {
 test('late peer response cannot overwrite a newer host picker', async () => {
   let release;
   const { ctx, list } = picker(() => new Promise((resolve) => { release = resolve; }));
-  const pending = ctx.openNew('desk');
-  await ctx.openNew('cloud');
+  const pending = ctx.openNew('desk', true);
+  await ctx.openNew('cloud', true);
   release({ agents: ['agy'] });
   await pending;
   assert.ok(!list.children.some((row) => row.children[1].children[0] === 'Gemini'));
@@ -101,7 +103,7 @@ test('late peer response cannot overwrite a newer host picker', async () => {
 
 test('unreachable selected host shows its error without offering local agents', async () => {
   const { ctx, list } = picker(async () => { throw Error('desk is offline'); });
-  await ctx.openNew('desk');
+  await ctx.openNew('desk', true);
   assert.equal(list.children[0].children[0], 'desk is offline');
 });
 
@@ -109,59 +111,59 @@ const labels = (list) => list.children.map((row) => row.children?.[1]?.children[
 
 test('picker offers only the agents set up on the host', async () => {
   const { ctx, list } = picker(null, { agents: ['claude', 'pi'] });
-  await ctx.openNew();
+  await ctx.openNew('', true);
   assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Pi']);
 });
 
-test('choose-each-time off starts the default agent without the picker', async () => {
-  const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('the + button starts the default agent without the picker', async () => {
+  const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew();
   assert.equal(dialog.open, false);
   assert.equal(calls[0].draft.type, 'codex');
   assert.equal(calls[1].opened, 'cloud/draft-1');
 });
 
-test('choose-each-time off falls back to the picker when the default agent is not set up', async () => {
-  const { ctx, calls, dialog, list } = picker(null, { agents: ['claude'], agentpick: false, agent: 'codex' });
+test('the + button falls back to the picker when the default agent is not set up', async () => {
+  const { ctx, calls, dialog, list } = picker(null, { agents: ['claude'], agent: 'codex' });
   await ctx.openNew();
   assert.equal(dialog.open, true);
   assert.equal(calls.length, 0);
   assert.deepEqual(labels(list), ['Terminal', 'Claude']);
 });
 
-test('choose-each-time off starts the default agent on another host when it is set up there', async () => {
-  const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('the + button starts the default agent on another host when it is set up there', async () => {
+  const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew('desk');
   assert.equal(dialog.open, false);
   assert.equal(calls[1].draft.host, 'desk');
   assert.equal(calls[1].draft.type, 'codex');
 });
 
-test('holding + opens the picker even with choose-each-time off', async () => {
-  const { ctx, calls, dialog, list } = picker(null, { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('holding + opens the picker instead of starting the default agent', async () => {
+  const { ctx, calls, dialog, list } = picker(null, { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew('', true);
   assert.equal(dialog.open, true);
   assert.equal(calls.length, 0);
   assert.deepEqual(labels(list), ['Terminal', 'Claude', 'Codex']);
 });
 
-test('choose-each-time off never flashes the picker while another host answers (user: "annoying dialogue")', async () => {
-  const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('the + button never flashes the picker while another host answers (user: "annoying dialogue")', async () => {
+  const { ctx, calls, dialog } = picker(async () => ({ agents: ['codex'] }), { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew('desk');
   assert.equal(dialog.shown, 0);
   assert.equal(calls[1].draft.host, 'desk');
   assert.equal(calls[1].draft.type, 'codex');
 });
 
-test('choose-each-time off opens the picker on another host only when the default agent is not set up there', async () => {
-  const { ctx, dialog, list } = picker(async () => ({ agents: ['claude'] }), { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('the + button opens the picker on another host only when the default agent is not set up there', async () => {
+  const { ctx, dialog, list } = picker(async () => ({ agents: ['claude'] }), { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew('desk');
   assert.equal(dialog.shown, 1);
   assert.deepEqual(labels(list), ['Terminal', 'Claude']);
 });
 
-test('choose-each-time off reports an unreachable host as a toast, not a dialog', async () => {
-  const { ctx, calls, dialog } = picker(async () => { throw Error('desk is offline'); }, { agents: ['claude'], agentpick: false, agent: 'claude' });
+test('the + button reports an unreachable host as a toast, not a dialog', async () => {
+  const { ctx, calls, dialog } = picker(async () => { throw Error('desk is offline'); }, { agents: ['claude'], agent: 'claude' });
   await ctx.openNew('desk');
   assert.equal(dialog.shown, 0);
   assert.deepEqual(calls.at(-1), { error: 'desk is offline' });
@@ -201,15 +203,15 @@ test('openNew with pane=chat2 offers chat agents only and opens the new draft in
   assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
 });
 
-test('openNew with pane=chat2 and choose-each-time off opens default agent directly in the right pane', async () => {
-  const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agentpick: false, agent: 'codex' });
+test('openNew with pane=chat2 and the + button opens default agent directly in the right pane', async () => {
+  const { ctx, calls, dialog } = picker(null, { agents: ['claude', 'codex'], agent: 'codex' });
   await ctx.openNew('', false, { pane: 'chat2' });
   assert.equal(dialog.shown, 0);
   assert.deepEqual(calls[1], { openedChat2: 'cloud/draft-1' });
 });
 
 test('Default model "Last used": draft creation keeps the fixed default agent until a model is used', async () => {
-  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude', modellast: true };
+  const prefs = { agents: ['claude', 'codex'], agent: 'claude', modellast: true };
   const { ctx, calls, list } = picker(null, prefs);
   await ctx.openNew('', true);
   await list.children.find((row) => row.children[1].children[0] === 'Codex').onclick();
@@ -218,10 +220,21 @@ test('Default model "Last used": draft creation keeps the fixed default agent un
 });
 
 test('a fixed Default agent never follows the last session', async () => {
-  const prefs = { agents: ['claude', 'codex'], agentpick: false, agent: 'claude' };
+  const prefs = { agents: ['claude', 'codex'], agent: 'claude' };
   const { ctx, calls, list } = picker(null, prefs);
   await ctx.openNew('', true);
   await list.children.find((row) => row.children[1].children[0] === 'Codex').onclick();
   assert.ok(!calls.some((c) => c.saved));
   assert.equal(prefs.agent, 'claude');
+});
+
+test('Hosts has a dedicated session column button outside the new session menu', async () => {
+  const agents = ['claude'];
+  const { ctx, list } = picker(async () => ({ agents }), { agents, temphosts: true });
+  await ctx.openNew();
+  assert.deepEqual(labels(list), ['Terminal', 'Claude']);
+  await ctx.openNew('desk');
+  assert.ok(!labels(list).includes('Temporary hosts'));
+  const html = require('node:fs').readFileSync(__dirname + '/../deck/static/index.html', 'utf8');
+  assert.match(html.slice(html.indexOf('<aside id="padcol"'), html.indexOf('</aside>', html.indexOf('<aside id="padcol"'))), /id="settemp".*aria-controls="temphosts".*>Hosts</);
 });

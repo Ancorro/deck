@@ -1,7 +1,7 @@
 // @ts-check
 import {
   $, AGENT_NAME, AGENT_TYPES, AGENTS, api, clearSessionPatch, copyText, errText, getDraft, h, HOME_HOST, hostBase,
-  hostOf, hostRow, isDraft, patchSession, poll, readJson, realName, renderList, S, toast, uiZoom,
+  hostOf, hostRow, isDraft, modelTitle, patchSession, poll, readJson, readKey, realName, renderList, S, toast, uiZoom,
   upsertSession, wide, writeJson,
 } from "./01-core.js";
 import { syncToolbarVisibility } from "./02-prefs.js";
@@ -15,7 +15,8 @@ import {
 import { chatMarkdown } from "./08-markdown.js";
 import { fullItem, loadShelf, shelfLive } from "./10-shelf.js";
 import { codeShown, codeTabs } from "./12-code.js";
-import { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, recordModelUse } from "./13-settings.js";
+import { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, recordModelUse, tempLeft } from "./13-settings.js";
+import { customSlashItems, runCustomCommand } from "./16-custom.js";
 
 /** @typedef {import("./07-chat.js").ChatPane} ChatPane */
 /** @typedef {import("./07-chat.js").StatusInfo} StatusInfo */
@@ -23,9 +24,9 @@ import { hostLabel, hostList, loadHosts, loadRecentModels, recordEffortUse, reco
 
 const PANES = {
   main: { pop: "#msgmenu", msgbar: "#msgbar", bar: "#agentbar", upfile: "#upfile", ring: "#statusring", upbtn: "#upbtn",
-    folderbtn: "#folderbtn", box: "#msg", slash: "#slashmenu", form: "#say", mic: "#mic", attach: "#attach" },
+    folderbtn: "#folderbtn", brainbtn: "#brainbtn", box: "#msg", slash: "#slashmenu", form: "#say", mic: "#mic", attach: "#attach" },
   chat2: { pop: "#chat2msgmenu", msgbar: "#chat2say .msgbar", bar: "#chat2bar", upfile: "#chat2upfile", ring: "#chat2statusring",
-    upbtn: "#chat2upbtn", folderbtn: "#chat2folderbtn", box: "#chat2msg", slash: "#chat2slashmenu", form: "#chat2say", mic: "#chat2mic", attach: "#chat2attach" },
+    upbtn: "#chat2upbtn", folderbtn: "#chat2folderbtn", brainbtn: "#chat2brainbtn", box: "#chat2msg", slash: "#chat2slashmenu", form: "#chat2say", mic: "#chat2mic", attach: "#chat2attach" },
 };
 /** @type {ComposerKey[]} */
 const COMPOSER_KEYS = ["main", "chat2"];
@@ -156,11 +157,10 @@ const saveFavModels = (set) => writeJson(FAV_MODELS_KEY, [...set]);
 /** @param {Set<string>} set @param {string} key */
 function toggleSet(set, key) { if (set.has(key)) set.delete(key); else set.add(key); }
 /** @typedef {{ p: string; m: string }} RecentModel */
-const MAX_RECENT_MODELS = 5;
 const MODEL_CMD_RE = /^\/model\s+([A-Za-z0-9][A-Za-z0-9._:/@+~-]{0,255})\s*$/i;
 const EFFORT_CMD_RE = /^\/(?:effort|thinking)\s+([a-z]+)\s*$/i;
-const EFFORT_TOKEN_RE = /\b(off|minimal|low|medium|high|xhigh|max)\b/i;
-const MODEL_EFFORT_RE = /-(low|medium|high|xhigh|max|ultra)$/i;
+const EFFORT_TOKEN_RE = /\b(off|minimal|low|medium|high|xhigh|max|ultra|persistent)\b/i;
+const MODEL_EFFORT_RE = /-(low|medium|high|xhigh|max|ultra|persistent)$/i;
 /** @param {string | undefined} type @param {string} value */
 function parseEffortOption(type, value) {
   const allowed = AGENTS.find((a) => a.id === type)?.effort || [];
@@ -231,9 +231,9 @@ const PROVIDER_ICONS = {
 /** @param {string} id */
 const providerSvg = (id) => svgEl(PROVIDER_ICONS[id] || '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.2"/></svg>');
 /** @type {Record<string, string>} */
-const EFFORT_SHORT = { low: "L", medium: "M", high: "H", xhigh: "XH", max: "Max", ultra: "U" };
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"];
-const EFFORT_RE = /\s*\((low|medium|high|xhigh|max|ultra)\)\s*$/i;
+const EFFORT_SHORT = { low: "L", medium: "M", high: "H", xhigh: "XH", max: "Max", ultra: "U", persistent: "P" };
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+const EFFORT_RE = /\s*\((low|medium|high|xhigh|max|ultra|persistent)\)\s*$/i;
 /** @param {ModelInfo[] | undefined} models @returns {ModelGroup[]} */
 function groupProviderModels(models) {
   /** @type {ModelGroup[]} */
@@ -264,13 +264,9 @@ function vendorOf(m) {
   const v = m.model.split("/")[0].toLowerCase();
   return VENDORS[v] || (v[0].toUpperCase() + v.slice(1));
 }
-/** @param {string} name */
-function cleanModelTitle(name) {
-  if (!name) return "Default";
-  return name.includes("/") ? name.split("/").slice(1).join("/") : name;
-}
 
-/** @typedef {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; curType: string; curModel: string; curEffort: string; providers: Provider[]; ordered: Provider[]; favs: Set<string>; tab: string; query: string; focus: number; expanded: Set<string>; rows: { el: HTMLElement; pick: () => void }[]; hidden: number; rail: HTMLElement; list: HTMLElement; foot: HTMLElement }} Picker */
+/** @typedef {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; curType: string; curModel: string; curEffort: string; providers: Provider[]; ordered: Provider[]; favs: Set<string>; tab: string; query: string; focus: number; expanded: Set<string>; rows: { el: HTMLElement; pick: () => void }[]; hidden: number; choice?: ModelChoice; rail: HTMLElement; list: HTMLElement; foot: HTMLElement }} Picker */
+/** @typedef {{ agent: string; model: string; reset: string; pick: (agent: string, model: string) => void }} ModelChoice */
 /** @param {HTMLElement | null} msgbar @param {string} cmd */
 const keyRaw = (msgbar, cmd) => /** @type {HTMLElement | null} */ (msgbar?.querySelector(`button[data-cmd="${cmd}"]`))?.dataset.raw || "";
 const SEARCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></svg>';
@@ -298,6 +294,58 @@ async function openModelPicker(btn, c) {
   if (S.menuReq?.rid !== rid) return;
   mountPicker({ rid, c, btn, at, target, pop, providers, cachedAt: cached ? cached.at : 0 });
 }
+/** The efforts a model family offers, lowest first; empty until the model list has loaded. @param {string} agent @param {string} family */
+function agentEfforts(agent, family) {
+  const models = getCachedProviders("")?.providers.find((p) => p.id === agent)?.models || [];
+  const group = groupProviderModels(models).find((g) => modelTitle(g.baseName).replace(/^Gemini /, "") === family);
+  return (group?.variants || []).map((v) => v.effort);
+}
+/** @param {string} agent @param {string} model @param {string} at */
+function catalogModel(agent, model, at) {
+  const want = String(model || "").trim().toLowerCase();
+  if (!want) return undefined;
+  const catalog = getCachedProviders(at) || (at ? getCachedProviders("") : null);
+  return catalog?.providers.find((p) => p.id === agent)?.models?.find((m) => (m.model || "").trim().toLowerCase() === want);
+}
+/** Effort levels listed by the cached catalog for one model. @param {string} agent @param {string} model @param {string} [at] @returns {string[]} */
+function modelEfforts(agent, model, at = "") {
+  const raw = catalogModel(agent, model, at)?.supportedReasoningEfforts;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((x) => String(x?.reasoningEffort || "").trim().toLowerCase()).filter(Boolean))];
+}
+/** @param {string} agent @param {string} model */
+function modelLabel(agent, model) {
+  const known = getCachedProviders("")?.providers.find((p) => p.id === agent)?.models?.find((m) => m.model === model);
+  return modelTitle(known?.displayName || model);
+}
+/** @param {string} agent @param {Provider[]} providers */
+async function withAgentModels(agent, providers) {
+  if (!agent || providers.some((p) => p.id === agent)) return providers;
+  try {
+    /** @type {{ data?: ModelInfo[] }} */
+    const { data } = await apiAs("GET", `/api/models/${agent}`);
+    return data?.length ? [...providers, { id: agent, name: AGENT_NAME[agent] || agent, models: data }] : providers;
+  } catch { return providers; }
+}
+/** @param {HTMLElement} btn @param {ModelChoice} choice */
+async function openModelChoice(btn, choice) {
+  closeMenu();
+  const dlg = $("#modeldlg"), pop = $("#modelpop"), rid = `mp${Date.now()}`, c = { ...paneCtx("main"), name: S.attached };
+  claimMenu(btn, c, pop, { rid });
+  pop.classList.add("mmpicker");
+  pop.hidden = false;
+  dlg.showModal();
+  const cached = getCachedProviders("");
+  const base = cached ? cached.providers : await loadProviders("", pop);
+  const providers = await withAgentModels(choice.agent, base || []);
+  if (S.menuReq?.rid !== rid) return;
+  if (!providers.length) { pop.replaceChildren(h("div", { class: "mmnote" }, "Could not load models. Close this and try again.")); return; }
+  const pk = newPicker({ rid, c, btn, at: "", target: "", providers, choice });
+  showPicker(pk, pop);
+  if (cached && Date.now() - cached.at >= MODELS_CLIENT_TTL) void refreshStalePicker(pk);
+}
+$("#modeldlg").addEventListener("close", () => { if (S.menuReq?.pop === $("#modelpop")) closeMenu(); });
+$("#modeldlg").addEventListener("click", (e) => { if (e.target === $("#modeldlg")) closeMenu(); });
 /** @param {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; target: string; pop: HTMLElement; providers: Provider[] | null; cachedAt: number }} opt */
 function mountPicker({ rid, c, btn, at, target, pop, providers, cachedAt }) {
   if (!providers?.length) { pop.classList.remove("mmpicker"); openMenu(btn); return; }
@@ -311,8 +359,8 @@ function loadProviders(at, pop) {
   placeMenu();
   return fetchProviders(at);
 }
-/** @param {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; target: string; providers: Provider[] }} from @returns {Picker} */
-function newPicker({ rid, c, btn, at, target, providers }) {
+/** @param {{ rid: string; c: ComposerCtx; btn: HTMLElement; at: string; target: string; providers: Provider[]; choice?: ModelChoice }} from @returns {Picker} */
+function newPicker({ rid, c, btn, at, target, providers, choice }) {
   /** @type {Picker} */
   const pk = { rid, c, btn, at, curType: S.sessions.find((x) => x.name === target)?.type || "",
     curModel: (keyRaw(c.msgbar, "/model") || c.bar?.dataset.model || "").toLowerCase(),
@@ -320,6 +368,13 @@ function newPicker({ rid, c, btn, at, target, providers }) {
     query: "", focus: -1, expanded: new Set(), rows: [], hidden: 0,
     rail: h("div", { class: "mprail", role: "tablist", "aria-label": "Providers" }), list: h("div", { class: "mplist" }),
     foot: h("div", { class: "mpfoot", hidden: "" }) };
+  if (choice) {
+    pk.choice = choice;
+    pk.curType = choice.agent;
+    pk.curModel = choice.model.toLowerCase();
+    pk.curEffort = MODEL_EFFORT_RE.exec(choice.model)?.[1].toLowerCase() || "";
+    if (providers.some((p) => p.id === choice.agent)) pk.tab = choice.agent;
+  }
   setPickerProviders(pk, providers);
   return pk;
 }
@@ -333,10 +388,12 @@ function showPicker(pk, pop) {
   pop.replaceChildren(h("div", { class: "mphead" }, svgEl(SEARCH_SVG), search, refresh),
     h("div", { class: "mpbody" }, pk.rail, h("div", { class: "mpright" }, pk.list, pk.foot)));
   renderPicker(pk);
-  search.focus();
+  if (!pk.choice || wide.matches) search.focus();
 }
 /** @param {Picker} pk @param {Provider[]} list */
 function setPickerProviders(pk, list) {
+  const own = pk.ordered.find((p) => p.id === pk.curType);
+  if (own && !list.some((p) => p.id === own.id)) list = [...list, own];
   pk.ordered = [...list].sort((a, b) => Number(b.id === pk.curType) - Number(a.id === pk.curType));
   for (const p of pk.ordered) if (p.id === pk.curType || groupProviderModels(p.models).length <= 12) pk.expanded.add(`p:${p.id}`);
 }
@@ -383,12 +440,22 @@ function renderPicker(pk) {
   pk.rows = [];
   pk.hidden = 0;
   renderRail(pk);
-  const nodes = pickerNodes(pk, pk.query.trim().toLowerCase());
+  const q = pk.query.trim().toLowerCase(), nodes = pickerNodes(pk, q);
+  if (!q && pk.choice?.reset && pk.tab === pk.curType) nodes.unshift(resetRow(pk, pk.choice));
   pk.list.replaceChildren(...(nodes.length ? nodes : [h("div", { class: "mmnote" }, "No matching models")]));
   syncRowFocus(pk);
   pk.foot.hidden = pk.hidden <= 0;
   if (pk.hidden > 0) pk.foot.textContent = `${pk.hidden} more — search to find`;
   placeMenu();
+}
+/** @param {Picker} pk @param {ModelChoice} choice */
+function resetRow(pk, choice) {
+  const pick = () => { closeMenu(); choice.pick(choice.agent, ""); };
+  const row = h("div", { class: `mprow${choice.model ? "" : " active"}`, "data-pick": "1" },
+    h("button", { type: "button", class: "mprowmain", onclick: pick }, h("span", { class: "mpname" }, choice.reset),
+      choice.model ? "" : h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓")));
+  pk.rows.unshift({ el: row, pick });
+  return row;
 }
 /** @param {Picker} pk */
 function renderRail(pk) {
@@ -422,7 +489,7 @@ function groupHead({ title, count, isOpen, extra = "", toggle }) {
 }
 const MAX_SEARCH = 60;
 /** @param {Provider} p @param {ModelGroup} e */
-const searchText = (p, e) => `${p.name} ${p.id} ${e.baseName} ${e.model} ${(e.variants || []).map((v) => v.model).join(" ")}`.toLowerCase();
+const searchText = (p, e) => `${p.name} ${p.id} ${e.baseName} ${modelTitle(e.baseName)} ${e.model} ${(e.variants || []).map((v) => v.model).join(" ")}`.toLowerCase();
 /** @param {Picker} pk @param {string} q */
 function searchNodes(pk, q) {
   const nodes = [];
@@ -459,7 +526,6 @@ function recentMatches(pk) {
     if (seen.has(key)) continue;
     seen.add(key);
     items.push({ p: hit.p, e: hit.groups[idx], m: r.m });
-    if (items.length >= MAX_RECENT_MODELS) break;
   }
   if (items.length) return items;
   const cur = byId.get(pk.curType);
@@ -555,9 +621,9 @@ function makeRow(pk, prov, entry, opts = {}) {
   const active = isCurrentEntry(pk, prov, entry), favLabel = isFav ? "Remove favorite" : "Pin to favorites";
   const pick = () => pickModel(pk, prov, pickId);
   const row = h("div", { class: `mprow${active ? " active" : ""}`, "data-pick": "1" },
-    h("button", { type: "button", class: "mprowmain", onclick: pick },
+    h("button", { type: "button", class: "mprowmain", title: pickId, onclick: pick },
       providerSvg(prov.id),
-      h("span", { class: "mpname" }, cleanModelTitle(entry.baseName)),
+      h("span", { class: "mpname" }, modelTitle(entry.baseName)),
       opts.showProvTag ? h("span", { class: "mpprovtag" }, prov.name) : "",
       active ? h("span", { class: "mpcheck", "aria-label": "Current model" }, "✓") : ""),
     entry.variants ? effortButtons(pk, prov, entry, { active, pickId: opts.pickId }) : "",
@@ -574,13 +640,14 @@ function effortButtons(pk, prov, { baseName, variants }, { active, pickId = "" }
     const on = active && (pk.curEffort === v.effort || pk.curModel === v.model.toLowerCase());
     const saved = Boolean(!active && savedLow && v.model.toLowerCase() === savedLow);
     return h("button", { type: "button", class: `mpeff${on ? " on" : ""}${saved ? " saved" : ""}`,
-      title: `${baseName} (${v.effort})${saved ? " — recent" : ""}`,
+      title: `${modelTitle(baseName)} (${v.effort})${saved ? " — recent" : ""}`,
       onclick: (/** @type {Event} */ e) => { e.stopPropagation(); pickModel(pk, prov, v.model); },
     }, EFFORT_SHORT[v.effort] || v.effort[0].toUpperCase());
   }));
 }
 /** @param {Picker} pk @param {Provider} prov @param {string} modelId */
 function pickModel(pk, prov, modelId) {
+  if (pk.choice) { closeMenu(); pk.choice.pick(prov.id, modelId); return; }
   recordRecentModel(prov, modelId);
   closeMenu();
   const c = paneCtx(pk.c.key), target = c.name;
@@ -599,10 +666,14 @@ function draftLabel(d, prov) {
 }
 /** @param {string} target @param {Provider} prov @param {string} modelId @param {string} curType */
 function pickDraftModel(target, prov, modelId, curType) {
-  const label = draftLabel(getDraft(target), prov);
+  const d = getDraft(target);
+  const label = draftLabel(d, prov);
+  const supported = modelEfforts(prov.id, modelId, hostBase(hostOf(target)));
+  const dropEffort = prov.id !== curType || MODEL_EFFORT_RE.test(modelId)
+    || Boolean(d?.effort && supported.length && !supported.includes(d.effort.toLowerCase()));
   patchSession(target, {
     type: prov.id, model: modelId || "", label,
-    ...(prov.id !== curType || MODEL_EFFORT_RE.test(modelId) ? { effort: "" } : {}),
+    ...(dropEffort ? { effort: "" } : {}),
   });
   renderDraftStatus(target);
 }
@@ -774,7 +845,23 @@ function resumeAnchor(btn) {
   b.getBoundingClientRect = () => btn.getBoundingClientRect();
   return b;
 }
+/** @param {string | null} target */
+async function toggleBrain(target) {
+  const s = S.sessions.find((x) => x.name === target);
+  if (!target || !s) { toast("No session open"); return; }
+  const on = !s.brain, starting = s.commitPromise;
+  patchSession(target, { brain: on });
+  if (s.draft && !starting) return;
+  const real = starting ? await starting : target;
+  if (!real) return;
+  if (starting) patchSession(real, { brain: on });
+  try {
+    await api("PUT", `/api/sessions/${encodeURIComponent(real)}/brain`, { on });
+    toast(on ? "Second brain attached from your next message" : "Second brain detached from your next message");
+  } catch (e) { clearSessionPatch(real); toast(errText(e)); }
+}
 for (const key of COMPOSER_KEYS) {
+  $(PANES[key].brainbtn)?.addEventListener("click", () => void toggleBrain(paneCtx(key).name));
   const ring = $(PANES[key].ring), up = $(PANES[key].upbtn), fb = $(PANES[key].folderbtn);
   ring?.addEventListener("click", () => openStatusPopover(ring, paneCtx(key)));
   up?.addEventListener("click", () => openAttachPicker(up, paneCtx(key)));
@@ -1008,18 +1095,31 @@ function openMenu(btn, c = ctxFromBtn(btn)) {
   if (draft && (cmd === "/effort" || cmd === "/thinking")) { openDraftEffort(btn, c, pop); return; }
   openAgentMenu(btn, c, pop, cmd);
 }
+/** @param {Session | null | undefined} draft @param {string} target */
+function draftEffortLevels(draft, target) {
+  if (!draft?.type) return [];
+  const { type } = draft;
+  const model = draft.model || S.prefs.model?.[type] || "";
+  const byModel = modelEfforts(type, model, hostBase(hostOf(target)));
+  return byModel.length ? byModel : AGENTS.find((a) => a.id === type)?.effort || [];
+}
 /** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop */
 function openDraftEffort(btn, c, pop) {
-  const target = c.name || "";
-  claimMenu(btn, c, pop, { rid: `dm${Date.now()}`, cacheKey: "", liveId: null, answered: true });
+  const target = c.name || "", rid = `dm${Date.now()}`;
+  claimMenu(btn, c, pop, { rid, cacheKey: "", liveId: null, answered: true });
   pop.dataset.sig = "";
-  const levels = AGENTS.find((a) => a.id === getDraft(target)?.type)?.effort || [];
   const pick = (/** @type {string} */ lvl) => { patchSession(target, { effort: lvl }); renderDraftStatus(target); closeMenu(); };
-  pop.replaceChildren(...(levels.length
-    ? [h("div", { class: "mmtitle" }, "Effort"), ...levels.map((lvl) => h("button", { type: "button", onclick: () => pick(lvl) }, lvl))]
-    : [h("div", { class: "mmnote" }, "No effort options for this agent")]));
-  pop.hidden = false;
-  placeMenu();
+  const render = () => {
+    const levels = draftEffortLevels(getDraft(target), target);
+    pop.replaceChildren(...(levels.length
+      ? [h("div", { class: "mmtitle" }, "Effort"), ...levels.map((lvl) => h("button", { type: "button", onclick: () => pick(lvl) }, lvl))]
+      : [h("div", { class: "mmnote" }, "No effort options for this agent")]));
+    pop.hidden = false;
+    placeMenu();
+  };
+  render();
+  const at = hostBase(hostOf(target));
+  if (!getCachedProviders(at)) void fetchProviders(at).then(() => { if (S.menuReq?.rid === rid) render(); });
 }
 /** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop @param {string} cmd */
 function openAgentMenu(btn, c, pop, cmd) {
@@ -1110,6 +1210,7 @@ function closeMenu() {
   }
   S.menuReq?.btn.setAttribute("aria-expanded", "false");
   S.menuReq = null;
+  if ($("#modeldlg").open) $("#modeldlg").close();
 }
 
 /** @param {boolean} on */
@@ -1237,7 +1338,7 @@ async function openMoveHostFor(target) {
   await loadHosts();
   const others = hostList.filter((x) => x.name !== s.host);
   moveDlg.dataset.name = s.name;
-  renderList(moveList, others.map((x) => hostRow({ title: x.name, sub: x.aka || null, onclick: () => void moveTo(x.name, s.name) })), "No other hosts.");
+  renderList(moveList, others.map((x) => hostRow({ title: x.name, sub: [x.aka, x.temp ? `temporary, ${tempLeft(x.name)}` : ""].filter(Boolean).join(" · ") || null, onclick: () => void moveTo(x.name, s.name) })), "No other hosts.");
   moveDlg.showModal();
 }
 const pendingForks = new Set();
@@ -1286,7 +1387,7 @@ async function copyAll() {
 }
 if (copyAllBtn) copyAllBtn.onclick = () => void copyAll();
 
-const MENU_KEEPERS = "#msgmenu, #chat2msgmenu, .msgbar button[data-cmd], #upbtn, #chat2upbtn, #statusring, #chat2statusring, #chat2harnessbtn";
+const MENU_KEEPERS = "#modeldlg, #msgmenu, #chat2msgmenu, .msgbar button[data-cmd], #upbtn, #chat2upbtn, #statusring, #chat2statusring, #chat2harnessbtn";
 document.addEventListener("pointerdown", (ev) => {
   const t = /** @type {Element} */ (ev.target);
   if (!harnessEl.hidden && !t.closest("#harness, #harnessbtn")) showHarness(false);
@@ -1303,7 +1404,11 @@ function closeTopLayer() {
   if (document.querySelector("dialog[open]")) return;
   if (hasOpenBtw()) { dismissOpenBtw(); }
 }
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeTopLayer(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  if ($("#modeldlg").open) ev.preventDefault();
+  closeTopLayer();
+});
 
 const SLASH_SKILLS_KEY = "deck-slash-skills";
 /** @type {SlashItem[]} */
@@ -1328,6 +1433,8 @@ const SLASH_COMMANDS = [
   { name: "planner", desc: "Choose Orchestrator planner model", agents: ["agy"], menu: true },
   { name: "executor", desc: "Choose Orchestrator executor model", agents: ["agy"], menu: true },
 ];
+/** @param {string} name */
+const isBuiltInCommand = (name) => SLASH_COMMANDS.some((c) => c.name === name);
 const SLASH_WORKFLOWS_KEY = "deck-slash-workflows";
 const WORKFLOW_TTL = 60e3;
 const WORKFLOW_EMPTY_TTL = 5e3;
@@ -1518,14 +1625,20 @@ function sessionState(s) {
   if (s.offline) return "offline";
   return s.state || (s.running ? "running" : "idle");
 }
+/** @param {Session} s @param {string} curHost */
+function sessionApiPath(s, curHost) {
+  const path = `/api/agent/sessions/${realName(s.name)}`;
+  return hostOf(s.name) === curHost ? path : `/peer/${s.host}${path}`;
+}
 /** @param {string} token @param {Session} s @param {string} curHost */
 function mentionNote(token, s, curHost) {
   const rname = realName(s.name);
-  const apiPath = hostOf(s.name) === curHost ? `/api/agent/sessions/${rname}` : `/peer/${s.host}/api/agent/sessions/${rname}`;
+  const apiPath = sessionApiPath(s, curHost);
   const title = (s.title || s.label || rname).replace(/[\r\n]+/g, " ").replace(/"/g, "'");
-  const folder = s.project || s.cwd || "";
+  const folder = s.folder || s.cwd || s.project || "";
+  const project = s.project && s.project !== folder ? `, project ${s.project}` : "";
   const routes = s.type === "terminal" ? `read GET ${apiPath}` : `read GET ${apiPath}, send POST ${apiPath}/send`;
-  return `@${token} -> "${title}" (${s.type}, ${sessionState(s)}, host ${s.host}${folder ? `, folder ${folder}` : ""}, ${routes})`;
+  return `@${token} -> "${title}" (${s.type}, ${sessionState(s)}, host ${s.host}${folder ? `, folder ${folder}` : ""}${project}, ${routes})`;
 }
 /** @param {FlowSpecWorkflow} w */
 function workflowSlug(w) {
@@ -1710,6 +1823,7 @@ function slashGroups(target, q, inline = false) {
   const curType = S.sessions.find((x) => x.name === target)?.type || "";
   /** @param {SlashItem} a @param {SlashItem} b */
   const order = (a, b) => Number(!slashPrefix(a, q)) - Number(!slashPrefix(b, q)) || a.name.localeCompare(b.name);
+  const customs = inline ? [] : customSlashItems().filter((c) => slashMatches(c, q)).sort(order);
   const cmds = inline ? [] : SLASH_COMMANDS.filter((c) => (!c.agents || !curType || c.agents.includes(curType)) && slashMatches(c, q)).sort(order);
   const disabled = new Set(S.prefs.disabled_skills || []);
   const skills = slashSkills
@@ -1723,6 +1837,7 @@ function slashGroups(target, q, inline = false) {
     .slice(0, 24);
   return [
     { label: "Commands", list: cmds, prefix: "/" },
+    { label: "Custom", list: customs, prefix: "/" },
     { label: "Workflows", list: workflows, prefix: "/" },
     { label: "Skills", list: skills, prefix: "/" },
   ];
@@ -1843,6 +1958,7 @@ function submitMsg(opts = {}) {
   closePalette("main");
   stopDictation.main(true);
   const v = S.chatView, rawTyped = msgBox.value, typed = withAttached(rawTyped);
+  if (runCustomCommand(rawTyped)) { clearMainBox(); return true; }
   if (!v) return submitTerminalMsg(rawTyped, typed);
   return submitChatMsg(v, rawTyped, typed, opts.forceSendNow ?? S.prefs.sendmode === "now");
 }
@@ -1905,6 +2021,30 @@ function sepBase(s) {
   return /\s$/.test(s) ? s : `${s} `;
 }
 /** @typedef {{ key: ComposerKey; mic: HTMLButtonElement; msg: HTMLTextAreaElement; form: HTMLFormElement | null; send: HTMLElement | null; getSession: () => string | null }} Mic */
+/** @param {string} text @param {string} folder @param {string} rules */
+function correctDictation(text, folder, rules) {
+  /** @type {Map<string, string>} */
+  const phrases = new Map();
+  if (/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(folder)) {
+    phrases.set(folder.toLowerCase().replace(/[-_]/g, " "), folder);
+  }
+  for (const line of rules.split("\n")) {
+    const split = line.indexOf("=>");
+    if (split < 1) continue;
+    const heard = line.slice(0, split).trim().toLowerCase(), wanted = line.slice(split + 2).trim();
+    if (heard && wanted) phrases.set(heard, wanted);
+  }
+  if (!phrases.size) return text;
+  const keys = [...phrases.keys()].sort((x, y) => y.length - x.length);
+  const pattern = keys.map(k => k.replace(/[.*+?^{}$()|[\]\\]/g, "\\$&")).join("|");
+  const match = new RegExp("(?<![\\p{L}\\p{N}_])(?:" + pattern + ")(?![\\p{L}\\p{N}_])", "giu");
+  return text.replace(match, word => phrases.get(word.toLowerCase()) ?? word);
+}
+/** @param {Mic} m @param {string} text */
+function voiceText(m, text) {
+  const session = S.sessions.find(s => s.name === m.getSession());
+  return correctDictation(text, session ? sessionFolder(session) : "", readKey("deck-voice-phrases") || "");
+}
 /** @param {Mic} m @param {string} text */
 function putDictated(m, text) {
   m.msg.value = text;
@@ -2030,7 +2170,7 @@ function bindAppMicEvents(d) {
   d.plugin.addListener("segment", ({ text }) => {
     if (d.mode === "web" || (!d.listening && !d.awaitingFinal) || !text) return;
     d.errStreak = 0;
-    d.done = [d.done, text].filter(Boolean).join(" ");
+    d.done = [d.done, voiceText(d.m, text)].filter(Boolean).join(" ");
     putAppText(d, "");
   });
   d.plugin.addListener("end", () => {
@@ -2190,7 +2330,7 @@ function sttMessage(w, raw, committed) {
   if (d.status === "loading") { toast(`Loading voice model (${d.model || "STT"})…`); return; }
   const txt = (d.text || "").trim();
   if (!txt) return;
-  putDictated(w.m, committed.text + txt);
+  putDictated(w.m, committed.text + (d.final ? voiceText(w.m, txt) : txt));
   if (d.final) committed.text = sepBase(w.m.msg.value);
 }
 /** @param {WebMic} w */
@@ -2226,7 +2366,7 @@ async function transcribe(w, { tok, target, base, chunks }) {
   setMicBusy(w, true);
   try {
     const text = await postAudio(chunks), cur = w.m.msg.value;
-    if (text && stillMine(w, tok, target)) putDictated(w.m, sepBase(cur.startsWith(base) ? cur : base) + text);
+    if (text && stillMine(w, tok, target)) putDictated(w.m, sepBase(cur.startsWith(base) ? cur : base) + voiceText(w.m, text));
   } catch (e) { toast(`Voice: ${errText(e)}`); }
   finally { if (tok === w.seq) setMicBusy(w, false); }
 }
@@ -2260,7 +2400,7 @@ function listen(w) {
   rec.interimResults = true;
   rec.onresult = (ev) => {
     if (!w.listening || w.m.getSession() !== target) return;
-    putDictated(w.m, base + ev.results[ev.results.length - 1][0].transcript.trim());
+    putDictated(w.m, base + voiceText(w.m, ev.results[ev.results.length - 1][0].transcript.trim()));
   };
   rec.onerror = (ev) => {
     if (ev.error === "no-speech" || ev.error === "aborted" || ev.error === "network") return;
@@ -2665,7 +2805,7 @@ document.addEventListener("paste", (e) => {
   const files = pastedFiles(e.clipboardData), t = /** @type {Element} */ (e.target);
   if (!files.length) return;
   if (pastedInChat2(t)) { e.preventDefault(); void uploadToChat(files, "chat2"); return; }
-  if (!S.chatView || S.view !== "term" || t.closest("dialog, #shelf, #docpane, #codepane, #webpane")) return;
+  if (!S.chatView || S.view !== "term" || t.closest("dialog, #shelf, #docpane, #codepane, #webpane, #custompane, #pagepane")) return;
   e.preventDefault();
   void uploadToChat(files);
 });
@@ -2758,8 +2898,8 @@ function attachQuote(item) {
 }
 
 export {
-  attachFromShelf, attachItemsOf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
-  handleHistoryKey, handlePaletteKey, insertSkillIntoChat, invalidateSlashSkills,
-  keepChat2Draft, migrateComposerKey, preloadModels, recordSentMessage, refreshSlashWorkflows, renderAttached,
+  agentEfforts, attachFromShelf, attachItemsOf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
+  handleHistoryKey, handlePaletteKey, insertSkillIntoChat, invalidateSlashSkills, isBuiltInCommand,
+  keepChat2Draft, migrateComposerKey, modelEfforts, modelLabel, openModelChoice, preloadModels, recordSentMessage, refreshSlashWorkflows, renderAttached,
   renderChat2Attached, resetHistoryNav, sessionAttaches, stopChat2Dictation, updatePalette, useChat2Draft, useDraft, withAttachedFor, withMentions,
 };

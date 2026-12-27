@@ -1,0 +1,7 @@
+{
+  "name": "board",
+  "displayName": "Board",
+  "version": "1.0.0",
+  "description": "Notes, links, lists, status and alert cards that you and your agents post to one shared page.",
+  "deck": { "api": "board", "sync": ["board.json"] }
+}

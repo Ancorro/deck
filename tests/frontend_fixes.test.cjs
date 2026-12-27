@@ -42,7 +42,6 @@ test('index.html, style.css, and 01-core.js preserve critical HTML/CSS/toast fix
   assert.match(html, /<button type="submit" id="save"/);
   assert.match(html, /<button data-view="term"><span class="tl">Chat<\/span><\/button>/);
   assert.ok(!html.includes('id="msgshut"'), 'message box collapse toggle should be removed');
-  assert.match(html, /id="boardfilters"/);
   for (const gone of ['tiptap', '12-editor.js', '/looks/', 'screensettings', 'id="links"', 'id="saves"', 'id="boardcork"']) {
     assert.ok(!html.includes(gone), `index.html should not reference removed ${gone}`);
   }
@@ -115,7 +114,7 @@ test('08-markdown.js handles CRLF, long backtick fences, shell variables vs KaTe
 });
 
 test('the review layout shows the side panes', () => {
-  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #chat2pane, #view-screen, #view-board\):not\(\[hidden\]\)/);
+  assert.match(read('deck/static/style.css'), /#app\.review :is\(#docpane, #codepane, #webpane, #pluginpane, #custompane, #pagepane, #chat2pane, #view-screen\):not\(\[hidden\]\)/);
 });
 
 test('sw.js restricts KEEP to FIXED CDN hosts, excludes deck.apk, and falls back to cache on 5xx', async () => {
@@ -178,6 +177,7 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
     $: (s) => ({ '#agentbar': bar, '#term': term, '#say': say, '#statusring': ring })[s] || null,
     h: (tag, attrs, ...kids) => ({ tag, attrs, text: kids.join('') }),
     wide: { matches: true },
+    modelLabel: (_agent, m) => m, agentEfforts: () => [], readKey: () => '', writeKey: () => {},
     S,
     get attached() { return S.attached; },
     set attached(v) { S.attached = v; },
@@ -192,14 +192,16 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
     requestAnimationFrame: () => 0,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${statusFns}\n${paneCls}\nthis.renderStatusBar = (ev) => mainPane.renderStatus(ev);`, ctx);
+  const core = read('deck/static/app/01-core.js');
+  const names = core.slice(core.indexOf('const MODEL_WORDS'), core.indexOf('const draftSessions'));
+  vm.runInContext(`${names}\n${statusFns}\n${paneCls}\nthis.renderStatusBar = (ev) => mainPane.renderStatus(ev);`, ctx);
   const ev = { t: 'status', parts: ['opus 4.6 medium', 'ctx 42% 84k/200k', '5h 12%', 'wk 30%', '$0.42'], mode: 'bypassPermissions' };
 
   ctx.renderStatusBar(ev);
   assert.equal(bar.hidden, false, 'status line must remain visible on PC chats');
   assert.equal(ring.hidden, false);
   assert.equal(bar.dataset.model, 'opus 4.6 medium');
-  assert.deepEqual(bar.kids.map((k) => k.text), ['opus 4.6 medium', 'Context 42% 84k/200k', '5-hour 12% used', 'Weekly 30% used', 'deck', 'desktop']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['Opus 4.6 Medium', 'Context 42% 84k/200k', '5-hour 12% used', 'Weekly 30% used', 'deck', 'desktop']);
 
   ctx.sessions.push(
     { name: 'workstation/g1', host: 'workstation', type: 'agy', project: '/p/a' },
@@ -209,11 +211,17 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
   ctx.attached = 'workstation/g1';
   ctx.renderStatusBar({ t: 'status', ts: 2000, parts: ['gemini-4-neon', 'high', 'Context 10% used', '5h 23% used', 'wk 73% used'], mode: 'yolo' });
   ctx.attached = 'workstation/g2';
-  ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['orchestrator-neon', 'Context 30% used', '5h 15%', 'wk 71%'], mode: 'yolo' });
-  assert.deepEqual(bar.kids.map((k) => k.text), ['orchestrator-neon', 'Context 30% used', '5-hour 23% used', 'Weekly 73% used', 'b', 'desktop']);
+  ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['Orchestrator (Neon)', 'Context 30% used', '5h 15%', 'wk 71%'], mode: 'yolo' });
+  assert.deepEqual(bar.kids.map((k) => k.text), ['Orchestrator (Neon)', 'Context 30% used', '5-hour 23% used', 'Weekly 73% used', 'b', 'desktop']);
   ctx.attached = 'workstation/c1';
   ctx.renderStatusBar({ t: 'status', ts: 1000, parts: ['claude-opus-5-5', 'Context 5% used', '5h 0% used', 'wk 10% used'], mode: 'yolo' });
-  assert.deepEqual(bar.kids.map((k) => k.text), ['claude-opus-5-5', 'Context 5% used', '5-hour 0% used', 'Weekly 10% used', 'c', 'desktop']);
+  assert.deepEqual(bar.kids.map((k) => k.text), ['Opus 5.5', 'Context 5% used', '5-hour 0% used', 'Weekly 10% used', 'c', 'desktop']);
+
+  const soon = new Date(Date.now() + 3 * 864e5), past = new Date(Date.now() - 3 * 864e5);
+  ctx.renderStatusBar({ t: 'status', ts: 5000, parts: ['claude-opus-5-5', `5h 9% used, resets ${past.toISOString()}`, `wk 10% used, resets ${soon.toISOString()}`], mode: 'yolo' });
+  const at = (d) => `${d.toLocaleDateString([], { weekday: 'short' })} ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  assert.deepEqual(bar.kids.map((k) => k.text).filter((t) => /%/.test(t)),
+    [`5-hour 9% used, reset ${at(past)}`, `Weekly 10% used, resets ${at(soon)}`], 'limits say when they reset, in local time');
 
   ctx.attached = 'workstation/deck';
   ctx.prefs.statusfmt = '[{host}] {folder} · {model} · {cost}';
@@ -257,6 +265,16 @@ test('07-chat.js status line supports hiding, chip selection, full words, host a
     ['Context 18% used', '5-hour 23% used', 'Weekly 73% used', '$0.42', 'desktop', 'custom-note'],
     'desktop status line omits model, mode, folder, effort, planner, and executor already on #msgbar',
   );
+});
+
+test('a role nobody picked shows High, or the highest effort its model has', () => {
+  const js = read('deck/static/app/07-chat.js');
+  const src = js.slice(js.indexOf('const EFFORT_LABELS'), js.indexOf('const EFFORT_RE')) + js.slice(js.indexOf('function presetEffort'), js.indexOf('/** @param {string} p @returns {string} */'));
+  const label = (val, efforts) => vm.runInNewContext(`${src}; presetEffort(${JSON.stringify(val)})`, { agentEfforts: () => efforts });
+  assert.equal(label('Helium (Default)', ['low', 'medium', 'high', 'xhigh']), 'Helium (High, default)');
+  assert.equal(label('Helium (Default)', []), 'Helium (High, default)');
+  assert.equal(label('Tiny (Default)', ['low', 'medium']), 'Tiny (Medium, default)');
+  assert.equal(label('Neon (XHigh)', ['low', 'high']), 'Neon (XHigh)', 'a picked effort stays as it is');
 });
 
 test('11-review.js names an AGENTS note without its @notes/ prefix', () => {
@@ -374,10 +392,29 @@ test('PC Two-chat view lets users start a new chat in an empty second pane and m
 
   assert.match(html, /<div id="chat2empty" class="chat2empty" hidden>[\s\S]*?<button type="button" id="chat2new" class="primary">\+ New chat<\/button>/);
   assert.doesNotMatch(css, /\.chat2empty \{[^}]*pointer-events: none/);
-  assert.match(chat, /\$\("#chat2new"\)\?\.addEventListener\("click", \(\) => void openNew\("", false, \{ pane: "chat2" \}\)\);/);
-  assert.match(chat, /item\("\+ New chat", \(\) => void openNew\("", false, \{ pane: "chat2" \}\)\)/);
+  assert.match(chat, /\$\("#chat2new"\)\?\.addEventListener\("click", \(\) => newChat2\(\)\);/);
+  assert.match(chat, /item\("", \(\) => newChat2\(\)\)/);
   assert.match(chat, /const wasRight = sidePane\.name === draftName \|\| sidePane\.view === v;/);
   assert.match(chat, /if \(isDraft\(v\.name\)\) \{ submitChat2Draft\(/);
+});
+
+test('a new split chat opens on the host of the chat beside it, not on the host serving Deck', () => {
+  const chat = read('deck/static/app/07-chat.js');
+  const src = chat.slice(chat.indexOf('function chat2NewHost()'), chat.indexOf('$("#chat2new")?.addEventListener("click"'));
+  const run = (attached, right, sessions) => {
+    const calls = [];
+    new Function('S', 'sidePane', 'HOME_HOST', 'hostOf', 'openNew', `${src}\nnewChat2();`)(
+      { attached, sessions }, { name: right }, 'cloud', (n) => n.split('/')[0], (...a) => calls.push(a));
+    return calls[0];
+  };
+  const rows = [{ name: 'desk/a' }, { name: 'cloud/b' }, { name: 'laptop/c', offline: true }];
+  assert.deepEqual(run('desk/a', 'cloud/b', rows), ['desk', false, { pane: 'chat2' }]);
+  assert.equal(run('laptop/c', 'desk/a', rows)[0], 'desk');
+  assert.equal(run(null, '', rows)[0], 'cloud');
+});
+
+test('long menus scroll instead of squashing their rows', () => {
+  assert.match(read('deck/static/style.css'), /\.hpop > button, \.msgmenu > button \{ flex: none; \}/);
 });
 
 test('expanded PC session column is 200px wide (~80% of 252px) with matching narrow breakpoint and chat centering --padw', () => {

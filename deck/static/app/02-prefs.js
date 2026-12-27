@@ -1,7 +1,7 @@
 // @ts-check
 import {
-  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, confirmTwice, emitEvent, font, fontKey, h, popMenu, readJson, render, S,
-  shownTheme, sysDark, termFont, tryCapture, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
+  $, AGENT_NAME, agentsOn, api, applyAgentSpecs, confirmTwice, emitEvent, font, fontKey, h, popMenu, readJson, readKey, render, S,
+  shownTheme, sysDark, termFont, toast, tryCapture, uiKey, uiText, uiTextKey, uiZoom, wide, writeJson,
 } from "./01-core.js";
 import { applyScriptShut } from "./04-pad.js";
 import { renderChips, setTabOrder, tabDrag } from "./05-tabs.js";
@@ -9,15 +9,16 @@ import { attach, attachNewest, detach, restoreTerminal, setTermTyping, termTheme
 import { enterChat2, leaveChat2, refreshBars, refreshStatusBar } from "./07-chat.js";
 import { rethemeMermaid } from "./08-markdown.js";
 import { closeMenu, fitMsg } from "./09-composer.js";
-import { loadBoard } from "./10-shelf.js";
 import { enterReview, enterWeb, leaveReview, leaveWeb } from "./11-review.js";
 import { codeRetheme, enterCode, leaveCode } from "./12-code.js";
 import { enterPlugin, leavePlugin, rethemePlugins, syncPluginTabs } from "./13-plugins.js";
 import { saveSetting, syncRecentMirror } from "./13-settings.js";
+import { enterCustomPane, leaveCustomPane } from "./16-custom.js";
 
 const PANE_KEY = "deck-pane";
 const UI_SIZES = [75, 80, 90, 100, 110, 125, 150];
 const SAVE_SETTLE_MS = 8000;
+const SAVE_RETRY_MS = [1000, 3000, 6000];
 
 let chatShape = "";
 let bootRestore = true;
@@ -142,9 +143,13 @@ function withSaving(fresh) {
   return fresh;
 }
 
+let prefsRequest = 0;
 async function loadPrefs() {
+  const request = ++prefsRequest;
   try {
-    S.prefs = withSaving(/** @type {Prefs} */ (await api("GET", "/api/settings")));
+    const fresh = /** @type {Prefs} */ (await api("GET", "/api/settings"));
+    if (request !== prefsRequest) return;
+    S.prefs = withSaving(fresh);
     applyAgentSpecs(S.prefs.agent_specs);
     syncRecentMirror();
     writeJson("deck-prefs", S.prefs);
@@ -156,12 +161,54 @@ async function loadPrefs() {
   }
 }
 
+/** @type {Map<string, Record<string, unknown>>} */
+const lastSave = new Map();
+/** @type {Map<string, Promise<boolean>>} */
+const writes = new Map();
+/** Only overlapping settings wait for each other. An unrelated edit can save immediately.
+ * @param {string[]} keys @param {() => Promise<boolean>} send */
+function serializeSettings(keys, send) {
+  const pending = keys.map((k) => writes.get(k)).filter((p) => p !== undefined);
+  const write = pending.length ? Promise.all(pending).then(send) : send();
+  const settled = write.catch(() => false);
+  for (const k of keys) writes.set(k, settled);
+  void settled.then(() => {
+    for (const k of keys) if (writes.get(k) === settled) writes.delete(k);
+  });
+  return write;
+}
+/** Saves again when the host that keeps settings is briefly away; a newer save of the same setting wins.
+ * @param {Record<string, unknown>} fields */
+async function putState(fields) {
+  for (let tries = 0; ; tries++) {
+    const mine = Object.fromEntries(Object.entries(fields).filter(([k]) => lastSave.get(k) === fields));
+    if (!Object.keys(mine).length) return true;
+    try {
+      await api("PUT", "/api/settings", mine);
+      return true;
+    } catch (err) {
+      const status = /** @type {{ status?: number }} */ (err).status || 0;
+      if (tries >= SAVE_RETRY_MS.length || (status >= 400 && status < 500)) return false;
+      await new Promise((go) => setTimeout(go, SAVE_RETRY_MS[tries]));
+    }
+  }
+}
 /** @param {Record<string, unknown>} fields */
 function saveState(fields) {
   Object.assign(S.prefs, fields);
   writeJson("deck-prefs", S.prefs);
   const done = holdPrefs(fields);
-  void api("PUT", "/api/settings", fields).then(() => done(true), () => done(false));
+  const keys = Object.keys(fields);
+  for (const k of keys) lastSave.set(k, fields);
+  const write = serializeSettings(keys, () => putState(fields));
+  void write.then((ok) => {
+    for (const k of keys) {
+      if (lastSave.get(k) !== fields) continue;
+      lastSave.delete(k);
+    }
+    done(ok);
+    if (!ok) toast("Could not save that change: the Deck host that keeps settings is not answering");
+  });
 }
 
 function applyLayout() {
@@ -184,27 +231,28 @@ const sessionKey = () => (wide.matches ? "pcsession" : "session");
 /** @param {Pane} p */
 function savePane(p = S.pane) {
   const saved = p.k === "screen" && p.auto ? { k: "none" } : p;
-  writeJson(PANE_KEY, { view: S.view === "board" ? "board" : "term", pane: saved, chat2Wanted: S.chat2Wanted });
+  writeJson(PANE_KEY, { pane: saved, chat2Wanted: S.chat2Wanted });
 }
 
-const SIMPLE_PANES = new Set(["web", "code", "board", "chat2"]);
+const SIMPLE_PANES = new Set(["web", "code", "chat2"]);
+/** @param {"plugin" | "custom"} k @param {unknown} id @returns {Pane} */
+const savedIdPane = (k, id) => (typeof id === "string" && id ? { k, id } : { k: "none" });
 /** @param {unknown} raw @returns {Pane} */
 function parseSavedPane(raw) {
   if (!raw || typeof raw !== "object") return { k: "none" };
   const p = /** @type {Record<string, unknown>} */ (raw);
   const k = typeof p.k === "string" ? p.k : "";
+  if (k === "plugin" || k === "custom") return savedIdPane(k, p.id);
   if (k === "review") return { k: "review", shelf: p.shelf !== false };
-  if (k === "plugin" && typeof p.id === "string" && p.id) return { k: "plugin", id: p.id };
   if (k === "screen") return { k: "screen", auto: false };
-  if (SIMPLE_PANES.has(k)) return { k: /** @type {"web" | "code" | "board" | "chat2"} */ (k) };
+  if (SIMPLE_PANES.has(k)) return { k: /** @type {"web" | "code" | "chat2"} */ (k) };
   return { k: "none" };
 }
 
-/** @returns {{ view: ViewMode; pane: Pane; chat2Wanted: boolean }} */
+/** @returns {{ pane: Pane; chat2Wanted: boolean }} */
 function loadSavedPane() {
-  const saved = readJson(PANE_KEY, /** @type {{ view?: unknown; pane?: unknown; chat2Wanted?: unknown } | null} */ (null));
-  const view = saved?.view === "board" ? "board" : "term";
-  return { view, pane: parseSavedPane(saved?.pane), chat2Wanted: Boolean(saved?.chat2Wanted) };
+  const saved = readJson(PANE_KEY, /** @type {{ pane?: unknown; chat2Wanted?: unknown } | null} */ (null));
+  return { pane: parseSavedPane(saved?.pane), chat2Wanted: Boolean(saved?.chat2Wanted) };
 }
 
 /** @param {string} id @param {boolean} hidden */
@@ -234,12 +282,6 @@ const PANES = {
     enter: () => { enterCode(); },
     leave: () => { leaveCode(); },
   },
-  board: {
-    tab: () => "board",
-    paneId: "#view-board",
-    enter: () => { if (wide.matches) setHidden("#view-board", false); void loadBoard(true); },
-    leave: () => { if (wide.matches) setHidden("#view-board", true); },
-  },
   screen: {
     tab: () => "screen",
     paneId: "#view-screen",
@@ -261,6 +303,12 @@ const PANES = {
     enter: (p) => { if (p.k === "plugin") enterPlugin(p.id); },
     leave: () => { leavePlugin(); },
   },
+  custom: {
+    tab: (p) => (p.k === "custom" ? `custom:${p.id}` : "term"),
+    paneId: "#custompane",
+    enter: (p) => { if (p.k === "custom") enterCustomPane(p.id); },
+    leave: () => { leaveCustomPane(); },
+  },
   chat2: {
     tab: () => "term",
     paneId: "#chat2pane",
@@ -279,9 +327,9 @@ function syncTabBar() {
 }
 
 /** @param {Pane} p */
-const isSplitPane = (p) => p.k !== "none" && (wide.matches || (p.k !== "screen" && p.k !== "board"));
+const isSplitPane = (p) => p.k !== "none" && (wide.matches || p.k !== "screen");
 /** @param {Pane} p */
-const isMobilePlugging = (p) => !wide.matches && (p.k === "web" || p.k === "plugin" || (p.k === "review" && p.shelf));
+const isMobilePlugging = (p) => !wide.matches && (p.k === "web" || p.k === "plugin" || p.k === "custom" || (p.k === "review" && p.shelf));
 /** @param {Pane} p */
 const keepsSkillShelf = (p) => p.k === "none" || (wide.matches && (p.k === "chat2" || (p.k === "review" && !p.shelf)));
 
@@ -298,6 +346,7 @@ function samePane(a, b) {
   if (a.k !== b.k) return false;
   if (a.k === "review" && b.k === "review") return a.shelf === b.shelf;
   if (a.k === "plugin" && b.k === "plugin") return a.id === b.id;
+  if (a.k === "custom" && b.k === "custom") return a.id === b.id;
   return true;
 }
 
@@ -331,8 +380,7 @@ function restorePane() {
 
 /** @param {string} id @param {ViewMode} v */
 function isVisible(id, v) {
-  if (id === "view-board" && wide.matches) return v === "term" && S.pane.k === "board";
-  return id === `view-${wide.matches && v !== "board" ? "term" : v}`;
+  return id === `view-${wide.matches ? "term" : v}`;
 }
 
 /** @param {ViewMode} v */
@@ -350,7 +398,6 @@ function connectView(v) {
 /** @param {ViewMode} v */
 function afterShow(v) {
   window.deckScreen?.onShow(v === "term" && S.pane.k === "screen" ? "screen" : v);
-  if (v === "board" || (v === "term" && S.pane.k === "board" && wide.matches)) void loadBoard(true);
   if (v !== "term") return;
   requestAnimationFrame(() => {
     const msg = $("#msg"), sayEl = $("#say");
@@ -392,12 +439,23 @@ function computerScreen() {
 
 /** @param {string} v @returns {Pane | null} */
 function tabPaneFor(v) {
+  return v.startsWith("custom:") ? { k: "custom", id: v.slice(7) } : deckTabPane(v);
+}
+/** @returns {Pane | null} */
+function reviewTabPane() {
+  if (!wide.matches) return { k: "review", shelf: true };
+  if (S.pane.k === "code") return { k: "code" };
+  if (S.pane.k === "review" && S.pane.shelf) return { k: "review", shelf: true };
+  return readKey("deck-review-part") === "deck" ? { k: "review", shelf: true } : { k: "code" };
+}
+/** @param {string} v @returns {Pane | null} */
+function deckTabPane(v) {
   if (v.startsWith("plugin:")) {
     const id = v.slice(7);
-    return id === "shelf" ? { k: "review", shelf: true } : { k: "plugin", id };
+    return id === "shelf" ? reviewTabPane() : { k: "plugin", id };
   }
   if (v === "term") return S.chat2Wanted && wide.matches ? { k: "chat2" } : { k: "none" };
-  if (v === "web" || v === "code" || v === "board") return { k: v };
+  if (v === "web" || v === "code") return { k: v };
   if (v === "screen") return { k: "screen", auto: false };
   return null;
 }
@@ -406,7 +464,6 @@ function tabPaneFor(v) {
 function handleTabClick(v) {
   const cur = S.attached ? S.sessions.find((x) => x.name === S.attached) : null;
   screenDismissed = cur?.computer && v !== "screen" ? cur.name : "";
-  if (v === "board" && !wide.matches) { setPane({ k: "none" }); show("board"); return; }
   const next = tabPaneFor(v);
   if (next) setPane(next);
   show("term");
@@ -562,7 +619,11 @@ function restoreLayout(x) {
 function renderLayouts() {
   const box = $("#layouts");
   if (!box || box.querySelector("input")) return;
-  box.replaceChildren(...(S.prefs.layouts || []).map((x) => h("button", {
+  const layouts = S.prefs.layouts || [];
+  const key = JSON.stringify([layouts, layouts.map(isLayoutNow)]);
+  if (box.dataset.key === key && box.childElementCount === layouts.length) return;
+  box.dataset.key = key;
+  box.replaceChildren(...layouts.map((x) => h("button", {
     class: "paneltoggle", type: "button", title: `Restore ${layoutLabel(x)} (right-click: rename, save over)`,
     "aria-pressed": String(isLayoutNow(x)), "data-layout": x.id,
     onclick: () => restoreLayout(x),
@@ -632,7 +693,13 @@ if (layoutBtn) layoutBtn.onclick = (e) => {
     const now = Math.round(cur() * 100), next = stepUiSize(now, d);
     if (next === now) return;
     void saveSetting({ [key]: next });
-    layoutBtn.click();
+    // Keep the menu and focused button mounted while the page zoom changes.
+    const menu = $("#tabmenu");
+    if (menu) {
+      const anchor = owner.getBoundingClientRect(), bounds = menu.getBoundingClientRect();
+      menu.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - bounds.width - 8)) / uiZoom()}px`;
+      menu.style.top = `${Math.max(8, Math.min(anchor.bottom + 4, innerHeight - bounds.height - 8)) / uiZoom()}px`;
+    }
   };
   popMenu(r.left, r.bottom + 4, (item) => [
     sizeRow("UI size", () => `${Math.round(uiZoom() * 100)}%`, (d) => stepKey(uiKey(), uiZoom, d)),
@@ -659,9 +726,7 @@ if (toggleBottom) toggleBottom.onclick = () => {
 
 wide.addEventListener("change", () => {
   if (!wide.matches && S.pane.k === "chat2") setPane({ k: "none" });
-  if (wide.matches && S.view === "board") { setPane({ k: "board" }); show("term"); }
-  else if (!wide.matches && S.pane.k === "board") { setPane({ k: "none" }); show("board"); }
-  else show(S.view === "board" ? "board" : "term");
+  show("term");
 });
 
 /** @param {HTMLElement | null} parent @param {HTMLElement[]} nodes @param {boolean} fromEnd */
@@ -688,6 +753,7 @@ function putBefore(ref, node) { if (ref && node && ref.previousElementSibling !=
 /** @param {HTMLElement} b @param {{ isAgy: boolean; hasMode: boolean; isOrch: boolean }} flags */
 function isBtnHidden(b, flags) {
   const cl = b.classList;
+  if (cl.contains("nobrain")) return true;
   if (cl.contains("agyonly") && !flags.isAgy) return true;
   if (cl.contains("modeonly") && !flags.hasMode) return true;
   if (cl.contains("orchonly") && !flags.isOrch) return true;
@@ -721,10 +787,8 @@ function placeComposerNodes() {
 function placeSideViews() {
   if (wide.matches) {
     putAfter($("#webpane"), $("#view-screen"));
-    putAfter($("#view-screen"), $("#view-board"));
   } else {
     putBefore($("#screengrip"), $("#view-screen"));
-    putEnd($("#app"), $("#view-board"));
   }
   setHidden("#screengrip", S.pane.k !== "screen" || wide.matches);
 }
@@ -760,5 +824,5 @@ wide.addEventListener("change", placeHarness);
 
 export {
   applyLayout, applyMobileTabs, applyPrefs, computerScreen, holdPrefs, loadPrefs, loadSavedPane,
-  placeHarness, restorePane, saveState, sessionKey, setPane, show, syncSplit, syncTabBar, syncToolbarVisibility,
+  placeHarness, restorePane, saveState, serializeSettings, sessionKey, setPane, show, syncTabBar, syncToolbarVisibility,
 };

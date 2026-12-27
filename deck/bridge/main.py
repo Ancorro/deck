@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, cast
 
@@ -119,7 +120,7 @@ def _parse_bridge_flags(args: list[str]) -> tuple[bool, str, list[str]]:
     return clean, custom_bin, filtered
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], take_checkpoint: Callable[[str, str], Any] | None = None) -> int:
     match argv[:1]:
         case ["wsl"]:
             return wsl_main(argv[1:])
@@ -136,7 +137,7 @@ def main(argv: list[str]) -> int:
     raw_args = list(argv[argv.index("--") + 1:]) if "--" in argv else []
     clean, custom_bin, args = _parse_bridge_flags(raw_args)
     b: Bridge = bridge_mod.Bridge(folder, session)
-    b.clean, b.custom_bin = clean, custom_bin
+    b.clean, b.custom_bin, b.take_checkpoint = clean, custom_bin, take_checkpoint
     host = os.environ.get("DECK_HOST_NAME") or platform.node()
     if clean:
         for k in [k for k in os.environ if k.startswith("DECK_")]:

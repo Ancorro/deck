@@ -33,7 +33,6 @@ test('a reload from the host keeps the settings this page is still saving', () =
   const refused = ctx.holdPrefs({ font: 20 });
   refused(false);
   assert.equal(ctx.withSaving({ font: 14 }).font, 14);
-  assert.match(js.slice(end), /S\.prefs = withSaving\(.*await api\("GET", "\/api\/settings"\)/);
 });
 
 test("the user's own messages sit on the right in style.css", () => {
@@ -48,55 +47,68 @@ test('the light theme does not paint a surface pure white', () => {
     assert.ok(!/^#(fff|ffffff)$/i.test(m[2]), `style.css --${m[1]} is pure white`);
 });
 
-test('Default agent offers every agent, Gemini included, even where it is not installed', () => {
+test('Default agent and Default workflow agent offer every agent, Gemini included, even where it is not installed', () => {
   const js = read('deck/static/app/13-settings.js');
   const core = read('deck/static/app/01-core.js');
   const vm = require('node:vm');
   const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
-  const fn = js.slice(js.indexOf('function defaultAgentValue('), js.indexOf('\n}\n', js.indexOf('function fillAgentControls(')) + 2);
+  const fn = js.slice(js.indexOf('function defaultAgentValue('), js.indexOf('\n}\n', js.indexOf('function fillWorkflowAgentControl(')) + 2);
   const select = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
-  const ctx = { S: { prefs: { agent: 'agy', agents: ['claude', 'codex'] } }, modelEntries: () => [],
-    syncModelLastHint: () => {}, showModelLevels: () => {},
+  const wfSelect = { value: '', options: [], replaceChildren(...o) { this.options = o; } };
+  class FakeSelect {}
+  Object.setPrototypeOf(wfSelect, FakeSelect.prototype);
+  const ctx = { S: { prefs: { agent: 'agy', workflow_agent: '', agents: ['claude', 'codex'] } },
+    HTMLSelectElement: FakeSelect,
     f: (name) => (name === 'agent' ? select : {}), $: (s) => (s === '#setagent' ? select : {}),
+    optField: (name) => (name === 'workflow_agent' ? wfSelect : undefined),
     h: (_t, a, text) => ({ value: a.value, text }), agentsOn: (s) => s.agents };
   vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${fn}\nfillAgentControls();`, ctx);
   const gemini = select.options.find((o) => o.value === 'agy');
   assert.equal(gemini.text, 'Gemini (not on this host)');
   assert.equal(select.options.find((o) => o.value === 'claude').text, 'Claude');
   assert.equal(select.value, 'agy');
+  assert.equal(select.options[0].value, 'last');
+  assert.equal(select.options[0].text, 'Last used (now Gemini)');
+  assert.equal(wfSelect.options[0].value, '');
+  assert.equal(wfSelect.options[0].text, 'Same as Default agent (Gemini)');
+  assert.equal(wfSelect.value, '');
+  ctx.S.prefs.modellast = true;
+  ctx.S.prefs.workflow_agent = 'codex';
+  vm.runInNewContext('fillAgentControls();', ctx);
+  assert.equal(select.value, 'last');
+  assert.equal(wfSelect.value, 'codex');
 });
 
-test('syncSettingControls keeps Default agent select, models, efforts, and modellast hint in sync', () => {
+test('syncSettingControls keeps Default agent and Default workflow agent selects in sync', () => {
   const js = read('deck/static/app/13-settings.js');
   const core = read('deck/static/app/01-core.js');
   const vm = require('node:vm');
   const names = core.slice(core.indexOf('const AGENTS ='), core.indexOf('\n', core.indexOf('const AGENT_NAME')));
-  const hintFn = js.slice(js.indexOf('function modelLastText('), js.indexOf('\n}\n', js.indexOf('function syncModelLastHint(')) + 2);
+  const hintFn = js.slice(js.indexOf('function lastAgentLabel('), js.indexOf('\n}\n', js.indexOf('function lastAgentLabel(')) + 2)
+    + '\n' + js.slice(js.indexOf('function workflowInheritLabel('), js.indexOf('\n}\n', js.indexOf('function workflowInheritLabel(')) + 2);
   const block = js.slice(js.indexOf('function refreshThinkBlocks('), js.indexOf('\n}\n', js.indexOf('function syncSettingControls(')) + 2);
-  const agentSel = { value: 'claude' };
-  const modelSel = { value: '', options: [{ value: 'opus' }], append(o) { this.options.push(o); } };
-  const effortSel = { value: '' };
-  const hintEl = { textContent: '' };
+  const agentSel = { value: 'claude', options: [{ value: 'last' }, { value: 'claude' }, { value: 'codex' }] };
+  const wfSel = { value: '', options: [{ value: '', textContent: '' }, { value: 'claude' }, { value: 'codex' }] };
   const ctx = {
-    S: { prefs: { agent: 'codex', modellast: true, model: { codex: 'gpt-6-luna' }, effort: { codex: 'high' } } },
+    S: { prefs: { agent: 'codex', workflow_agent: '', modellast: true } },
     HTMLSelectElement: class {},
-    modelEntries: () => [{ id: 'codex' }],
-    h: (_t, a) => ({ value: a.value }),
-    syncControl: () => {},
-    optField: (name) => ({ agent: agentSel, 'model-codex': modelSel, 'effort-codex': effortSel })[name],
-    $: (s) => (s === '#setmodellasthint' ? hintEl : {}),
+    syncControl: () => {}, syncModelButtons: () => {},
+    optField: (name) => ({ agent: agentSel, workflow_agent: wfSel })[name],
+    $: () => ({}),
     document: { querySelectorAll: () => [] }, thinkBlock: () => {},
   };
-  Object.setPrototypeOf(modelSel, ctx.HTMLSelectElement.prototype);
+  for (const sel of [agentSel, wfSel]) Object.setPrototypeOf(sel, ctx.HTMLSelectElement.prototype);
   vm.runInNewContext(`${names.replace(/const /g, 'var ')}\n${hintFn}\n${block}\nthis.syncSettingControls = syncSettingControls;`, ctx);
-  ctx.syncSettingControls({ agent: 'codex', model: { codex: 'gpt-6-luna' }, effort: { codex: 'high' } });
-  assert.equal(agentSel.value, 'codex');
-  assert.equal(modelSel.value, 'gpt-6-luna');
-  assert.equal(effortSel.value, 'high');
-  assert.equal(hintEl.textContent, 'now: Codex · gpt-6-luna · high');
+  ctx.syncSettingControls({ agent: 'codex' });
+  assert.equal(agentSel.value, 'last');
+  assert.equal(agentSel.options[0].textContent, 'Last used (now Codex)');
+  assert.equal(wfSel.options[0].textContent, 'Same as Default agent (Codex)');
+  assert.equal(wfSel.value, '');
   ctx.S.prefs.modellast = false;
-  ctx.syncSettingControls({ modellast: false });
-  assert.equal(hintEl.textContent, 'on: + starts the last agent, model, and effort you picked');
+  ctx.S.prefs.workflow_agent = 'claude';
+  ctx.syncSettingControls({ modellast: false, workflow_agent: 'claude' });
+  assert.equal(agentSel.value, 'codex');
+  assert.equal(wfSel.value, 'claude');
 });
 
 test('model picks, typed /model or /effort, /effort menu, and commitDraft route through recordModelUse/recordEffortUse', () => {
@@ -107,6 +119,18 @@ test('model picks, typed /model or /effort, /effort menu, and commitDraft route 
   assert.match(composer, /recordTypedModel\(name, clean\)/);
   assert.match(composer, /void recordEffortUse\(sess\.type, eff\)/);
   assert.match(composer, /recordMenuEffort\(req, o\)/);
-  assert.match(tabs, /if \(draft\.type && \(usedModel \|\| usedEffort\)\) void recordModelUse\(draft\.type, usedModel, null, usedEffort\)/);
+  assert.match(tabs, /if \(draft\.type\) void recordModelUse\(draft\.type, usedModel, null, usedEffort\)/);
   assert.match(settings, /api\("POST", "\/api\/models\/recent", payload\)/);
+});
+
+test('Default agent "Last used" and the "Use last used model" checkbox are one setting', () => {
+  const js = read('deck/static/app/13-settings.js');
+  const vm = require('node:vm');
+  const fn = js.slice(js.indexOf('function saveControl('), js.indexOf('\n}\n', js.indexOf('function saveControl(')) + 2);
+  const saved = [];
+  const ctx = { saveSetting: (x) => saved.push({ ...x }), prefKey: (n) => n, controlValue: (el) => el.value };
+  vm.runInNewContext(`${fn}\nthis.saveControl = saveControl;`, ctx);
+  ctx.saveControl({ name: 'agent', value: 'last' });
+  ctx.saveControl({ name: 'agent', value: 'codex' });
+  assert.deepEqual(saved, [{ modellast: true }, { agent: 'codex', modellast: false }]);
 });

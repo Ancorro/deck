@@ -60,3 +60,25 @@ def test_run_sh_handles_msys_no_pathconv(tmp_path):
     )
     assert r.returncode == 0, f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
     assert re.search(r"1 passed", r.stdout), r.stdout
+
+
+def test_run_sh_live_group_collects_and_cleans_up():
+    bash = _git_bash()
+    if not bash:
+        pytest.skip("bash not found")
+    outer = {"VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME"}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in outer}
+    env["DECK_LIVE_AGENTS"] = "none"
+    r = subprocess.run(
+        [bash, str(RUN_SH), "live", "--collect-only"],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    out = f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
+    assert r.returncode == 0, out
+    assert "live_agents.py::" in r.stdout, out
+    assert "bridge cleanup failed" not in r.stderr, out

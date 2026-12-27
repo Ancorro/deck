@@ -65,7 +65,7 @@ test('the header names the host serving the site, in its colour, and remembers i
 
 test('opening Settings shows the saved settings, Appearance first, and every agent in Default agent', async () => {
   window.localStorage.removeItem('deck-settab');
-  await openWith({ agents: ['claude', 'codex'], agent: 'agy', theme: 'dark', yolo: true, chattools: false, folder: '~/src', agentpick: false });
+  await openWith({ agents: ['claude', 'codex'], agent: 'agy', theme: 'dark', yolo: true, chattools: false, folder: '~/src' });
   assert.equal(el('#settings').open, true);
   assert.equal(el('#setform').dataset.tab, 'look');
   assert.equal(el('#setform input[name=theme][value=dark]').checked, true);
@@ -80,13 +80,15 @@ test('opening Settings shows the saved settings, Appearance first, and every age
   assert.equal(el('#setagentwrap').hidden, false);
 });
 
-test('one host: the Hosts tab is greyed out and opens nothing; two hosts: it opens', async () => {
+test('one host: the Hosts tab stays enabled with connect prompt; two hosts: it lists both hosts', async () => {
   await openWith({});
   const tab = el('#settabs [data-tab="hosts"]');
-  assert.ok(tab.classList.contains('off'));
+  assert.ok(!tab.classList.contains('off'));
   tab.click();
-  assert.notEqual(el('#setform').dataset.tab, 'hosts');
-  assert.match(el('#toasts').textContent, /Hosts applies once/);
+  assert.equal(el('#setform').dataset.tab, 'hosts');
+  assert.equal(el('#sethostsone').hidden, false);
+  assert.equal(el('#sethostsmany').hidden, true);
+  assert.ok(el('#sethostsmanage'));
   el('#setaccent').value = '#123456';
   el('#setaccent').onchange();
   await tick(5);
@@ -99,6 +101,8 @@ test('one host: the Hosts tab is greyed out and opens nothing; two hosts: it ope
   assert.ok(!tab.classList.contains('off'));
   tab.click();
   assert.equal(el('#setform').dataset.tab, 'hosts');
+  assert.equal(el('#sethostsone').hidden, true);
+  assert.equal(el('#sethostsmany').hidden, false);
   assert.equal(el('#sethosts').children.length, 2);
 });
 
@@ -136,36 +140,94 @@ test('a host busy syncing (503, retry) gets the save once more', async () => {
   answer = () => undefined;
 });
 
-test('each agent has a default model row and an effort row; a saved model the host no longer lists stays', async () => {
-  answer = (m, url) => (url.startsWith('/api/models/') ? { data: [{ model: 'new', displayName: 'New' }] } : undefined);
+test('Settings has no Default model or Default effort areas and fetches no model lists on open', async () => {
   const from = window.fetches.length;
-  await openWith({ agents: ['claude', 'pi'], model: { pi: 'old' } });
-  const names = (sel) => document.querySelectorAll(`${sel} select`).map((s) => s.name);
-  assert.deepEqual(names('#setmodels'), ['model-claude', 'model-codex', 'model-opencode', 'model-pi', 'model-agy', 'model-computer']);
-  assert.deepEqual(names('#setefforts'), ['effort-claude', 'effort-codex', 'effort-pi', 'effort-agy']);
-  const pi = el('#setform select[name=model-pi]');
-  assert.deepEqual(pi.children.map((o) => o.value), ['', 'new', 'old']);
-  assert.equal(pi.value, 'old');
-  assert.equal(pi.disabled, false);
-  const asked = window.fetches.slice(from).filter((x) => x.url.startsWith('/api/models/')).map((x) => x.url);
-  assert.equal(asked.filter((u) => u === '/api/models/claude').length, 1, 'Claude and Computer share one fetch');
-  assert.ok(!asked.includes('/api/models/computer'));
-  answer = () => undefined;
+  await openWith({ agents: ['claude', 'pi'], model: { pi: 'old' }, effort: { claude: 'high' } });
+  assert.equal(el('#setmodels'), null);
+  assert.equal(el('#setefforts'), null);
+  assert.equal(el('#setform input[name=modellast]'), null);
+  assert.equal(document.querySelectorAll('#setform select').filter((x) => x.name.startsWith('model-') || x.name.startsWith('effort-')).length, 0);
+  const asked = window.fetches.slice(from).filter((x) => x.url.startsWith('/api/models/'));
+  assert.equal(asked.length, 0);
 });
 
-test('editing default models and efforts keeps the other choices and sends a cleared one as blank', async () => {
-  await openWith({ model: { claude: 'opus', codex: 'old-model' }, effort: { claude: 'high', codex: 'medium' } });
-  const pick = async (name, value) => {
-    const sel = el(`#setform select[name=${name}]`);
-    sel.value = value;
-    change(sel);
-    await tick(5);
-    return puts().at(-1);
-  };
-  assert.deepEqual(await pick('model-codex', '  gpt-test  '), { model: { claude: 'opus', codex: 'gpt-test' } });
-  assert.deepEqual(await pick('model-codex', ''), { model: { claude: 'opus', codex: '' } });
-  assert.deepEqual(await pick('effort-codex', 'low'), { effort: { claude: 'high', codex: 'low' } });
-  assert.deepEqual(await pick('effort-codex', ''), { effort: { claude: 'high', codex: '' } });
+test('Default workflow agent renders near Default agent, inherits it by default, saves, clears, and rolls back', async () => {
+  await openWith({ agents: ['claude', 'codex'], agent: 'agy', workflow_agent: '' });
+  assert.equal(el('#setagentwrap').hidden, false);
+  assert.equal(el('#setform input[name=agentpick]'), null);
+  assert.equal(el('#setworkflowagentwrap').hidden, false);
+  const sel = el('#setworkflowagent');
+  assert.equal(sel.value, '');
+  assert.equal(sel.children[0].textContent, 'Same as Default agent (Gemini)');
+  assert.equal(sel.children.find((o) => o.value === 'agy').textContent, 'Gemini (not on this host)');
+  assert.equal(sel.children.find((o) => o.value === 'codex').textContent, 'Codex');
+
+  sel.value = 'codex';
+  change(sel);
+  await tick(5);
+  assert.deepEqual(puts().at(-1), { workflow_agent: 'codex' });
+  assert.equal(S.prefs.workflow_agent, 'codex');
+
+  let refuse = true;
+  answer = (m, url) => (m === 'PUT' && url === '/api/settings' && refuse ? { __status: 400, error: 'bad agent' } : undefined);
+  sel.value = '';
+  change(sel);
+  await tick(5);
+  assert.equal(S.prefs.workflow_agent, 'codex', 'rolled back on refusal');
+  assert.equal(sel.value, 'codex');
+  refuse = false;
+  answer = () => undefined;
+
+  sel.value = '';
+  change(sel);
+  await tick(5);
+  assert.deepEqual(puts().at(-1), { workflow_agent: '' });
+  assert.equal(sel.value, '');
+  settings.saveSetting({ agent: 'codex' });
+  await tick(5);
+  assert.equal(sel.children[0].textContent, 'Same as Default agent (Codex)');
+});
+
+test('Default model and Default workflow model each open the chat model picker and save agent and model together', async () => {
+  const providers = [
+    { id: 'claude', name: 'Claude', models: [{ model: 'opus', displayName: 'Opus 5.6' }, { model: 'haiku', displayName: 'Haiku 5.5' }] },
+    { id: 'agy', name: 'Gemini', models: [{ model: 'neon-low', displayName: 'Neon (Low)' }, { model: 'neon-high', displayName: 'Neon (High)' }] },
+  ];
+  answer = (m, url) => (url === '/api/models' ? { providers } : undefined);
+  await openWith({ agents: ['claude', 'agy'], agent: 'claude', modellast: false, model: { claude: 'opus' }, effort: {}, workflow_agent: '', workflow_model: '' });
+  const open = async (id) => { el(id).click(); await tick(10); };
+  const row = (text) => document.querySelectorAll('#modelpop .mprowmain').find((b) => b.textContent.includes(text));
+  assert.match(el('#setworkflowmodel').textContent, /^Same \(Opus/);
+
+  await open('#setmodel');
+  assert.equal(el('#modeldlg').open, true);
+  assert.ok(row('Agent default') && row('Opus') && !row('Neon'), 'opens on the default agent');
+  assert.equal(document.querySelectorAll('dialog').find((d) => d.open), el('#modeldlg'), 'Android back closes the first open dialog: the picker, not Settings');
+  row('Haiku').click();
+  await tick(10);
+  assert.equal(el('#modeldlg').open, false);
+  assert.deepEqual(puts().at(-1), { agent: 'claude', modellast: false, model: { claude: 'haiku' } });
+  assert.match(el('#setmodel').textContent, /Haiku/);
+
+  await open('#setworkflowmodel');
+  document.querySelectorAll('#modelpop .mprailbtn').find((b) => b.getAttribute('aria-label') === 'Gemini').click();
+  document.querySelectorAll('#modelpop .mpeff').find((b) => b.textContent === 'H').click();
+  await tick(10);
+  assert.deepEqual(puts().at(-1), { workflow_agent: 'agy', workflow_model: 'neon-high' });
+  assert.equal(el('#setworkflowagent').value, 'agy');
+  assert.equal(S.prefs.model.agy, undefined, 'new chats keep their own model');
+
+  await open('#setworkflowmodel');
+  row('Same as new chats').click();
+  await tick(10);
+  assert.deepEqual(puts().at(-1), { workflow_agent: 'agy', workflow_model: '' });
+
+  await settings.saveSetting({ workflow_model: 'neon-high' });
+  el('#setworkflowagent').value = 'claude';
+  change(el('#setworkflowagent'));
+  await tick(10);
+  assert.deepEqual(puts().at(-1), { workflow_agent: 'claude', workflow_model: '' });
+  answer = () => undefined;
 });
 
 test('Logins: one list for the Deck; inline Log in targets missing host; the setup asks one host', async () => {
@@ -234,4 +296,91 @@ test('a settings reload that lands while a save is out keeps the value being sav
 test('Settings has no model level rows', async () => {
   await openWith({ agents: ['claude'], model_levels: { weak: { agent: 'claude', model: 'haiku' } } });
   assert.equal(document.querySelectorAll('#setform select').filter((x) => x.name.startsWith('level-')).length, 0);
+});
+
+test('the header keeps its name and colour while the answer briefly has no site writer', async () => {
+  await ready;
+  const site = (writer) => { answer = (m, url) => (url === '/api/hosts' ? TWO_HOSTS : url === '/api/site' ? { writer, role: 'follower' } : undefined); };
+  site('desk-node');
+  await settings.loadHosts();
+  assert.equal(el('#hostname').textContent, 'desktop');
+  answer = (m, url) => (url === '/api/hosts' ? TWO_HOSTS : { __status: 503 });
+  await settings.loadHosts();
+  assert.match(el('#setorder').textContent, /serves the site now/);
+  site(null);
+  await settings.loadHosts();
+  assert.equal(el('#hostname').textContent, 'desktop');
+  assert.doesNotMatch(el('#setorder').textContent, /serves the site now/);
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 11000;
+    await settings.loadHosts();
+    assert.equal(el('#hostname').textContent, 'cloud');
+  } finally { Date.now = now; }
+  answer = () => undefined;
+});
+
+test('a delayed settings write cannot overwrite the next choice', async () => {
+  await openWith({ chatjump: true });
+  let finish, stored = true;
+  const calls = [];
+  answer = async (m, url, fields) => {
+    if (m !== 'PUT' || url !== '/api/settings') return undefined;
+    calls.push(fields.chatjump);
+    if (calls.length === 1) await new Promise(resolve => { finish = resolve; });
+    stored = fields.chatjump;
+    return {};
+  };
+  const first = settings.saveSetting({ chatjump: false });
+  const second = settings.saveSetting({ chatjump: true });
+  await tick(15);
+  assert.deepEqual(calls, [false]);
+  assert.equal(el('#setform input[name=chatjump]').checked, true);
+  finish();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(stored, true);
+  answer = () => undefined;
+});
+
+test('a superseded retry does not run or become a rollback value', async () => {
+  await openWith({ pcui: 100 });
+  const calls = [];
+  answer = (m, url, fields) => {
+    if (m !== 'PUT' || url !== '/api/settings') return undefined;
+    calls.push(fields.pcui);
+    return { __status: calls.length === 1 ? 503 : 400, error: 'busy' };
+  };
+  const first = settings.saveSetting({ pcui: 110 });
+  const second = settings.saveSetting({ pcui: 125 });
+  assert.equal(S.prefs.pcui, 125);
+  await Promise.all([first, second, tick(800)]);
+  assert.deepEqual(calls, [110, 125]);
+  assert.equal(S.prefs.pcui, 100);
+  answer = () => undefined;
+});
+
+test('an unchanged host refresh keeps the same settings controls', async () => {
+  answer = (m, url) => (url === '/api/hosts' ? TWO_HOSTS : undefined);
+  await settings.loadHosts();
+  const row = el('#setorder').firstChild;
+  await settings.loadHosts();
+  assert.equal(el('#setorder').firstChild, row);
+  answer = () => undefined;
+});
+
+test('an old preferences response cannot undo a newer UI text size', async () => {
+  const { loadPrefs } = await load('app/02-prefs.js');
+  let release;
+  answer = (m, url) => {
+    if (m !== 'GET' || url !== '/api/settings') return undefined;
+    if (release) return { pcuitext: 125 };
+    return new Promise(resolve => { release = resolve; });
+  };
+  const old = loadPrefs();
+  await loadPrefs();
+  release({ pcuitext: 90 });
+  await old;
+  assert.equal(S.prefs.pcuitext, 125);
+  answer = () => undefined;
 });

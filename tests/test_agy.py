@@ -1,14 +1,18 @@
+import contextlib
 import io
 import json
+import sqlite3
 
 import pytest
 
-from deck import agents, buttons, config
+from deck.agents import agent_catalog, agent_context, agent_launch, agent_programs
 from deck.bridge.adapter import Quiz
 from deck.bridge.agy import Agy
 from deck.bridge.bridge import Bridge, edited_path
 from deck.bridge.protocol import Abort, Answer, Menu, Say
 from deck.bridge.util import resolve
+from deck.core import config
+from deck.features import buttons
 
 REAL_SPAWN = Agy.spawn
 
@@ -237,6 +241,38 @@ def test_orchestrator_planner_executor_split_controls_and_cli_dir(agy, tmp_path,
     a.slash_planner("reset")
     a.slash_executor("reset")
     assert not a.orch_planner and not a.orch_executor and a._cli_dir_args() == []
+
+
+def test_orchestrator_names_the_preset_models_when_none_are_picked(agy, tmp_path, monkeypatch):
+    monkeypatch.setattr(Agy, "APP_DATA", property(lambda _self: tmp_path))
+    (tmp_path / "conversations").mkdir()
+
+    def add(sid, idx, label):
+        with contextlib.closing(sqlite3.connect(tmp_path / "conversations" / f"{sid}.db")) as db, db:
+            db.execute("create table if not exists gen_metadata (idx integer primary key, data blob)")
+            db.execute("insert into gen_metadata values (?, ?)",
+                       (idx, b"x" * 200 + b"\xaa\x01" + bytes([len(label)]) + label.encode()))
+
+    def parts():
+        agy.bar()
+        return [e for e in events(agy) if e["t"] == "status"][-1]["parts"]
+
+    ready_session(agy, model="gemini-pro-orchestrator-neon", effort="")
+    assert "plan: Neon (Default)" in parts() and not any(p.startswith("exec:") for p in parts())
+    add("session-1", 1, "Orchestrator (Neon)")
+    assert not any(p.startswith("exec:") for p in parts())
+    add("session-1", 2, "Gemini Helium (Orchestrator)")
+    assert "exec: Helium (Default)" in parts()
+
+    agy.session_id = "session-2"
+    assert "exec: Helium (Default)" in parts(), "a new session shows the last executor seen"
+    add("session-2", 1, "Gemini 4 Hydrogen (Orchestrator)")
+    assert "exec: Hydrogen (Default)" in parts()
+    agy.session_id = "session-3"
+    assert "exec: Helium (Default)" in parts(), "an old session does not replace the remembered executor"
+
+    agy.orch_executor = "gemini-4-carbon-low"
+    assert "exec: gemini-4-carbon-low" in parts()
 
 
 def test_update_steps_emits_checklist_events_not_raw_tool_calls(agy):
@@ -527,12 +563,12 @@ def test_default_install_found_without_updated_path(tmp_path, monkeypatch, windo
     monkeypatch.setattr(config, "WINDOWS", windows)
     monkeypatch.setattr(config, "HOME", tmp_path)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    monkeypatch.setattr(agents.shutil, "which", lambda _: None)
+    monkeypatch.setattr(agent_programs.shutil, "which", lambda _: None)
     binary = tmp_path / "local/agy/bin/agy.exe" if windows else tmp_path / ".local/bin/agy"
-    assert not agents.find_binary("agy")
+    assert not agent_programs.find_binary("agy")
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"")
-    assert agents.find_binary("agy") == str(binary)
+    assert agent_programs.find_binary("agy") == str(binary)
     assert resolve("agy") == [str(binary)]
 
 
@@ -540,11 +576,11 @@ def test_agy_key_launches_chat_with_deck_context_and_supports_xhigh(tmp_path, mo
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "NOTES", tmp_path / "notes")
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
-    monkeypatch.setattr(agents, "deck_context", lambda *_: "Deck context")
-    assert "xhigh" in agents.SPECS["agy"].efforts and "max" in agents.SPECS["agy"].efforts
+    monkeypatch.setattr(agent_context, "deck_context", lambda *_: "Deck context")
+    assert "xhigh" in agent_catalog.SPECS["agy"].efforts and "max" in agent_catalog.SPECS["agy"].efforts
     key = buttons.clean_button({"label": "Antigravity", "type": "agy", "text": "Hello"})
     key.update(chat=True, session="agy-test", model="gemini-4-neon-high", effort="xhigh")
-    argv = agents.build_argv(key)
+    argv = agent_launch.build_argv(key)
     assert "agy" in argv and "--deck-context" in argv
     assert "gemini-4-neon-xhigh" in argv
     assert (tmp_path / "agy-test-context.md").read_text(encoding="utf-8").strip() == "Deck context"
@@ -559,7 +595,7 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
             "description": "Models within this group: Gemini 4 Neon, Orchestrator (Neon), Orchestrator (Argon)",
             "buckets": [
                 {"window": "weekly", "remaining_fraction": 0.27},
-                {"window": "5h", "remaining_fraction": 0.78},
+                {"window": "5h", "remaining_fraction": 0.78, "reset_time": "2026-12-25T03:45:50Z"},
             ],
         },
         {
@@ -571,8 +607,8 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
             ],
         },
     ]
-    assert agy_mod._format_usage_chips("gemini-4-neon", groups) == ["5h 22% used", "wk 73% used"]
-    assert agy_mod._format_usage_chips("orchestrator-neon", groups) == ["5h 22% used", "wk 73% used"]
+    assert agy_mod._format_usage_chips("gemini-4-neon", groups) == ["5h 22% used, resets 2026-12-25T03:45Z", "wk 73% used"]
+    assert agy_mod._format_usage_chips("orchestrator-neon", groups) == ["5h 22% used, resets 2026-12-25T03:45Z", "wk 73% used"]
     assert agy_mod._format_usage_chips("claude-opus-5-5", groups) == ["5h 0% used", "wk 10% used"]
 
     monkeypatch.setattr(Agy, "spawn", lambda self: None)
@@ -601,7 +637,7 @@ def test_agy_usage_matches_orchestrator_formats_used_and_shares_cache(tmp_path, 
     a1 = Agy(b1, ["--model", "orchestrator-neon"], False, str(tmp_path))
     a1.usage()
     assert len(calls) == 1
-    assert a1.limits == ["5h 22% used", "wk 73% used"]
+    assert a1.limits == ["5h 22% used, resets 2026-12-25T03:45Z", "wk 73% used"]
 
     b2 = Bridge(str(tmp_path), "agy-u2")
     a2 = Agy(b2, ["--model", "claude-opus-5-5"], False, str(tmp_path))

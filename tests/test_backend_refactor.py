@@ -4,9 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from deck import board, bridges, buttons, config, git, sessions, shelf, store
+from deck.agents import bridges
 from deck.api import terminal as terminal_api
 from deck.bridge.bridge import Bridge
+from deck.core import bundled, config, store
+from deck.features import buttons, git, open_sessions, shelf, tmux
+
+board = bundled.get("board").load("server")
 
 
 def test_corrupt_store_raises_instead_of_wiping_items_or_shelf_files(tmp_path, monkeypatch):
@@ -62,8 +66,8 @@ def test_path_cache_tracks_stat_signature_and_bounds_entries(tmp_path):
 
 
 def test_boot_id_is_cached_and_tmux_capture_pane_skips_unchanged_activity(monkeypatch):
-    b1 = sessions.boot_id()
-    b2 = sessions.boot_id()
+    b1 = open_sessions.boot_id()
+    b2 = open_sessions.boot_id()
     assert b1 == b2
 
     calls: list[tuple[str, ...]] = []
@@ -72,12 +76,12 @@ def test_boot_id_is_cached_and_tmux_capture_pane_skips_unchanged_activity(monkey
         calls.append(args)
         return subprocess.CompletedProcess(["tmux", *args], 0, "hello line\n", "")
 
-    monkeypatch.setattr(sessions, "tmux", fake_tmux)
-    sessions._tmux_pane_cache.clear()
-    assert sessions._capture_tmux_pane("deck-s1", 100, "0", "") == ["hello line"]
-    assert sessions._capture_tmux_pane("deck-s1", 100, "0", "") == ["hello line"]
+    monkeypatch.setattr(tmux, "run", fake_tmux)
+    tmux._pane_cache.clear()
+    assert tmux.pane_lines("deck-s1", 100, "0", "") == ["hello line"]
+    assert tmux.pane_lines("deck-s1", 100, "0", "") == ["hello line"]
     assert len(calls) == 1
-    assert sessions._capture_tmux_pane("deck-s1", 101, "0", "") == ["hello line"]
+    assert tmux.pane_lines("deck-s1", 101, "0", "") == ["hello line"]
     assert len(calls) == 2
 
 
@@ -91,7 +95,7 @@ def test_git_discard_aborts_when_ls_files_fails_instead_of_unlinking_tracked_fil
                    check=True, capture_output=True)
     tracked.write_text("x = 2\n", encoding="utf-8")
 
-    orig_run = git._run_git
+    orig_run = git.run_git
 
     def fail_ls_files(cwd: Path, args: list[str], **kw):
         if args and args[0] == "ls-files":
@@ -100,7 +104,7 @@ def test_git_discard_aborts_when_ls_files_fails_instead_of_unlinking_tracked_fil
             return subprocess.CompletedProcess(["git", *args], 128, "", "index locked")
         return orig_run(cwd, args, **kw)
 
-    monkeypatch.setattr(git, "_run_git", fail_ls_files)
+    monkeypatch.setattr(git, "run_git", fail_ls_files)
     with pytest.raises(RuntimeError, match="index locked"):
         git.discard(str(tmp_path), ["important.py"])
     assert tracked.is_file() and tracked.read_text(encoding="utf-8") == "x = 2\n"

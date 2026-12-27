@@ -13,7 +13,7 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/pad-dark.png">
-    <img src="docs/img/pad.png" alt="A phone with the tab column open over a chat: the Scripts section and each PC's sessions" width="260">
+    <img src="docs/img/pad.png" alt="A phone with the session column open over a chat: each PC's sessions, with Hosts and Scripts below" width="260">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/terminal-dark.png">
@@ -23,7 +23,7 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/desktop-dark.png">
-  <img src="docs/img/desktop.png" alt="Deck on a PC: the tab column with sessions and scripts, a Claude chat, and the shelf">
+  <img src="docs/img/desktop.png" alt="Deck on a PC: the session column beside a Claude chat, with Split chat and Skills collapsed on the right">
 </picture>
 
 ## What it does
@@ -33,13 +33,14 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
   OpenCode, Pi, Gemini (`agy`, Google's Antigravity CLI, command-line interface), and generic ACP (Agent Client
   Protocol) agents.
 - **Sessions that survive.** Close the phone, lose signal or restart Deck; the agent keeps going and the chat is
-  there when you come back. Closed chats wait in a Trash for 30 days.
+  there when you come back. Closed chats can be restored for 30 days, and closing
+  never deletes a chat's files.
 - **Code and Git beside the chat.** Edit project files on any host in Code view (CodeMirror 6), inspect changes in the
   **Files | Git** sidebar with an editable inline diff, stage/commit/pull/push/open PRs (pull requests), and optionally
   start sessions in Git worktrees or take automatic per-turn Git checkpoints.
 - **All your PCs in one list.** Add hosts in your machine notes `inventory.toml` and their sessions share one tab
   column, with no main host. Move a chat to another PC mid-conversation.
-- **A board for every agent.** Agents post notes, links, lists and status cards to one shared filterable card grid
+- **A board for every agent.** A plugin that comes with Deck, in `plugins/board`. Agents post notes, links, lists and status cards to one shared filterable card grid
   (opens beside Chat on a PC, full-screen on a phone); each project keeps one status card that every session updates.
 - **Terminals too.** A shell with a key row (Esc, Tab, arrows, ^C) and swipe scrollback.
 - **A shelf beside the chat.** Save replies, pin pages, add documents, and browse or edit shared skills; read them in
@@ -103,6 +104,7 @@ Off or hidden until you set them up.
 | Multi-host tab list | Several PCs in one Deck, chats that move between them |
 | Phone alerts | A notification ([ntfy](https://ntfy.sh)) when an agent finishes or asks you something |
 | Tailscale access | Reach Deck from any browser on your tailnet |
+| Custom interfaces | Ask an agent to change Deck's look, buttons, tabs or commands, then switch between versions in Settings → Appearance → Interface ([guide](docs/custom-ui.md)) |
 | Scripts | One-tap keys for commands and saved prompts, with optional input fields and file downloads |
 | Skip permissions (YOLO, "you only live once") | Agents run commands without asking; off by default |
 | Agents can see sessions | Agents read and message your other sessions |

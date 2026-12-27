@@ -40,7 +40,7 @@ ___ deck contains no advertising SDKs, no analytics or telemetry SDKs, and no cr
 
 You control all data stored by the app:
 
-- Remove individual hosts from the app's host list (**Settings → General → More → Hosts**).
+- Remove a saved machine outside your Deck in the app under **Settings → General → More → Pair with another Deck**.
 - Revoke a paired phone from any Deck host under **Settings → General → More → Devices**.
 - Delete all local app data, saved hosts, and WebView cookies at any time by clearing the app's storage in Android Settings or uninstalling the app.
 

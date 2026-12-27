@@ -7,8 +7,10 @@ import types
 import pytest
 from aiohttp import web
 
-from deck import config, server, site
+from deck import server
 from deck.api import transcribe as stt_api
+from deck.core import config
+from deck.hosts import site
 
 
 def _free_port() -> int:

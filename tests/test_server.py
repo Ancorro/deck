@@ -1,12 +1,16 @@
 import asyncio
 import json
+import os
 import sys
 
 import pytest
 
-from deck import buttons, config, screen, server, sessions, settings
-from deck.api import access
-from deck.api import host as host_api
+from deck import server
+from deck.api import assets, identity
+from deck.api import screen as screen_api
+from deck.core import config
+from deck.features import buttons, screen, sessions
+from deck.hosts import host_list
 
 
 @pytest.fixture
@@ -30,7 +34,7 @@ async def test_unknown_host_rejected(client):
 
 
 async def test_peer_vnc_is_websocket_only_and_other_paths_stay_closed(client, monkeypatch):
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "desk", "url": "https://desk.example", "current": False}]})
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "desk", "url": "https://desk.example", "current": False}]})
     assert (await client.get("/peer/desk/vnc/websockify")).status == 404
     assert (await client.get("/peer/desk/static/app/14-start.js")).status == 404
 
@@ -41,8 +45,8 @@ async def test_screen_over_iroh_shows_only_when_deck_serves_the_bridge(client, m
     assert (await (await client.get("/api/screen")).json())["enabled"] is False
     vnc.write_text('{"password": "p", "path": "/vnc/websockify"}')
     assert (await (await client.get("/api/screen")).json())["enabled"] is True
-    monkeypatch.setattr(access, "via_tunnel", lambda r: True)
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "via_tunnel", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
     assert (await (await client.get("/api/screen")).json())["enabled"] is False
     vnc.write_text('{"password": "p", "path": "/vnc/websockify", "bridge": "127.0.0.1:6080"}')
     assert (await (await client.get("/api/screen")).json())["enabled"] is True
@@ -50,7 +54,7 @@ async def test_screen_over_iroh_shows_only_when_deck_serves_the_bridge(client, m
 
 
 async def test_hosts_carry_this_hosts_iroh_key(client, monkeypatch, tmp_path):
-    from deck import links
+    from deck.hosts import links
     inv = tmp_path / "inventory.toml"
     inv.write_text('[hosts.desk]\ndeck_url = "https://desk.example"\n')
     monkeypatch.setattr(config, "INVENTORY", str(inv))
@@ -80,7 +84,7 @@ async def test_a_run_passes_each_field_as_its_own_argument(client, monkeypatch):
 async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatch):
     calls = []
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": action == "on"})
-    monkeypatch.setattr(screen, "PHONE_IDLE", -1)
+    monkeypatch.setattr(screen_api, "PHONE_IDLE", -1)
     app = client.server.app
     assert (await client.post("/api/screen/phone", json={"on": True, "w": 1080, "h": 1620})).status == 200
     assert app["phonestate"]["seen"] is not None
@@ -96,7 +100,7 @@ async def test_phone_screen_detaches_without_a_streaming_page(client, monkeypatc
     monkeypatch.setattr(screen, "phone_screen", lambda action="status", w=0, h=0: calls.append(action) or {"on": True})
     loop_app = {"phonestate": {"seen": None}}
     with pytest.raises(asyncio.CancelledError):
-        await screen.phone_idle_loop(loop_app)
+        await screen_api.phone_idle_loop(loop_app)
     assert calls[-1] == "off" and loop_app["phonestate"]["seen"] is None
 
 
@@ -104,55 +108,72 @@ async def test_stamp_names_the_device_behind_a_trusted_tailnet_address(monkeypat
     from aiohttp.test_utils import make_mocked_request
     monkeypatch.setenv("DECK_LOCAL_IPS", "100.1.1.1,100.2.2.2")
     monkeypatch.setattr(config, "HOST_NAME", "host-a")
-    monkeypatch.setattr(access, "via_tunnel", lambda r: False)
-    monkeypatch.setattr(access, "tailnet_device", lambda ip: {"100.1.1.1": "host-a", "100.2.2.2": "host-b"}.get(ip, ""))
+    monkeypatch.setattr(identity, "via_tunnel", lambda r: False)
+    monkeypatch.setattr(identity, "tailnet_device", lambda ip: {"100.1.1.1": "host-a", "100.2.2.2": "host-b"}.get(ip, ""))
 
     def req(**headers):
         r = make_mocked_request("POST", "/api/x", headers=headers)
         r._transport_peername = ("127.0.0.1", 5)
         monkeypatch.setattr(type(r), "remote", property(lambda self: "127.0.0.1"), raising=False)
         return r
-    assert await access.asender(req(**{"X-Forwarded-For": "100.2.2.2"}), "PC browser") == "host-b, PC browser"
-    assert await access.asender(req(**{"X-Forwarded-For": "100.1.1.1"}), "PC browser") == "this PC, PC browser"
-    assert await access.asender(req(), "PC browser") == "this PC, PC browser"
-    assert await access.asender(req(**{"X-Forwarded-For": "100.9.9.9"}), "PC browser") == "PC browser"
+    assert await identity.asender(req(**{"X-Forwarded-For": "100.2.2.2"}), "PC browser") == "host-b, PC browser"
+    assert await identity.asender(req(**{"X-Forwarded-For": "100.1.1.1"}), "PC browser") == "this PC, PC browser"
+    assert await identity.asender(req(), "PC browser") == "this PC, PC browser"
+    assert await identity.asender(req(**{"X-Forwarded-For": "100.9.9.9"}), "PC browser") == "PC browser"
+
+
+def test_copying_the_phone_app_in_does_not_reload_open_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr(assets, "STATIC", tmp_path)
+    monkeypatch.setattr(assets, "APP_PARTS", tmp_path / "app")
+    monkeypatch.setattr(assets, "PLUGIN_PAGES", {})
+
+    def version_with(name, mtime):
+        (tmp_path / name).write_bytes(b"x")
+        os.utime(tmp_path / name, (mtime, mtime))
+        monkeypatch.setattr(assets, "_assets", (0.0, ""))
+        return assets.assets_version()
+
+    assert version_with("style.css", 1000) == "1000"
+    assert version_with("deck.apk.part", 2000) == "1000"
+    assert version_with("deck.apk", 3000) == "1000"
+    assert version_with("style.css", 4000) == "4000"
 
 
 async def test_app_link_opens_the_apk_to_an_unpaired_browser_for_a_while(aiohttp_client, monkeypatch, tmp_path):
-    monkeypatch.setattr(access, "is_local", lambda r: False)
-    monkeypatch.setattr(access, "via_tunnel", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: False)
+    monkeypatch.setattr(identity, "via_tunnel", lambda r: True)
     apk = tmp_path / "static" / "deck.apk"
     apk.parent.mkdir()
     apk.write_bytes(b"apk")
-    monkeypatch.setattr(host_api, "STATIC", apk.parent)
+    monkeypatch.setattr(assets, "STATIC", apk.parent)
     client = await aiohttp_client(server.make_app())
     assert (await client.get("/static/deck.apk")).status == 401
     assert (await client.get("/static/DECK.APK")).status == 401
     assert (await client.get("/static/deck.apk?t=guess")).status == 401
     assert (await client.post("/api/app/link")).status == 401
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
     link = await (await client.post("/api/app/link")).json()
     assert link["url"].startswith("http://") and "/static/deck.apk?t=" in link["url"] and link["expires"] == 600
-    monkeypatch.setattr(access, "is_local", lambda r: False)
+    monkeypatch.setattr(identity, "is_local", lambda r: False)
     token = link["url"].split("?t=")[1]
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 200
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 200
-    assert token not in str(host_api._app_links)
-    for h in host_api._app_links:
-        host_api._app_links[h] = 0
+    assert token not in str(assets._app_links)
+    for h in assets._app_links:
+        assets._app_links[h] = 0
     assert (await client.get(f"/static/deck.apk?t={token}")).status == 401
-    assert not host_api._app_links
+    assert not assets._app_links
 
 
 async def test_vnc_server_stops_once_nobody_streams(monkeypatch):
     calls = []
     monkeypatch.setattr(screen, "vnc_bridge", lambda: "127.0.0.1:6080")
     monkeypatch.setattr(screen, "vnc_service", lambda state: calls.append(state) or True)
-    monkeypatch.setattr(screen, "VNC_IDLE", 0)
+    monkeypatch.setattr(screen_api, "VNC_IDLE", 0)
     real_sleep = asyncio.sleep
     monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
     app = {"vncstate": {"streams": 1, "idle": 0.0}}
-    loop = asyncio.ensure_future(screen.vnc_idle_loop(app))
+    loop = asyncio.ensure_future(screen_api.vnc_idle_loop(app))
     await real_sleep(0.01)
     assert calls == []
     app["vncstate"]["streams"] = 0

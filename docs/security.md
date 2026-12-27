@@ -15,6 +15,9 @@ Deck gives whoever gets in a shell on your computer. It listens on `127.0.0.1` b
 that made the code. The host stores only a hash of the device's secret. A paired device has full access until you remove
 it in Settings → General → More → Devices, so remove a lost phone there.
 
+**Site mirrors.** `/mirror` on the tunnel address opens this host's `tailscale serve` sites to paired devices, each at
+its own `http://s<port>.localhost` address. Removing a device ends its access. The sites themselves see a remote visitor.
+
 **`DECK_AUTH`.** `on` (default) requires pairing. `auto` is open until the first device is approved. `off` turns pairing
 off on port 8787. With `auto` or `off`, anyone who reaches port 8787 may get in. The tunnel always requires pairing.
 
@@ -31,6 +34,9 @@ Never point a proxy at port 8787: its requests can look like the host's own brow
 - Pi never asks for permission, whatever that setting is.
 - **Agents can see sessions** and the shelf's **Agents** box control what Deck offers to agents. They are not a security
   boundary: any process on the host can already reach Deck.
+
+- A custom interface's script runs in the Deck page with your access, so it can do anything you can do in Deck. Use only
+  ones you or your agents made, or have read.
 
 ## Outside services
 

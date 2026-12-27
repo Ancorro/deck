@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Time each Deck host's live answers from this machine; exit 1 when a host is over the limit.
+
+deploy/update-all runs it after an update. Each run is added to speed.jsonl in Deck's data folder.
+"""
+import json
+import os
+import statistics
+import sys
+import time
+import http.client
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from deck.core import auth, config
+from deck.hosts import host_list
+
+PORT = os.environ.get("DECK_PORT", "8787")
+PATHS = ("/api/site", "/api/settings", "/api/sessions/all")
+LIMIT_MS = int(os.environ.get("DECK_SPEED_LIMIT_MS", "500"))
+HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
+
+
+def median_ms(conn: http.client.HTTPConnection, path: str) -> int:
+    # Warm the connection as a browser does. Count request time separately from setup.
+    took = []
+    for _ in range(6):
+        t0 = time.perf_counter()
+        conn.request("GET", path, headers=HEADERS)
+        response = conn.getresponse()
+        response.read()
+        if response.status != 200:
+            raise ValueError(f"{path} returned {response.status}")
+        took.append((time.perf_counter() - t0) * 1000)
+    return round(statistics.median(took[1:]))
+
+
+def measure(h: dict) -> dict:
+    base = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
+    url = urllib.parse.urlsplit(base)
+    connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+    conn = connect(url.netloc, timeout=15)
+    try:
+        return {"host": h["name"], "ms": {p: median_ms(conn, url.path.rstrip("/") + p) for p in PATHS}}
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return {"host": h["name"], "error": str(e)}
+    finally:
+        conn.close()
+
+
+hosts = [h for h in host_list.hosts()["hosts"] if not h.get("temp")]
+with ThreadPoolExecutor(len(hosts) or 1) as pool:
+    rows = list(pool.map(measure, hosts))
+slow = False
+for row in rows:
+    over = "error" in row or max(row["ms"].values()) > LIMIT_MS
+    slow |= over
+    print(f"{row['host']}: {'SLOW' if over else 'ok'} " + (row.get("error") or ", ".join(f"{p} {ms} ms" for p, ms in row["ms"].items())))
+with (config.DATA / "speed.jsonl").open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"at": int(time.time()), "limit_ms": LIMIT_MS, "rows": rows}) + "\n")
+sys.exit(1 if slow else 0)

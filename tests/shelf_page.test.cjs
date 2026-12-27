@@ -226,7 +226,7 @@ test('on a phone, a tap outside the open shelf or on a popup decides whether it 
   menu.click();
   assert.equal(el('#shelf').classList.contains('shut'), false);
   menu.remove();
-  el('#boardcards').click();
+  el('#codepane').click();
   assert.equal(el('#shelf').classList.contains('shut'), true);
   window.localStorage.removeItem('deck-pc');
 });
@@ -298,52 +298,4 @@ test('the Skills shelf filters, drags a skill into the chat, and disables one fr
   assert.deepEqual(window.fetches.filter((f) => f.method === 'PUT' && f.url === '/api/settings').at(-1).body, { disabled_skills: ['reports'] });
   assert.deepEqual(all('#skillshelflist .skitem').map((x) => x.dataset.skill), ['zeta', 'reports']);
   S.chatView = chat.mainPane.view = null; S.attached = null; composer.useDraft(null);
-});
-
-test('a removed Board card stays removed while a stale host still lists it, and comes back when restored', async () => {
-  await ready;
-  const card1 = { id: 'b1', kind: 'note', title: 'One', text: 'x', at: 1 };
-  let list = [card1, { id: 'b2', kind: 'alert', title: 'Two', at: 2 }];
-  answer = (m, url) => (url === '/api/board' && m === 'GET' ? structuredClone(list) : undefined);
-  S.view = 'board';
-  await shelf.loadBoard(true);
-  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['b2', 'b1']);
-  assert.equal(el('#boardfilters [data-f="alert"]').textContent, 'Alerts 1');
-  el('#boardcards [data-id="b1"] .boardx').click();
-  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['b2']);
-  await tick(10);
-  assert.equal(asked('DELETE', /^\/api\/board\/b1$/).length, 1);
-  await shelf.loadBoard(true);
-  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['b2']);
-  assert.equal(el('#boardtrashn').textContent, '1');
-
-  list = [{ ...card1, deleted: 9 }, list[1]];
-  el('#boardtrash').click();
-  button(el('#boardbinlist'), 'Restore').click();
-  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['b2', 'b1']);
-  await tick(10);
-  assert.equal(asked('POST', /^\/api\/board\/b1\/restore$/).length, 1);
-  el('#boardbin').close();
-  S.view = 'term';
-});
-
-test('a new Board list card keeps its lines trimmed, without blank ones; a link sends its address', async () => {
-  await ready;
-  answer = () => undefined;
-  el('#boardadd').click();
-  el('#boardftype').querySelector('[data-k="list"]').click();
-  assert.equal(el('#boardfurl').hidden, true);
-  assert.equal(el('#boardftitle').placeholder, 'List name');
-  el('#boardftitle').value = 'Groceries';
-  el('#boardftext').value = ' milk \n\n eggs ';
-  el('#boardform').dispatchEvent(new Ev('submit'));
-  await tick(5);
-  assert.deepEqual(asked('POST', /^\/api\/board$/).at(-1).body, { kind: 'list', title: 'Groceries', text: 'milk\neggs' });
-  el('#boardadd').click();
-  assert.equal(el('#boardftitle').placeholder, 'List name');
-  el('#boardftype').querySelector('[data-k="link"]').click();
-  el('#boardfurl').value = ' https://example.com ';
-  el('#boardform').dispatchEvent(new Ev('submit'));
-  await tick(5);
-  assert.deepEqual(asked('POST', /^\/api\/board$/).at(-1).body, { kind: 'link', title: '', url: 'https://example.com' });
 });

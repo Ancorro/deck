@@ -81,6 +81,15 @@ public class MainActivity extends BridgeActivity {
         return uri.getScheme() + "://" + uri.getHost() + (std ? "" : ":" + port);
     }
 
+    private static String linkParam(Uri uri, String name) {
+        String v = uri.getQueryParameter(name);
+        if (v != null && !v.isEmpty()) return v;
+        String frag = uri.getEncodedFragment();
+        if (frag == null || frag.isEmpty()) return null;
+        v = Uri.parse("deck://link?" + frag).getQueryParameter(name);
+        return v == null || v.isEmpty() ? null : v;
+    }
+
     private static boolean isDeckHostLink(Uri uri) {
         String code = uri.getQueryParameter("pair");
         String frag = uri.getFragment();
@@ -112,11 +121,15 @@ public class MainActivity extends BridgeActivity {
             openInBrowser(uri);
             return;
         }
-        toList(originOf(uri), uri.getQueryParameter("pair"));
+        toList(uri);
     }
 
-    private void toList(String origin, String code) {
-        String url = "https://localhost/#open=" + Uri.encode(origin) + (code != null ? "&pair=" + Uri.encode(code) : "");
+    private void toList(Uri link) {
+        String code = linkParam(link, "pair"), key = linkParam(link, "iroh"), name = linkParam(link, "name");
+        String url = "https://localhost/#open=" + Uri.encode(originOf(link))
+            + (code != null ? "&pair=" + Uri.encode(code) : "")
+            + (key != null ? "&iroh=" + Uri.encode(key) : "")
+            + (name != null ? "&name=" + Uri.encode(name) : "");
         WebView web = getBridge().getWebView();
         web.post(() -> web.loadUrl(url));
     }
@@ -141,7 +154,7 @@ public class MainActivity extends BridgeActivity {
         if (host.equals("127.0.0.1") || host.equals("localhost")) return true;
         if (host.endsWith(".ts.net")) {
             if (isDeckHostLink(url)) {
-                toList(origin, url.getQueryParameter("pair"));
+                toList(url);
             } else {
                 openInBrowser(url);
             }

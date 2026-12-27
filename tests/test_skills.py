@@ -2,7 +2,8 @@ import os
 import subprocess
 import sys
 
-from deck import config, skills
+from deck.core import config
+from deck.features import skills
 
 
 def _skill(root, name):
@@ -141,7 +142,7 @@ def test_pull_falls_back_to_git_when_fleet_sync_absent(tmp_path, monkeypatch):
 
 
 def test_disabled_skills_filtered_and_unlinked(tmp_path, monkeypatch):
-    from deck import settings
+    from deck.core import settings
     data = tmp_path / "data"
     data.mkdir()
     src = tmp_path / "skills"
@@ -177,7 +178,7 @@ def test_site_restore_triggers_apply_disabled_when_settings_restored(tmp_path, m
     import json
     import tarfile
 
-    from deck import site
+    from deck.hosts import site
 
     data = tmp_path / "data"
     data.mkdir()

@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 import json
 import os
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from deck import auth, settings
+from deck.core import auth
+from deck.hosts import host_list
 
 PORT = os.environ.get("DECK_PORT", "8787")
 HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
-failed = False
-for h in settings.hosts()["hosts"]:
+failed = restarted = False
+for h in host_list.hosts()["hosts"]:
+    if h.get("temp"):
+        continue
     url = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
     try:
         req = urllib.request.Request(f"{url}/api/update", method="POST", headers=HEADERS)
         with urllib.request.urlopen(req, timeout=60) as r:
             res = json.load(r)
+        restarted |= bool(res["restarting"])
         what = f"{res['old']} -> {res['new']}, restarting" if res["restarting"] else f"up to date ({res['new']})"
         if installing := res.get("installing_acp"):
             what += f", installing {', '.join(installing)}"
@@ -26,4 +32,8 @@ for h in settings.hosts()["hosts"]:
         body = e.read().decode() if isinstance(e, urllib.error.HTTPError) else ""
         print(f"{h['name']}: FAILED {e} {body}".rstrip())
         failed = True
-sys.exit(1 if failed else 0)
+if restarted:
+    time.sleep(25)
+print("Speed after the update:", flush=True)
+speed = subprocess.run([sys.executable, str(Path(__file__).with_name("speed-check"))], check=False)
+sys.exit(1 if failed else speed.returncode)

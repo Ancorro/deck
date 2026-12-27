@@ -10,8 +10,8 @@ export PATH="$HOME/.local/bin:$PATH"
 is_wsl() { grep -qi microsoft /proc/version; }
 step() { printf '\n== %s\n' "$*"; }
 
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
-  || { echo "Deck needs Python 3.11 or newer (Ubuntu 24.04 or later)." >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null \
+  || { echo "Deck needs Python 3.12 or newer (Ubuntu 24.04 or later)." >&2; exit 1; }
 
 step "System packages (sudo)"
 sudo apt-get update -qq

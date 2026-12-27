@@ -88,7 +88,10 @@ later, 64-bit ARM), or open Deck in the phone's browser over Tailscale. Then [pa
 | `DECK_LOCAL_IPS` | none | This host's own Tailscale addresses, which skip pairing |
 | `DECK_PORT` | `8787` | Deck's port. The tunnel uses the next one. |
 | `DECK_NOTES` | `~/deck-notes` | Shared machine notes; `inventory.toml` there lists your hosts |
+| `DECK_TEMP` | off | `1` on a host that exists for a few hours. It never becomes the main copy or shares its logins. List it with `POST /api/temp-hosts` (`name`, `iroh`, `expires`, and optionally `until`, the latest time `POST /api/temp-hosts/NAME/extend` may reach) |
+| `DECK_TEMP_HOST_CMD` | none | Command that starts and deletes temporary hosts, for **Hosts** in the session column. Deck adds `up NAME --hours N [--keep]`, `resume NAME --hours N`, `stop NAME --force`, `down NAME --force`, `reap [NAME...]` (hourly, and after an end time: stop what is over), or `kept` (JSON list of stopped hosts: `name`, `usd_month`). `up` must list the host itself; `--keep` means a machine its provider cannot take back |
 | `DECK_SKILLS` | `~/.config/deck/skills` | Shared skills folder |
+| `DECK_BRAIN` | (off) | Second brain: a notes wiki with `CLAUDE.md` and `wiki/index.md`. Adds a Brain button beside Model that attaches a chat to it |
 | `DECK_NTFY` | none | ntfy topic address for phone alerts |
 | `DECK_TRANSCRIBE_URL` | none | Your speech-to-text service for the microphone button |
 | `DECK_ACP_CMD` | none | Command that starts another ACP (Agent Client Protocol) agent |

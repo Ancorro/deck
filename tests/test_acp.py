@@ -2,10 +2,11 @@ import json
 import sys
 from pathlib import Path
 
-from deck import agents, settings
+from deck.agents import agent_programs
 from deck.bridge.acp import Acp
 from deck.bridge.bridge import Bridge
 from deck.bridge.protocol import Abort, Answer, Say
+from deck.core import settings
 
 
 def _events(b: Bridge) -> list[dict]:
@@ -91,10 +92,10 @@ def test_acp_interactive_permission_card_and_binary_discovery(tmp_path, monkeypa
 
     monkeypatch.setattr(settings, "load_settings", dict)
     monkeypatch.delenv("DECK_ACP_CMD", raising=False)
-    assert agents.find_binary("acp") == ""
+    assert agent_programs.find_binary("acp") == ""
 
     monkeypatch.setattr(settings, "load_settings", lambda: {"acp_command": f'"{Path(sys.executable).as_posix()}" -c "pass"'})
-    assert Path(agents.find_binary("acp")).resolve() == Path(sys.executable).resolve()
+    assert Path(agent_programs.find_binary("acp")).resolve() == Path(sys.executable).resolve()
 
 
 def test_acp_slash_mode_clears_yolo_and_allow_all(tmp_path):
@@ -322,3 +323,178 @@ def test_acp_terminal_output_meta_and_air_elicitation_note(tmp_path):
     assert len(specs) == 1
     assert specs[0]["key"] == "choice" and specs[0]["other_key"] == "choice_note" and specs[0]["other"] is True
     b.out.close()
+
+
+def _claude_form(*questions):
+    """The form claude-agent-acp 0.119 sends for AskUserQuestion."""
+    props = {}
+    for i, (header, text, multi) in enumerate(questions):
+        opts = [{"const": n, "title": n, "description": f"about {n}"} for n in ("One", "Two")]
+        field = {"title": header, **({"description": text} if len(questions) > 1 else {})}
+        props[f"question_{i}"] = {**field, **({"type": "array", "items": {"anyOf": opts}} if multi
+                                              else {"type": "string", "oneOf": opts})}
+        props[f"question_{i}_custom"] = {"type": "string", "title": "Other", "description": "Type your own answer"}
+    message = questions[0][1] if len(questions) == 1 else "Please answer the following questions."
+    return {"mode": "form", "message": message, "requestedSchema": {"type": "object", "properties": props}}
+
+
+def test_claude_question_shows_its_text_and_option_details_as_one_card(tmp_path):
+    from deck.bridge.protocol import Answer
+
+    b = Bridge(str(tmp_path / "chat9"), "acp-ask")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V"], False, str(tmp_path))
+    sent = []
+    a.send = sent.append
+
+    def ask(rid, *questions):
+        a.event({"jsonrpc": "2.0", "id": rid, "method": "elicitation/create", "params": _claude_form(*questions)})
+
+    def card():
+        return [e for e in _events(b) if e.get("t") == "ask"][-1]
+
+    ask("q1", ("Header", "Which one?", False))
+    assert card()["title"] == "Which one?" and card()["options"] == ["One", "Two"]
+    assert card()["hints"] == ["about One", "about Two"] and card()["other"] is True
+    a.handle(Answer(card()["id"], "Two"))
+    assert sent[-1]["result"] == {"action": "accept", "content": {"question_0": "Two"}}
+
+    ask("q2", ("Header", "Which one?", False))
+    a.handle(Answer(card()["id"], {"other": "mine"}))
+    assert sent[-1]["result"] == {"action": "accept", "content": {"question_0_custom": "mine"}}
+
+    ask("q3", ("A", "First?", False), ("B", "Second?", True))
+    assert card()["title"] == "First? (1 of 2)"
+    a.handle(Answer(card()["id"], "One"))
+    assert card()["title"] == "Second? (2 of 2)" and card()["multi"] is True
+    a.handle(Answer(card()["id"], ["One", "Two", "extra"]))
+    assert sent[-1]["result"] == {"action": "accept", "content": {
+        "question_0": "One", "question_1": ["One", "Two"], "question_1_custom": "extra"}}
+
+    def answer_two(rid, first, second):
+        ask(rid, ("A", "First?", False), ("B", "Second?", False))
+        a.handle(Answer(card()["id"], first))
+        assert card()["title"] == "Second? (2 of 2)"
+        a.handle(Answer(card()["id"], second))
+        return sent[-1]["result"]
+
+    assert answer_two("q4", "One", None) == {"action": "accept", "content": {"question_0": "One"}}
+    assert answer_two("q5", None, "Two") == {"action": "accept", "content": {"question_1": "Two"}}
+    assert answer_two("q6", None, None) == {"action": "decline"}
+    b.out.close()
+
+
+def test_acp_model_sync_and_slash_model_when_agent_advertises_no_models(tmp_path):
+    b = Bridge(str(tmp_path / "chat8"), "acp-nomodels")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--model", "gemini-4-neon-medium"], False, str(tmp_path))
+    sent = []
+    a.send = sent.append
+
+    # session/new returns no availableModels and no model configOption: Deck must still send session/set_model.
+    a.session_ready({"sessionId": "s-empty"})
+    assert len(sent) == 1
+    assert sent[0]["method"] == "session/set_model"
+    assert sent[0]["params"] == {"sessionId": "s-empty", "modelId": "gemini-4-neon-medium"}
+    a.event({"jsonrpc": "2.0", "id": sent[0]["id"], "result": {}})
+    assert a.ready is True
+
+    # Bare /model still reports no selectable models.
+    a.slash_model("")
+    assert any(e.get("t") == "note" and "did not advertise selectable models" in e.get("text", "") for e in _events(b))
+
+    # Explicit /model <id> sends session/set_model directly even without advertised models.
+    a.slash_model("gemini-4-neon-high")
+    assert sent[-1]["method"] == "session/set_model"
+    assert sent[-1]["params"] == {"sessionId": "s-empty", "modelId": "gemini-4-neon-high"}
+    assert a.model == "gemini-4-neon-high"
+
+    # Rejected session/set_model reverts model and shows an error note.
+    a.event({"jsonrpc": "2.0", "id": sent[-1]["id"], "error": {"code": -32000, "message": "unknown model"}})
+    assert a.model == "gemini-4-neon-medium"
+    assert b.prefs["model"] == "gemini-4-neon-medium"
+    assert any(e.get("t") == "note" and e.get("err") and "unknown model" in e.get("text", "") for e in _events(b))
+
+    # Model configOption with empty currentValue still populates available_models.
+    a._apply_config_options([{
+        "id": "model",
+        "currentValue": "",
+        "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}],
+    }])
+    assert a.available_models == [("Gemini Neon", "gemini-4-neon")]
+    b.out.close()
+
+
+def test_acp_startup_model_rejection_reverts_and_notes(tmp_path):
+    b = Bridge(str(tmp_path / "chat9"), "acp-badmodel")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--model", "not-a-model"], False, str(tmp_path))
+    sent = []
+    a.send = sent.append
+    a.session_ready({"sessionId": "s-bad", "models": {"currentModelId": "real-model"}})
+    assert sent[0]["method"] == "session/set_model" and sent[0]["params"]["modelId"] == "not-a-model"
+    a.event({"jsonrpc": "2.0", "id": sent[0]["id"], "error": {"code": -32000, "message": "unknown model"}})
+    assert a.ready is True
+    assert a.model == "real-model"
+    assert any(e.get("t") == "note" and e.get("err") and "unknown model" in e.get("text", "") for e in _events(b))
+    b.out.close()
+
+
+def test_acp_persistent_suffix_and_model_before_effort_startup_sync(tmp_path):
+    assert Acp.split_model_effort("gpt-6.3-astra-persistent") == ("gpt-6.3-astra", "persistent")
+
+    # Switching from a model without persistent to gpt-6.3-astra must apply model first,
+    # then check the refreshed reasoning_effort options and apply persistent.
+    b = Bridge(str(tmp_path / "chat10"), "acp-persistent")
+    a = Acp(b, ["--acp-cmd", f"{sys.executable} -V", "--model", "gpt-6.3-astra-persistent"], False, str(tmp_path))
+    sent = []
+    a.send = sent.append
+    a.session_ready({
+        "sessionId": "s-codex",
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gpt-6.2-astra",
+             "options": [{"value": "gpt-6.2-astra", "name": "GPT-6.2-Astra"},
+                         {"value": "gpt-6.3-astra", "name": "GPT-6.3-Astra"}]},
+            {"id": "reasoning_effort", "category": "thought_level", "currentValue": "high",
+             "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "ultra"}]},
+        ],
+    })
+    assert len(sent) == 1
+    assert sent[0]["method"] == "session/set_config_option"
+    assert sent[0]["params"] == {"sessionId": "s-codex", "configId": "model", "value": "gpt-6.3-astra"}
+
+    a.event({"jsonrpc": "2.0", "id": sent[0]["id"], "result": {
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gpt-6.3-astra",
+             "options": [{"value": "gpt-6.2-astra"}, {"value": "gpt-6.3-astra"}]},
+            {"id": "reasoning_effort", "category": "thought_level", "currentValue": "high",
+             "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "ultra"}, {"value": "persistent"}]},
+        ],
+    }})
+    assert len(sent) == 2
+    assert sent[1]["method"] == "session/set_config_option"
+    assert sent[1]["params"] == {"sessionId": "s-codex", "configId": "reasoning_effort", "value": "persistent"}
+
+    a.event({"jsonrpc": "2.0", "id": sent[1]["id"], "result": {
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gpt-6.3-astra", "options": [{"value": "gpt-6.3-astra"}]},
+            {"id": "reasoning_effort", "category": "thought_level", "currentValue": "persistent",
+             "options": [{"value": "low"}, {"value": "persistent"}]},
+        ],
+    }})
+    assert a.ready is True and a.model == "gpt-6.3-astra" and a.effort == "persistent"
+    b.out.close()
+
+    # Unsupported effort on the chosen model is not sent and falls back to the model's current effort.
+    b2 = Bridge(str(tmp_path / "chat11"), "acp-unsup-effort")
+    a2 = Acp(b2, ["--acp-cmd", f"{sys.executable} -V", "--model", "gpt-6-luna", "--effort", "persistent"], False, str(tmp_path))
+    sent2 = []
+    a2.send = sent2.append
+    a2.session_ready({
+        "sessionId": "s-luna",
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gpt-6-luna", "options": [{"value": "gpt-6-luna"}]},
+            {"id": "reasoning_effort", "category": "thought_level", "currentValue": "medium",
+             "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "max"}]},
+        ],
+    })
+    assert sent2 == []
+    assert a2.ready is True and a2.effort == "medium"
+    b2.out.close()

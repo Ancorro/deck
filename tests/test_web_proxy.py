@@ -4,8 +4,10 @@ import socket
 
 import pytest
 
-from deck import config, server, site
+from deck import server
 from deck.api import web_proxy
+from deck.core import config
+from deck.hosts import site
 
 
 @pytest.fixture

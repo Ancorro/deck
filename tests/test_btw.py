@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from deck import config, sessions
+from deck.agents import bridges
 from deck.api import terminal as terminal_api
 from deck.bridge import adapter as adapter_mod
 from deck.bridge import agy as agy_mod
@@ -18,6 +18,8 @@ from deck.bridge.codex import Codex
 from deck.bridge.opencode import OpenCode
 from deck.bridge.pi import Pi
 from deck.bridge.protocol import BtwDismiss, Say
+from deck.core import config
+from deck.features import session_text
 
 
 def events(b):
@@ -125,7 +127,7 @@ def test_adapter_btw_runs_while_busy_without_user_record_or_chat_text_pollution(
     assert any(e["t"] == "btw_dismiss" and e["id"] == done_ev["id"] for e in events(bridge))
 
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path)
-    txt = sessions.chat_text("btw-test")
+    txt = session_text.chat_text("btw-test")
     assert "Main prompt" in txt and "Main reply" in txt
     assert "what config file?" not in txt and "Quick answer" not in txt
 
@@ -297,7 +299,7 @@ def test_acp_btw_uses_fork_when_advertised_and_errors_when_not(offline, bridge, 
 async def test_terminal_chat_forwards_btw_abort_and_dismiss(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path)
     sent_cmds = []
-    monkeypatch.setattr(sessions, "chat_command", lambda name, cmd: sent_cmds.append((name, cmd)))
+    monkeypatch.setattr(bridges, "chat_command", lambda name, cmd: sent_cmds.append((name, cmd)))
 
     class FakeMsg:
         def __init__(self, payload):

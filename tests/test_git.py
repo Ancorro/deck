@@ -4,7 +4,8 @@ from pathlib import Path
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from deck import git, server
+from deck import server
+from deck.features import git
 
 
 def _init_repo(path: Path) -> Path:
@@ -110,7 +111,7 @@ def test_phase3_create_worktree_and_phase4_checkpoints(tmp_path):
 async def test_git_api_routes(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path / "api-repo")
     (repo / "hello.txt").write_text("line 1\nchanged\n", encoding="utf-8")
-    monkeypatch.setattr("deck.sessions.list_sessions", list)
+    monkeypatch.setattr("deck.features.session_info.list_sessions", list)
     app = server.make_app()
     async with TestClient(TestServer(app)) as cli:
         r = await cli.get("/api/git/status", params={"root": str(repo)})

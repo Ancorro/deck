@@ -1,4 +1,4 @@
-from deck import alerts
+from deck.features import alerts
 
 
 def s(state, name="t1"):

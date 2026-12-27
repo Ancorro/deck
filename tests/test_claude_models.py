@@ -1,7 +1,7 @@
 import json
 import subprocess
 
-from deck import agents
+from deck.agents import agent_catalog, agent_models
 from deck.bridge.bridge import Bridge
 from deck.bridge.claude import Claude
 
@@ -12,12 +12,12 @@ def _answer(rows):
 
 
 def test_claude_models_label_aliases_with_live_version_and_add_other_versions(monkeypatch):
-    monkeypatch.setattr(agents.subprocess, "run", _answer([
+    monkeypatch.setattr(agent_models.subprocess, "run", _answer([
         {"value": "default", "resolvedModel": "claude-sonnet-5-6"},
         {"value": "opus", "resolvedModel": "claude-opus-5-6"},
         {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
     ]))
-    rows = agents.cli_models("claude", ["claude"])
+    rows = agent_models.cli_models("claude", ["claude"])
     by_id = {r["model"]: r["displayName"] for r in rows}
     assert rows[0] == {"model": "opus", "displayName": "Opus 5.6"}
     assert "default" not in by_id and "claude-opus-5-6" not in by_id
@@ -29,8 +29,8 @@ def test_claude_models_fall_back_when_the_cli_gives_no_answer(monkeypatch):
     def broken(*_a, **_k):
         raise OSError("no claude")
 
-    monkeypatch.setattr(agents.subprocess, "run", broken)
-    assert [r["model"] for r in agents.cli_models("claude", ["claude"])] == list(agents.CLAUDE_MODELS)
+    monkeypatch.setattr(agent_models.subprocess, "run", broken)
+    assert [r["model"] for r in agent_models.cli_models("claude", ["claude"])] == list(agent_catalog.CLAUDE_MODELS)
 
 
 def test_claude_slash_model_sends_unlisted_version_and_reverts_when_refused(tmp_path, monkeypatch):

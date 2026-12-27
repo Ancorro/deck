@@ -23,6 +23,7 @@ INFO_COMMANDS = {
 }
 RESET_WORDS = {"reset", "default", "clear", "none"}
 _GENERIC_MODEL_TOKENS = {"gemini", "claude", "gpt", "pro", "orchestrator", "low", "medium", "high", "xhigh", "max", "minimal"}
+PRESET_EXECUTOR_RE = re.compile(rb"\xaa\x01.([ -~]+) \(Orchestrator\)$", re.DOTALL)
 USAGE_TTL = 300.0
 USAGE_FETCH_LOCK = 90.0
 
@@ -58,7 +59,7 @@ def _format_usage_chips(model: str, groups: list[Json]) -> list[str]:
             except (TypeError, ValueError):
                 continue
             win = {"5h": "5h", "weekly": "wk"}.get(str(k.get("window") or ""), str(k.get("window") or ""))
-            chips.append(f"{tag}{win} {round(100 * (1.0 - frac))}% used")
+            chips.append(util.limit_chip(f"{tag}{win} {round(100 * (1.0 - frac))}% used", k.get("reset_time")))
     return chips
 
 
@@ -95,6 +96,8 @@ class Agy(Acp):
         self._usage_fetching = False
         self._bin_name = b.custom_bin or "agy"
         self._usage_cache = util.JsonCache(self.b.out_path.parent / ".agy-usage.json")
+        self._preset_cache = util.JsonCache(self.b.out_path.parent / ".agy-orchestrator.json")
+        self._preset_seen: tuple[str, int, str] = ("", 0, "")
         self.spawn()
 
     def _read_base_settings(self) -> Json:
@@ -233,7 +236,7 @@ class Agy(Acp):
         try:
             out = util.run_text([*util.resolve(self._bin_name), "models"], timeout=60)
             return [(n.strip() or mid.strip(), mid.strip())
-                    for mid, _, n in (line.partition("\t") for line in out.splitlines()) if mid.strip()]
+                    for mid, sep, n in (line.partition("\t") for line in out.splitlines()) if sep and mid.strip()]
         except (OSError, subprocess.TimeoutExpired) as e:
             self.b.note(f"Couldn't list agy's models: {e}", err=True)
             return []
@@ -287,6 +290,42 @@ class Agy(Acp):
     def _role_label(self, mid: str) -> str:
         name = next((n for n, m in self.model_variants if m == mid), mid)
         return re.sub(r"^(?:Gemini(?:\s+4)?|Claude)\s+", "", name).strip() or mid
+
+    def _preset_planner(self) -> str:
+        name = next((n for n, m in self.available_models if m == self.model), "")
+        hit = re.search(r"Orchestrator \((.+)\)$", name)
+        return hit[1] if hit else " ".join(_model_tokens(self.model)).title()
+
+    def _preset_executor(self) -> str:
+        """The preset's executor: agy names the model of each step only in its conversation database."""
+        sid, idx, name = self._preset_seen if self._preset_seen[0] == self.session_id else (self.session_id, 0, "")
+        resumed, before = idx == 0, name
+        if sid:
+            path = self.APP_DATA / "conversations" / f"{sid}.db"
+            try:
+                with contextlib.closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=0.2)) as db:
+                    for i, tail in db.execute(
+                            "select idx, substr(data, -80) from gen_metadata where idx >= ? order by idx", (idx,)):
+                        idx = int(i)
+                        if hit := PRESET_EXECUTOR_RE.search(tail or b""):
+                            name = hit[1].decode()
+            except sqlite3.Error:
+                pass
+            self._preset_seen = (sid, idx, name)
+        saved = self._preset_cache.load()
+        if name != before and self.is_orchestrator() and not (resumed and saved.get(self.model)):
+            self._preset_cache.save({**saved, self.model: name})
+        return self._role_label(name or str(saved.get(self.model) or ""))
+
+    def _role_parts(self) -> list[str]:
+        roles = (("plan", self.orch_planner, self._preset_planner), ("exec", self.orch_executor, self._preset_executor))
+        out: list[str] = []
+        for tag, chosen, preset in roles:
+            if chosen:
+                out.append(f"{tag}: {self._role_label(chosen)}")
+            elif name := preset():
+                out.append(f"{tag}: {name} (Default)")
+        return out
 
     def _resolve_role_effort(self, role: str, cur: str, effort: str, models: list[tuple[str, str]]) -> str:
         fam = EFFORT_SUFFIX_RE.sub(r"\1", cur) if cur and EFFORT_SUFFIX_RE.match(cur) else ""
@@ -356,8 +395,7 @@ class Agy(Acp):
             self.limits = _format_usage_chips(self.model, groups)
         parts = [self.model or "agy default"]
         if self.is_orchestrator():
-            parts.extend(p for p in (f"plan: {self._role_label(self.orch_planner)}" if self.orch_planner else "",
-                                     f"exec: {self._role_label(self.orch_executor)}" if self.orch_executor else "") if p)
+            parts.extend(self._role_parts())
         elif effort := (self.effort or self.split_model_effort(self.model)[1]):
             parts.append(effort)
         if self.ctx_size and self.ctx_used is not None:

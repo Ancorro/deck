@@ -401,3 +401,15 @@ test("FlowSpec workflows load from peers, match /flowspec and /workflow, and att
     type(msg(), "");
   }
 });
+
+test("main chat: text that answers an open question leaves no Sending bubble behind", async () => {
+  const { main } = await chats("home/deck-claude-9");
+  const card = document.createElement("div");
+  card.className = "cask";
+  card.append(document.createElement("button"));
+  main.box.append(card);
+  type(msg(), "my own answer");
+  submitMain();
+  assert.equal(main.socket.sent.at(-1).d, "my own answer");
+  assert.equal(main.box.querySelectorAll(".csending").length, 0);
+});

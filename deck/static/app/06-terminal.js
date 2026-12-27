@@ -2,7 +2,7 @@
 import {
   $, errText, fullName, h, isDraft, KEYS, listSessions, poll, S, shownTheme, termFont, toast, wide, wsPath,
 } from "./01-core.js";
-import { placeHarness, saveState, sessionKey, show } from "./02-prefs.js";
+import { placeHarness, saveState, sessionKey, setPane, show } from "./02-prefs.js";
 import { renderChips } from "./05-tabs.js";
 import { attachChat, chatShown, noteChats, parkChat, queueChatPayload, refreshBars, setChatShell, chatShell } from "./07-chat.js";
 import { useDraft } from "./09-composer.js";
@@ -15,6 +15,7 @@ function openSession(name) {
   if (S.attached !== name && !(S.chatView && S.chatNames.has(name))) detach();
   useDraft(name);
   S.attached = name;
+  if (!wide.matches && S.pane.k === "plugin") setPane({ k: "none" });
   show("term", false);
   attach(name);
 }
@@ -200,9 +201,8 @@ const VIA = viaName();
 function say(d, extra = null) {
   /** @type {OutMsg} */
   const payload = { t: "say", d, via: VIA, ...(extra || {}) };
-  if (sendOut(payload)) return true;
   if (S.chatView && !isDraft(S.chatView.name)) return queueChatPayload(S.chatView, payload);
-  return false;
+  return sendOut(payload);
 }
 if (wide.matches) {
   history.pushState({ deckBack: true }, "");

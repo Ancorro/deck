@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from deck import agents, buttons, config
+from deck.agents import agent_catalog, agent_context, agent_launch, agent_programs
 from deck.bridge import adapter as adapter_mod
 from deck.bridge import codex as codex_mod
 from deck.bridge import util
@@ -12,6 +12,8 @@ from deck.bridge.codex import Codex
 from deck.bridge.opencode import OpenCode
 from deck.bridge.pi import Pi
 from deck.bridge.protocol import Abort, Answer, Menu, Rename, Say
+from deck.core import config
+from deck.features import buttons
 
 
 def events(b):
@@ -44,6 +46,7 @@ def bridge(tmp_path):
 def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(util, "resolve", lambda cmd: [cmd])
     monkeypatch.setattr(codex_mod, "live_models", lambda args: None)
+    monkeypatch.setattr(codex_mod, "_newer_native_codex", lambda acp_argv: None)
     monkeypatch.setattr(adapter_mod.Adapter, "start", lambda self, argv, **kw: setattr(self, "p", Proc()) or
                         setattr(self, "argv_started", argv) or setattr(self, "env_started", kw.get("env")))
 
@@ -298,7 +301,7 @@ def test_live_codex_catalog_uses_current_account_and_skips_hidden(monkeypatch, t
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {
         "access_token": "test-token", "account_id": "test-account"}}))
-    monkeypatch.setattr(codex_mod.util, "resolve", lambda _: ["codex"])
+    monkeypatch.setattr(codex_mod, "chat_codex_argv", lambda: ["codex"])
     monkeypatch.setattr(codex_mod.subprocess, "run", lambda *a, **k: type("Result", (), {"stdout": "codex-cli 1.2.3"})())
     requests = []
     class Opener:
@@ -316,6 +319,53 @@ def test_live_codex_catalog_uses_current_account_and_skips_hidden(monkeypatch, t
     assert requests[0].get_header("Chatgpt-account-id") == "test-account"
     (tmp_path / "config.toml").write_text('model_provider = "custom"\n')
     assert codex_mod.live_models([]) is None and len(requests) == 1
+
+
+def test_codex_chats_run_newer_native_codex_not_the_copy_bundled_with_codex_acp(monkeypatch, tmp_path):
+    pkg = tmp_path / "lib" / "node_modules" / "@agentclientprotocol" / "codex-acp"
+    (pkg / "dist").mkdir(parents=True)
+    (pkg / "dist" / "index.js").write_text("", encoding="utf-8")
+    (pkg / "package.json").write_text('{"name": "@agentclientprotocol/codex-acp"}', encoding="utf-8")
+    bundled = pkg / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("", encoding="utf-8")
+    (bundled.parent.parent / "package.json").write_text('{"name": "@openai/codex", "version": "0.178.0"}', encoding="utf-8")
+    native = tmp_path / "bin" / "codex"
+    native.parent.mkdir()
+    native.write_text("", encoding="utf-8")
+    entry = str(pkg / "dist" / "index.js")
+    versions = {str(native): "codex-cli 0.180.0\n"}
+    monkeypatch.setattr(codex_mod.util, "resolve", lambda cmd: ["node", entry])
+    monkeypatch.setattr(codex_mod.util, "run_text", lambda argv, **kw: versions[argv[0]])
+    monkeypatch.setattr(agent_programs, "find_binary", lambda cmd: str(native) if cmd == "codex" else "")
+    monkeypatch.setattr(codex_mod.Path, "home", classmethod(lambda cls: tmp_path / "nohome"))
+    monkeypatch.delenv("CODEX_PATH", raising=False)
+    envs = []
+    monkeypatch.setattr(codex_mod.Codex, "start", lambda self, argv, *, env=None: envs.append(env))
+
+    def run(sid):
+        b = Bridge(str(tmp_path), sid)
+        codex_mod.Codex(b, [], False, str(tmp_path))
+        b.out.close()
+        return envs[-1]
+
+    # No overrides, custom bin or mode: env used to be None, so codex-acp ran its own 0.178.0.
+    assert run("cx-newer")["CODEX_PATH"] == str(native)
+    assert codex_mod.chat_codex_argv() == [str(native)]
+    # A declared minimumCodexVersion higher than native blocks overriding CODEX_PATH.
+    (pkg / "package.json").write_text('{"name": "@agentclientprotocol/codex-acp", "minimumCodexVersion": "0.181.0"}',
+                                      encoding="utf-8")
+    assert run("cx-below-min") is None
+    (pkg / "package.json").write_text('{"name": "@agentclientprotocol/codex-acp", "minimumCodexVersion": "0.166.0"}',
+                                      encoding="utf-8")
+    assert run("cx-above-min")["CODEX_PATH"] == str(native)
+    versions[str(native)] = "codex-cli 0.178.0\n"
+    assert run("cx-same") is None
+    assert codex_mod.chat_codex_argv()[-1] == str(bundled)
+    versions[str(native)] = "codex-cli 0.180.0\n"
+    monkeypatch.setenv("CODEX_PATH", "/custom/codex")
+    assert run("cx-explicit") is None
+    assert codex_mod.chat_codex_argv() == ["/custom/codex"]
 
 
 @pytest.fixture
@@ -481,17 +531,17 @@ def test_menu_request_with_no_command_answers_empty(any_adapter):
 def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "CHAT_DIR", tmp_path / "chat")
-    monkeypatch.setattr(agents, "deck_context", lambda *_: "Deck context")
+    monkeypatch.setattr(agent_context, "deck_context", lambda *_: "Deck context")
 
 
-@pytest.mark.parametrize("kind", agents.AGENTS)
+@pytest.mark.parametrize("kind", agent_catalog.AGENTS)
 def test_every_agent_starts_as_a_chat_with_context_and_yolo(launch, tmp_path, kind):
     key = buttons.clean_button({"label": kind, "type": kind, "text": "Hello"})
     key.update(chat=True, session=f"{kind}-1", yolo=True)
-    argv = agents.build_argv(key)
+    argv = agent_launch.build_argv(key)
     args = argv[argv.index("--") + 1:]
-    assert argv[argv.index(str(agents.CHAT_BRIDGE)) + 1] == kind and "Hello" in argv
-    for flag in agents.SPECS[kind].yolo:
+    assert argv[argv.index(str(agent_launch.CHAT_BRIDGE)) + 1] == kind and "Hello" in argv
+    for flag in agent_catalog.SPECS[kind].yolo:
         assert flag in args
     expect = {"claude": "--deck-context", "pi": "--append-system-prompt", "codex": "--deck-context",
               "agy": "--deck-context"}.get(kind)
@@ -507,12 +557,12 @@ def test_every_agent_starts_as_a_chat_with_context_and_yolo(launch, tmp_path, ki
         assert (tmp_path / name).read_text(encoding="utf-8").startswith("Deck context")
 
 
-@pytest.mark.parametrize("kind", [k for k in agents.AGENTS if agents.SPECS[k].efforts])
+@pytest.mark.parametrize("kind", [k for k in agent_catalog.AGENTS if agent_catalog.SPECS[k].efforts])
 def test_effort_setting_reaches_the_agent(launch, kind, monkeypatch):
-    monkeypatch.setattr(agents, "effort_args", lambda k, *_: agents.SPECS[k].effort_args("high") if k == kind else [])
+    monkeypatch.setattr(agent_launch, "effort_args", lambda k, *_: agent_catalog.SPECS[k].effort_args("high") if k == kind else [])
     key = buttons.clean_button({"label": kind, "type": kind, "text": "x"})
     key.update(chat=True, session="e")
-    assert agents.SPECS[kind].effort_args("high")[-1] in agents.build_argv(key)
+    assert agent_catalog.SPECS[kind].effort_args("high")[-1] in agent_launch.build_argv(key)
 
 
 @pytest.mark.parametrize("cls,default,expected", [

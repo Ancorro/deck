@@ -1,0 +1,573 @@
+import asyncio
+import io
+import json
+import os
+import tarfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import aiohttp
+
+from ..core import auth, bundled, changes, config, settings, store
+from . import host_list
+
+SiteRole = Literal["writer", "follower"]
+POLL = 2
+MISSES = 5
+WHOLE = ("settings.json", "buttons.json", "shelf.json", "devices.json", "recent.json", "auth-profiles.json",
+         "temp-hosts.json", "linked-hosts.json", *(name for b in bundled.found() for name in b.sync))
+DIRS = ("shelf-files", "custom-ui")
+MAX_RESTORE_BYTES = 128 * 1024 * 1024
+
+_state: dict[str, Any] = {
+    "role": "follower", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {},
+    "caught_up": False, "synced_from": "", "handover_fails": 0,
+}
+_lock = threading.RLock()
+_seen: dict[str, tuple[int, int]] = {}
+_dirty: set[str] = set()
+_deleted: set[str] = set()
+_sent: dict[str, int] = {}
+_push_backoff: dict[str, tuple[int, float]] = {}
+_snap_cache: tuple[int, bytes] | None = None
+_wake_loop: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+
+def _rev_path() -> Path:
+    return config.DATA / "site-rev.json"
+
+
+def _load_rev() -> int:
+    data = store.read_json(_rev_path(), {})
+    try:
+        return max(0, int(cast(dict[str, Any], data).get("rev") or 0)) if isinstance(data, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _save_rev(r: int) -> None:
+    store.write_json(_rev_path(), {"rev": r}, indent=None, trailing_newline=False)
+
+
+def nodes(hosts_list: list[dict[str, Any]] | None = None) -> list[str]:
+    src = host_list.hosts()["hosts"] if hosts_list is None else hosts_list
+    names = [str(h["name"]) for h in src]
+    if config.HOST_NAME not in names:
+        names.append(config.HOST_NAME)
+    return names
+
+
+def order(hosts_list: list[dict[str, Any]] | None = None, saved: dict[str, Any] | None = None) -> list[str]:
+    s = settings.load_settings() if saved is None else saved
+    names = nodes(hosts_list)
+    raw_order = cast(list[Any], s.get("order") or [])
+    chosen = [str(n) for n in raw_order if n in names]
+    full = chosen + [n for n in names if n not in chosen]
+    src = host_list.hosts()["hosts"] if hosts_list is None else hosts_list
+    temp: set[str] = {str(h["name"]) for h in src if h.get("temp")} | ({config.HOST_NAME} if config.TEMP else set())
+    return [n for n in full if n not in temp] + [n for n in full if n in temp]
+
+
+def above(name: str = "") -> list[str]:
+    o = order()
+    me = name or config.HOST_NAME
+    return o[:o.index(me)] if me in o else o
+
+
+def role() -> SiteRole:
+    return "writer" if _state["role"] == "writer" else "follower"
+
+
+def rev() -> int:
+    return int(_state["rev"])
+
+
+def host_of(name: str, hosts_list: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    src = host_list.hosts()["hosts"] if hosts_list is None else hosts_list
+    return next((h for h in src if h["name"] == name), None)
+
+
+def writer(hosts_list: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    src = host_list.hosts()["hosts"] if hosts_list is None else hosts_list
+    if role() == "writer":
+        return host_of(config.HOST_NAME, src)
+    for n in above():
+        seen = _state["last_seen"].get(n)
+        if seen and seen.get("role") == "writer" and time.time() - seen["at"] < POLL * MISSES:
+            return host_of(n, src)
+    return None
+
+
+def status(hosts_list: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    src = host_list.hosts()["hosts"] if hosts_list is None else hosts_list
+    saved = settings.load_settings()
+    return {
+        "role": role(), "rev": rev(), "since": _state["since"], "order": order(src, saved),
+        "writer": (writer(src) or {}).get("name"),
+        "ready": role() == "writer" or bool(_state.get("caught_up")),
+        "saved": bool(saved.get("order")),
+    }
+
+
+def adopt_order(got: dict[str, Any]) -> bool:
+    if settings.load_settings().get("order") or not (got.get("role") == "writer" and got.get("saved") and got.get("order")):
+        return False
+    settings.save_settings({"order": got["order"]})
+    print(f"site: took the node order from the writer: {', '.join(got['order'])}", flush=True)
+    return True
+
+
+def _shared(rel: str) -> bool:
+    p = rel.replace("\\", "/")
+    return p in WHOLE if "/" not in p else p.split("/", 1)[0] in DIRS
+
+
+def bump(rel: str = "") -> int:
+    global _snap_cache
+    with _lock:
+        nxt = max(_load_rev(), rev()) + 1
+        _state["rev"] = nxt
+        _snap_cache = None
+        if rel and _shared(rel):
+            norm = rel.replace("\\", "/")
+            _dirty.add(norm)
+            _deleted.discard(norm)
+        _save_rev(nxt)
+        return nxt
+
+
+def note_write(rel: str) -> int:
+    p_rel = rel.replace("\\", "/")
+    with _lock:
+        if _state["role"] != "writer" or not _shared(p_rel):
+            return rev()
+        try:
+            st = (config.DATA / p_rel).stat()
+            _seen[p_rel] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            pass
+        nxt = bump(p_rel)
+        if _wake_loop is not None:
+            try:
+                _wake_loop[0].call_soon_threadsafe(_wake_loop[1].set)
+            except RuntimeError:
+                pass
+        return nxt
+
+
+def _merge_settings(data: bytes, p: Path) -> bytes:
+    raw_mine = store.read_json(p, {})
+    mine: dict[str, Any] = cast(dict[str, Any], raw_mine) if isinstance(raw_mine, dict) else {}
+    try:
+        parsed = json.loads(data.decode("utf-8") or "{}")
+    except ValueError:
+        parsed = {}
+    theirs: dict[str, Any] = cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
+    merged = {**{k: v for k, v in theirs.items() if k not in settings.PER_HOST},
+              **{k: mine[k] for k in settings.PER_HOST if k in mine}}
+    if not merged.get("order") and mine.get("order"):
+        merged["order"] = mine["order"]
+    return (json.dumps(merged, indent=2) + "\n").encode("utf-8")
+
+
+def _dir_files() -> list[tuple[str, Path]]:
+    out: list[tuple[str, Path]] = []
+    for d in DIRS:
+        base = config.DATA / d
+        if base.exists():
+            out.extend((p.relative_to(config.DATA).as_posix(), p) for p in sorted(base.rglob("*"))
+                       if p.is_file() and not p.name.endswith((".sitetmp", ".tmp")))
+    return out
+
+
+def _files() -> list[tuple[str, Path]]:
+    return [(rel, config.DATA / rel) for rel in WHOLE] + _dir_files()
+
+
+def scan(first: bool = False) -> int:
+    with _lock:
+        changed = 0
+        present: set[str] = set()
+        for rel, p in _files():
+            try:
+                st = p.stat()
+            except FileNotFoundError:
+                continue
+            if st.st_size == 0 and rel in WHOLE:
+                continue
+            present.add(rel)
+            cur, old = (st.st_size, st.st_mtime_ns), _seen.get(rel)
+            _seen[rel] = cur
+            _deleted.discard(rel)
+            if not first and old != cur:
+                changed += 1
+                _dirty.add(rel)
+        for gone in [rel for rel in list(_seen) if rel not in present]:
+            _seen.pop(gone, None)
+            if not first and gone.split("/", 1)[0] in DIRS:
+                changed += 1
+                _deleted.add(gone)
+        if changed and not first:
+            bump()
+        return changed
+
+
+def _add_bytes(tar: tarfile.TarFile, name: str, raw: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(raw)
+    tar.addfile(info, io.BytesIO(raw))
+
+
+def snapshot() -> bytes:
+    global _snap_cache
+    with _lock:
+        cur_rev = rev()
+        if _snap_cache is not None and _snap_cache[0] == cur_rev:
+            return _snap_cache[1]
+        buf = io.BytesIO()
+        files: list[str] = []
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for rel, p in _files():
+                if p.is_file():
+                    try:
+                        tar.add(str(p), arcname=rel)
+                        files.append(rel)
+                    except OSError:
+                        continue
+            _add_bytes(tar, "rev.txt", str(cur_rev).encode("utf-8"))
+            _add_bytes(tar, "manifest.json", json.dumps({"rev": cur_rev, "files": files}).encode("utf-8"))
+        out = buf.getvalue()
+        _snap_cache = (cur_rev, out)
+        return out
+
+
+_CONTROL = ("rev.txt", "manifest.json", "deletions.json")
+
+
+def _read_tar(body: bytes) -> tuple[dict[str, bytes], list[tuple[str, bytes]]]:
+    control: dict[str, bytes] = {}
+    staged: list[tuple[str, bytes]] = []
+    remaining = MAX_RESTORE_BYTES
+    with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            rel = m.name.replace("\\", "/")
+            if rel not in _CONTROL and not (m.isfile() and _shared(rel) and store.safe_join(config.DATA, rel) is not None
+                                            and not rel.endswith((".tmp", ".sitetmp"))):
+                continue
+            f = tar.extractfile(m)
+            data = f.read(remaining + 1) if f is not None else b""
+            if len(data) > remaining:
+                raise ValueError("snapshot exceeds max size")
+            remaining -= len(data)
+            if rel in _CONTROL:
+                control[rel] = data
+            else:
+                staged.append((rel, data))
+    return control, staged
+
+
+def _json_list(data: bytes | None) -> list[str] | None:
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data else None
+    except ValueError:
+        return None
+    if isinstance(parsed, dict):
+        parsed = cast(dict[str, Any], parsed).get("files")
+    return [str(x).replace("\\", "/") for x in cast(list[Any], parsed)] if isinstance(parsed, list) else None
+
+
+def _apply_staged(staged: list[tuple[str, bytes]]) -> set[str]:
+    written: set[str] = set()
+    for rel, data in staged:
+        p = config.DATA / rel
+        if rel == "settings.json":
+            if not data.strip():
+                continue
+            data = _merge_settings(data, p)
+        store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
+        written.add(rel)
+        _deleted.discard(rel)
+        try:
+            st = p.stat()
+            _seen[rel] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            pass
+    return written
+
+
+def restore(body: bytes) -> int:
+    global _snap_cache
+    with _lock:
+        control, staged = _read_tar(body)
+        n = int((control.get("rev.txt") or b"0").decode("utf-8").strip() or 0)
+        manifest = _json_list(control.get("manifest.json"))
+        written = _apply_staged(staged)
+        keep = set(manifest) if manifest is not None else written
+        for rel, p in _dir_files():
+            if rel not in keep:
+                p.unlink(missing_ok=True)
+                _seen.pop(rel, None)
+        _state["rev"], _state["caught_up"], _snap_cache = n, True, None
+        persisted = max(_load_rev(), n)
+        if persisted > 0 or _rev_path().exists():
+            _save_rev(persisted)
+        changes.synced(written)
+        return n
+
+
+def become_writer() -> None:
+    global _snap_cache
+    with _lock:
+        if _state["role"] == "writer" or config.TEMP:
+            return
+        _state["role"], _state["since"] = "writer", time.time()
+        _state["caught_up"], _state["handover_fails"] = True, 0
+        _dirty.clear()
+        _deleted.clear()
+        _sent.clear()
+        _push_backoff.clear()
+        _snap_cache = None
+        if rev() < _load_rev():
+            _state["rev"] = _load_rev()
+    print(f"site: {config.HOST_NAME} serves the site now (rev {rev()})", flush=True)
+
+
+def become_follower(of: str) -> None:
+    changed = False
+    with _lock:
+        if _state["role"] != "follower" or _state.get("of") != of:
+            _state["role"], _state["since"], _state["of"] = "follower", time.time(), of
+            _state["caught_up"], _state["synced_from"] = False, ""
+            changed = True
+    if changed:
+        print(f"site: {config.HOST_NAME} follows {of}", flush=True)
+
+
+async def _poll(http: Any, name: str) -> dict[str, Any] | None:
+    h = await asyncio.to_thread(host_of, name)
+    if not h or not h.get("url"):
+        return None
+    try:
+        async with http.get(host_list.peer_url(h, "/api/site/role"), headers=auth.host_headers(),
+                            allow_redirects=False,
+                            timeout=aiohttp.ClientTimeout(total=POLL * 0.9, sock_connect=1.5)) as r:
+            if r.status == 200:
+                return cast(dict[str, Any], await r.json())
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return None
+    return None
+
+
+async def _pull(http: Any, h: dict[str, Any] | None, got: dict[str, Any]) -> None:
+    if not h or not h.get("url"):
+        return
+    remote_rev, writer_name = int(got.get("rev", 0)), str(h["name"])
+    if _state.get("caught_up") and _state.get("synced_from") == writer_name and rev() == remote_rev:
+        return
+    async with http.get(host_list.peer_url(h, "/api/site/snapshot"), headers=auth.host_headers(),
+                        allow_redirects=False,
+                        timeout=aiohttp.ClientTimeout(total=600, sock_connect=3)) as s:
+        if s.status != 200:
+            return
+        body = await s.read()
+    await asyncio.to_thread(restore, body)
+    _state["synced_from"] = writer_name
+
+
+async def pull_now(http: Any) -> bool:
+    w = writer()
+    if not w or w.get("current") or not w.get("url") or not auth.host_key():
+        return False
+    try:
+        async with http.get(
+            host_list.peer_url(w, "/api/site/snapshot"),
+            headers=auth.host_headers(),
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=10, sock_connect=3),
+        ) as s:
+            if s.status != 200:
+                return False
+            body = await s.read()
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return False
+    await asyncio.to_thread(restore, body)
+    _state["synced_from"] = str(w["name"])
+    return True
+
+
+async def _push(http: Any) -> None:
+    cur, now = rev(), time.time()
+    peers = [h for h in host_list.peers() if _sent.get(h["name"], -1) != cur
+             and _push_backoff.get(h["name"], (0, 0.0))[1] <= now]
+    if not peers:
+        return
+    body = await asyncio.to_thread(snapshot)
+
+    async def one(h: dict[str, Any]) -> None:
+        name = str(h["name"])
+        try:
+            async with http.post(host_list.peer_url(h, "/api/site/snapshot"), data=body, headers=auth.host_headers(),
+                                 allow_redirects=False,
+                                 timeout=aiohttp.ClientTimeout(total=60, sock_connect=2)) as r:
+                if r.status == 200:
+                    _sent[name] = cur
+                    _push_backoff.pop(name, None)
+                    return
+                if r.status == 409:
+                    _sent.pop(name, None)
+                    _push_backoff[name] = (1, time.time() + 1.0)
+                    print(f"site: snapshot to {name} rejected (409)", flush=True)
+                    return
+        except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+            pass
+        fails = _push_backoff.get(name, (0, 0.0))[0] + 1
+        _push_backoff[name] = (fails, time.time() + min(30.0, 2.0 * (2 ** (fails - 1))))
+
+    await asyncio.gather(*(one(h) for h in peers))
+
+
+def pack_handover() -> bytes | None:
+    since = float(_state["since"]) - 1.0
+    with _lock:
+        files: list[tuple[str, bytes]] = []
+        for rel, p in _files():
+            if not p.is_file():
+                continue
+            try:
+                if rel in _dirty or p.stat().st_mtime >= since:
+                    data = p.read_bytes()
+                    if rel in WHOLE and not data:
+                        continue
+                    files.append((rel, data))
+            except OSError:
+                continue
+        deletions = sorted(_deleted)
+        if not files and not deletions:
+            return None
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for rel, data in files:
+                _add_bytes(tar, rel, data)
+            if deletions:
+                _add_bytes(tar, "deletions.json", json.dumps(deletions).encode("utf-8"))
+        return buf.getvalue()
+
+
+async def _handover(http: Any, h: dict[str, Any] | None) -> bool:
+    if not h or not h.get("url"):
+        return True
+    body = await asyncio.to_thread(pack_handover)
+    if body is None:
+        return True
+    try:
+        async with http.post(host_list.peer_url(h, "/api/site/replay"), data=body,
+                             headers={**auth.host_headers(), "Content-Type": "application/gzip"},
+                             allow_redirects=False,
+                             timeout=aiohttp.ClientTimeout(total=120, sock_connect=3)) as r:
+            await r.read()
+            if r.status == 200:
+                return True
+            print(f"site: handover returned HTTP {r.status}", flush=True)
+            return False
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        print("site: handover failed; retrying before stepping down", flush=True)
+        return False
+
+
+def replay_tar(body: bytes) -> int:
+    with _lock:
+        control, staged = _read_tar(body)
+        deletions = _json_list(control.get("deletions.json")) or []
+        written = _apply_staged(staged)
+        n = len(written)
+        for rel in deletions:
+            if rel.split("/", 1)[0] in DIRS and (p := store.safe_join(config.DATA, rel)) is not None:
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+                _seen.pop(rel, None)
+                _deleted.add(rel)
+                n += 1
+        if n:
+            bump()
+        changes.synced(written)
+        return n
+
+
+async def _step_down(http: Any, ready_above: str, target: dict[str, Any] | None) -> bool:
+    if role() != "writer":
+        return True
+    await asyncio.to_thread(scan)
+    if await _handover(http, target):
+        return True
+    fails = int(_state.get("handover_fails", 0))
+    if fails < 5:
+        _state["handover_fails"] = fails + 1
+        return False
+    if backup := await asyncio.to_thread(pack_handover):
+        await asyncio.to_thread(store.write_bytes, config.DATA / f"handover-backup-{int(time.time())}.tar.gz", backup)
+    print(f"site: handover to {ready_above} failed {fails} times; backed up changes and stepping down", flush=True)
+    return True
+
+
+async def tick(http: Any) -> None:
+    if not (await asyncio.to_thread(settings.load_settings)).get("order"):
+        for n in [n for n in await asyncio.to_thread(order) if n != config.HOST_NAME]:
+            if (got := await _poll(http, n)) and await asyncio.to_thread(adopt_order, got):
+                break
+    above_nodes = await asyncio.to_thread(above)
+    polled = await asyncio.gather(*(_poll(http, n) for n in above_nodes))
+    ups: list[tuple[str, dict[str, Any]]] = []
+    for n, got in zip(above_nodes, polled):
+        if got:
+            _state["misses"][n] = 0
+            _state["last_seen"][n] = {**got, "at": time.time()}
+            ups.append((n, got))
+        else:
+            _state["misses"][n] = _state["misses"].get(n, 0) + 1
+    ready_above = next((n for n, got in ups if got.get("role") == "writer" and got.get("ready")), None)
+    if ready_above:
+        target = await asyncio.to_thread(host_of, ready_above)
+        if not await _step_down(http, ready_above, target):
+            return
+        _state["handover_fails"] = 0
+        become_follower(ready_above)
+        await _pull(http, target, next(g for n, g in ups if n == ready_above))
+    elif all(_state["misses"].get(n, 0) >= MISSES for n in above_nodes):
+        become_writer()
+    if role() == "writer":
+        await asyncio.to_thread(scan)
+        await _push(http)
+
+
+async def loop(app: Any) -> None:
+    global _wake_loop
+    _state["rev"] = _load_rev()
+    await asyncio.to_thread(scan, True)
+    if not above() or not auth.host_key():
+        become_writer()
+    ev = asyncio.Event()
+    _wake_loop = (asyncio.get_running_loop(), ev)
+    try:
+        await asyncio.sleep(3)
+        while True:
+            ev.clear()
+            try:
+                if auth.host_key():
+                    await tick(app["peer_http"])
+                else:
+                    become_writer()
+            except (OSError, aiohttp.ClientError, TimeoutError, ValueError, RuntimeError, tarfile.TarError,
+                    KeyError, TypeError) as e:
+                print(f"site: {e!r}", flush=True)
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=POLL)
+            except TimeoutError:
+                pass
+    finally:
+        if _wake_loop and _wake_loop[1] is ev:
+            _wake_loop = None
+
+
+changes.on_saved(note_write)

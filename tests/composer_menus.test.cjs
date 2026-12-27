@@ -242,7 +242,7 @@ test("model picker defaults to Recently used, shows note or current model, and B
   p.closeMenu();
 });
 
-test("model picker records recent picks, deduplicates grouped variants, orders newest-first, and caps display at 5", async () => {
+test("model picker records recent picks, deduplicates grouped variants, orders newest-first, and shows them all", async () => {
   const p0 = await boot();
   delete p0.S.prefs.recent_models;
   localStorage.removeItem("deck-recent-models");
@@ -276,14 +276,14 @@ test("model picker records recent picks, deduplicates grouped variants, orders n
   await pickFromAll("Claude", "Sonnet 4.5", "L");
 
   const stored = JSON.parse(localStorage.getItem("deck-recent-models"));
-  assert.equal(stored.length, 7, "stores all distinct picks up to 12");
+  assert.equal(stored.length, 7, "stores all distinct picks");
   assert.deepEqual(stored[0], { p: "claude", m: "claude-sonnet-4-5-low" });
   assert.equal(stored.filter((x) => x.p === "claude" && x.m.startsWith("claude-sonnet-4-5")).length, 1, "effort variants deduplicate");
 
   const reopened = await openModels("home/deck-claude-1");
   const recentNames = [...pop.querySelectorAll(".mprow .mpname")].map((el) => el.textContent);
-  assert.deepEqual(recentNames, ["Sonnet 4.5", "o4 Mini", "o3 Pro", "GPT-5 Mini", "GPT-5"], "caps Recent display at 5 newest-first");
-  assert.equal(pop.querySelectorAll(".mprow .mpprovtag").length, 5, "recent rows show provider tags");
+  assert.deepEqual(recentNames, ["Sonnet 4.5", "o4 Mini", "o3 Pro", "GPT-5 Mini", "GPT-5", "Haiku 4.5", "Opus 4.6"], "Recent shows every pick, newest first");
+  assert.equal(pop.querySelectorAll(".mprow .mpprovtag").length, 7, "recent rows show provider tags");
   const sonnetSaved = pop.querySelector('.mprow .mpeff.saved');
   assert.equal(sonnetSaved?.textContent, "L", "inactive recent row highlights saved effort variant");
 
@@ -337,7 +337,7 @@ test("composer status buttons split hyphenated effort, show orchestrator planner
   const { p, v } = await liveChat("home/deck-agy-status", "agy");
   v.orchestrator = false;
   p.mainPane.renderStatus({ t: "status", parts: ["gemini-4-neon-high", "Context 10% used"], mode: "yolo", ts: 1 });
-  assert.equal(key("/model").textContent, "Gemini 4 Neon");
+  assert.equal(key("/model").textContent, "Gemini Neon");
   assert.equal(key("/effort").textContent, "High");
 
   v.orchestrator = true;
@@ -348,14 +348,16 @@ test("composer status buttons split hyphenated effort, show orchestrator planner
     orchestrator: true,
     ts: 2,
   });
-  assert.equal(key("/model").textContent, "Orchestrator Neon");
+  assert.equal(key("/model").textContent, "Orchestrator (Neon)");
   assert.equal(key("/model").title, "Model: gemini-pro-orchestrator-neon");
   assert.equal(key("/planner").textContent, "Plan: Neon (High)");
   assert.equal(key("/executor").textContent, "Exec: Helium (Medium)");
 
   p.mainPane.renderStatus({ t: "status", parts: ["gemini-pro-orchestrator-neon"], mode: "yolo", orchestrator: true, ts: 3 });
-  assert.equal(key("/planner").textContent, "Plan: Default");
-  assert.equal(key("/executor").textContent, "Exec: Default");
+  assert.equal(key("/planner").textContent, "Plan: Neon (High, default)");
+  assert.equal(key("/executor").textContent, "Exec: Default", "a picked executor is not remembered as the preset's");
+  p.mainPane.renderStatus({ t: "status", parts: ["gemini-pro-orchestrator-neon", "plan: Neon (Default)", "exec: Helium (Default)"], mode: "yolo", orchestrator: true, ts: 4 });
+  assert.equal(key("/executor").textContent, "Exec: Helium (High, default)");
 
   p.S.prefs.model = { agy: "gemini-4-neon-medium" };
   p.S.prefs.effort = { agy: "low" };
@@ -363,13 +365,138 @@ test("composer status buttons split hyphenated effort, show orchestrator planner
   p.S.attached = draft.name;
   p.attachChat(draft.name);
   p.renderDraftStatus(draft.name);
-  assert.equal(key("/model").textContent, "Gemini 4 Neon");
+  assert.equal(key("/model").textContent, "Gemini Neon");
   assert.equal(key("/effort").textContent, "Medium");
 
   p.S.prefs.model = { agy: "gemini-pro-orchestrator-neon" };
   p.renderDraftStatus(draft.name);
-  assert.equal(key("/model").textContent, "Orchestrator Neon");
-  assert.equal(key("/planner").textContent, "Plan: Default");
-  assert.equal(key("/executor").textContent, "Exec: Default");
+  assert.equal(key("/model").textContent, "Orchestrator (Neon)");
+  assert.equal(key("/planner").textContent, "Plan: Neon (High, default)");
+  assert.equal(key("/executor").textContent, "Exec: Helium (High, default)", "a new chat names the executor last reported for the preset");
   p.dropDraft(draft.name);
+});
+
+test("the Brain button shows only where there is a second brain, and toggles that session", async () => {
+  const { p } = await liveChat("desk/deck-claude-7");
+  const btn = document.getElementById("brainbtn");
+  p.syncBrainButtons();
+  assert.equal(btn.hidden, true, "a host without a second brain sends no flag");
+  p.S.sessions[0].brain = false;
+  p.syncBrainButtons();
+  assert.equal(btn.hidden, false);
+  assert.equal(btn.getAttribute("aria-pressed"), "false");
+  const seen = [];
+  p.answers.push((m, url, body) => { seen.push({ m, url, body }); return { brain: true }; });
+  btn.click();
+  await tick(5);
+  assert.deepEqual(plain(seen), [{ m: "PUT", url: "/peer/desk/api/sessions/deck-claude-7/brain", body: { on: true } }]);
+  p.S.sessions = [{ name: "desk/deck-claude-7", host: "desk", type: "claude", label: "Claude", chat: true, brain: true, created: 1 }];
+  p.syncBrainButtons();
+  assert.equal(btn.getAttribute("aria-pressed"), "true");
+});
+
+test("a draft keeps the Brain choice and starts with it", async () => {
+  const { p } = await liveChat();
+  p.S.prefs.brain = true;
+  const d = p.createDraft();
+  p.S.attached = d.name;
+  p.attachChat(d.name);
+  p.syncBrainButtons();
+  const btn = document.getElementById("brainbtn");
+  assert.equal(btn.hidden, false);
+  btn.click();
+  await tick(5);
+  assert.equal(p.getDraft(d.name).brain, true);
+  const tabs = await load("app/05-tabs.js");
+  const seen = [];
+  p.answers.push((m, url, body) => { seen.push({ m, url, body }); return { session: "deck-claude-9" }; });
+  await tabs.materializeDraft(d.name, { text: "" });
+  assert.equal(plain(seen)[0].url, "/api/agent");
+  assert.equal(plain(seen)[0].body.brain, true);
+});
+
+test("model names follow one scheme whatever the agent calls them", async () => {
+  const { modelTitle } = await boot();
+  for (const [raw, want] of [
+    ["GPT-6.3-Astra", "GPT-6.3 Astra"], ["gpt-6.1-terra", "GPT-6.1 Terra"], ["opencode/gpt-5.1-codex-max", "GPT-5.1 Codex Max"],
+    ["openai/gpt-4o-2024-05-13", "GPT-4o 2024-05-13"], ["o4-mini", "o4 Mini"], ["Opus 5.6", "Opus 5.6"], ["opus", "Opus"],
+    ["opencode/claude-opus-5-6", "Opus 5.6"], ["claude-fable-5", "Fable 5"], ["claude-haiku-4-5-20251001", "Haiku 4.5 20251001"],
+    ["Claude Sonnet 5.5 (High)", "Sonnet 5.5 (High)"], ["gemini-4-neon", "Gemini Neon"], ["Gemini Neon (XHigh)", "Gemini Neon (XHigh)"],
+    ["gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"], ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"],
+    ["Orchestrator (Neon)", "Orchestrator (Neon)"], ["opencode/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"],
+    ["opencode/glm-5.3-fast", "GLM-5.3 Fast"], ["local/qwen3.8-27b-swift-uncensored", "Qwen3.8 27B Swift Uncensored"], ["qwen/qwen4-35b-a3b", "Qwen4 35B A3B"], ["", ""],
+  ]) assert.equal(modelTitle(raw), want, raw);
+});
+
+test("Recently used lists every stored model, not only five", async () => {
+  const p0 = await boot();
+  const models = Array.from({ length: 14 }, (_, i) => ({ model: `gpt-6-m${i}`, displayName: `GPT-6-M${i}` }));
+  p0.S.prefs.recent_models = models.map((m) => ({ p: "codex", m: m.model }));
+  const { p, pop } = await openModels("recenthost/deck-codex-1", [{ id: "codex", name: "Codex", models }], "", "codex");
+  assert.equal(pop.querySelectorAll(".mprow").length, 14);
+  assert.equal(pop.querySelector(".mpname").textContent, "GPT-6 M0");
+  p.closeMenu();
+  delete p.S.prefs.recent_models;
+});
+
+test("Codex draft effort menu offers the chosen model's catalog levels and displays ultra/persistent", async () => {
+  const codexProviders = [{
+    id: "codex", name: "Codex",
+    models: [
+      {
+        model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((e) => ({ reasoningEffort: e })),
+      },
+      {
+        model: "gpt-6-luna", displayName: "GPT-6-Luna",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"].map((e) => ({ reasoningEffort: e })),
+      },
+    ],
+  }];
+  const { p, pop } = await openModels("codexhost/deck-codex-seed", codexProviders, "", "codex");
+  p.closeMenu();
+
+  const draft = p.createDraft({ host: "codexhost", type: "codex" });
+  p.patchSession(draft.name, { model: "gpt-6.3-astra" });
+  p.S.attached = draft.name;
+  p.attachChat(draft.name);
+  p.renderDraftStatus(draft.name);
+
+  key("/effort").click();
+  await tick(5);
+  assert.deepEqual(
+    [...pop.querySelectorAll("button")].map((b) => b.textContent),
+    ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+  );
+  [...pop.querySelectorAll("button")].find((b) => b.textContent === "persistent").click();
+  assert.equal(p.getDraft(draft.name).effort, "persistent");
+  assert.equal(key("/effort").textContent, "Persistent");
+
+  // Switching draft model to gpt-6-luna clears unsupported persistent effort and narrows the menu.
+  key("/model").click();
+  await tick(5);
+  pop.querySelector('.mprailbtn[aria-label="Codex"]').click();
+  const lunaRow = [...pop.querySelectorAll(".mprow")].find((r) => r.querySelector(".mpname").textContent === "GPT-6 Luna");
+  lunaRow.querySelector(".mprowmain").click();
+  await tick(5);
+  assert.equal(p.getDraft(draft.name).model, "gpt-6-luna");
+  assert.equal(p.getDraft(draft.name).effort, "");
+  assert.equal(key("/effort").textContent, "Effort");
+
+  key("/effort").click();
+  await tick(5);
+  assert.deepEqual(
+    [...pop.querySelectorAll("button")].map((b) => b.textContent),
+    ["low", "medium", "high", "xhigh", "max"],
+  );
+  p.closeMenu();
+  p.dropDraft(draft.name);
+
+  // Live Codex status recognizes ultra and persistent on the Effort toolbar button.
+  const { v } = await liveChat("home/deck-codex-live", "codex");
+  p.mainPane.renderStatus({ t: "status", parts: ["gpt-6.3-astra", "persistent"], mode: "yolo", ts: 10 });
+  assert.equal(key("/effort").textContent, "Persistent");
+  p.mainPane.renderStatus({ t: "status", parts: ["gpt-6.2-astra", "ultra"], mode: "yolo", ts: 11 });
+  assert.equal(key("/effort").textContent, "Ultra");
+  assert.ok(v);
 });

@@ -34,11 +34,11 @@ def test_format_quota_pools_and_update_cache(tmp_path, monkeypatch):
     pools = [
         {"poolId": "credits", "meters": [{"meterId": "balance", "remaining": 0}]},
         {"poolId": "codex", "meters": [
-            {"meterId": "primary", "window": "PT5H", "usedPercent": 12.4},
+            {"meterId": "primary", "window": "PT5H", "usedPercent": 12.4, "resetsAt": "2026-12-25T06:00:00.000Z"},
             {"meterId": "secondary", "window": "P7D", "usedPercent": 31.2},
         ]},
     ]
-    assert acp_mod._format_quota_pools(pools) == ["5h 12% used", "wk 31% used"]
+    assert acp_mod._format_quota_pools(pools) == ["5h 12% used, resets 2026-12-25T06:00Z", "wk 31% used"]
 
     monkeypatch.setattr(Codex, "spawn", lambda self: None)
     b = Bridge(str(tmp_path), "cx-q")
@@ -50,7 +50,7 @@ def test_format_quota_pools_and_update_cache(tmp_path, monkeypatch):
 
     c.event({"jsonrpc": "2.0", "method": "quota/status_update", "params": {"pools": pools}})
     status = [e for e in _events(b) if e.get("t") == "status"][-1]
-    assert "5h 12% used" in status["parts"] and "wk 31% used" in status["parts"]
+    assert "5h 12% used, resets 2026-12-25T06:00Z" in status["parts"] and "wk 31% used" in status["parts"]
     assert (tmp_path / ".codex-limits.json").is_file()
 
     c.command(Rename("New Title"))
@@ -113,7 +113,7 @@ def test_codex_and_claude_goal_and_codex_config_override(tmp_path, monkeypatch):
 
     b1 = Bridge(str(tmp_path), "cx-goal")
     cx = Codex(b1, ["-c", 'sandbox_workspace_write.writable_roots=["/tmp/d"]'], False, str(tmp_path))
-    env = cx._spawn_env()
+    env = cx._spawn_env([])
     assert env is not None
     assert json.loads(env["CODEX_CONFIG"]) == {"sandbox_workspace_write": {"writable_roots": ["/tmp/d"]}}
     assert cx.args == []
@@ -249,3 +249,14 @@ def test_codex_air_goal_push_and_claude_transcript_goal_sync(tmp_path, monkeypat
     cl._after_turn()
     assert cl.goal == ""
     b2.out.close()
+
+
+def test_claude_sessions_carry_the_subagent_hook(tmp_path):
+    from deck.bridge.claude import SUBAGENT_CONTEXT, Claude
+
+    c = Claude.__new__(Claude)
+    c.instructions = ""
+    assert c._session_meta() == {}
+    c.instructions = "context"
+    hooks = c._session_meta()["_meta"]["claudeCode"]["options"]["settings"]["hooks"]["SubagentStart"]
+    assert hooks[0]["hooks"][0]["args"] == [str(SUBAGENT_CONTEXT)] and SUBAGENT_CONTEXT.is_file()

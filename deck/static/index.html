@@ -232,10 +232,10 @@
         <button data-view="code" id="codetab"><span class="tl">Code</span></button>
         <button data-view="web" id="webtab"><span class="tl">Web</span></button>
         <button data-view="screen" id="screentab" hidden><span class="tl">Stream</span></button>
-        <button data-view="board" class="on"><span class="tl">Board</span><span id="boardnew" class="boardnew" hidden></span></button>
       </nav>
       <div id="pulse" class="lcd" hidden><span id="pulsetext">LINK…</span></div>
       <span id="layouts" class="layouts"></span>
+      <div id="slot-header" class="uislot"></div>
       <button id="layoutbtn" class="paneltoggle" aria-label="Layouts" title="Layouts: save this one, or delete one"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
       <button id="togglebottom" class="paneltoggle" aria-pressed="true" aria-label="Show keys and message box" title="Keys and message box"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18"/></svg></button>
       <button id="bugbtn" class="bugbtn" aria-label="Report a bug" title="Report a bug: an agent fixes Deck and commits the fix"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="6" width="8" height="14" rx="4"/><path d="M12 10v10M9 6.5 7.5 4M15 6.5 16.5 4M8 11H4M20 11h-4M8 16H4.5M19.5 16H16"/></svg></button>
@@ -246,14 +246,17 @@
     <div class="termwrap">
       <aside id="padcol" class="shut">
         <button type="button" id="padhead" class="colhead" aria-label="Show or hide the session column"><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
+        <div id="slot-sidebar-top" class="uislot"></div>
         <div id="chips" hidden></div>
+        <div id="slot-sidebar-bottom" class="uislot"></div>
+        <div id="settemprow"><button type="button" id="settemp" class="tabtrashbtn" aria-label="Hosts" title="Manage, connect, and launch hosts" aria-haspopup="dialog" aria-controls="temphosts"><svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg><span class="ttlabel">Hosts</span><span id="hostscount" class="ttcount" hidden>0</span></button></div>
         <div id="padscripts" hidden><button type="button" id="scriptsbtn" class="tabtrashbtn scriptsbtn" aria-label="Scripts" title="Scripts"><svg class="ticon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span class="ttlabel">Scripts</span><span id="scriptscount" class="ttcount" hidden>0</span></button></div>
         <div id="tabtrash" hidden><button type="button" id="tabtrashbtn" class="tabtrashbtn" aria-label="Archive" title="Archived chats"></button></div>
       </aside>
       <div id="padgrip" class="colgrip" role="separator" aria-orientation="vertical" aria-label="Resize session sidebar" title="Drag to resize (double-click to reset)"></div>
       <section id="docpane" hidden>
         <div class="dochead">
-          <div id="doctabs"></div>
+          <div class="rv-strip"><div id="docother" class="rv-others rv-only"></div><div id="doctabs"></div></div>
           <button type="button" id="docreload" class="ghost small" hidden aria-label="Refresh" title="Refresh: show the document as saved now (an agent's edits)">↻</button>
           <button type="button" id="docsrc" class="ghost small" hidden>Source</button>
           <button type="button" id="docedit" class="ghost small" hidden title="Edit this text">Edit</button>
@@ -266,7 +269,7 @@
       </section>
       <section id="codepane" hidden>
         <div class="dochead">
-          <div id="codetabs"></div>
+          <div class="rv-strip"><div id="codetabs"></div><div id="codeother" class="rv-others rv-only"></div></div>
           <label id="codesend" class="ghost small" title="Tell the agent which files are open here, with your next message"><input type="checkbox" id="codesendon"> Tell agent</label>
           <button type="button" id="codediff" class="ghost small" aria-pressed="false" hidden title="Show editable Git diff for this file">Diff</button>
           <button type="button" id="codediffprev" class="ghost small" hidden aria-label="Previous change" title="Previous change">↑</button>
@@ -294,19 +297,23 @@
       <section id="pluginpane" hidden>
         <div class="dochead pluginhead">
           <div id="plugintitle" class="plugintitle"></div>
+          <button type="button" id="pluginwide" class="ghost small" aria-pressed="false" aria-label="Expand plugin" title="Expand plugin (hide chat)">⤢</button>
+          <a id="pluginout" class="ghost small" target="_blank" rel="noopener noreferrer" hidden title="Open in a browser tab" aria-label="Open in a browser tab">↗</a>
           <button type="button" id="pluginreload" class="ghost small" hidden aria-label="Reload plugin" title="Restart and reload plugin">↻</button>
           <button type="button" id="pluginstop" class="ghost small" hidden aria-label="Stop plugin" title="Stop plugin server">Stop</button>
         </div>
-        <div id="pluginbody"></div>
+        <div id="pluginbody"><div id="pluginmsg" class="pluginmsg" hidden></div></div>
       </section>
+      <section id="custompane" hidden></section>
+      <section id="pagepane" hidden></section>
       <section id="chat2pane" hidden>
         <div class="dochead chat2head">
           <button type="button" id="chat2titlebtn" class="chat2titlebtn" title="Switch right-pane chat" aria-label="Switch right-pane chat">
             <span id="chat2icon" class="chat2icon" aria-hidden="true"></span>
             <span id="chat2title" class="chat2title">Second chat</span>
           </button>
-          <button type="button" id="chat2swap" class="ghost small" title="Swap left and right chats" aria-label="Swap left and right chats">⇄</button>
-          <button type="button" id="chat2close" class="ghost small" title="Collapse second chat" aria-label="Collapse second chat">›</button>
+          <button type="button" id="chat2swap" class="paneicon" title="Swap left and right chats" aria-label="Swap left and right chats"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4L3 8l4 4M3 8h17M17 12l4 4-4 4M21 16H4"/></svg></button>
+          <button type="button" id="chat2close" class="paneicon" title="Collapse second chat" aria-label="Collapse second chat"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
         </div>
         <div id="chat2body" class="chat2body">
           <div id="chat2stack" class="chat2stack"></div>
@@ -339,6 +346,7 @@
               </span>
               <span class="mbr">
                 <button type="button" data-cmd="/model" class="chatonly">Model</button>
+                <button type="button" id="chat2brainbtn" class="chatonly brainbtn nobrain" aria-label="Second brain" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 0 0-5.8-.9A3.2 3.2 0 0 0 4 9.6a3.4 3.4 0 0 0 .8 5.6A3.4 3.4 0 0 0 12 18zM12 5a3 3 0 0 1 5.8-.9A3.2 3.2 0 0 1 20 9.6a3.4 3.4 0 0 1-.8 5.6A3.4 3.4 0 0 1 12 18z"/></svg><span class="mbtxt">Brain</span></button>
                 <button type="button" data-cmd="/planner" class="chatonly agyonly orchonly" hidden>Planner</button>
                 <button type="button" data-cmd="/executor" class="chatonly agyonly orchonly" hidden>Executor</button>
                 <button type="button" data-cmd="/effort" class="chatonly noorch">Effort</button>
@@ -374,6 +382,7 @@
         </div>
       </section>
       <div id="screengrip" role="separator" aria-orientation="horizontal" aria-label="Resize screen and chat" hidden></div>
+      <div id="slot-chat-top" class="uislot"></div>
       <div id="agentbar" class="agentbar" hidden></div>
       <div id="term"></div>
       <div class="keybar">
@@ -394,6 +403,7 @@
       <form id="say" class="composer">
         <div class="msgside"><button type="button" id="upbtn" class="chatonly" hidden aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><input type="file" id="upfile" hidden multiple><button type="button" id="mic" aria-label="Dictate" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg></button></div>
         <div class="msgfield">
+          <div id="slot-input-top" class="uislot"></div>
           <div class="msgpill">
             <div id="attach" hidden></div>
             <div class="msgrow">
@@ -406,8 +416,8 @@
           <div id="slashmenu" class="slashmenu" hidden role="listbox" aria-label="Slash commands, skills, and sessions"></div>
           <div id="msgmenu" class="msgmenu" hidden></div>
           <div id="msgbar" class="msgbar">
-            <span class="mbl"><button type="button" data-cmd="/resume" data-mb="resume">Resume</button><button type="button" id="folderbtn" data-mb="folder" data-mblabel="Folder" class="chatonly folderbtn" hidden aria-label="Choose project folder" title="Choose project folder">Folder</button></span>
-            <span class="mbr"><button type="button" data-cmd="/model" data-mb="model" class="chatonly" hidden>Model</button><button type="button" data-cmd="/planner" data-mb="planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" data-mb="executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/effort" data-mb="effort" class="chatonly noorch" hidden>Effort</button><button type="button" data-cmd="/mode" data-mb="mode" class="chatonly modeonly" hidden>Mode</button><button type="button" id="statusring" data-mb="statusring" data-mblabel="Usage" class="chatonly statusring" hidden aria-label="Context and usage" title="Context and usage"><svg class="sring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle class="sring-bg" cx="10" cy="10" r="7.5"/><circle class="sring-fg" cx="10" cy="10" r="7.5"/></svg></button></span>
+            <span class="mbl"><button type="button" data-cmd="/resume" data-mb="resume">Resume</button><button type="button" id="folderbtn" data-mb="folder" data-mblabel="Folder" class="chatonly folderbtn" hidden aria-label="Choose project folder" title="Choose project folder">Folder</button><span id="slot-input-buttons" class="uislot"></span></span>
+            <span class="mbr"><button type="button" data-cmd="/model" data-mb="model" class="chatonly" hidden>Model</button><button type="button" id="brainbtn" data-mb="brain" data-mblabel="Brain" class="chatonly brainbtn nobrain" aria-label="Second brain" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 0 0-5.8-.9A3.2 3.2 0 0 0 4 9.6a3.4 3.4 0 0 0 .8 5.6A3.4 3.4 0 0 0 12 18zM12 5a3 3 0 0 1 5.8-.9A3.2 3.2 0 0 1 20 9.6a3.4 3.4 0 0 1-.8 5.6A3.4 3.4 0 0 1 12 18z"/></svg><span class="mbtxt">Brain</span></button><button type="button" data-cmd="/planner" data-mb="planner" class="chatonly agyonly orchonly" hidden>Planner</button><button type="button" data-cmd="/executor" data-mb="executor" class="chatonly agyonly orchonly" hidden>Executor</button><button type="button" data-cmd="/effort" data-mb="effort" class="chatonly noorch" hidden>Effort</button><button type="button" data-cmd="/mode" data-mb="mode" class="chatonly modeonly" hidden>Mode</button><button type="button" id="statusring" data-mb="statusring" data-mblabel="Usage" class="chatonly statusring" hidden aria-label="Context and usage" title="Context and usage"><svg class="sring" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle class="sring-bg" cx="10" cy="10" r="7.5"/><circle class="sring-fg" cx="10" cy="10" r="7.5"/></svg></button></span>
           </div>
         </div>
         <button type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
@@ -417,6 +427,11 @@
       <div id="shelfgrip" class="colgrip" role="separator" aria-orientation="vertical" aria-label="Resize shelf sidebar" title="Drag to resize (double-click to reset)"></div>
       <aside id="shelf" class="shut" hidden>
         <button type="button" id="shelfhead" class="colhead" aria-label="Collapse or expand the shelf"><span class="shelflabel">Shelf</span><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
+        <div id="shelftreetabs" class="codetreetabs rv-only" role="tablist" aria-label="Review sidebar">
+          <button type="button" role="tab" id="shelftabfiles" aria-selected="false">Files</button>
+          <button type="button" role="tab" id="shelftabgit" aria-selected="false">Git</button>
+          <button type="button" role="tab" id="shelftabdeck" class="on" aria-selected="true">Deck files</button>
+        </div>
         <div id="shelfrow"><span class="shelfrowname">Shelf</span>
           <button type="button" id="shelfnote" class="ghost small" title="Write a new note">+ Note</button>
           <button type="button" id="shelffile" class="ghost small" title="Add a PDF or text file">+ File</button>
@@ -434,9 +449,10 @@
           <button type="button" id="codetreereload" class="ghost small" aria-label="Read again" title="Read the folder again">↻</button>
           <button type="button" id="codetreesession" class="ghost small" aria-label="The session's folder" title="Back to the open session's folder">⌂</button>
         </form>
-        <div class="codetreetabs" role="tablist" aria-label="Code sidebar">
+        <div class="codetreetabs" role="tablist" aria-label="Review sidebar">
           <button type="button" role="tab" id="codetabfiles" class="on" aria-selected="true">Files</button>
           <button type="button" role="tab" id="codetabgit" aria-selected="false">Git <span id="gitbadge" class="gitbadge" hidden></span></button>
+          <button type="button" role="tab" id="codetabdeck" class="rv-only" aria-selected="false">Deck files</button>
         </div>
         <div id="codetreelist"></div>
         <div id="codegit" hidden>
@@ -479,25 +495,6 @@
     </div>
   </section>
 
-  <section id="view-board" class="view" hidden>
-    <div class="dochead boardhead">
-      <span class="boardtitle">Board</span>
-      <div id="boardfilters" class="boardfilters" role="tablist" aria-label="Filter cards">
-        <button type="button" role="tab" data-f="all" class="on" aria-selected="true">All</button>
-        <button type="button" role="tab" data-f="alert" aria-selected="false">Alerts</button>
-        <button type="button" role="tab" data-f="status" aria-selected="false">Status</button>
-        <button type="button" role="tab" data-f="note" aria-selected="false">Notes</button>
-      </div>
-      <div class="boardacts">
-        <button type="button" id="boardadd" class="primary small" aria-label="New card" title="New card">+ Card</button>
-        <button type="button" id="boardtrash" class="ghost small boardtrash" aria-label="Trash" title="Trash: restore removed cards">Trash<span id="boardtrashn" class="boardtrashn" hidden></span></button>
-      </div>
-    </div>
-    <div id="boardbody" class="boardbody">
-      <div id="boardcards" class="boardcards"></div>
-      <p id="boardempty" class="boardempty" hidden>Nothing here yet. Agents post cards with <code>POST /api/board</code>, or add one with + Card.</p>
-    </div>
-  </section>
 </div>
 
 <dialog id="wins">
@@ -507,6 +504,7 @@
   <div class="row"><span></span><button type="button" id="winsclose" class="ghost">Close</button></div>
 </dialog>
 
+<dialog id="modeldlg" aria-label="Choose a model"><div id="modelpop" class="msgmenu" hidden></div></dialog>
 <dialog id="settings">
   <div class="settop">
     <div class="sethead"><h2>Settings</h2><span id="setsaved" aria-live="polite"></span>
@@ -525,7 +523,8 @@
     </section>
     <section class="setsec" data-sec="hosts" data-hint="names, colours, site order">
     <h3 class="setgroup">Hosts</h3>
-    <p id="sethostsone" class="sethint" hidden>These settings apply once this Deck has more than one host.</p>
+    <button type="button" id="sethostsmanage" class="setrow link">Manage &amp; connect hosts <small class="sethint">connect a new PC, view status, or start cloud VMs</small></button>
+    <p id="sethostsone" class="sethint" hidden>Additional host settings appear once this Deck has more than one host.</p>
     <div id="sethostsmany">
     <div class="setrow stack">Names and colours <small class="sethint">a name and colour for each host, shown in the tab column, everywhere</small>
       <div id="sethosts" class="sethosts"></div></div>
@@ -538,17 +537,14 @@
     <h3 class="setgroup">Logins</h3>
     <div id="setlogins" class="setlogins"></div>
     </section>
-    <section class="setsec" data-sec="new" data-hint="folder, permissions, model, effort">
+    <section class="setsec" data-sec="new" data-hint="agents, folder, permissions">
     <h3 class="setgroup">New sessions</h3>
-    <label class="setrow"><input type="checkbox" name="agentpick"> Choose agent each time <small class="sethint">off: + starts Default agent; hold + to choose</small></label>
-    <label class="setrow" id="setagentwrap">Default agent<select name="agent" id="setagent"></select></label>
+    <label class="setrow" id="setagentwrap">Default agent<select name="agent" id="setagent"></select><small class="sethint">+ starts it; hold + to choose another. Last used: the agent, model, and effort you used last</small></label>
+    <div class="setrow" id="setmodelwrap">Default model<button type="button" id="setmodel" class="setpick" aria-haspopup="dialog"></button></div>
+    <label class="setrow" id="setworkflowagentwrap">Default workflow agent <small class="sethint">used by Scheduled Workflows unless overridden</small><select name="workflow_agent" id="setworkflowagent"></select></label>
+    <div class="setrow" id="setworkflowmodelwrap">Default workflow model<button type="button" id="setworkflowmodel" class="setpick" aria-haspopup="dialog"></button></div>
     <label class="setrow"><input type="checkbox" name="yolo"> Skip permissions (YOLO) by default</label>
     <label class="setrow stack">Default folder<input name="folder" placeholder="~/work" autocomplete="off" autocapitalize="off"></label>
-    <h4 class="setsub">Default model <small class="sethint">new sessions and restarts, every host; Model in a chat is that session only</small></h4>
-    <label class="setrow"><input type="checkbox" name="modellast"> Use last used model <small class="sethint" id="setmodellasthint">on: + starts the last agent, model, and effort you picked</small></label>
-    <div id="setmodels"></div>
-    <h4 class="setsub">Default effort <small class="sethint">new sessions and restarts; /effort in a chat overrides it</small></h4>
-    <div id="setefforts"></div>
     </section>
     <section class="setsec" data-sec="chat" data-hint="scroll behaviour, sending">
     <h3 class="setgroup">Chat</h3>
@@ -559,8 +555,12 @@
       <label><input type="radio" name="sendmode" value="now"><span>Send now</span></label>
     </div></div>
     </section>
-    <section class="setsec" data-sec="look" data-hint="theme, sizing, chat display, status line">
+    <section class="setsec" data-sec="look" data-hint="interface, theme, sizing, chat display, status line">
     <h3 class="setgroup">Appearance</h3>
+    <h4 class="setsub">Interface <small class="sethint">every device; a custom one can change Deck's look, buttons and tabs</small></h4>
+    <div id="setcustoms" class="setcustoms" role="radiogroup" aria-label="Interface"></div>
+    <button type="button" id="customadd" class="ghost small">+ New custom interface</button>
+    <h4 class="setsub">Colours and text</h4>
     <label class="setrow">Accent colour <small class="sethint">this PC's colour: buttons, your messages, the open tab</small><span class="wheel" id="setaccentwheel"><input type="color" id="setaccent" aria-label="Accent colour"></span></label>
     <div class="setrow stack">Theme
     <div class="agentpick" role="radiogroup" aria-label="Theme">
@@ -612,6 +612,19 @@
     <section class="setsec" data-sec="plugins" data-hint="Antigravity plugins and MCP apps">
     <h3 class="setgroup">Plugins</h3>
     <div id="setplugins" class="setplugins"></div>
+    <button type="button" id="pluginaddbtn" class="ghost small">+ Add plugin</button>
+    <div id="pluginaddbox" class="pluginaddbox" hidden>
+      <label class="setrow stack">Folder or Git URL<input id="pluginaddsrc" type="text" placeholder="Folder path or Git URL" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Plugin folder path or Git URL"></label>
+      <div class="pluginaddrow">
+        <label class="setrow stack">Plugin ID <small class="sethint">optional</small><input id="pluginaddid" type="text" placeholder="Plugin ID" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Plugin ID"></label>
+        <label class="setrow stack" id="pluginaddhostwrap" hidden>Host<select id="pluginaddhost" aria-label="Host"></select></label>
+      </div>
+      <div class="pluginaddacts">
+        <button type="button" id="pluginaddgo" class="primary small">Add</button>
+        <button type="button" id="pluginaddcancel" class="ghost small">Cancel</button>
+      </div>
+      <p id="pluginadderr" class="err" role="alert"></p>
+    </div>
     </section>
     <section class="setsec" data-sec="more" data-hint="devices, guide, app, bug">
     <h3 class="setgroup">More</h3>
@@ -619,7 +632,7 @@
       <button type="button" id="devbtn" class="setrow link">Devices <small class="sethint">paired phones and PCs</small></button>
       <button type="button" id="setbugbtn" class="setrow link">Report a bug <small class="sethint">an agent fixes Deck and commits the fix</small></button>
       <button type="button" id="guidebtn" class="setrow link">Guide <small class="sethint">how Deck works</small></button>
-      <button type="button" id="hostsbtn" hidden class="setrow link">Hosts <small class="sethint">the phone app's host list: add, remove or open one</small></button>
+      <button type="button" id="hostsbtn" hidden class="setrow link">Pair with another Deck <small class="sethint">scan its pairing code with this phone</small></button>
       <a id="apkbtn" href="/static/deck.apk" download="deck.apk" class="setrow link">App <small class="sethint">download the Android app</small></a>
       <button type="button" id="appbtn" hidden class="setrow link">App <small class="sethint">update the Android app: a download link for the phone's browser</small></button>
       <a id="privacybtn" href="https://elkrockai.com/deck/privacy" target="_blank" rel="noopener" class="setrow link">Privacy &amp; Terms <small class="sethint">Elk Rock AI LLC · privacy policy and notices</small></a>
@@ -629,7 +642,7 @@
     <summary class="setgroup">Advanced</summary>
     <label class="setrow"><input type="checkbox" name="hosting"> Host sessions on this PC <small class="sethint">off: client only, new sessions start on another PC</small></label>
     <label class="setrow"><input type="checkbox" name="sessionagents"> Agents can see sessions <small class="sethint">list, read and message your other sessions, on every host</small></label>
-    <label class="setrow"><input type="checkbox" name="scripts"> Scripts <small class="sethint">the Scripts section in Board; it also shows while any script exists</small></label>
+    <label class="setrow"><input type="checkbox" name="scripts"> Scripts <small class="sethint">the Scripts button under the chat list; it also shows while any script exists</small></label>
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
     <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
     <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
@@ -646,6 +659,10 @@
         <option value="moonshine" data-size="245M" data-mode="Streaming">Moonshine v2 Medium [245M · Streaming] — Live, CPU</option>
       </select>
       <button type="button" id="sttdlbtn" class="ghost small" hidden>Download on-device model (661 MB)</button></label>
+    <label class="setrow stack">Dictation corrections
+      <small class="sethint">One phrase per line, heard =&gt; intended. Saved automatically in this browser. Delete a line to forget it.</small>
+      <textarea id="voicephrases" rows="4" maxlength="4096" placeholder="flow spec =&gt; FlowSpec" spellcheck="false" autocapitalize="off"></textarea>
+    </label>
     </details>
     <p id="seterr" class="err"></p>
   </form>
@@ -663,7 +680,7 @@
     <p id="pairwait" class="hint" hidden>Waiting for approval on the device that showed the code…</p>
     <p id="pairhelp" class="hint" hidden>This device isn't paired with this Deck yet. Scan a pairing code: on the host run <code>deck-pair</code>, or on a paired device open Settings → General → More → Devices → Pair a device.</p>
     <p id="pairerr" class="err"></p>
-    <div id="pairleave" class="row" hidden><button type="button" class="ghost" id="pairleavebtn">Other hosts</button><span></span></div>
+    <div id="pairleave" class="row" hidden><button type="button" class="ghost" id="pairleavebtn">Scan a pairing code</button><span></span></div>
   </form>
 </dialog>
 
@@ -738,6 +755,98 @@
   </form>
 </dialog>
 
+<dialog id="temphosts" class="hostsdlg">
+  <div class="hostshead">
+    <div class="hoststitle"><h2>Hosts</h2><span id="hostssummary" class="trashbadge"></span></div>
+    <button type="button" id="tempclose" class="primary small">Done</button>
+  </div>
+  <div id="hoststabs" class="settabs" role="tablist" aria-label="Hosts sections">
+    <button type="button" role="tab" data-htab="connected" aria-selected="true">Connected</button>
+    <button type="button" role="tab" data-htab="connect" aria-selected="false">Connect host</button>
+    <button type="button" role="tab" data-htab="cloud" aria-selected="false" hidden>Cloud VMs <span id="tempjobbadge" class="hosttabbadge" hidden></span></button>
+  </div>
+  <div id="hostspanel-connected" class="hostspanel">
+    <div id="hostsconnectedlist" class="hostslist"></div>
+    <div class="hostsfoot">
+      <button type="button" id="hostsconnectgo" class="primary small">+ Connect new host</button>
+      <button type="button" id="hostscloudgo" class="ghost small" hidden>+ Launch cloud VM</button>
+      <button type="button" id="hostssettingsgo" class="ghost small">Host settings…</button>
+    </div>
+  </div>
+  <div id="hostspanel-connect" class="hostspanel" hidden>
+    <form id="hostaddform" class="hostcard-form">
+      <div class="hostsec-head">
+        <h3>Add an existing Deck host</h3>
+        <small class="sethint">Paste a Tailscale HTTPS address, 64-character iroh key, or <code>deck-host://</code> link.</small>
+      </div>
+      <label class="hostfield">Host address or connect link
+        <input id="hostconnectaddr" placeholder="https://my-pc.ts.net, 64-char iroh key, or deck-host:// link" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <div class="hostform-row">
+        <label class="hostfield">Host name
+          <input id="hostconnectname" placeholder="e.g. office-pc" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </label>
+        <label class="hostfield">Display name <small class="sethint">optional</small>
+          <input id="hostconnectaka" placeholder="e.g. Office" maxlength="24" autocomplete="off">
+        </label>
+        <label id="hostconnectledwheel" class="wheel hostledpick" title="Host LED colour" style="--c: #3d8bff">
+          <input type="color" id="hostconnectled" value="#3d8bff" aria-label="Host LED colour">
+        </label>
+      </div>
+      <details id="hostconnectextra" class="hostextra">
+        <summary>Enter both URL and iroh key</summary>
+        <div class="hostextra-fields">
+          <label class="hostfield">HTTPS URL
+            <input id="hostconnecturl" placeholder="https://my-pc.ts.net" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </label>
+          <label class="hostfield">iroh key
+            <input id="hostconnectiroh" placeholder="64 lowercase hex characters" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </label>
+        </div>
+      </details>
+      <p id="hostconnectmsg" class="hostmsg" role="status" hidden></p>
+      <div class="hostform-acts">
+        <button type="button" id="hosttestbtn" class="ghost small">Test</button>
+        <button type="submit" id="hostconnectbtn" class="primary small">Connect host</button>
+      </div>
+    </form>
+    <div class="hostjoin-card">
+      <div class="hostsec-head">
+        <h3>Pair another computer with this Deck</h3>
+        <small id="hostselfmeta" class="sethint"></small>
+      </div>
+      <div class="hostjoin-acts">
+        <button type="button" id="hostcopylink" class="ghost small">Copy connect link</button>
+        <div id="hostjoinos" class="hostjoinos" role="group" aria-label="Operating system">
+          <button type="button" class="fchip on" data-os="unix">Linux / macOS</button>
+          <button type="button" class="fchip" data-os="windows">Windows</button>
+        </div>
+        <button type="button" id="hostcopyjoin" class="ghost small">Copy join command</button>
+      </div>
+      <small class="sethint">Open Deck locally on this PC to copy the join command (it includes the shared host key).</small>
+    </div>
+  </div>
+  <div id="hostspanel-cloud" class="hostspanel" hidden>
+    <div id="templist" class="hostslist"></div>
+    <div class="hostlaunch-card">
+      <div class="hostsec-head">
+        <h3>Launch cloud VM</h3>
+        <small class="sethint">Joins Deck over iroh for a set time, then stops and keeps its 30 GB disk (~$3/mo while stopped).</small>
+      </div>
+      <div class="hostfield-label">Duration</div>
+      <div id="temphours" class="folderchips"></div>
+      <label class="hosttoggle">
+        <span class="hosttoggle-text"><b>Protected from early stop</b><small class="sethint">About $0.08/hr instead of $0.05/hr spot</small></span>
+        <input type="checkbox" id="tempkeep">
+      </label>
+      <p id="temperr" class="err" role="alert"></p>
+      <div class="hostlaunch-act">
+        <button type="button" id="tempgo" class="primary">Start cloud VM</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="movehost">
   <h2>Move to host</h2>
   <p class="sethint">The chat continues there on the same conversation, and is told it moved. This tab closes, so the
@@ -773,7 +882,7 @@
       <span class="garrow">→</span>
       <div class="gframe"><span class="gkey lit">›_</span><small>Disk</small></div>
     </div>
-    <p>Turn on Settings → General → Advanced → Scripts, then open Board and tap + on the Scripts bar. Describe the key and let an agent write and test the script, or pick Shell and type the command yourself. Tap the new key to run it; its time shows underneath while it runs.</p>
+    <p>Turn on Settings → General → Advanced → Scripts, then open Scripts under the chat list and tap +. Describe the key and let an agent write and test the script, or pick Shell and type the command yourself. Tap the new key to run it; its time shows underneath while it runs.</p>
   </section>
   <section class="gstep">
     <h3>Edit and move keys</h3>
@@ -808,10 +917,24 @@
 <dialog id="newsess">
   <h2>New session</h2>
   <div id="newlist"></div>
+  <div id="newwsmode" class="folderchips newwsmode" role="group" aria-label="Workspace source">
+    <button type="button" id="newmodefolder" class="fchip on" aria-pressed="true">Folder</button>
+    <button type="button" id="newmoderepo" class="fchip" aria-pressed="false">Git repo</button>
+  </div>
   <div id="newfolderwrap" class="newfolderwrap">
     <label for="newcwd">Folder <small class="sethint">optional</small></label>
     <div id="newfolderchips" class="folderchips"></div>
     <input id="newcwd" placeholder="~/work" autocomplete="off" autocapitalize="off" spellcheck="false">
+  </div>
+  <div id="newrepowrap" class="newfolderwrap" hidden>
+    <label for="newrepo">Repository <small class="sethint">owner/repo or URL</small></label>
+    <div id="newrepochips" class="folderchips"></div>
+    <input id="newrepo" list="newrepolist" placeholder="owner/repo or https://github.com/..." autocomplete="off" autocapitalize="off" spellcheck="false">
+    <datalist id="newrepolist"></datalist>
+    <label for="newbranch">Branch <small class="sethint">optional</small></label>
+    <input id="newbranch" list="newbranchlist" placeholder="default branch" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <datalist id="newbranchlist"></datalist>
+    <label class="yolo" id="newsynclocalwrap" hidden><input type="checkbox" id="newsynclocal"> Sync unpushed local changes from <span id="newsyncfrom"></span></label>
   </div>
   <label class="yolo" id="newwtwrap"><input type="checkbox" id="newwt"> Start in a new Git worktree</label>
   <div class="row"><span></span><button type="button" id="newclose" class="ghost">Cancel</button></div>
@@ -838,25 +961,6 @@
     <div class="row"><span></span><button type="button" id="bugcancel" class="ghost">Cancel</button><button class="primary">Send</button></div>
   </form>
 </dialog>
-<dialog id="boardnew-dlg">
-  <form id="boardform">
-    <div id="boardftype" class="boardftype" role="radiogroup" aria-label="Type">
-      <button type="button" data-k="note" class="on">Note</button><button type="button" data-k="link">Link</button><button type="button" data-k="list">List</button>
-    </div>
-    <input id="boardftitle" placeholder="Title (optional)" maxlength="200" autocomplete="off">
-    <textarea id="boardftext" rows="5"></textarea>
-    <input id="boardfurl" placeholder="https://…" inputmode="url" autocomplete="off" hidden>
-    <p id="boardferr" class="err"></p>
-    <div class="row"><span></span><button type="button" id="boardfcancel" class="ghost">Cancel</button><button class="primary">Add</button></div>
-  </form>
-</dialog>
-<dialog id="boardread">
-  <form method="dialog">
-    <h2 id="boardreadh"></h2>
-    <div id="boardreadbody" class="cprose"></div>
-    <div class="row"><span></span><button class="primary">Close</button></div>
-  </form>
-</dialog>
 <dialog id="filedlg">
   <h2 id="filedlgtitle">File</h2>
   <p id="filedlgpath" class="filedlgpath"></p>
@@ -871,14 +975,6 @@
     <a id="filedlgopen" class="ghost" target="_blank" rel="noopener noreferrer" hidden>Open in tab</a>
     <button type="button" id="filedlgdl" class="primary" hidden>Download</button>
   </div>
-</dialog>
-<dialog id="boardbin">
-  <form method="dialog">
-    <h2>Trash</h2>
-    <p class="hint">Cards dropped here are kept 30 days.</p>
-    <div id="boardbinlist" class="boardbinlist"></div>
-    <div class="row"><span></span><button class="primary">Close</button></div>
-  </form>
 </dialog>
 <dialog id="scriptsdlg" class="trashdlg scriptsdlg">
   <form method="dialog">

@@ -1,7 +1,7 @@
 import os
 import re
 import shutil
-import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,22 +11,8 @@ from .bridge import Bridge
 from .protocol import Json
 
 _LOCAL_CMD_RE = re.compile(r"<local-command-(?:stdout|stderr)>(.*?)</local-command-(?:stdout|stderr)>", re.S)
-_VERSION_RE = re.compile(r"(\d+(?:\.\d+)+)")
 _TRANSCRIPT_TAIL = 131072
 _MODEL_ID_RE = re.compile(r"claude-[a-z]+-\d+(?:-\d+)*(?:\[1m\])?")
-
-
-def _parse_version(text: str) -> tuple[int, ...] | None:
-    m = _VERSION_RE.search(text)
-    return tuple(int(x) for x in m.group(1).split(".")) if m else None
-
-
-def _cli_version(exe: Path) -> tuple[int, ...] | None:
-    try:
-        out = util.run_text([str(exe), "--version"], timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return _parse_version(out)
 
 
 def _native_claude_bin() -> Path | None:
@@ -57,7 +43,7 @@ def _acp_pkg_from_entry(entry: Path) -> tuple[Path | None, tuple[int, ...]]:
                 break
     if pkg_dir is None:
         return None, (0,)
-    min_ver = _parse_version(str(pkg_json.get("minimumClaudeCodeVersion") or "")) or (0,)
+    min_ver = util.parse_version(str(pkg_json.get("minimumClaudeCodeVersion") or "")) or (0,)
     sdk_dir = pkg_dir / "node_modules" / "@anthropic-ai"
     if sdk_dir.is_dir():
         for cand in sorted(sdk_dir.glob(f"claude-agent-sdk-*/{exe_name}")):
@@ -73,7 +59,7 @@ def _path_acp_entry(cand: Path) -> Path | None:
     if not cand.is_file():
         return None
     if util.WINDOWS and cand.suffix.lower() == ".cmd":
-        resolved = util._resolve_cmd_shim(str(cand))
+        resolved = util.resolve_cmd_shim(str(cand))
         js = next((a for a in reversed(resolved) if a.lower().endswith((".js", ".mjs", ".cjs"))), "")
         return Path(js) if js else None
     return cand
@@ -127,10 +113,10 @@ def _newer_native_claude(acp_argv: list[str]) -> str | None:
             return None
     except OSError:
         pass
-    native_ver = _cli_version(native)
+    native_ver = util.cli_version([str(native)])
     if native_ver is None or native_ver < min_ver:
         return None
-    bundled_ver = _cli_version(bundled)
+    bundled_ver = util.cli_version([str(bundled)])
     if bundled_ver is not None and native_ver <= bundled_ver:
         return None
     return str(native)
@@ -159,6 +145,9 @@ CLAUDE_SESSION_VARS = (
     "CLAUDE_PID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_EFFORT", "CLAUDE_CODE_EXECPATH",
 )
+
+
+SUBAGENT_CONTEXT = Path(__file__).resolve().parent.parent / "subagent_context.py"
 
 
 class Claude(NativeModeAcp):
@@ -205,6 +194,12 @@ class Claude(NativeModeAcp):
     def spawn(self) -> None:
         acp_argv = util.resolve("claude-agent-acp")
         self.start([*acp_argv, *self.args], env=self._spawn_env(acp_argv))
+
+    def _session_meta(self) -> Json:
+        if not self.instructions:
+            return {}
+        hook = {"type": "command", "command": sys.executable, "args": [str(SUBAGENT_CONTEXT)], "timeout": 40}
+        return {"_meta": {"claudeCode": {"options": {"settings": {"hooks": {"SubagentStart": [{"hooks": [hook]}]}}}}}}
 
     def slash_model(self, arg: str) -> None:
         if _MODEL_ID_RE.fullmatch(arg.strip()):

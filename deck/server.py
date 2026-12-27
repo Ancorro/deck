@@ -7,9 +7,11 @@ from typing import Any
 
 from aiohttp import web
 
-from . import agents, config, sessions, skills
+from .agents import agent_programs
 from .api.app import make_app
-from .api.host import restart_windows
+from .api.update import restart_windows
+from .core import config
+from .features import session_restore, skills, tmux
 
 __all__ = ["make_app", "bind", "main"]
 
@@ -38,23 +40,23 @@ async def start_skills_pull(_app: web.Application) -> None:
 
 async def start_restore_sessions(_app: web.Application) -> None:
     def _install_then_restore() -> None:
-        if installed := agents.ensure_acp_adapters():
+        if installed := agent_programs.ensure_acp_adapters():
             print(f"installed ACP adapters: {', '.join(installed)}", flush=True)
-        if reopened := sessions.restore_open_sessions():
+        if reopened := session_restore.restore_open_sessions():
             print(f"reopened {len(reopened)} session(s): {', '.join(reopened)}", flush=True)
 
-    missing = await asyncio.to_thread(agents.missing_acp_packages)
-    if missing and await asyncio.to_thread(agents.find_binary, "npm"):
+    missing = await asyncio.to_thread(agent_programs.missing_acp_packages)
+    if missing and await asyncio.to_thread(agent_programs.find_binary, "npm"):
         print(f"installing ACP adapters before restoring sessions: {', '.join(b for b, _ in missing)}", flush=True)
         threading.Thread(target=_install_then_restore, name="acp-install-restore", daemon=True).start()
         return
-    reopened = await asyncio.to_thread(sessions.restore_open_sessions)
+    reopened = await asyncio.to_thread(session_restore.restore_open_sessions)
     if reopened:
         print(f"reopened {len(reopened)} session(s): {', '.join(reopened)}", flush=True)
 
 
 def main() -> None:
-    sessions.start_tmux()
+    tmux.start_server()
     socks = [bind((config.HOST, config.PORT)), bind(("127.0.0.1", config.TUNNEL_PORT))]
     app = make_app()
     app.on_startup.insert(0, start_restore_sessions)

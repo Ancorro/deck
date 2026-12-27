@@ -8,35 +8,32 @@ import "./03-pairing.js";
 import { loadButtons, renderPad } from "./04-pad.js";
 import { renderChips } from "./05-tabs.js";
 import { detach, restoreTerminal } from "./06-terminal.js";
-import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies, sidePane, syncChat2Picker } from "./07-chat.js";
+import { chatCache, chatShell, connectChat, noteChats, pruneChatCopies, sidePane, syncBrainButtons, syncChat2Picker } from "./07-chat.js";
 import { preloadModels, refreshSlashWorkflows, useDraft } from "./09-composer.js";
-import { loadBoard, loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
+import { loadShelf, renderProjBar, saveFile, shelfOpen } from "./10-shelf.js";
 import { codeFollow, openCodeFile } from "./12-code.js";
 import { loadHosts, renderLogins, saveSetting } from "./13-settings.js";
 import { loadPlugins } from "./13-plugins.js";
 import "./15-mobile.js";
+import { hasCustomTab, startCustomUi } from "./16-custom.js";
 
-/** @type {string | null} */
-let boardSeq = null;
 let wantChat2 = false;
 onEvent("sync", () => {
   void loadPrefs(); void loadButtons(); void loadHosts();
   refreshSlashWorkflows();
   if (shelfOpen || chatShell) void loadShelf();
 });
-onEvent("sessions", ({ rev }) => {
+onEvent("sessions", () => {
   void pruneChatCopies();
   noteChats(S.sessions);
   renderProjBar();
   syncChat2Picker();
+  syncBrainButtons();
   refreshSlashWorkflows();
   if (wantChat2 && wide.matches && S.pane.k !== "chat2" && S.sessions.some((s) => s.chat && !s.draft)) {
     wantChat2 = false;
     setPane({ k: "chat2" });
   }
-  const changed = rev !== boardSeq;
-  boardSeq = rev;
-  void loadBoard(changed);
 });
 onEvent("render", () => {
   renderPad();
@@ -46,6 +43,7 @@ onEvent("render", () => {
 });
 
 applyPrefs();
+const customReady = startCustomUi();
 
 const Fs = window.Capacitor?.Plugins.Filesystem;
 /** @param {CapacitorPlugin} fs @param {string} path @returns {Promise<Record<string, unknown>>} */
@@ -250,6 +248,7 @@ setInterval(() => {
     if (el instanceof HTMLElement) el.textContent = clock(Number(el.dataset.clock));
   }
 }, 1000);
+setInterval(() => { if (document.visibilityState === "visible" && S.view === "term") renderChips(); }, 30000);
 let startingTerminal = true, lastResume = 0;
 function reconnectOpen() {
   if (S.view !== "term") return;
@@ -290,6 +289,8 @@ window.addEventListener("online", resumePage);
 function restorePane(p) {
   if (p.k === "plugin") {
     void hostsReady.then(() => loadPlugins()).then(() => { if (S.view === "term") setPane(p); });
+  } else if (p.k === "custom") {
+    void customReady.then(() => { if (hasCustomTab(p.id) && S.view === "term") setPane(p); });
   } else if (p.k === "chat2" && wide.matches) {
     wantChat2 = true;
   } else if (p.k !== "none" && (wide.matches || (p.k === "review" && p.shelf))) {
@@ -302,11 +303,7 @@ void prefsReady.then(() => {
   useDraft(S.attached);
   const saved = loadSavedPane();
   S.chat2Wanted = saved.chat2Wanted;
-  if (saved.view === "board" && !wide.matches) {
-    show("board", false);
-  } else {
-    restorePane(saved.pane);
-    show("term");
-  }
+  restorePane(saved.pane);
+  show("term");
   startingTerminal = false;
 });

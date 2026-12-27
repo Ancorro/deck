@@ -173,3 +173,43 @@ test('a renamed layout replaces its input with the named button', async () => {
   saveState({ layouts: [] });
   applyLayout();
 });
+
+test('joined Review switches between Files, Git, and Deck files and shares open tabs across strips', async () => {
+  await ready;
+  answer = (m, url) => (url === '/api/shelf' ? [NOTE] : url === '/api/shelf/n1' ? NOTE : undefined);
+  const { codeTabs } = await load('app/12-code.js');
+  codeTabs.push({ key: 'k2', host: '', root: '/r', path: 'b.js', name: 'b.js', state: null, dirty: false, note: 'x' });
+  await review.openDoc('n1');
+  await tick(10);
+  el('#shelftabfiles').click();
+  await tick(10);
+  assert.deepEqual(S.pane, { k: 'code' });
+  assert.equal(window.localStorage.getItem('deck-review-part'), 'code');
+  assert.ok(el('#codeother').children.some((c) => c.querySelector('.doctabname')?.textContent === 'notes.md'));
+  assert.ok(el('#docother').children.some((c) => c.querySelector('.doctabname')?.textContent === 'b.js'));
+
+  el('#shelftabgit').click();
+  await tick(10);
+  assert.deepEqual(S.pane, { k: 'code' });
+  assert.equal(el('#codetabgit').getAttribute('aria-selected'), 'true');
+
+  el('#codetabdeck').click();
+  await tick(10);
+  assert.deepEqual(S.pane, { k: 'review', shelf: true });
+  assert.equal(window.localStorage.getItem('deck-review-part'), 'deck');
+
+  const { setPane } = await load('app/02-prefs.js');
+  const reviewBtn = document.createElement('button');
+  reviewBtn.setAttribute('data-view', 'plugin:shelf');
+  document.querySelector('.tabbar').append(reviewBtn);
+  setPane({ k: 'none' });
+  reviewBtn.click();
+  assert.deepEqual(S.pane, { k: 'review', shelf: true });
+  window.localStorage.setItem('deck-review-part', 'code');
+  setPane({ k: 'none' });
+  reviewBtn.click();
+  assert.deepEqual(S.pane, { k: 'code' });
+  reviewBtn.remove();
+  codeTabs.length = 0;
+  setPane({ k: 'none' });
+});

@@ -1,7 +1,9 @@
 import pytest
 
-from deck import code, config, server, sessions
-from deck.api import access
+from deck import server
+from deck.api import identity
+from deck.core import config
+from deck.features import code, session_info, sessions
 
 
 @pytest.fixture
@@ -111,8 +113,8 @@ async def test_saves_need_a_known_origin_and_the_tunnel_needs_pairing(client, re
                          headers={"Origin": "https://evil.example"})
     assert r.status == 403
     assert (repo / "README.md").read_bytes() == b"# Title\r\nline two\r\n"
-    monkeypatch.setattr(access, "via_tunnel", lambda r: True)
-    monkeypatch.setattr(access, "is_local", lambda r: False)
+    monkeypatch.setattr(identity, "via_tunnel", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: False)
     for path in ("/api/code/list", "/api/code/file", "/api/code/stat"):
         assert (await client.get(path, params={"root": str(repo), "path": "README.md"})).status == 401, path
     assert (await client.put("/api/code/file", json={"root": str(repo), "path": "README.md", "text": "x"})).status == 401
@@ -125,11 +127,11 @@ def test_a_reported_folder_is_the_sessions_tree_root(monkeypatch, tmp_path):
     monkeypatch.setattr(sessions, "project_of", lambda f: "github.com/me/repo")
     assert sessions.set_session_project("deck-x", folder=str(tmp_path)) == "github.com/me/repo"
     assert updates["folder"] == config.win_path(str(tmp_path)) and updates["project"] == "github.com/me/repo"
-    monkeypatch.setattr(sessions, "session_meta", lambda n: {"project": ""})
+    monkeypatch.setattr(session_info, "session_meta", lambda n: {"project": ""})
     sessions.set_session_project("deck-x")
     assert updates["folder"] is None and updates["project"] is None
-    assert sessions.work_folder("/c/Users/x/repo") == ("C:/Users/x/repo" if config.WINDOWS else "/c/Users/x/repo")
-    assert sessions.work_folder("") == ""
+    assert session_info.work_folder("/c/Users/x/repo") == ("C:/Users/x/repo" if config.WINDOWS else "/c/Users/x/repo")
+    assert session_info.work_folder("") == ""
 
 
 async def test_local_file_info_and_safe_download_headers(client, repo):
@@ -182,8 +184,8 @@ async def test_local_file_info_and_safe_download_headers(client, repo):
 
 
 async def test_local_file_routes_require_pairing_over_tunnel(client, repo, monkeypatch):
-    monkeypatch.setattr(access, "via_tunnel", lambda r: True)
-    monkeypatch.setattr(access, "is_local", lambda r: False)
+    monkeypatch.setattr(identity, "via_tunnel", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: False)
     for route in ("/api/file/info", "/api/file"):
         r = await client.get(route, params={"path": str(repo / "README.md")})
         assert r.status == 401, route

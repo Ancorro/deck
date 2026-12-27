@@ -1,9 +1,11 @@
 import pytest
 
-from deck import agents, buttons, config, session_trash
+from deck.agents import agent_catalog, agent_launch, agent_programs
 from deck.bridge import adapter
 from deck.bridge import main as bridge_main
 from deck.bridge.protocol import Say
+from deck.core import config
+from deck.features import buttons, session_info, session_trash
 
 
 def test_clean_button_preserves_clean_wsl_and_bin():
@@ -51,16 +53,16 @@ def test_clean_button_rejects_bad_bin_and_bins():
 
 
 def test_build_argv_clean_ignores_saved_deck_model_and_effort(monkeypatch, tmp_path):
-    from deck import settings
+    from deck.core import settings
 
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "WINDOWS", False)
     monkeypatch.setattr(settings, "load_settings", lambda: {"model": {"opencode": "openai/gpt-5", "claude": "opus"}, "effort": {"claude": "max"}})
     for kind in ("opencode", "claude"):
-        argv = agents.build_argv({"id": "pipe", "label": "pipe", "type": kind, "cwd": str(tmp_path), "text": "", "clean": True, "session": f"deck-{kind}-1"})
+        argv = agent_launch.build_argv({"id": "pipe", "label": "pipe", "type": kind, "cwd": str(tmp_path), "text": "", "clean": True, "session": f"deck-{kind}-1"})
         assert "--model" not in argv
         assert "--effort" not in argv
-    argv_explicit = agents.build_argv({
+    argv_explicit = agent_launch.build_argv({
         "id": "pipe", "label": "pipe", "type": "claude", "cwd": str(tmp_path), "text": "",
         "clean": True, "model": "sonnet", "effort": "high", "session": "deck-claude-2",
     })
@@ -117,8 +119,8 @@ def test_opencode_and_claude_clean_custom_bin_and_perm(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_run_button_agent_override_resolves_bins(monkeypatch):
-    from deck import sessions as deck_sessions
     from deck.api import sessions as api_sessions
+    from deck.features import sessions as deck_sessions
 
     saved = [{
         "id": "pipe", "label": "Pipe", "type": "opencode", "cwd": "~/projects/tasks",
@@ -171,7 +173,7 @@ def test_build_argv_clean_omits_deck_context_and_env(monkeypatch, tmp_path):
             "session": f"deck-{kind}-1",
             **({"bin": "rv-claude"} if kind == "claude" else {}),
         }
-        argv = agents.build_argv(b)
+        argv = agent_launch.build_argv(b)
         assert "--clean" in argv
         assert "--deck-context" not in argv
         assert "--append-system-prompt-file" not in argv
@@ -200,7 +202,7 @@ def test_build_argv_wsl_on_windows_uses_wsl_proxy(monkeypatch, tmp_path):
         "bin": "rv-claude",
         "session": "deck-rv-task-1",
     }
-    argv = agents.build_argv(b)
+    argv = agent_launch.build_argv(b)
     assert argv[2] == "wsl"
     assert argv[5] == "~/projects/rv-tasks/soarm101"
     assert "--clean" in argv
@@ -334,7 +336,7 @@ def test_claude_custom_cmd_bin_and_config_dir_transcript(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge_claude.util, "resolve", lambda cmd: (
         ["node.exe", r"C:\npm\my-claude.js"] if cmd == "my-claude" else ["/usr/bin/claude-agent-acp"]
     ))
-    monkeypatch.setattr(agents, "find_binary", lambda cmd: r"C:\npm\my-claude.cmd" if cmd == "my-claude" else "")
+    monkeypatch.setattr(agent_programs, "find_binary", lambda cmd: r"C:\npm\my-claude.cmd" if cmd == "my-claude" else "")
     cfg_dir = tmp_path / "custom-claude"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg_dir))
 
@@ -411,23 +413,45 @@ def test_opencode_rename_bridge_and_wsl_computer_mcp_filename(monkeypatch, tmp_p
     monkeypatch.setattr(config, "COMPUTER_FILE", tmp_path / "computer.json")
     (tmp_path / "computer.json").write_text('{"python": "python"}', encoding="utf-8")
 
-    assert agents.SPECS["opencode"].rename == "bridge"
-    native_path, _ = agents.mcp_config_file(computer=True, wsl=False)
-    wsl_path, _ = agents.mcp_config_file(computer=True, wsl=True)
+    assert agent_catalog.SPECS["opencode"].rename == "bridge"
+    native_path, _ = agent_launch.mcp_config_file(computer=True, wsl=False)
+    wsl_path, _ = agent_launch.mcp_config_file(computer=True, wsl=True)
     assert native_path.name == "deck-computer-mcp.json"
     assert wsl_path.name == "deck-computer-mcp-wsl.json"
     assert native_path != wsl_path
 
 
 def test_fork_preserves_parent_and_preferences(monkeypatch):
-    from deck import session_fork, sessions
+    from deck.features import session_fork, sessions
 
     source = {"resume": "parent", "name": "Original", "prefs": {"model": "m"}}
-    monkeypatch.setattr(sessions, "resumable_chat", lambda _: (source, {"agent": "codex", "folder": "."}, {}))
-    monkeypatch.setattr(sessions, "yolo", lambda _: False)
+    monkeypatch.setattr(session_info, "resumable_chat", lambda _: (source, {"agent": "codex", "folder": "."}, {}))
+    monkeypatch.setattr(session_info, "yolo", lambda _: False)
     monkeypatch.setattr(session_fork, "fork_codex", lambda parent, folder: parent + "-child")
     launched = {}
     monkeypatch.setattr(sessions, "start_run", lambda b, state: launched.update(state) or "new")
     assert session_trash.fork("old") == {"session": "new"}
     assert source["resume"] == "parent" and source["name"] == "Original"
     assert launched == {**source, "resume": "parent-child", "name": "Fork · Original"}
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex", "agy", "pi", "opencode"])
+def test_a_role_reaches_every_agent_after_decks_own_context(monkeypatch, tmp_path, kind):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    agent_launch.build_argv({"type": kind, "text": "", "session": "deck-role", "system_prompt": "Audit only."})
+    note = next(tmp_path.glob("deck-role-*context.md")).read_text(encoding="utf-8")
+    assert note.startswith("You are running inside Deck") and note.rstrip().endswith("Audit only.")
+
+
+def test_a_role_survives_a_restart_a_swap_and_the_archive(monkeypatch):
+    from deck.features import sessions
+
+    m = {"name": "s", "type": "claude", "system_prompt": "Audit only."}
+    assert sessions._bridge_button(m, "claude", resume=True)["system_prompt"] == "Audit only."
+    assert sessions._bridge_button(m, "codex", resume=False)["system_prompt"] == "Audit only."
+    monkeypatch.setattr(session_info, "resumable_chat", lambda _: ({"resume": "c"}, {"agent": "claude", "folder": "."}, m))
+    monkeypatch.setattr(session_info, "yolo", lambda _: False)
+    launched = {}
+    monkeypatch.setattr(sessions, "start_run", lambda b, state: launched.update(b) or "new")
+    session_trash._launch(session_trash._snapshot("s"))
+    assert launched["system_prompt"] == "Audit only."

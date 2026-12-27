@@ -11,7 +11,7 @@ const llmRules = Object.fromEntries([
 ].map(r => [`llm-core/${r}`, "error"]));
 
 export default tseslint.config(
-  { files: ["deck/static/app/*.js", "deck/static/screen.js", "deck/static/sw.js"],
+  { files: ["deck/static/app/*.js", "plugins/*/page/*.js", "deck/static/screen.js", "deck/static/sw.js"],
     extends: [tseslint.configs.recommendedTypeChecked],
     plugins: { "llm-core": llm, slop },
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },

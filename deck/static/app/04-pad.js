@@ -6,7 +6,7 @@ import {
 import { scriptMenu } from "./05-tabs.js";
 import { openSession } from "./06-terminal.js";
 import { saveFile } from "./10-shelf.js";
-import { hostList } from "./13-settings.js";
+import { hostList, tempTag } from "./13-settings.js";
 
 $("#askagent").replaceChildren(...AGENTS.map((a, i) =>
   h("label", { id: ["opencode", "pi", "agy"].includes(a.id) ? `ask${a.id}` : null },
@@ -310,7 +310,7 @@ $("#runstop").onclick = async () => {
   $("#runstate").textContent = "stopped"; $("#runstop").hidden = true; clearInterval(runPoll); await poll();
 };
 
-/** @typedef {{ k: "build" } | { k: "key"; b: ButtonItem }} Asking */
+/** @typedef {{ k: "build" } | { k: "ui"; id: string } | { k: "key"; b: ButtonItem }} Asking */
 /** @typedef {{ default: string; recent: string[]; projects: string[] }} Folders */
 const ask = $("#ask");
 /** @type {Asking} */
@@ -366,7 +366,7 @@ function showBuildChoices() {
   $("#askhosts").replaceChildren(...hostList.map((x) => {
     const chip = h("button", { type: "button", class: `fchip${x.current ? " on" : ""}`, onclick: () => {
       for (const c of $("#askhosts").children) c.classList.toggle("on", c === chip);
-    } }, x.name);
+    } }, x.name + tempTag(x.name));
     chip.dataset.host = x.name; chip.dataset.current = x.current ? "1" : "";
     return chip;
   }));
@@ -419,7 +419,11 @@ async function openAsk(target) {
   const b = target.k === "key" ? target.b : null;
   const agentKey = b && !asksArg(b) ? b : null;
   fillPrompt(b);
-  $("#askhostwrap").hidden = Boolean(b) || hostList.length < 2;
+  if (target.k === "ui") {
+    $("#asktitle").textContent = target.id ? "Change this interface" : "New custom interface";
+    $("#askprompt").placeholder = "e.g. a calm green theme with bigger buttons, and a button that starts a daily summary";
+  }
+  $("#askhostwrap").hidden = target.k !== "build" || hostList.length < 2;
   if (!b) showBuildChoices();
   showRunChoices(agentKey);
   showAgentPicker(agentKey);
@@ -444,6 +448,12 @@ async function askBuild(text) {
   const { session } = await api("POST", `${hostBase(at)}/api/build`, { request: text, agent });
   ask.close(); await poll(); openSession(at ? `${at}/${session}` : session);
 }
+/** @param {string} ui @param {string} text */
+async function askUi(ui, text) {
+  /** @type {{ session: string }} */
+  const { session } = await api("POST", "/api/build-ui", { request: text, agent: checkedAskAgent(), ui });
+  ask.close(); await poll(); openSession(session);
+}
 /** @param {ButtonItem} b @param {string} text */
 async function askKey(b, text) {
   if (!asksArg(b)) {
@@ -464,7 +474,8 @@ $("#askform").onsubmit = async (ev) => {
   ev.preventDefault();
   const text = $("#askprompt").value.trim();
   try {
-    if (asking.k === "build") await askBuild(text);
+    if (asking.k === "ui") await askUi(asking.id, text);
+    else if (asking.k === "build") await askBuild(text);
     else await askKey(asking.b, text);
   } catch (e) { $("#askerr").textContent = errText(e); }
 };
@@ -483,7 +494,7 @@ function fillHosts(host) {
   const away = host && host !== HOME_HOST ? host : "";
   const names = [...new Set([HOME_HOST, ...hostList.map((x) => x.name), ...(away ? [away] : [])])];
   const runOn = f("host");
-  runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n)));
+  runOn.replaceChildren(...names.map((n) => h("option", { value: n === HOME_HOST ? "" : n }, n === HOME_HOST ? `${n} (this host)` : n + tempTag(n))));
   runOn.value = away;
 }
 /** @param {ButtonItem | null} b */
@@ -588,4 +599,4 @@ $("#bugform").onsubmit = async (/** @type {SubmitEvent} */ ev) => {
 /** @param {string[]} v */
 const setPadOrder = (v) => { padOrder = v; };
 
-export { applyScriptShut, loadButtons, openEdit, padOpen, press, renderPad, setPadOrder };
+export { applyScriptShut, loadButtons, openAsk, openEdit, padOpen, press, renderPad, setPadOrder };

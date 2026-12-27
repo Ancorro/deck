@@ -6,7 +6,7 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import WSMsgType, web
 
-from .. import auth
+from ..core import auth
 
 type Fields = dict[str, Any]
 

@@ -15,12 +15,15 @@ from typing import Any, cast
 
 from aiohttp import WSMsgType, web
 
-from .. import config, sessions, store
-from . import access, bad_request
+from ..agents import bridges
+from ..core import config, store
+from ..features import session_info, sessions, tmux
+from . import bad_request, identity
 
 if sys.platform == "win32":
     from winpty import PtyProcess  # type: ignore[import-not-found]
 else:
+    PtyProcess = None
     import fcntl
     import pty
     import termios
@@ -30,13 +33,18 @@ PROMPT_LINE = re.compile(r"^\s*❯\s+\S")
 DA_REPLY = re.compile(r"\x1b\[[?>][0-9;]*c")
 
 
+def _same_log(stored: Any, asked: str) -> bool:
+    """The page holds the nanosecond log id as a double, so it comes back rounded."""
+    return isinstance(stored, int) and asked.isdigit() and float(stored) == float(asked)
+
+
 def chat_resume_at(path: Path, log: str, seen: str) -> int:
     if not log or not seen.isdigit():
         return 0
     try:
         with open(path, "rb") as f:
             first = f.readline()
-            if not first.endswith(b"\n") or str(json.loads(first).get("log")) != log:
+            if not first.endswith(b"\n") or not _same_log(json.loads(first).get("log"), log):
                 return 0
             pos, n = len(first), 1
             while n < int(seen):
@@ -80,16 +88,16 @@ async def _handle_chat_ws_msg(request: web.Request, name: str, m: dict[str, Any]
             if not str(m.get("d", "")).strip():
                 return
             cmd: dict[str, Any] = {"t": "say", "text": str(m.get("d", "")),
-                                   "from": await access.asender(request, m.get("via"))}
+                                   "from": await identity.asender(request, m.get("via"))}
             if "now" in m:
                 cmd["now"] = bool(m.get("now"))
-            await asyncio.to_thread(sessions.chat_command, name, cmd)
+            await asyncio.to_thread(bridges.chat_command, name, cmd)
         case "in" if m.get("d") in ("\x1b", "\x03"):
-            await asyncio.to_thread(sessions.chat_command, name, {"t": "abort"})
+            await asyncio.to_thread(bridges.chat_command, name, {"t": "abort"})
         case "abort" | "answer" | "sendnow" | "unhold" | "btw_abort" | "btw_dismiss":
-            await asyncio.to_thread(sessions.chat_command, name, {k: m[k] for k in ("t", "id", "value") if k in m})
+            await asyncio.to_thread(bridges.chat_command, name, {k: m[k] for k in ("t", "id", "value") if k in m})
         case "menu":
-            await asyncio.to_thread(sessions.chat_command, name,
+            await asyncio.to_thread(bridges.chat_command, name,
                                     {"t": "menu", "text": str(m.get("text", "")), "rid": str(m.get("rid", ""))})
         case _:
             return
@@ -253,7 +261,7 @@ async def terminal_chat(ws: web.WebSocketResponse, request: web.Request, name: s
 
 
 def chat_media_file(name: str, file: str) -> Path | None:
-    if not sessions.valid_session_name(name) or not re.fullmatch(r"\w[\w-]{0,119}(\.[A-Za-z0-9]{1,8})?", file):
+    if not bridges.valid_session_name(name) or not re.fullmatch(r"\w[\w-]{0,119}(\.[A-Za-z0-9]{1,8})?", file):
         return None
     f = config.CHAT_DIR / f"{name}.media" / file
     return f if f.is_file() else None
@@ -276,9 +284,9 @@ async def chat_media(request: web.Request) -> web.FileResponse:
 
 async def chat_upload(request: web.Request) -> web.Response:
     name = request.match_info["name"]
-    if (not sessions.valid_session_name(name)
-            or not await asyncio.to_thread(sessions.session_exists, name)
-            or not await asyncio.to_thread(sessions.is_chat, name)):
+    if (not bridges.valid_session_name(name)
+            or not await asyncio.to_thread(session_info.session_exists, name)
+            or not await asyncio.to_thread(session_info.is_chat, name)):
         raise web.HTTPNotFound(text="no such chat")
     data = await request.read()
     if not data:
@@ -301,8 +309,8 @@ async def chat_upload(request: web.Request) -> web.Response:
 
 def _cancel_copy_mode(name: str) -> None:
     target = f"={name}:"
-    if sessions.tmux("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() == "1":
-        sessions.tmux("send-keys", "-t", target, "-X", "cancel")
+    if tmux.run("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() == "1":
+        tmux.run("send-keys", "-t", target, "-X", "cancel")
 
 
 async def terminal_input(name: str, m: dict[str, Any], write: Callable[[str], None],
@@ -335,25 +343,25 @@ async def terminal_input(name: str, m: dict[str, Any], write: Callable[[str], No
 
 def prev_prompt(name: str) -> None:
     target = f"={name}:"
-    flags = sessions.tmux("display-message", "-p", "-t", target,
+    flags = tmux.run("display-message", "-p", "-t", target,
                           "#{alternate_on} #{mouse_any_flag} #{pane_height}").stdout.split()
     if flags[:2] == ["1", "1"]:
         height = int(flags[2])
         def _screen() -> list[str]:
-            return sessions.tmux("capture-pane", "-p", "-t", target).stdout.splitlines()
+            return tmux.run("capture-pane", "-p", "-t", target).stdout.splitlines()
         seen = {ln.strip() for ln in _screen() if PROMPT_LINE.match(ln)}
         for _ in range(60):
-            sessions.tmux("send-keys", "-t", target, "-l", "\x1b[<64;1;1M" * 5)
+            tmux.run("send-keys", "-t", target, "-l", "\x1b[<64;1;1M" * 5)
             time.sleep(0.05)
             for line in _screen()[:max(3, height // 3)]:
                 if PROMPT_LINE.match(line) and line.strip() not in seen:
                     return
         return
-    if sessions.tmux("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() != "1":
-        sessions.tmux("copy-mode", "-t", target)
-    sessions.tmux("set-option", "-w", "-t", target, "wrap-search", "off")
-    sessions.tmux("send-keys", "-t", target, "-X", "cursor-up")
-    sessions.tmux("send-keys", "-t", target, "-X", "search-backward", r"[$#❯>] ")
+    if tmux.run("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() != "1":
+        tmux.run("copy-mode", "-t", target)
+    tmux.run("set-option", "-w", "-t", target, "wrap-search", "off")
+    tmux.run("send-keys", "-t", target, "-X", "cursor-up")
+    tmux.run("send-keys", "-t", target, "-X", "search-backward", r"[$#❯>] ")
 
 
 def scroll_terminal(name: str, lines: int) -> None:
@@ -361,19 +369,19 @@ def scroll_terminal(name: str, lines: int) -> None:
     lines = max(-100, min(100, lines))
     if not lines:
         return
-    flags = sessions.tmux("display-message", "-p", "-t", target,
+    flags = tmux.run("display-message", "-p", "-t", target,
                           "#{alternate_on} #{mouse_any_flag} #{pane_in_mode}").stdout.split()
     if flags[:3] == ["1", "1", "0"]:
         wheel = f"\x1b[<{64 if lines < 0 else 65};1;1M"
-        sessions.tmux("send-keys", "-t", target, "-l", wheel * abs(lines))
+        tmux.run("send-keys", "-t", target, "-l", wheel * abs(lines))
         return
     if lines < 0:
-        sessions.tmux("copy-mode", "-t", target)
-    elif sessions.tmux("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() != "1":
+        tmux.run("copy-mode", "-t", target)
+    elif tmux.run("display-message", "-p", "-t", target, "#{pane_in_mode}").stdout.strip() != "1":
         return
-    sessions.tmux("send-keys", "-t", target, "-N", str(abs(lines)), "-X", "scroll-up" if lines < 0 else "scroll-down")
-    if lines > 0 and sessions.tmux("display-message", "-p", "-t", target, "#{scroll_position}").stdout.strip() == "0":
-        sessions.tmux("send-keys", "-t", target, "-X", "cancel")
+    tmux.run("send-keys", "-t", target, "-N", str(abs(lines)), "-X", "scroll-up" if lines < 0 else "scroll-down")
+    if lines > 0 and tmux.run("display-message", "-p", "-t", target, "#{scroll_position}").stdout.strip() == "0":
+        tmux.run("send-keys", "-t", target, "-X", "cancel")
 
 
 async def _dispatch_ws_text(raw_text: str, name: str, on_resize: Callable[[int, int], Awaitable[None]],
@@ -424,7 +432,7 @@ async def _ws_pty_loop(ws: web.WebSocketResponse, name: str, out_q: asyncio.Queu
 
 async def terminal(request: web.Request) -> web.WebSocketResponse:
     name = request.match_info["name"]
-    if not sessions.valid_session_name(name) or not await asyncio.to_thread(sessions.session_exists, name):
+    if not bridges.valid_session_name(name) or not await asyncio.to_thread(session_info.session_exists, name):
         raise web.HTTPNotFound()
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=0)
     await ws.prepare(request)

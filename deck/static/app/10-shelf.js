@@ -1,11 +1,10 @@
 // @ts-check
 import {
-  $, AGENT_NAME, api, closestEl, confirmTwice, copyText, errText, h, hostOf, popMenu, readJson, readKey, realName,
-  renderList, S, since, startPointerDrag, toast, trashIcon, tryGet, uiZoom, wide, writeJson, writeKey,
+  $, AGENT_NAME, api, closestEl, confirmTwice, copyText, errText, h, popMenu, readJson, readKey,
+  S, startPointerDrag, toast, trashIcon, tryGet, uiZoom, wide, writeJson, writeKey,
 } from "./01-core.js";
 import { show } from "./02-prefs.js";
 import { padOpen } from "./04-pad.js";
-import { openSession } from "./06-terminal.js";
 import { chatShell, sidePane, toolArg } from "./07-chat.js";
 import { chatMarkdown } from "./08-markdown.js";
 import { attachFromShelf, insertSkillIntoChat, invalidateSlashSkills } from "./09-composer.js";
@@ -122,7 +121,7 @@ const shelfBusy = () => shelfDragging || !!$("#shelflist input:focus");
 function syncShelfShut() {
   const shelf = $("#shelf");
   if (S.pane.k === "review" && S.pane.shelf && !wide.matches) shelf.classList.remove("shut");
-  else if (S.pane.k !== "screen" && S.pane.k !== "board") shelf.classList.toggle("shut", !shelfOpen);
+  else if (S.pane.k !== "screen") shelf.classList.toggle("shut", !shelfOpen);
 }
 async function loadShelf() {
   syncShelfShut();
@@ -852,212 +851,4 @@ async function saveFile(blob, name) {
   return "";
 }
 
-/** @type {BoardCard[]} */
-let boardCards = [];
-let boardTick = 0, boardStamp = "", boardFilter = "all", boardLoadSeq = 0;
-/** @type {Map<string, { deleted: number; until: number }>} */
-const boardPending = new Map();
-const BOARD_SETTLE_MS = 8000;
-const boardSeen = () => Number(readKey("deck-board-seen") || 0);
-const boardVisible = () => S.view === "board" || (S.view === "term" && S.pane.k === "board" && wide.matches);
-/** @type {Record<BoardKind, number>} */
-const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
-/** @type {Record<BoardKind, string>} */
-const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
-/** @param {BoardCard} c @param {string} f */
-const matchesFilter = (c, f) => f === "all" || (f === "note" ? c.kind !== "alert" && c.kind !== "status" : c.kind === f);
-const boardCardsStamp = () => JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted ? 1 : 0, c.kind, c.title, c.text, c.url])]);
-/** @param {number} n */
-const countText = (n) => (n > 99 ? "99+" : String(n));
-/** @param {string} id @param {number} deleted */
-function holdBoardDelete(id, deleted) {
-  const entry = { deleted, until: Infinity };
-  boardPending.set(id, entry);
-  return (/** @type {boolean} */ ok) => {
-    if (boardPending.get(id) !== entry) return;
-    if (ok) entry.until = Date.now() + BOARD_SETTLE_MS;
-    else boardPending.delete(id);
-  };
-}
-/** @param {BoardCard[]} cards */
-function applyPendingBoard(cards) {
-  const now = Date.now();
-  for (const [id, p] of boardPending) {
-    const card = cards.find((c) => c.id === id);
-    const agreed = !card || Boolean(card.deleted) === Boolean(p.deleted);
-    if (p.until < now || (agreed && p.until < Infinity)) boardPending.delete(id);
-    else if (card && !agreed) {
-      if (p.deleted) card.deleted = p.deleted; else delete card.deleted;
-    }
-  }
-  return cards;
-}
-/** @param {boolean} open */
-function showNewCount(open) {
-  const fresh = boardCards.filter((c) => !c.deleted && c.at > boardSeen()).length;
-  $("#boardnew").hidden = !fresh || open;
-  $("#boardnew").textContent = countText(fresh);
-}
-async function loadBoard(now = false) {
-  const open = boardVisible();
-  if (!now && !open && boardTick++ % 5) return;
-  const seq = ++boardLoadSeq;
-  /** @type {BoardCard[] | null} */
-  const fresh = await tryGet("/api/board", null);
-  if (!fresh || seq !== boardLoadSeq) return;
-  boardCards = applyPendingBoard(fresh);
-  if (open) writeKey("deck-board-seen", String(Date.now() / 1000));
-  showNewCount(open);
-  if (open && boardCardsStamp() !== boardStamp) renderBoardAndBin();
-}
-function renderBoardAndBin() {
-  renderBoard();
-  if ($("#boardbin").open) renderBin();
-}
-const cardFrom = (/** @type {BoardCard} */ c) => (c.meta?.host && c.session ? `${c.meta.host}/${c.session}` : c.session || "");
-const filterBtns = $("#boardfilters").querySelectorAll("button");
-function renderBoard() {
-  boardStamp = boardCardsStamp();
-  const active = boardCards.filter((c) => !c.deleted);
-  const binned = boardCards.length - active.length;
-  $("#boardtrashn").hidden = !binned;
-  $("#boardtrashn").textContent = countText(binned);
-  for (const b of filterBtns) {
-    const f = b.dataset.f ?? "all", on = f === boardFilter;
-    const count = f === "all" ? 0 : active.filter((c) => matchesFilter(c, f)).length;
-    b.classList.toggle("on", on);
-    b.setAttribute("aria-selected", String(on));
-    b.textContent = count ? `${b.dataset.label} ${count}` : b.dataset.label ?? "";
-  }
-  const shown = active.filter((c) => matchesFilter(c, boardFilter)).sort((a, b) => (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || ((b.at || 0) - (a.at || 0)));
-  $("#boardempty").hidden = shown.length > 0;
-  $("#boardcards").replaceChildren(...shown.map(boardCard));
-  markCutCards();
-}
-function markCutCards() {
-  for (const t of document.querySelectorAll("#boardcards .boardtext")) t.classList.toggle("cut", t.scrollHeight > t.clientHeight + 2);
-}
-new ResizeObserver(markCutCards).observe($("#boardcards"));
-for (const b of filterBtns) {
-  b.dataset.label = b.textContent?.trim();
-  b.onclick = () => { boardFilter = b.dataset.f ?? "all"; boardStamp = ""; renderBoard(); };
-}
-/** @param {BoardCard} c @param {number} deleted */
-async function setCardDeleted(c, deleted) {
-  const done = holdBoardDelete(c.id, deleted);
-  boardLoadSeq++;
-  const live = boardCards.find((x) => x.id === c.id) ?? c;
-  if (deleted) live.deleted = deleted; else delete live.deleted;
-  renderBoardAndBin();
-  try {
-    await api(deleted ? "DELETE" : "POST", deleted ? `/api/board/${c.id}` : `/api/board/${c.id}/restore`);
-    done(true);
-  } catch (e) {
-    done(false);
-    toast(errText(e));
-  }
-  await loadBoard(true);
-}
-function renderBin() {
-  const gone = boardCards.filter((c) => c.deleted).sort((a, b) => (b.deleted ?? 0) - (a.deleted ?? 0));
-  renderList($("#boardbinlist"), gone.map((c) => h("div", { class: "boardbinrow" },
-    h("span", {}, c.title || (c.text || c.url || "").split("\n")[0].slice(0, 80) || "Card"),
-    h("button", { type: "button", class: "ghost", onclick: () => void setCardDeleted(c, 0) }, "Restore"))), "Empty.");
-}
-$("#boardtrash").onclick = () => { renderBin(); $("#boardbin").showModal(); };
-/** @param {BoardCard} c */
-function boardRead(c) {
-  $("#boardreadh").textContent = c.title || KIND_LABEL[c.kind];
-  $("#boardreadbody").innerHTML = markdown(c.text || "");
-  $("#boardread").showModal();
-}
-/** @param {string} text */
-function mdDiv(text) {
-  const d = h("div", { class: "cprose boardtext" });
-  d.innerHTML = markdown(text);
-  return d;
-}
-/** @param {BoardCard} c @param {string} text */
-function noteText(c, text) {
-  const d = mdDiv(text);
-  d.onclick = (e) => {
-    if (!closestEl(e.target, "a, button, summary, details") && window.getSelection()?.isCollapsed !== false) boardRead(c);
-  };
-  return d;
-}
-/** @param {BoardCard} c @param {number} i */
-async function tickItem(c, i) {
-  await api("PUT", `/api/board/${c.id}`, { tick: i }).catch((e) => toast(errText(e)));
-  await loadBoard(true);
-}
-/** @param {BoardCard} c @param {string} ln @param {number} i */
-function listItem(c, ln, i) {
-  const done = ln.startsWith("[x] ");
-  return h("li", { class: done ? "done" : "" }, h("button", { type: "button", class: "boardtick", "aria-pressed": String(done),
-    "aria-label": done ? "Untick" : "Tick", onclick: () => void tickItem(c, i) }),
-  h("span", {}, done ? ln.slice(4) : ln));
-}
-/** @param {BoardCard} c */
-function linkBody(c) {
-  const url = c.url || "", host = URL.canParse(url) ? new URL(url).hostname.replace(/^www\./, "") : "";
-  return [h("a", { class: "boardh", href: c.url, target: "_blank", rel: "noopener" }, c.title || host || url),
-    c.title && host ? h("div", { class: "boardsub" }, host) : null, c.text ? mdDiv(c.text) : null];
-}
-/** @param {BoardCard} c @returns {(HTMLElement | null)[]} */
-function cardBody(c) {
-  const head = c.title ? h("div", { class: "boardh" }, c.title) : null;
-  switch (c.kind) {
-    case "link": return linkBody(c);
-    case "list": return [head, h("ul", { class: "boardlist" }, ...(c.text || "").split("\n").map((ln, i) => (ln.trim() ? listItem(c, ln, i) : null)))];
-    case "note": case "status": case "alert": return [head, c.text ? noteText(c, c.text) : null];
-  }
-}
-/** @param {BoardCard} c */
-function cardFoot(c) {
-  const from = cardFrom(c);
-  if (!from) return null;
-  const s = S.sessions.find((x) => x.name === from), label = s?.title || s?.label || realName(from);
-  return h("div", { class: "boardfoot" }, h("button", { type: "button", class: "boardfrom", disabled: s ? null : "",
-    title: s ? `${label} · ${hostOf(from)}: open session` : `${from} (ended)`,
-    onclick: () => { openSession(from); if (!wide.matches) show("term"); } }, label));
-}
-/** @param {BoardCard} c */
-function boardCard(c) {
-  const remove = h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from Trash for 30 days)",
-    onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); void setCardDeleted(c, Date.now() / 1000); } }, "×");
-  const top = h("div", { class: "boardtop" }, h("span", { class: `boardkind k-${c.kind}` }, KIND_LABEL[c.kind]),
-    c.at ? h("span", { class: "boardage" }, since(c.at)) : null, remove);
-  return h("article", { class: `boardcard k-${c.kind}`, "data-id": c.id }, top, ...cardBody(c), cardFoot(c));
-}
-let boardType = "note";
-/** @param {string} k */
-function setBoardType(k) {
-  boardType = k;
-  for (const b of $("#boardftype").querySelectorAll("button")) b.classList.toggle("on", b.dataset.k === k);
-  $("#boardfurl").hidden = k !== "link";
-  $("#boardftext").hidden = k === "link";
-  $("#boardftitle").placeholder = k === "list" ? "List name" : "Title (optional)";
-  $("#boardftext").placeholder = k === "list" ? "One item per line" : "Note (Markdown)";
-  (k === "link" ? $("#boardfurl") : $("#boardftext")).focus();
-}
-for (const b of $("#boardftype").querySelectorAll("button")) b.onclick = () => setBoardType(b.dataset.k ?? "note");
-$("#boardadd").onclick = () => {
-  $("#boardform").reset(); $("#boardferr").textContent = "";
-  $("#boardnew-dlg").showModal(); setBoardType(boardType);
-};
-$("#boardfcancel").onclick = () => $("#boardnew-dlg").close();
-function newCard() {
-  const kind = boardType, title = $("#boardftitle").value, text = $("#boardftext").value;
-  if (kind === "link") return { kind, title, url: $("#boardfurl").value.trim() };
-  return { kind, title, text: kind === "list" ? text.split("\n").map((l) => l.trim()).filter(Boolean).join("\n") : text };
-}
-async function postCard() {
-  try {
-    await api("POST", "/api/board", newCard());
-    $("#boardnew-dlg").close();
-    void loadBoard(true);
-  } catch (err) { $("#boardferr").textContent = errText(err); }
-}
-$("#boardform").onsubmit = (e) => { e.preventDefault(); void postCard(); };
-
-export { DOCX, addDoc, copyTurn, downloadItem, fullItem, loadBoard, loadShelf, projBar, renderProjBar, saveFile, saveTurn, shelfLive, shelfOpen, shortPath };
+export { DOCX, addDoc, copyTurn, downloadItem, fullItem, loadShelf, projBar, renderProjBar, saveFile, saveTurn, shelfLive, shelfOpen, shortPath };

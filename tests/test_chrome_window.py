@@ -2,8 +2,9 @@ import json
 
 import pytest
 
-from deck import chrome_window, server
-from deck.api import access
+from deck import server
+from deck.api import identity
+from deck.features import chrome_window
 
 
 def test_account_comes_from_the_profile_preferences(tmp_path):
@@ -64,18 +65,18 @@ async def test_routes_answer_only_this_pc(client, monkeypatch):
     opened = []
     monkeypatch.setattr(chrome_window, "status", lambda: {"installed": True, "account": ""})
     monkeypatch.setattr(chrome_window, "open_signin", lambda: opened.append(1))
-    monkeypatch.setattr(access, "is_local", lambda r: False)
+    monkeypatch.setattr(identity, "is_local", lambda r: False)
     assert (await client.get("/api/chrome")).status in (401, 403)
     assert (await client.post("/api/chrome/signin")).status in (401, 403)
     assert not opened
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
     r = await client.get("/api/chrome")
     assert r.status == 200 and await r.json() == {"installed": True, "account": ""}
     assert (await client.post("/api/chrome/signin")).status == 200 and opened == [1]
 
 
 async def test_signin_route_reports_a_failure(client, monkeypatch):
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
 
     def fail():
         raise ValueError("Chrome (or Edge) isn't installed on this PC")

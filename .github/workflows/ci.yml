@@ -15,12 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
-      - name: Lint (ruff + JS syntax)
-        run: bash tests/run.sh lint
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with: { node-version: "22", cache: npm }
-      - name: Frontend TypeScript and ESLint
-        run: npm ci && npx tsc --noEmit && npx eslint deck/static/app/*.js deck/static/screen.js
+      - name: Lint and types (Python and page)
+        run: npm ci && bash tests/run.sh lint
       - name: Browser behavior tests
         run: bash tests/run.sh frontend
       - name: Android build script syntax
@@ -61,7 +59,7 @@ jobs:
       - name: A stand-in claude on PATH (the chat bridge tests look it up; they never run it)
         run: mkdir -p "$HOME/bin" && echo '#!/bin/sh' > "$HOME/bin/claude" && chmod +x "$HOME/bin/claude" && echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: Unit tests
-        run: uv run --no-project --python 3.12 --with aiohttp --with qrcode --with pillow --with pytest --with pytest-asyncio --with pytest-aiohttp python -m pytest -q tests
+        run: bash tests/run.sh tests
       - name: Server, a session, pairing
         run: |
           uv run --no-project --python 3.12 --with aiohttp --with qrcode python -m deck.server > deck.log 2>&1 &
@@ -76,6 +74,10 @@ jobs:
           for p in /api/sessions /api/settings /api/devices; do
             test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8788$p)" = 401
           done
+          if [ "$RUNNER_OS" = Linux ]; then
+            uv run --no-project --with playwright playwright install --with-deps --only-shell chromium
+            bash tests/run.sh browser
+          fi
           echo "smoke ok"
           pkill -f deck.server || true
       - name: macOS installer, services and restart
@@ -101,4 +103,4 @@ jobs:
       - name: Unit tests
         env:
           PYTHONUTF8: "1"
-        run: uv run --no-project --python 3.12 --with aiohttp --with qrcode --with pywinpty --with pillow --with pytest --with pytest-asyncio --with pytest-aiohttp python -m pytest -q tests
+        run: bash tests/run.sh tests

@@ -5,6 +5,7 @@ import {
 } from "./01-core.js";
 import { setPane } from "./02-prefs.js";
 import { attachQuote } from "./09-composer.js";
+import { canLeaveDoc, syncCodeOtherDocs } from "./11-review.js";
 import { hostList } from "./13-settings.js";
 
 /** @typedef {{ shown?: string; pinned?: boolean; root?: CodeRoot | null; tabs?: { key: string; host: string; root: string; path: string; name: string }[] }} SavedCode */
@@ -54,12 +55,14 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 function enterCode() {
+  writeKey("deck-review-part", "code");
   $("#app").classList.add("coding");
   $("#codepane").hidden = false;
   $("#codetree").hidden = false;
   saveCode();
   codeFollow();
   renderCodeTabs();
+  void syncCodeOtherDocs();
   if (codeShown) void showCodeTab(codeShown);
   void refreshGit();
 }
@@ -557,12 +560,26 @@ function syncDiffButtons(t) {
   $("#codediff").setAttribute("aria-pressed", String(diffOn));
   $("#codediffprev").hidden = $("#codediffnext").hidden = !canDiff || !diffOn;
 }
+function renderDocOtherCode() {
+  $("#docother").replaceChildren(...codeTabs.map((t) => h("div", {
+    class: `doctab codetab${t.dirty ? " dirty" : ""}`,
+    title: `${t.host !== HOME_HOST ? `${t.host}: ` : ""}${t.root}/${t.path}`,
+  },
+  h("button", { type: "button", class: "doctabname", onclick: () => {
+    if (!canLeaveDoc()) return;
+    setPane({ k: "code" });
+    void showCodeTab(t.key);
+  } }, t.name),
+  h("button", { type: "button", class: "doctabx", "aria-label": t.dirty ? "Unsaved; close" : "Close", onclick: () => closeCodeTab(t.key) }, t.dirty ? "●" : "×"))));
+}
+renderDocOtherCode();
 function renderCodeTabs() {
   syncCodeDirty();
   const box = $("#codetabs");
   box.replaceChildren(...codeTabs.map((t) => h("div", { class: `doctab codetab${t.key === codeShown ? " on" : ""}${t.dirty ? " dirty" : ""}`, title: `${t.host !== HOME_HOST ? `${t.host}: ` : ""}${t.root}/${t.path}` },
     h("button", { type: "button", class: "doctabname", onclick: () => void showCodeTab(t.key), onauxclick: (/** @type {MouseEvent} */ e) => { if (e.button === 1) closeCodeTab(t.key); } }, t.name),
     h("button", { type: "button", class: "doctabx", "aria-label": t.dirty ? "Unsaved; close" : "Close", onclick: () => closeCodeTab(t.key) }, t.dirty ? "●" : "×"))));
+  renderDocOtherCode();
   const t = codeTabs.find((x) => x.key === codeShown);
   codeStatus(t);
   if (!codeTabs.length) {
@@ -842,6 +859,20 @@ function setCodeSidebarTab(which) {
 }
 $("#codetabfiles").onclick = () => setCodeSidebarTab("files");
 $("#codetabgit").onclick = () => setCodeSidebarTab("git");
+$("#codetabdeck").onclick = () => {
+  setPane({ k: "review", shelf: true });
+  if ($("#shelf").classList.contains("shut")) $("#shelfhead").click();
+};
+$("#shelftabfiles").onclick = () => {
+  if (!canLeaveDoc()) return;
+  setCodeSidebarTab("files");
+  setPane({ k: "code" });
+};
+$("#shelftabgit").onclick = () => {
+  if (!canLeaveDoc()) return;
+  setCodeSidebarTab("git");
+  setPane({ k: "code" });
+};
 
 /** @template [T=Record<string, unknown>] @param {string} method @param {string} path @param {unknown} [body] @param {string} [host] @returns {Promise<T>} */
 function gitApi(method, path, body = null, host = codeRoot?.host) {

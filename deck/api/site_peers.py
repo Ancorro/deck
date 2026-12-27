@@ -1,4 +1,6 @@
 import asyncio
+import hmac
+import os
 import posixpath
 import re
 import tarfile
@@ -9,50 +11,57 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import web
 
-from .. import auth, config, settings, site
-from . import access, host, host_only, sessions, ws_close_timeout, ws_pipe
+from ..core import auth, config
+from ..hosts import host_list, links, site
+from . import assets, host_only, host_proof, identity, live, read_json_obj, ws_close_timeout, ws_pipe
 
 PEER_WANTED = 20
 PEER_POLL = 5
 PEER_FRESH = 15
 PEER_MISSES = 3
-_PEER_INTERNAL = re.compile(r"^api/(site/(role|snapshot|replay)|move-in|sessions/peer|logins/apply)(/|$)")
+_PEER_INTERNAL = re.compile(
+    r"^api/(site/(role|snapshot|replay|verify)|move-in|sessions/peer|logins/apply|hosts/(test|join-info)|linked-hosts)(/|$)"
+)
+_VERIFY_NONCE = re.compile(r"[0-9a-f]{32,64}")
+_VERIFY_PROOF = re.compile(r"[0-9a-f]{64}")
+_VERIFY_RATE: dict[str, list[float]] = {}
+_VERIFY_WINDOW = 60.0
+_VERIFY_MAX = 10
 
 
-async def all_sessions(app: web.Application, local_list: list[dict[str, Any]]) -> dict[str, Any]:
-    hosts_list = cast(list[dict[str, Any]], (await asyncio.to_thread(settings.hosts))["hosts"])
-    seen = cast(dict[str, dict[str, Any]], app["peerstate"]["seen"])
-    out: list[dict[str, Any]] = [
-        {"name": h["name"], "online": True, "sessions": local_list} if h["current"]
-        else {"name": h["name"], **seen.get(h["name"], {"online": None, "sessions": []})}
-        for h in hosts_list
-    ]
-    for name in site.nodes(hosts_list):
-        if not any(h["name"] == name for h in out) and name != config.HOST_NAME:
-            out.append({"name": name, "online": False, "sessions": seen.get(name, {}).get("sessions", [])})
-    if not any(h["name"] == config.HOST_NAME for h in out):
-        out.insert(0, {"name": config.HOST_NAME, "online": True, "sessions": local_list})
-    site_st = await asyncio.to_thread(site.status, hosts_list)
-    return {"current": config.HOST_NAME, "hosts": out, "sync": {"rev": site.rev(), "role": site.role()},
-            "site": site_st}
+def _verify_rate_limited(remote: str) -> bool:
+    now = time.monotonic()
+    cutoff = now - _VERIFY_WINDOW
+    if len(_VERIFY_RATE) >= 256:
+        for k in [k for k, ts in _VERIFY_RATE.items() if not ts or ts[-1] < cutoff]:
+            _VERIFY_RATE.pop(k, None)
+        while len(_VERIFY_RATE) >= 256:
+            _VERIFY_RATE.pop(next(iter(_VERIFY_RATE)))
+    hits = [t for t in _VERIFY_RATE.get(remote, []) if t >= cutoff]
+    if len(hits) >= _VERIFY_MAX:
+        _VERIFY_RATE[remote] = hits
+        return True
+    hits.append(now)
+    _VERIFY_RATE[remote] = hits
+    return False
 
 
 async def get_all_sessions(request: web.Request) -> web.Response:
     request.app["peerstate"]["wanted"] = time.time()
-    return web.json_response(await all_sessions(request.app, sessions.local(request.app)))
+    return web.json_response(await live.all_sessions(request.app, live.local(request.app)))
 
 
 async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
     name = str(h["name"])
     seen = cast(dict[str, dict[str, Any]], app["peerstate"]["seen"])
     try:
-        async with app["peer_http"].get(settings.peer_url(h, "/api/sessions"), timeout=aiohttp.ClientTimeout(total=4),
-                                        headers=auth.host_headers()) as r:
+        async with app["peer_http"].get(host_list.peer_url(h, "/api/sessions"), timeout=aiohttp.ClientTimeout(total=4),
+                                        headers=auth.host_headers(), allow_redirects=False) as r:
             if r.status == 200:
                 got = await r.json()
                 old = seen.get(name, {})
                 if old.get("sessions") != got or old.get("online") is not True:
-                    sessions.notify(app)
+                    live.notify(app)
                 seen[name] = {"online": True, "sessions": got, "misses": 0}
                 return
     except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
@@ -60,7 +69,7 @@ async def refresh_peer(app: web.Application, h: dict[str, Any]) -> None:
     old = seen.get(name, {})
     misses = int(old.get("misses", 0)) + 1
     if misses == PEER_MISSES:
-        sessions.notify(app)
+        live.notify(app)
     seen[name] = {"online": False if misses >= PEER_MISSES else old.get("online"),
                   "sessions": old.get("sessions", []), "misses": misses}
 
@@ -71,7 +80,7 @@ async def peers_loop(app: web.Application) -> None:
             if time.time() - app["peerstate"]["wanted"] < PEER_WANTED and auth.host_key():
                 now = time.time()
                 pushed = cast(dict[str, float], app["peerstate"]["pushed"])
-                peers = await asyncio.to_thread(settings.peers)
+                peers = await asyncio.to_thread(host_list.peers)
                 stale = [h for h in peers if now - pushed.get(h["name"], 0) >= PEER_FRESH]
                 if stale:
                     await asyncio.gather(*(refresh_peer(app, h) for h in stale))
@@ -114,39 +123,45 @@ async def _proxy_ws(request: web.Request, base: str, tail: str, headers: dict[st
 
 
 async def peer_proxy(request: web.Request) -> web.StreamResponse:
-    peers = await asyncio.to_thread(settings.peers)
+    peers = await asyncio.to_thread(host_list.peers)
     peer, tail = _resolve_peer_target(request, peers)
-    base = settings.peer_url(peer, "")
-    headers = {**auth.host_headers(), "X-Deck-Device": await access.asender(request), "X-Deck-Proxy": "1"}
+    base = host_list.peer_url(peer, "")
+    headers = {**auth.host_headers(), "X-Deck-Device": await identity.asender(request), "X-Deck-Proxy": "1"}
     if request.headers.get("Upgrade", "").lower() == "websocket":
         return await _proxy_ws(request, base, tail, headers)
     if request.content_type and request.can_read_body:
         headers["Content-Type"] = request.headers["Content-Type"]
+    for hname in ("If-None-Match", "If-Modified-Since"):
+        if hname in request.headers:
+            headers[hname] = request.headers[hname]
     fast_get = request.method == "GET" and tail in (
-        "api/settings", "api/sessions", "api/hosts", "api/transcribe/models", "api/flowspec/workflows",
+        "api/settings", "api/sessions", "api/hosts", "api/transcribe/models", "api/flowspec/workflows", "api/plugins",
     )
     req_timeout = (aiohttp.ClientTimeout(total=12, sock_connect=4) if fast_get
                    else aiohttp.ClientTimeout(total=150, sock_connect=5))
     try:
         async with request.app["peer_http"].request(
             request.method, f"{base}/{tail}", params=request.query, data=await request.read() or None,
-            headers=headers, timeout=req_timeout,
+            headers=headers, timeout=req_timeout, allow_redirects=False,
         ) as r:
-            body, ctype, status = await r.read(), r.headers.get("Content-Type", "application/json"), r.status
+            status = r.status
             extra_headers = {k: r.headers[k] for k in ("Content-Disposition", "X-Content-Type-Options",
-                                                       "Content-Security-Policy", "Cache-Control") if k in r.headers}
+                                                       "Content-Security-Policy", "Cache-Control", "ETag") if k in r.headers}
             xfo = r.headers.get("X-Frame-Options", "")
             if xfo.upper() in ("SAMEORIGIN", "DENY"):
                 extra_headers["X-Frame-Options"] = xfo
+            if status == 304:
+                return web.Response(status=304, headers={"X-Deck-Assets": assets.assets_version(), **extra_headers})
+            body, ctype = await r.read(), r.headers.get("Content-Type", "application/json")
     except (TimeoutError, aiohttp.ClientError, OSError):
         return web.json_response({"error": f"{request.match_info['host']} is offline"}, status=502)
-    if request.method != "GET":
+    if request.method != "GET" and not tail.startswith("api/plugins/"):
         task = asyncio.get_running_loop().create_task(refresh_peer(request.app, peer))
         if (bg := request.app.get("bg_tasks")) is not None:
             bg.add(task)
             task.add_done_callback(bg.discard)
     return web.Response(status=status, body=body,
-                        headers={"Content-Type": ctype, "X-Deck-Assets": host.assets_version(), **extra_headers})
+                        headers={"Content-Type": ctype, "X-Deck-Assets": assets.assets_version(), **extra_headers})
 
 
 async def site_role(request: web.Request) -> web.Response:
@@ -156,10 +171,82 @@ async def site_role(request: web.Request) -> web.Response:
 
 async def site_info(_request: web.Request) -> web.Response:
     def _build() -> dict[str, Any]:
-        hosts_list = settings.hosts()["hosts"]
+        hosts_list = host_list.hosts()["hosts"]
         w = site.writer(hosts_list) or {}
         return {**site.status(hosts_list), "writer_url": w.get("web") or w.get("url", ""), "me": config.HOST_NAME}
     return web.json_response(await asyncio.to_thread(_build))
+
+
+def _verify_fail(status: int = 403, msg: str = "verification failed") -> web.Response:
+    return web.json_response({"error": msg}, status=status, headers={"Cache-Control": "no-store"})
+
+
+def _own_url_bindings() -> set[str]:
+    out: set[str] = set()
+    me = config.HOST_NAME.lower()
+    for name, info in host_list.inventory().items():
+        if name.lower() == me and isinstance(raw := info.get("deck_url"), str) and raw:
+            parts = urllib.parse.urlsplit(raw.strip())
+            if parts.scheme == "https" and parts.netloc and "@" not in parts.netloc:
+                out.add(host_proof.canonical_url_binding(parts.netloc))
+    for raw in os.environ.get("DECK_ORIGINS", "").split(","):
+        parts = urllib.parse.urlsplit(raw.strip())
+        if parts.scheme == "https" and parts.netloc and "@" not in parts.netloc:
+            out.add(host_proof.canonical_url_binding(parts.netloc))
+    return out
+
+
+async def _verify_binding(request: web.Request, channel: Any) -> str | None:
+    if channel == "iroh":
+        if not identity.via_tunnel(request):
+            return None
+        my_iroh = (await asyncio.to_thread(links.iroh_id)).strip().lower()
+        return f"iroh:{my_iroh}" if my_iroh else None
+    if channel == "url":
+        if identity.via_tunnel(request):
+            return None
+        binding = host_proof.canonical_url_binding(request.host)
+        return binding if binding in await asyncio.to_thread(_own_url_bindings) else None
+    return None
+
+
+def _verify_rate_key(request: web.Request) -> str:
+    remote = str(request.remote or "")
+    if identity.via_tunnel(request):
+        return "tunnel"
+    if remote in ("127.0.0.1", "::1"):
+        xff = request.headers.get("X-Forwarded-For", "")
+        hop = xff.split(",")[-1].strip()[:64] if xff else ""
+        if hop:
+            return f"proxy:{hop}"
+        ts_user = request.headers.get("Tailscale-User-Login", "").strip()[:64]
+        if ts_user:
+            return f"ts:{ts_user}"
+        return f"local:{remote}"
+    return f"direct:{remote}"
+
+
+async def site_verify(request: web.Request) -> web.Response:
+    if config.TEMP or request.headers.get("X-Deck-Proxy"):
+        return _verify_fail()
+    if _verify_rate_limited(_verify_rate_key(request)):
+        return _verify_fail(429, "too many verification attempts")
+    try:
+        body = await read_json_obj(request)
+    except web.HTTPException:
+        return _verify_fail()
+    nonce, cproof, channel = body.get("nonce"), body.get("client_proof"), body.get("channel")
+    if not (isinstance(nonce, str) and _VERIFY_NONCE.fullmatch(nonce)
+            and isinstance(cproof, str) and _VERIFY_PROOF.fullmatch(cproof)):
+        return _verify_fail()
+    binding = await _verify_binding(request, channel)
+    key = await asyncio.to_thread(auth.host_key)
+    if not binding or not key or not hmac.compare_digest(cproof, host_proof.client_proof(key, nonce, binding)):
+        return _verify_fail()
+    return web.json_response(
+        {"ok": True, "proof": host_proof.server_proof(key, nonce, binding)},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def site_snapshot(request: web.Request) -> web.Response:
@@ -171,6 +258,7 @@ async def site_snapshot(request: web.Request) -> web.Response:
             r = await asyncio.to_thread(site.restore, await request.read())
         except (ValueError, tarfile.TarError) as e:
             return web.json_response({"error": str(e)}, status=400)
+        live.notify(request.app)
         return web.json_response({"rev": r})
     return web.Response(body=await asyncio.to_thread(site.snapshot), content_type="application/gzip")
 
@@ -190,6 +278,7 @@ def routes() -> list[web.RouteDef]:
     return [
         web.get("/api/site", site_info),
         web.get("/api/site/role", site_role),
+        web.post("/api/site/verify", site_verify),
         web.get("/api/site/snapshot", site_snapshot),
         web.post("/api/site/snapshot", site_snapshot),
         web.post("/api/site/replay", site_replay),

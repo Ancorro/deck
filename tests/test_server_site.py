@@ -4,8 +4,11 @@ import time
 
 import pytest
 
-from deck import auth, config, server, sessions, settings, shelf, site
-from deck.api import access
+from deck import server
+from deck.api import identity
+from deck.core import auth, config, settings
+from deck.features import session_info, sessions, shelf
+from deck.hosts import host_list, site
 
 
 @pytest.fixture
@@ -22,7 +25,7 @@ async def node(aiohttp_client, tmp_path, monkeypatch):
     monkeypatch.setattr(site, "loop", idle)
     monkeypatch.setattr(auth, "host_key", lambda: "k-test")
     monkeypatch.setattr(auth, "is_host", lambda a: a == "Bearer k-test")
-    monkeypatch.setattr(access, "is_local", lambda r: True)
+    monkeypatch.setattr(identity, "is_local", lambda r: True)
     return await aiohttp_client(server.make_app()), tmp_path
 
 
@@ -83,7 +86,7 @@ async def test_a_follower_forwards_a_clients_write_to_the_writer(node, monkeypat
             forwarded.append((method, url, dict(kw.get("headers") or {}), kw.get("data")))
             return R()
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
@@ -121,12 +124,12 @@ async def test_follower_shelf_pin_enriches_meta_and_sets_local_session_project(n
             forwarded.append((url, json.loads(kw["data"])))
             return R()
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
-    monkeypatch.setattr(sessions, "session_exists", lambda s: s == "deck-1")
-    monkeypatch.setattr(sessions, "session_meta", lambda s: {"project": f"proj:{s}"} if s == "deck-1" else {})
+    monkeypatch.setattr(session_info, "session_exists", lambda s: s == "deck-1")
+    monkeypatch.setattr(session_info, "session_meta", lambda s: {"project": f"proj:{s}"} if s == "deck-1" else {})
     monkeypatch.setattr(sessions, "set_session_project", lambda s, folder="": proj_calls.append((s, folder)))
     await client.app["peer_http"].close()
     client.app._state["peer_http"] = HTTP()
@@ -159,7 +162,7 @@ async def test_writer_put_shelf_text_updates_shelf_json_metadata(node):
 
 async def test_a_follower_with_no_writer_refuses_a_shared_write(node, monkeypatch):
     client, data = node
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"].pop("w", None)
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
@@ -186,7 +189,7 @@ async def test_a_followers_file_link_reaches_the_writer_with_the_file_read_here(
             sent.append((url, json.loads(kw["data"])))
             return R()
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
@@ -242,7 +245,7 @@ async def test_follower_settings_split_per_node_and_forward_shared(node, monkeyp
             forwarded.append((url, json.loads(kw["data"])))
             return R()
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
@@ -274,7 +277,7 @@ async def test_pair_claim_sets_secure_cookie_from_forwarded_client_host(node, mo
             captured["headers"] = kw["headers"]
             return R()
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])
@@ -296,7 +299,7 @@ async def test_pair_claim_sets_secure_cookie_from_forwarded_client_host(node, mo
 
 
 async def test_follower_forwards_pair_start_and_plugin_toggle(node, monkeypatch):
-    from deck import plugins as plugin_mgr
+    from deck.features import plugins as plugin_mgr
     client, _ = node
     seen_req = []
 
@@ -317,7 +320,7 @@ async def test_follower_forwards_pair_start_and_plugin_toggle(node, monkeypatch)
                 return R(b'{"code": "9999", "expires": 300, "name": "writer-name"}')
             return R(b'{"plugin": {"id": "alpha", "enabled": false}}')
 
-    monkeypatch.setattr(settings, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
+    monkeypatch.setattr(host_list, "hosts", lambda: {"hosts": [{"name": "w", "url": "http://w", "current": False},
                                                           {"name": config.HOST_NAME, "url": "http://me", "current": True}]})
     site._state["last_seen"]["w"] = {"role": "writer", "ready": True, "at": time.time()}
     monkeypatch.setattr(site, "above", lambda name="": ["w"])

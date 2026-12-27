@@ -2,7 +2,8 @@ import argparse
 import json
 import sys
 
-from . import agents, buttons
+from .agents import agent_catalog
+from .features import buttons
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -11,7 +12,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("list")
     a = sub.add_parser("add", help="add a key, or update it when --id matches")
     a.add_argument("--label", required=True)
-    a.add_argument("--type", required=True, choices=agents.TYPES)
+    a.add_argument("--type", required=True, choices=agent_catalog.TYPES)
     a.add_argument("--text", default="")
     a.add_argument("--cwd", default="")
     a.add_argument("--id", default="")

@@ -266,11 +266,6 @@ function leaveWeb() {
   $("#app").classList.remove("webwide", "plugging");
   saveWebTabs();
 }
-/** @param {boolean} on */
-function setWeb(on) {
-  if (on) setPane({ k: "web" });
-  else if (isWebOn()) setPane({ k: "none" });
-}
 function showBadAddress() {
   const cur = activeWebTab();
   webFrame = null;
@@ -349,10 +344,17 @@ let docTabs = [];
 /** @type {Doc | null} */
 let reviewCur = null;
 let docEditing = false;
+let leaveDocOk = 0;
 {
   const saved = readJson("deck-review-tabs", /** @type {string[] | { tabs?: string[]; doc?: string }} */ ([]));
   if (Array.isArray(saved)) docTabs = saved;
   else { docTabs = saved.tabs || []; reviewDoc = saved.doc || ""; }
+}
+function canLeaveDoc() {
+  if (S.pane.k !== "review" || !docEditing || !S.docDirty || Date.now() <= leaveDocOk) return true;
+  leaveDocOk = Date.now() + 3000;
+  toast("This document has unsaved edits: click again to leave it");
+  return false;
 }
 /** @param {Doc | undefined} it */
 const docTitle = (it) => it?.title || it?.file?.name || (it?.text || "").split("\n")[0].slice(0, 60) || "untitled";
@@ -367,6 +369,7 @@ function enterReview(withShelf = true) {
   $("#shelf").hidden = !withShelf;
   $("#app").classList.toggle("plugging", withShelf && !wide.matches);
   if (withShelf) {
+    writeKey("deck-review-part", "deck");
     $("#shelf").classList.toggle("shut", wide.matches ? !shelfOpen : false);
     void loadShelf();
   }
@@ -454,6 +457,27 @@ async function docItems(fresh) {
   }
   return items;
 }
+/** @param {Doc[]} items */
+function renderCodeOtherDocs(items) {
+  const box = $("#codeother");
+  box.replaceChildren(...docTabs.map((id) => {
+    const label = docTitle(items.find((x) => x.id === id));
+    const name = h("button", { type: "button", class: "doctabname" }, label);
+    name.onclick = () => {
+      setPane({ k: "review", shelf: true });
+      void openDoc(id);
+    };
+    const x = h("button", { type: "button", class: "doctabx", "aria-label": "Close" }, "×");
+    x.onclick = () => closeDoc(id, x);
+    return h("div", { class: "doctab", title: label }, name, x);
+  }));
+}
+async function syncCodeOtherDocs() {
+  if (!docTabs.length) { $("#codeother").replaceChildren(); return; }
+  if ($("#codeother").childElementCount) return;
+  const items = await docItems(false);
+  if (items) renderCodeOtherDocs(items);
+}
 /** @param {boolean} [fresh] */
 async function docTabsRender(fresh = true) {
   const items = await docItems(fresh);
@@ -462,6 +486,7 @@ async function docTabsRender(fresh = true) {
   if (!docTabs.includes(reviewDoc)) reviewDoc = docTabs.at(-1) || "";
   saveReview();
   $("#doctabs").replaceChildren(...docTabs.map((id) => docTab(id, items.find((x) => x.id === id))));
+  renderCodeOtherDocs(items);
   if (!reviewDoc) resetDocBar();
   return items;
 }
@@ -732,4 +757,4 @@ $("#docbody").addEventListener("pointerup", () => setTimeout(() => {
     title: `${doc}: “${q.slice(0, 60)}${q.length > 60 ? "…" : ""}”`, from: doc });
 }, 0));
 
-export { docFileUrl, docTitle, editDoc, enterReview, enterWeb, isTextDoc, leaveReview, leaveWeb, openDoc, openLink, openSkillReview, openWeb, saveDocText, setReview, setWeb };
+export { canLeaveDoc, docFileUrl, docTitle, editDoc, enterReview, enterWeb, isTextDoc, leaveReview, leaveWeb, openDoc, openLink, openSkillReview, openWeb, saveDocText, setReview, syncCodeOtherDocs };

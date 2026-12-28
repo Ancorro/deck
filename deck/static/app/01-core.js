@@ -170,6 +170,7 @@ const S = {
   renaming: false,
   hasAttachments: false,
   remoteHost: "",
+  peerMirrors: /** @type {Map<string, { name: string; key: string }>} */ (new Map()),
 };
 
 /** @typedef {{ sync: undefined; sessions: { sessions: Session[]; rev: string }; render: undefined; prefs: undefined; pair: PairMode }} PageEvents */

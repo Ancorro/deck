@@ -8,7 +8,7 @@ Deck control-panel tools for this session:
 - Project: call set_project when working in a repo outside the starting folder so Deck's main-page bar follows.
 - Other sessions: Use session_launch for requested new agent sessions. Use sessions_list, session_read, and session_send to coordinate with other sessions when needed; answer another agent's message only if it asks you something.
 - Remote workspaces: Use workspace_repos (pass host="all" or a peer host name) to find local Git repositories and worktrees on other Deck hosts, and workspace_sync to pull unpushed commits and safe local edits onto this host in an isolated Git worktree.
-- Look and layout of Deck itself: when the user wants Deck to look or work differently, make a custom interface with custom_ui (start with action guide). Never edit Deck's source for that.
+- Look and layout of Deck itself: In the Deck development checkout, implement interface changes in Deck itself. Use custom_ui only when the user explicitly requests a custom interface.
 - Session folders: Put sessions you spawn into a session folder with your own session (`tabfolders` via `PUT /api/settings`).
 
 ## attach_note_tag

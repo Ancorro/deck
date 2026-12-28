@@ -11,7 +11,10 @@ import (
 	"unsafe"
 )
 
-var runValue = "Deck"
+var (
+	runValue     = "Deck"
+	irohTaskName = "Deck Iroh"
+)
 
 const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 
@@ -91,10 +94,56 @@ func alert(text string) {
 	syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(title)), 0x10)
 }
 
+func irohTaskRegistered() bool {
+	c := exec.Command("schtasks.exe", "/Query", "/TN", irohTaskName)
+	hide(c)
+	return c.Run() == nil
+}
+
+func startIrohTask() {
+	script := fmt.Sprintf(`Start-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue`, psQuote(irohTaskName))
+	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	hide(c)
+	_ = c.Run()
+}
+
+func irohAutostart(on bool, irohExe string) error {
+	if !on {
+		script := fmt.Sprintf(
+			`Unregister-ScheduledTask -TaskName %s -Confirm:$false -ErrorAction SilentlyContinue`,
+			psQuote(irohTaskName),
+		)
+		c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+		hide(c)
+		_ = c.Run()
+		return nil
+	}
+	if !fileExists(irohExe) {
+		return nil
+	}
+	conhost := filepath.Join(os.Getenv("WINDIR"), "System32", "conhost.exe")
+	script := fmt.Sprintf(
+		`$u = [Security.Principal.WindowsIdentity]::GetCurrent().Name; `+
+			`$a = New-ScheduledTaskAction -Execute %s -Argument %s; `+
+			`$t = New-ScheduledTaskTrigger -AtLogOn -User $u; `+
+			`$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([timespan]::Zero) -MultipleInstances IgnoreNew -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1); `+
+			`Register-ScheduledTask -TaskName %s -Action $a -Trigger $t -Settings $s -User $u -RunLevel Limited -Force | Out-Null`,
+		psQuote(conhost),
+		psQuote(fmt.Sprintf(`--headless "%s" daemon`, irohExe)),
+		psQuote(irohTaskName),
+	)
+	c := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	hide(c)
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("iroh task: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func autostart(on bool) error {
 	args := []string{"delete", runKey, "/v", runValue, "/f"}
+	exe, err := os.Executable()
 	if on {
-		exe, err := os.Executable()
 		if err != nil {
 			return err
 		}
@@ -107,7 +156,11 @@ func autostart(on bool) error {
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("reg %s: %s", args[0], strings.TrimSpace(string(out)))
 	}
-	return nil
+	irohExe := ""
+	if exe != "" {
+		irohExe = filepath.Join(filepath.Dir(exe), "deck-iroh.exe")
+	}
+	return irohAutostart(on, irohExe)
 }
 
 var (

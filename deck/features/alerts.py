@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -61,8 +61,10 @@ async def watch(app: web.Application) -> None:
                 hosts = await loop.run_in_executor(None, host_list.hosts)
                 empty: dict[str, Any] = {}
                 me = next((h for h in hosts["hosts"] if h["current"]), empty)
+                host_name = str(me.get("name") or config.HOST_NAME)
+                click = me.get("url") or (f"deck://open?key={me['iroh']}&name={quote(host_name)}" if me.get("iroh") else None)
                 for s in changes(seen, live, time.time()):
-                    async with http.post(base, json=message(s, str(me.get("name") or config.HOST_NAME), me.get("url"))) as r:
+                    async with http.post(base, json=message(s, host_name, click)) as r:
                         await r.read()
             except (OSError, aiohttp.ClientError, TimeoutError, ValueError, RuntimeError) as e:
                 print(f"alerts: {e!r}", flush=True)

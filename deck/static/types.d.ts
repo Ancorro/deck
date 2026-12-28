@@ -99,6 +99,7 @@ type Prefs = {
   sessionagents?: boolean; shelfagents?: boolean; shelfnew?: string; statusbar?: boolean; statusfmt?: string;
   statusitems?: string[]; stt_model?: string; tabfolders?: TabFolder[]; tabs?: string[]; thinkopen?: boolean;
   transcribe?: boolean; computer?: boolean; brain?: boolean; temphosts?: boolean; sampling?: Record<string, Record<string, unknown>>;
+  agy_orchestrator?: { planner?: string; executor?: string };
   [k: string]: unknown;
 };
 
@@ -157,6 +158,7 @@ type State = {
   renaming: boolean;
   hasAttachments: boolean;
   remoteHost: string;
+  peerMirrors: Map<string, { name: string; key: string }>;
 };
 
 type SessionMeta = {

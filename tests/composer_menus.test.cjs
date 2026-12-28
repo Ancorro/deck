@@ -373,6 +373,12 @@ test("composer status buttons split hyphenated effort, show orchestrator planner
   assert.equal(key("/model").textContent, "Orchestrator (Neon)");
   assert.equal(key("/planner").textContent, "Plan: Neon (High, default)");
   assert.equal(key("/executor").textContent, "Exec: Helium (High, default)", "a new chat names the executor last reported for the preset");
+
+  p.S.prefs.agy_orchestrator = { planner: "gemini-4-neon-xhigh", executor: "gemini-4-hydrogen-low" };
+  p.renderDraftStatus(draft.name);
+  assert.equal(key("/planner").textContent, "Plan: Neon XHigh");
+  assert.equal(key("/executor").textContent, "Exec: Hydrogen Low");
+  delete p.S.prefs.agy_orchestrator;
   p.dropDraft(draft.name);
 });
 

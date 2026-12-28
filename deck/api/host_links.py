@@ -111,7 +111,7 @@ async def _probe_targets(
         return {"ok": False, "code": "no_key", "error": "No host-key configured on this Deck"}
     results: dict[str, str] = {}
     if iroh:
-        results["iroh"] = (await _probe_via_iroh(http, iroh, key)) if links.iroh_exe() else "unreachable"
+        results["iroh"] = await _probe_via_iroh(http, iroh, key)
     if url:
         try:
             resolved = await linked_hosts.resolve_and_check_url(url)
@@ -202,7 +202,8 @@ def _join_commands(key: str) -> dict[str, str]:
     unix_cmd = (
         f"(umask 077 && mkdir -p ~/.config/deck && t=$(mktemp ~/.config/deck/.host-key.XXXXXX) "
         f"&& printf '%s\\n' {q_key} > \"$t\" && chmod 600 \"$t\" && mv -f \"$t\" ~/.config/deck/host-key) "
-        "&& (command -v systemctl >/dev/null && systemctl --user restart deck || true) "
+        "&& (([ \"$(uname -s)\" = Darwin ] && launchctl kickstart -k \"gui/$(id -u)/dev.deck.server\") "
+        "|| (command -v systemctl >/dev/null && systemctl --user restart deck) || true) "
         '&& h=$(hostname -s | tr "[:upper:]" "[:lower:]") '
         "&& k=$(cat ~/.config/deck/iroh.id 2>/dev/null || true) "
         '&& echo "deck-host://?name=$h${k:+&iroh=$k}"'

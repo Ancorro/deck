@@ -152,6 +152,7 @@ jobs:
         run: |
           mkdir -p Deck && cp -r dl/deck-windows/. Deck/ && cp dl/deck-iroh-windows/deck-iroh.exe NOTICE LICENSE Deck/
           mkdir -p out && (cd Deck && zip -qr "../out/deck-$TAG-windows.zip" .)
+          cp dl/deck-iroh-windows/deck-iroh.exe out/deck-iroh-windows-x86_64.exe
           cp dl/deck-iroh-linux-*/deck-iroh-linux-* dl/deck-iroh-macos-*/deck-iroh-macos-* out/
           [ -f dl/deck-apk/signed ] && cp dl/deck-apk/*.apk dl/deck-apk/*.aab out/ || echo "Android builds not signed (no DECK_KEYSTORE_B64 secret): left out"
           (cd out && sha256sum * > SHA256SUMS)

@@ -50,6 +50,9 @@ for t in "deck-pair auth" "deck-key cli"; do
   chmod 755 "$BIN/${t% *}"
 done
 ln -sf "$DECK/deploy/deck-notes" "$BIN/deck-notes"
+rm -f "$BIN/deck-serve"
+printf '#!/bin/sh\nexec "%s" "%s/deploy/deck-serve" "$@"\n' "$PY" "$DECK" > "$BIN/deck-serve"
+chmod 755 "$BIN/deck-serve"
 
 # service LABEL LOG PROGRAM...: write a launchd agent and (re)start it. AbandonProcessGroup keeps chats running
 # when Deck restarts.
@@ -75,30 +78,51 @@ PY
   return 1
 }
 
+if [ -z "${DECK_SKIP_TUNNEL:-}" ]; then
+  step "iroh tunnel (encrypted peer-to-peer access, no Tailscale needed)"
+  WANT_IROH=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$DECK/tunnel/Cargo.toml" | head -n 1)
+  HAVE_IROH=$("$BIN/deck-iroh" --version 2>/dev/null | awk '{print $2}' || true)
+  if [ -z "${DECK_BUILD_TUNNEL:-}" ] && [ -n "$WANT_IROH" ] && [ "$HAVE_IROH" = "$WANT_IROH" ]; then
+    echo "deck-iroh $HAVE_IROH already up to date"
+  else
+    REL="https://github.com/Ancorro/deck/releases/latest/download"; NAME="deck-iroh-macos-$(uname -m)"; TMP="$(mktemp -d)"
+    PREBUILT_OK=0
+    if [ -z "${DECK_BUILD_TUNNEL:-}" ] && curl -fsSL -o "$TMP/$NAME" "$REL/$NAME" && curl -fsSL -o "$TMP/SHA256SUMS" "$REL/SHA256SUMS" \
+       && (cd "$TMP" && grep " $NAME\$" SHA256SUMS | shasum -a 256 -c - >/dev/null); then
+      chmod 755 "$TMP/$NAME"
+      GOT_VER=$("$TMP/$NAME" --version 2>/dev/null | awk '{print $2}' || true)
+      if [ -z "$WANT_IROH" ] || [ "$GOT_VER" = "$WANT_IROH" ]; then
+        install -m 755 "$TMP/$NAME" "$BIN/deck-iroh"
+        PREBUILT_OK=1
+      else
+        echo "Latest release deck-iroh ($GOT_VER) does not match $WANT_IROH; building from source"
+      fi
+    fi
+    if [ "$PREBUILT_OK" -eq 0 ]; then
+      echo "Building deck-iroh (no matching prebuilt binary for this Mac, or DECK_BUILD_TUNNEL set)"
+      command -v cargo >/dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+      (cd "$DECK/tunnel" && PATH="$HOME/.cargo/bin:$PATH" cargo build -q --release --bin deck-iroh)
+      install -m 755 "$DECK/tunnel/target/release/deck-iroh" "$BIN/deck-iroh"
+    fi
+    rm -rf "$TMP"
+  fi
+  service dev.deck.iroh "$LOGS/iroh.log" "$BIN/deck-iroh" daemon
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -s "$CONF/iroh.id" ] && break
+    sleep 0.5
+  done
+fi
+
 step "Service"
 service dev.deck.server "$LOGS/server.log" "$PY" -m deck.server
 for _ in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:8787/ 2>/dev/null && break; sleep 1; done
 curl -fsS -o /dev/null http://127.0.0.1:8787/ || { tail -20 "$LOGS/server.log" >&2; exit 1; }
 echo "Deck running on 127.0.0.1:8787"
 
-if [ -z "${DECK_SKIP_TUNNEL:-}" ]; then
-  step "iroh tunnel (phone app on any network)"
-  REL="https://github.com/Ancorro/deck/releases/latest/download"; NAME="deck-iroh-macos-$(uname -m)"; TMP="$(mktemp -d)"
-  if [ -z "${DECK_BUILD_TUNNEL:-}" ] && curl -fsSL -o "$TMP/$NAME" "$REL/$NAME" && curl -fsSL -o "$TMP/SHA256SUMS" "$REL/SHA256SUMS" \
-     && (cd "$TMP" && grep " $NAME\$" SHA256SUMS | shasum -a 256 -c - >/dev/null); then
-    install -m 755 "$TMP/$NAME" "$BIN/deck-iroh"
-  else
-    echo "Building deck-iroh (no prebuilt binary for this Mac, or DECK_BUILD_TUNNEL set)"
-    command -v cargo >/dev/null || [ -x "$HOME/.cargo/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
-    (cd "$DECK/tunnel" && PATH="$HOME/.cargo/bin:$PATH" cargo build -q --release --bin deck-iroh)
-    install -m 755 "$DECK/tunnel/target/release/deck-iroh" "$BIN/deck-iroh"
-  fi
-  rm -rf "$TMP"
-  service dev.deck.iroh "$LOGS/iroh.log" "$BIN/deck-iroh" serve
-fi
-
 step "Left for you"
 echo "- open http://127.0.0.1:8787 and sign in to your agents (Settings → General → Logins)"
-echo "- pair your phone: $BIN/deck-pair"
+echo "- pair your phone: $BIN/deck-pair (scan in the Deck Android app)"
+echo "- host local web artifacts over iroh: $BIN/deck-serve --dir /path/to/site (or --proxy http://127.0.0.1:PORT)"
+echo "- connect another PC: open Deck → Hosts → Connect host (uses deck-host:// or your 64-char iroh key)"
 echo "- a sleeping Mac is not reachable: the Energy page of System Settings can keep it awake"
-[ -z "$URL" ] || echo "- Tailscale access: tailscale serve --bg 8787"
+[ -z "$URL" ] || echo "- optional Tailscale access: tailscale serve --bg 8787"

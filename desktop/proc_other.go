@@ -30,6 +30,10 @@ func shortcut() error { return errors.New("the Start menu entry is Windows-only"
 
 func alert(string) {}
 
+func irohTaskRegistered() bool { return false }
+
+func startIrohTask() {}
+
 func autostart(bool) error {
 	return errors.New("autostart is Windows-only; on Linux, deploy/install.sh sets up the deck and deck-iroh services")
 }

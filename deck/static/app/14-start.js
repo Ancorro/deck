@@ -84,6 +84,26 @@ if (Fs) {
     const app = await fsReadJson(Fs, "app.json");
     await fsWriteJson(Fs, "app.json", { ...app, failover: sw.checked });
   };
+  const Tunnel = window.Capacitor?.Plugins.Tunnel;
+  const bgBox = $("#setbgtunnel"), bgSw = /** @type {HTMLInputElement} */ (bgBox.querySelector("input"));
+  if (Tunnel) {
+    bgBox.hidden = false;
+    const syncBg = async (/** @type {boolean} */ enabled) => {
+      const deck = await fsReadJson(Fs, "deck.json");
+      const list = Array.isArray(deck.hosts) ? /** @type {{ key?: string }[]} */ (deck.hosts) : [];
+      const keys = [...new Set(list.map((x) => x.key).filter((k) => typeof k === "string" && k.length > 0))];
+      await Tunnel.setBackground({ enabled, keys }).catch(() => {});
+    };
+    void fsReadJson(Fs, "app.json").then((app) => {
+      bgSw.checked = app.bgTunnel === true;
+      if (bgSw.checked) void syncBg(true);
+    });
+    bgSw.onchange = async () => {
+      const app = await fsReadJson(Fs, "app.json");
+      await fsWriteJson(Fs, "app.json", { ...app, bgTunnel: bgSw.checked });
+      await syncBg(bgSw.checked);
+    };
+  }
   carryDeck(Fs).catch((e) => console.warn("deck carry: the app keeps its last host list", e));
 }
 

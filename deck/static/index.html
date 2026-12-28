@@ -235,6 +235,18 @@
       </nav>
       <div id="pulse" class="lcd" hidden><span id="pulsetext">LINK…</span></div>
       <span id="layouts" class="layouts"></span>
+      <div class="chattoolsbar" role="group" aria-label="Chat layout">
+        <aside id="chat2rail" class="chat2rail" aria-label="Second chat">
+          <button type="button" id="chat2head" title="Open a second chat beside this one" aria-label="Split chat">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg>
+            <span>Split chat</span>
+          </button>
+        </aside>
+        <button type="button" id="skillsbtn" aria-controls="skillshelf" aria-expanded="false" aria-label="Skills" title="Skills">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 4h6l2 2h8v10H2zM2 8h16"/></svg>
+          <span>Skills</span>
+        </button>
+      </div>
       <div id="slot-header" class="uislot"></div>
       <button id="layoutbtn" class="paneltoggle" aria-label="Layouts" title="Layouts: save this one, or delete one"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
       <button id="togglebottom" class="paneltoggle" aria-pressed="true" aria-label="Show keys and message box" title="Keys and message box"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18"/></svg></button>
@@ -257,6 +269,7 @@
       <section id="docpane" hidden>
         <div class="dochead">
           <div class="rv-strip"><div id="docother" class="rv-others rv-only"></div><div id="doctabs"></div></div>
+          <button type="button" id="skillfold" class="ghost small" hidden aria-controls="docbody" aria-expanded="true" aria-label="Collapse skill" title="Collapse skill">›</button>
           <button type="button" id="docreload" class="ghost small" hidden aria-label="Refresh" title="Refresh: show the document as saved now (an agent's edits)">↻</button>
           <button type="button" id="docsrc" class="ghost small" hidden>Source</button>
           <button type="button" id="docedit" class="ghost small" hidden title="Edit this text">Edit</button>
@@ -473,12 +486,6 @@
           </details>
         </div>
       </aside>
-      <aside id="chat2rail" class="chat2rail" aria-label="Second chat">
-        <button type="button" id="chat2head" class="colhead" title="Open a second chat beside this one" aria-label="Expand second chat">
-          <svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
-          <span class="chat2label">Split chat</span>
-        </button>
-      </aside>
       <div id="skillgrip" class="colgrip" role="separator" aria-orientation="vertical" aria-label="Resize skills sidebar" title="Drag to resize (double-click to reset)"></div>
       <aside id="skillshelf" class="skillshelf shut" aria-label="Skills">
         <button type="button" id="skillshelfhead" class="colhead" title="Collapse or expand Skills shelf" aria-label="Collapse or expand Skills shelf">
@@ -508,6 +515,7 @@
 <dialog id="settings">
   <div class="settop">
     <div class="sethead"><h2>Settings</h2><span id="setsaved" aria-live="polite"></span>
+      <button type="button" id="setpair" class="ghost">Pair a device</button>
       <button type="button" id="setclose" class="primary">Done</button></div>
     <div id="settabs" class="settabs" role="tablist">
       <button type="button" role="tab" data-tab="look" aria-selected="true">Appearance</button>
@@ -517,6 +525,27 @@
     </div>
   </div>
   <form id="setform">
+    <section class="setsec" data-sec="voice" data-hint="dictation">
+    <h3 class="setgroup">Voice</h3>
+    <label class="setrow stack">Voice model <small class="sethint" id="stthint">speech-to-text backend (model size &amp; streaming type)</small>
+      <select name="stt_model" id="sttmodels" aria-label="Voice model">
+        <option value="auto" data-size="0.6B" data-mode="Not streaming">Auto — parakeet-unified [0.6B · Not streaming · CPU/GPU]</option>
+        <option value="hex" data-mode="Streaming">Hex [Streaming] — Deck server</option>
+        <option value="parakeet-unified" data-size="0.6B" data-mode="Not streaming">Parakeet Unified [0.6B · Not streaming] — SOTA Mixed INT8+FP32, Laptop &amp; Mobile</option>
+        <option value="parakeet-v2" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v2 [0.6B · Not streaming] — English, GPU FP32</option>
+        <option value="canary-1b" data-size="1B" data-mode="Not streaming">Canary v2 [1B · Not streaming] — High accuracy, GPU FP32</option>
+        <option value="parakeet-v3" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v3 [0.6B · Not streaming] — Multilingual, GPU FP32</option>
+        <option value="whisper-turbo" data-size="809M" data-mode="Not streaming">Whisper Large v3 Turbo [809M · Not streaming] — English, GPU FP16</option>
+        <option value="whisper" data-size="1.55B" data-mode="Not streaming">Whisper Large v3 [1.55B · Not streaming] — English, GPU FP16</option>
+        <option value="nemotron" data-size="0.6B" data-mode="Streaming">Nemotron Speech [0.6B · Streaming] — Live, CPU INT8</option>
+        <option value="moonshine" data-size="245M" data-mode="Streaming">Moonshine v2 Medium [245M · Streaming] — Live, CPU</option>
+      </select>
+      <button type="button" id="sttdlbtn" class="ghost small" hidden>Download on-device model (661 MB)</button></label>
+    <label class="setrow stack">Dictation corrections
+      <small class="sethint">One phrase per line, heard =&gt; intended. Saved automatically in this browser. Delete a line to forget it.</small>
+      <textarea id="voicephrases" rows="4" maxlength="4096" placeholder="flow spec =&gt; FlowSpec" spellcheck="false" autocapitalize="off"></textarea>
+    </label>
+    </section>
     <section class="setsec" data-sec="deck" data-hint="name">
     <h3 class="setgroup">Deck</h3>
     <label class="setrow stack">Name <small class="sethint">the whole Deck's, on every host</small><input id="setalias" name="alias" maxlength="24" autocomplete="off"></label>
@@ -531,6 +560,7 @@
     <div class="setrow stack">Site order <small class="sethint">the first one that is up serves the site; the others hold a copy</small>
       <div id="setorder" class="setorder"></div></div>
     <label class="setrow" id="setfailover" hidden><input type="checkbox" name="appfailover"> Open another host when this one is down <small class="sethint">the phone app, when the host you chose doesn't answer</small></label>
+    <label class="setrow" id="setbgtunnel" hidden><input type="checkbox" name="appbgtunnel"> Keep tunnel running in background <small class="sethint">lets Chrome on this phone open mirrored sites while Deck is in the background</small></label>
     </div>
     </section>
     <section class="setsec" data-sec="logins" data-hint="shared agent and tool sign-ins">
@@ -541,6 +571,7 @@
     <h3 class="setgroup">New sessions</h3>
     <label class="setrow" id="setagentwrap">Default agent<select name="agent" id="setagent"></select><small class="sethint">+ starts it; hold + to choose another. Last used: the agent, model, and effort you used last</small></label>
     <div class="setrow" id="setmodelwrap">Default model<button type="button" id="setmodel" class="setpick" aria-haspopup="dialog"></button></div>
+    <label class="setrow" id="seteffortwrap">Reasoning effort<select id="seteffort"></select></label>
     <label class="setrow" id="setworkflowagentwrap">Default workflow agent <small class="sethint">used by Scheduled Workflows unless overridden</small><select name="workflow_agent" id="setworkflowagent"></select></label>
     <div class="setrow" id="setworkflowmodelwrap">Default workflow model<button type="button" id="setworkflowmodel" class="setpick" aria-haspopup="dialog"></button></div>
     <label class="setrow"><input type="checkbox" name="yolo"> Skip permissions (YOLO) by default</label>
@@ -548,6 +579,7 @@
     </section>
     <section class="setsec" data-sec="chat" data-hint="scroll behaviour, sending">
     <h3 class="setgroup">Chat</h3>
+    <label class="setrow" id="widechatwrap"><input type="checkbox" id="widechat"> Wide chat <small class="sethint">Use more of the available width on this device</small></label>
     <label class="setrow"><input type="checkbox" name="chatjump"> Jump to newest replies <small class="sethint">back in a chat you left at the bottom; off: where you left it</small></label>
     <div class="setrow stack">Messages while busy <small class="sethint">Queue waits for the turn; Send now delivers immediately (Ctrl+Enter swaps)</small>
     <div class="agentpick" role="radiogroup" aria-label="Messages while busy">
@@ -557,7 +589,7 @@
     </section>
     <section class="setsec" data-sec="look" data-hint="interface, theme, sizing, chat display, status line">
     <h3 class="setgroup">Appearance</h3>
-    <h4 class="setsub">Interface <small class="sethint">every device; a custom one can change Deck's look, buttons and tabs</small></h4>
+    <h4 class="setsub">Interface <small class="sethint">applies to all your devices</small></h4>
     <div id="setcustoms" class="setcustoms" role="radiogroup" aria-label="Interface"></div>
     <button type="button" id="customadd" class="ghost small">+ New custom interface</button>
     <h4 class="setsub">Colours and text</h4>
@@ -605,10 +637,6 @@
     <div class="setrow stack">Chat bar buttons <small class="sethint">phone only: tap to show / hide buttons above the text box</small>
     <div id="setmobilebar" class="folderchips"></div></div>
     </section>
-    <section class="setsec" data-sec="projects" data-hint="each project's main page">
-    <h3 class="setgroup">Projects</h3>
-    <div id="setprojects" class="setprojects"></div>
-    </section>
     <section class="setsec" data-sec="plugins" data-hint="Antigravity plugins and MCP apps">
     <h3 class="setgroup">Plugins</h3>
     <div id="setplugins" class="setplugins"></div>
@@ -646,23 +674,6 @@
     <label class="setrow"><input type="checkbox" name="debug"> Debug view <small class="sethint">chats also show what Deck adds and hides: its instructions, stamps, reminders, hook output</small></label>
     <label class="setrow"><input type="checkbox" name="git_checkpoints"> Git turn checkpoints <small class="sethint">snapshot the working tree into hidden Git refs after each agent turn for file rollback</small></label>
     <label class="setrow stack">ACP agent command <small class="sethint">stdio command line for a custom Agent Client Protocol agent (e.g. goose acp)</small><input name="acp_command" placeholder="e.g. goose acp" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <label class="setrow stack">Voice model <small class="sethint" id="stthint">speech-to-text backend (model size &amp; streaming type)</small>
-      <select name="stt_model" id="sttmodels" aria-label="Voice model">
-        <option value="auto" data-size="0.6B" data-mode="Not streaming">Auto — parakeet-unified [0.6B · Not streaming · CPU/GPU]</option>
-        <option value="parakeet-unified" data-size="0.6B" data-mode="Not streaming">Parakeet Unified [0.6B · Not streaming] — SOTA Mixed INT8+FP32, Laptop &amp; Mobile</option>
-        <option value="parakeet-v2" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v2 [0.6B · Not streaming] — English, GPU FP32</option>
-        <option value="canary-1b" data-size="1B" data-mode="Not streaming">Canary v2 [1B · Not streaming] — High accuracy, GPU FP32</option>
-        <option value="parakeet-v3" data-size="0.6B" data-mode="Not streaming">Parakeet TDT v3 [0.6B · Not streaming] — Multilingual, GPU FP32</option>
-        <option value="whisper-turbo" data-size="809M" data-mode="Not streaming">Whisper Large v3 Turbo [809M · Not streaming] — English, GPU FP16</option>
-        <option value="whisper" data-size="1.55B" data-mode="Not streaming">Whisper Large v3 [1.55B · Not streaming] — English, GPU FP16</option>
-        <option value="nemotron" data-size="0.6B" data-mode="Streaming">Nemotron Speech [0.6B · Streaming] — Live, CPU INT8</option>
-        <option value="moonshine" data-size="245M" data-mode="Streaming">Moonshine v2 Medium [245M · Streaming] — Live, CPU</option>
-      </select>
-      <button type="button" id="sttdlbtn" class="ghost small" hidden>Download on-device model (661 MB)</button></label>
-    <label class="setrow stack">Dictation corrections
-      <small class="sethint">One phrase per line, heard =&gt; intended. Saved automatically in this browser. Delete a line to forget it.</small>
-      <textarea id="voicephrases" rows="4" maxlength="4096" placeholder="flow spec =&gt; FlowSpec" spellcheck="false" autocapitalize="off"></textarea>
-    </label>
     </details>
     <p id="seterr" class="err"></p>
   </form>
@@ -678,7 +689,7 @@
       <div class="row"><span></span><button class="primary">Pair</button></div>
     </div>
     <p id="pairwait" class="hint" hidden>Waiting for approval on the device that showed the code…</p>
-    <p id="pairhelp" class="hint" hidden>This device isn't paired with this Deck yet. Scan a pairing code: on the host run <code>deck-pair</code>, or on a paired device open Settings → General → More → Devices → Pair a device.</p>
+    <p id="pairhelp" class="hint" hidden>This device isn't paired with this Deck yet. Scan a pairing code: on the host run <code>deck-pair</code>, or on a paired device open Settings → Pair a device.</p>
     <p id="pairerr" class="err"></p>
     <div id="pairleave" class="row" hidden><button type="button" class="ghost" id="pairleavebtn">Scan a pairing code</button><span></span></div>
   </form>
@@ -689,7 +700,7 @@
   <div id="devlist"></div>
   <div id="pairbox" hidden>
     <img id="pairqr" alt="Pairing code" width="220" height="220">
-    <p class="hint">Deck app: tap <b>Scan a pairing code</b>, no Tailscale needed. A browser: scan with its camera, or open: <a id="pairlink" href="#"></a><br>One use, 5 minutes.</p>
+    <p class="hint">Deck app: tap <b>Scan a pairing code</b> (works over iroh, no open ports). Browser: scan with its camera, or open: <a id="pairlink" href="#"></a><br>One use, 5 minutes.</p>
     <p id="pairask" class="hint"></p>
   </div>
   <div class="row"><button type="button" id="pairnew" class="ghost">Pair a device</button><span></span><button type="button" id="devclose" class="primary">Close</button></div>
@@ -777,10 +788,10 @@
     <form id="hostaddform" class="hostcard-form">
       <div class="hostsec-head">
         <h3>Add an existing Deck host</h3>
-        <small class="sethint">Paste a Tailscale HTTPS address, 64-character iroh key, or <code>deck-host://</code> link.</small>
+        <small class="sethint">Paste a <code>deck-host://</code> link, 64-character iroh key, or optional HTTPS address.</small>
       </div>
-      <label class="hostfield">Host address or connect link
-        <input id="hostconnectaddr" placeholder="https://my-pc.ts.net, 64-char iroh key, or deck-host:// link" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <label class="hostfield">Host connect link or iroh key
+        <input id="hostconnectaddr" placeholder="deck-host:// link, 64-char iroh key, or optional https:// address" autocomplete="off" autocapitalize="off" spellcheck="false">
       </label>
       <div class="hostform-row">
         <label class="hostfield">Host name
@@ -794,10 +805,10 @@
         </label>
       </div>
       <details id="hostconnectextra" class="hostextra">
-        <summary>Enter both URL and iroh key</summary>
+        <summary>Enter both iroh key and optional HTTPS URL</summary>
         <div class="hostextra-fields">
-          <label class="hostfield">HTTPS URL
-            <input id="hostconnecturl" placeholder="https://my-pc.ts.net" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <label class="hostfield">HTTPS URL <small class="sethint">optional</small>
+            <input id="hostconnecturl" placeholder="https://host.example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
           </label>
           <label class="hostfield">iroh key
             <input id="hostconnectiroh" placeholder="64 lowercase hex characters" autocomplete="off" autocapitalize="off" spellcheck="false">

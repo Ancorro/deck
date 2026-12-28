@@ -1,7 +1,9 @@
 """Load and save settings.json. Settings that belong to one feature are checked by that feature, through register()."""
 import contextlib
 import copy
+import json
 import math
+import os
 import re
 import threading
 from collections.abc import Callable
@@ -45,13 +47,25 @@ def _known_layout(lay: Any) -> dict[str, Any]:
 
 
 def _read_settings(p: Path) -> dict[str, Any]:
-    return {k: v for k, v in store.read_dict(p).items() if k not in RETIRED}
+    raw = store.read_json_strict(p, {})
+    if not isinstance(raw, dict):
+        raise ValueError(f"{p.name} must contain a JSON object")
+    return {k: v for k, v in cast(dict[str, Any], raw).items() if k not in RETIRED}
+
+
+def _cached_settings(*, clone: bool) -> dict[str, Any]:
+    p = config.settings_path()
+    cloner = copy.deepcopy if clone else None
+    try:
+        return _SETTINGS_CACHE.get(p, _read_settings, clone=cloner)
+    except (OSError, ValueError):
+        prev = _SETTINGS_CACHE.last(p, clone=cloner)
+        return prev if prev is not None else {}
 
 
 def _value(key: str, default: Any) -> Any:
     """One setting without copying the whole file."""
-    s = _SETTINGS_CACHE.get(config.settings_path(), _read_settings)
-    return s.get(key, DEFAULTS.get(key, default))
+    return _cached_settings(clone=False).get(key, DEFAULTS.get(key, default))
 
 
 def flag(key: str, default: bool = False) -> bool:
@@ -75,7 +89,45 @@ def settings() -> dict[str, Any]:
 
 
 def load_settings() -> dict[str, Any]:
+    return _cached_settings(clone=True)
+
+
+def load_for_write() -> dict[str, Any]:
     return _SETTINGS_CACHE.get(config.settings_path(), _read_settings, clone=copy.deepcopy)
+
+
+def apply_synced(data: bytes) -> bool | None:
+    """Merge a writer's settings.json under the settings lock.
+    Returns None if empty/invalid, False if unchanged on disk, True if updated."""
+    if not data.strip():
+        return None
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    theirs = cast(dict[str, Any], parsed)
+    p = config.settings_path()
+    with lock:
+        try:
+            existing: bytes | None = store.read_bytes(p)
+        except OSError:
+            existing = None
+        mine = _cached_settings(clone=True)
+        merged = {
+            **{k: v for k, v in theirs.items() if k not in PER_HOST},
+            **{k: mine[k] for k in PER_HOST if k in mine},
+        }
+        if not merged.get("order") and mine.get("order"):
+            merged["order"] = mine["order"]
+        body = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        changed = existing != body
+        if changed:
+            store.write_bytes(p, body, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
+        cleaned = {k: v for k, v in merged.items() if k not in RETIRED}
+        _SETTINGS_CACHE.set(p, cleaned, clone=copy.deepcopy)
+        return changed
 
 
 def number(v: Any, *, as_float: bool = False) -> int | float:
@@ -212,14 +264,13 @@ def after_save(key: str, hook: Callable[[], None]) -> None:
     _after_save.append((key, hook))
 
 
-def write_locked(s: dict[str, Any], *, sync: bool) -> dict[str, Any]:
+def write_locked(s: dict[str, Any]) -> dict[str, Any]:
+    """Write settings.json while holding `settings.lock`. Callers notify `changes.saved` after releasing `lock`."""
     cleaned = {k: v for k, v in s.items() if k not in RETIRED
                and (v not in ("", [], {}, None) or k == "statusitems") and DEFAULTS.get(k, object()) != v}
     p = config.settings_path()
     store.write_json(p, cleaned, indent=2)
     _SETTINGS_CACHE.set(p, cleaned, clone=copy.deepcopy)
-    if sync:
-        changes.saved("settings.json")
     return cleaned
 
 
@@ -249,8 +300,9 @@ def _group_session(s: dict[str, Any], group: Any) -> None:
 
 
 def save_settings(raw: dict[str, Any]) -> dict[str, Any]:
+    sync = any(k not in PER_HOST for k in raw)
     with lock:
-        s = load_settings()
+        s = load_for_write()
         previous = copy.deepcopy(s)
         if "group_session" in raw:
             _group_session(s, raw["group_session"])
@@ -261,9 +313,11 @@ def save_settings(raw: dict[str, Any]) -> dict[str, Any]:
                 s[key] = validator(s, raw[key])
         for finish in _after_checks:
             finish(s, raw, previous)
-        s = write_locked(s, sync=any(k not in PER_HOST for k in raw))
-        for key, hook in _after_save:
-            if key in raw:
-                with contextlib.suppress(OSError):
-                    hook()
-        return s
+        s = write_locked(s)
+    if sync:
+        changes.saved("settings.json")
+    for key, hook in _after_save:
+        if key in raw:
+            with contextlib.suppress(OSError):
+                hook()
+    return s

@@ -289,9 +289,77 @@ function showWebPane(showTerm) {
   setPane({ k: "web" });
   if (showTerm && (!wasOn || S.view !== "term")) show("term");
 }
+/** @param {string} s */
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch { return ""; }
+}
+/** @param {URL} u */
+function parseLoopbackMirror(u) {
+  if (u.protocol !== "http:" || u.hostname !== "127.0.0.1" || !u.port) return null;
+  if (!/^\/mirror(\/|$)/.test(u.pathname)) return null;
+  const peer = S.peerMirrors.get(u.port);
+  if (!peer) return null;
+  return {
+    peer,
+    mirrorPath: u.pathname,
+    search: u.search,
+    hash: u.hash,
+    path: `/peer/${encodeURIComponent(peer.name)}${u.pathname}${u.search}${u.hash}`,
+    isPeerRoute: false,
+  };
+}
+/** @param {URL} u */
+function parsePeerPathMirror(u) {
+  if (u.origin !== location.origin) return null;
+  const m = /^\/peer\/([^/]+)(\/mirror\/\d{1,5}(?:\/.*)?)$/.exec(u.pathname);
+  if (!m) return null;
+  const name = safeDecode(m[1]);
+  const peer = name ? [...S.peerMirrors.values()].find((p) => p.name === name) : undefined;
+  if (!peer) return null;
+  return {
+    peer,
+    mirrorPath: m[2],
+    search: u.search,
+    hash: u.hash,
+    path: `${u.pathname}${u.search}${u.hash}`,
+    isPeerRoute: true,
+  };
+}
+/** @param {string} raw */
+function parsePeerMirror(raw) {
+  if (!URL.canParse(raw)) return null;
+  const u = new URL(raw);
+  return parseLoopbackMirror(u) || parsePeerPathMirror(u);
+}
+/** @param {string} raw */
+function syncPeerMirrorUrl(raw) {
+  const hit = parsePeerMirror(raw);
+  return hit ? `${location.origin}${hit.path}` : raw;
+}
+/** @param {unknown} opened @param {unknown} rawTicket @param {string} hash */
+function formatPeerTicketUrl(opened, rawTicket, hash) {
+  const port = isRecord(opened) && typeof opened.port === "number" ? opened.port : 0;
+  const ticket = isRecord(rawTicket) ? rawTicket : null;
+  if (!port || !ticket || typeof ticket.mirrorPort !== "number" || typeof ticket.enterPath !== "string") return "";
+  return `http://s${ticket.mirrorPort}.localhost:${port}${ticket.enterPath}${hash}`;
+}
+/** @param {string} raw */
+async function resolvePeerMirrorUrl(raw) {
+  const hit = parsePeerMirror(raw);
+  if (!hit) return raw;
+  const fallback = `${location.origin}${hit.path}`;
+  const Tunnel = window.Capacitor?.Plugins.Tunnel;
+  if (!Tunnel || !hit.peer.key || !/^\/mirror\/\d{1,5}(\/|$)/.test(hit.mirrorPath)) return fallback;
+  try {
+    const sep = hit.search ? "&" : "?";
+    const ticketPath = `/peer/${encodeURIComponent(hit.peer.name)}${hit.mirrorPath}${hit.search}${sep}_deck_format=json`;
+    const [opened, rawTicket] = await Promise.all([Tunnel.open({ key: hit.peer.key }), api("GET", ticketPath)]);
+    return formatPeerTicketUrl(opened, rawTicket, hit.hash) || fallback;
+  } catch { return fallback; }
+}
 /** @param {string} raw @param {{ showTerm?: boolean; newTab?: boolean; fresh?: boolean; tabId?: string }} [opts] */
 async function openWeb(raw, { showTerm = true, newTab = false, fresh = false, tabId = "" } = {}) {
-  const url = normalizeWebUrl(raw);
+  const url = normalizeWebUrl(await resolvePeerMirrorUrl(raw));
   if (!url) { showBadAddress(); return; }
   const tab = tabFor(url, { newTab, fresh, tabId });
   webActiveId = tab.id;
@@ -328,14 +396,44 @@ function webLinkOf(e) {
   if (!(a instanceof HTMLAnchorElement) || a.closest("#webpane, dialog") || a.hasAttribute("data-tab") || !/^https?:/i.test(a.href)) return null;
   return URL.canParse(a.href) && new URL(a.href).origin !== location.origin ? a.href : null;
 }
+/** @param {string} url */
+function openResolved(url) {
+  if (isWebOn()) void openWeb(url, { newTab: true });
+  else window.open(url, "_blank", "noopener");
+}
+/** @param {MouseEvent} e */
+function peerMirrorAnchor(e) {
+  if (!plainClick(e) || !(e.target instanceof Element)) return null;
+  const a = e.target.closest("a[href]");
+  if (!(a instanceof HTMLAnchorElement) || a.closest("#webpane, dialog") || a.hasAttribute("data-tab")) return null;
+  return a;
+}
+/** @param {MouseEvent} e */
+function handlePeerMirrorClick(e) {
+  const a = peerMirrorAnchor(e);
+  const hit = a ? parsePeerMirror(a.href) : null;
+  const hasTunnel = !!window.Capacitor?.Plugins.Tunnel;
+  if (!a || !hit || (hit.isPeerRoute && !hasTunnel)) return false;
+  e.preventDefault(); e.stopPropagation();
+  if (hasTunnel) void resolvePeerMirrorUrl(a.href).then(openResolved);
+  else openResolved(syncPeerMirrorUrl(a.href));
+  return true;
+}
 document.addEventListener("click", (e) => {
+  if (handlePeerMirrorClick(e)) return;
   const href = webLinkOf(e);
   if (!href) return;
   e.preventDefault(); e.stopPropagation();
   void openWeb(href, { newTab: true });
 }, true);
 /** @param {string} url */
-const openLink = (url) => (isWebOn() ? openWeb(url, { newTab: true }) : window.open(url, "_blank", "noopener"));
+const openLink = (url) => {
+  if (parsePeerMirror(url) && window.Capacitor?.Plugins.Tunnel) {
+    return resolvePeerMirrorUrl(url).then(openResolved);
+  }
+  openResolved(syncPeerMirrorUrl(url));
+  return undefined;
+};
 
 /** @typedef {ShelfItem & { text?: string }} Doc */
 let reviewDoc = "", docBodyDoc = "", docRender = 0;
@@ -378,7 +476,18 @@ function enterReview(withShelf = true) {
   void docTabsRender().then(() => { if (reviewDoc && !reviewCur) void openDoc(reviewDoc); });
   if (reviewCur) watchLinked(reviewCur);
 }
+/** @param {boolean} folded */
+function foldSkill(folded) {
+  const btn = $("#skillfold");
+  $("#docpane").classList.toggle("skillfolded", folded);
+  btn.setAttribute("aria-expanded", String(!folded));
+  btn.title = folded ? "Expand skill" : "Collapse skill";
+  btn.setAttribute("aria-label", btn.title);
+  btn.textContent = folded ? "‹" : "›";
+}
+$("#skillfold").onclick = () => foldSkill(!$("#docpane").classList.contains("skillfolded"));
 function leaveReview() {
+  foldSkill(false);
   docEditing = false;
   S.docDirty = false;
   $("#docpane").hidden = true;
@@ -421,6 +530,8 @@ async function skillDoc(id, fresh = false) {
 const docFileUrl = (it) => `${hostBase(it.file?.host)}/api/shelf/${it.id}/file`;
 
 function resetDocBar() {
+  foldSkill(false);
+  $("#skillfold").hidden = true;
   docRender++;
   reviewCur = null;
   docBodyDoc = "";
@@ -562,6 +673,7 @@ async function fetchDoc(id, fresh, mine) {
 }
 /** @param {string} id @param {boolean} [fresh] */
 async function openDoc(id, fresh = false) {
+  foldSkill(false);
   if (keepsEdits(id, fresh)) return;
   const mine = ++docRender;
   reviewDoc = id;
@@ -690,6 +802,7 @@ function showDoc(it, switching) {
   };
   body.style.setProperty("--doczoom", String(docZoom));
   $("#doczoomval").textContent = `${Math.round(docZoom * 100)}%`;
+  $("#skillfold").hidden = !it.skill;
   $("#docreload").hidden = false;
   $("#docdl").hidden = it.kind !== "doc" || !!it.skill;
   $("#docdl").textContent = "Download";

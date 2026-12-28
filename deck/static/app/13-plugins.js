@@ -12,10 +12,10 @@ import { allCounts, countBadge, enterPage, leavePage, pageCount, syncPages } fro
 
 /** @typedef {{ id: string; name: string; displayName: string; version: string; description: string; enabled: boolean; builtin?: boolean; page?: boolean; removable?: boolean; isLink?: boolean; hasLogo: boolean; hasMcp: boolean; hasUi: boolean; hasHooks: boolean; running: boolean; skills: string[]; rules: string[] }} PluginInfo */
 /** @typedef {PluginInfo & { host: string; key: string }} Plugin */
-/** @typedef {{ url: string; origin: string }} WebApp */
+/** @typedef {{ url: string; origin: string; externalUrl?: string; peerKey?: string; mirrorPort?: number; enterPath?: string }} WebApp */
 /** @typedef {{ server?: string; resourceUri?: string; toolResult?: unknown; webApp?: WebApp | null; htmlEtag?: string; cached?: boolean; stale?: boolean }} OpenAnswer */
 /** @typedef {{ result?: unknown; error?: { code?: number; message?: string } }} RpcAnswer */
-/** @typedef {{ key: string; host: string; id: string; el: HTMLIFrameElement; origin: string; server: string; toolResult: unknown; initialized: boolean; openedAt: number; webAppUrl: string; webAppTimer: ReturnType<typeof setTimeout> | undefined; refreshing: boolean }} MountedFrame */
+/** @typedef {{ key: string; host: string; id: string; el: HTMLIFrameElement; origin: string; server: string; toolResult: unknown; initialized: boolean; openedAt: number; webAppUrl: string; externalUrl: string; webAppTimer: ReturnType<typeof setTimeout> | undefined; refreshing: boolean }} MountedFrame */
 
 const MCP_APPS_PROTOCOL = "2026-01-26";
 const WIDE_KEY = "deck-plugin-wide";
@@ -483,8 +483,8 @@ function revealFrame(p, m) {
   m.el.classList.add("active");
   touchFrame(m);
   showPluginHead(p);
-  $("#pluginout").hidden = !m.webAppUrl;
-  if (m.webAppUrl) $("#pluginout").href = m.webAppUrl;
+  $("#pluginout").hidden = !m.externalUrl;
+  if (m.externalUrl) $("#pluginout").href = m.externalUrl;
   rethemeFrame(m);
 }
 
@@ -568,7 +568,7 @@ function mountWebAppFrame(p, res, app) {
   const m = {
     key: p.key, host: p.host, id: p.id, el, origin: app.origin, server: res.server || "",
     toolResult: res.toolResult ?? null, initialized: false, openedAt: Date.now(),
-    webAppUrl: app.url, webAppTimer: undefined, refreshing: false,
+    webAppUrl: app.url, externalUrl: app.externalUrl || app.url, webAppTimer: undefined, refreshing: false,
   };
   m.webAppTimer = setTimeout(() => {
     if (frameCache.get(p.key) !== m) return;
@@ -598,7 +598,7 @@ function mountPageFrame(p, res, restart) {
   const m = {
     key: p.key, host: p.host, id: p.id, el, origin: "", server: res.server || "",
     toolResult: res.toolResult ?? null, initialized: false, openedAt: Date.now(),
-    webAppUrl: "", webAppTimer: undefined, refreshing: false,
+    webAppUrl: "", externalUrl: "", webAppTimer: undefined, refreshing: false,
   };
   dropFrame(p.key);
   $("#pluginbody").append(el);
@@ -607,21 +607,41 @@ function mountPageFrame(p, res, restart) {
   return m;
 }
 
+/** @param {WebApp} app @returns {Promise<WebApp>} */
+async function resolveAppUrl(app) {
+  const Tunnel = window.Capacitor?.Plugins.Tunnel;
+  if (Tunnel && app.peerKey && app.mirrorPort && app.enterPath) {
+    try {
+      const opened = await Tunnel.open({ key: app.peerKey });
+      if (typeof opened?.port === "number") {
+        const origin = `http://s${app.mirrorPort}.localhost:${opened.port}`;
+        return { ...app, url: `${origin}${app.enterPath}`, origin };
+      }
+    } catch { return app; }
+  }
+  return app;
+}
 /** @param {Plugin} p @param {OpenAnswer} res @param {boolean} restart */
-function createMountedFrame(p, res, restart) {
-  if (res.webApp && res.webApp.origin !== location.origin) return mountWebAppFrame(p, res, res.webApp);
+async function createMountedFrame(p, res, restart) {
+  if (res.webApp) {
+    const app = await resolveAppUrl(res.webApp);
+    if (app.origin !== location.origin) return mountWebAppFrame(p, res, app);
+  }
   return mountPageFrame(p, res, restart);
 }
 
 /** @param {Plugin} p @param {MountedFrame} m @param {OpenAnswer} fresh */
-function applyFresh(p, m, fresh) {
+async function applyFresh(p, m, fresh) {
   m.openedAt = Date.now();
   m.server = fresh.server || m.server;
   m.toolResult = fresh.toolResult ?? m.toolResult;
-  if (!m.webAppUrl && fresh.webApp && fresh.webApp.origin !== location.origin) {
-    const upgraded = mountWebAppFrame(p, fresh, fresh.webApp);
-    if (isCurrentTarget(upgraded)) revealFrame(p, upgraded);
-    return;
+  if (!m.webAppUrl && fresh.webApp) {
+    const app = await resolveAppUrl(fresh.webApp);
+    if (app.origin !== location.origin) {
+      const upgraded = mountWebAppFrame(p, fresh, app);
+      if (isCurrentTarget(upgraded)) revealFrame(p, upgraded);
+      return;
+    }
   }
   if (m.initialized && fresh.toolResult) {
     postToFrame(m, { method: "ui/notifications/tool-result", params: fresh.toolResult });
@@ -634,7 +654,7 @@ async function refreshMounted(p, m) {
   try {
     /** @type {OpenAnswer} */
     const fresh = await api("POST", pluginUrl(p, "open"), { fresh: false });
-    if (frameCache.get(p.key) === m && isExtUi(findPlugin(p.key))) applyFresh(p, m, fresh);
+    if (frameCache.get(p.key) === m && isExtUi(findPlugin(p.key))) await applyFresh(p, m, fresh);
   } catch (err) {
     if (isCurrentTarget(m)) toast(`Could not refresh ${p.displayName}: ${errText(err)}`);
   } finally {
@@ -650,6 +670,13 @@ async function requestOpen(p, restart) {
 /** Whether the user went elsewhere while a plugin was opening. @param {number} seq */
 const leftPlugin = (seq) => seq !== activeOpenSeq || S.pane.k !== "plugin" || S.view !== "term";
 
+/** @param {Plugin} p @param {OpenAnswer} res @param {boolean} restart @param {number} seq */
+async function showOpenedFrame(p, res, restart, seq) {
+  const m = await createMountedFrame(p, res, restart);
+  if (leftPlugin(seq) || !isExtUi(findPlugin(p.key))) return;
+  revealFrame(p, m);
+  if (res.cached) void refreshMounted(p, m);
+}
 /** @param {string} key @param {boolean} [restart] */
 async function mountPluginApp(key, restart = false) {
   const p = findPlugin(key);
@@ -665,9 +692,7 @@ async function mountPluginApp(key, restart = false) {
   try {
     const res = await requestOpen(p, restart);
     if (leftPlugin(seq) || !isExtUi(findPlugin(p.key))) return;
-    const m = createMountedFrame(p, res, restart);
-    revealFrame(p, m);
-    if (res.cached) void refreshMounted(p, m);
+    await showOpenedFrame(p, res, restart, seq);
   } catch (err) {
     if (leftPlugin(seq)) return;
     showPluginMsg(h("div", { class: "pluginerr" },

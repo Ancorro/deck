@@ -352,3 +352,129 @@ def test_board_delete_and_restore_bump_site_rev_and_invalidate_snapshot(nodes):
     site.restore(snap_restore)
     replicated_after = json.loads((b / "board.json").read_text(encoding="utf-8"))
     assert replicated_after[0]["id"] == card["id"] and not replicated_after[0].get("deleted")
+
+
+def test_store_read_bytes_retries_transient_lock_and_cache_skips_racing_write(tmp_path, monkeypatch):
+    p = tmp_path / "settings.json"
+    p.write_text('{"pcfont": 20}', encoding="utf-8")
+    real_read_bytes = store.Path.read_bytes
+    calls = 0
+
+    def flaky(self):
+        nonlocal calls
+        if self == p:
+            calls += 1
+            if calls < 3:
+                raise PermissionError(13, "locked")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(store.Path, "read_bytes", flaky)
+    monkeypatch.setattr(store.time, "sleep", lambda _s: None)
+    assert store.read_json(p) == {"pcfont": 20} and calls == 3
+
+    cache: store.FileCache[dict[str, int]] = store.FileCache()
+
+    def racing_load(path):
+        path.write_text('{"pcfont": 22}', encoding="utf-8")
+        return {}
+
+    assert cache.get(p, racing_load) == {}
+    assert cache.peek(p) is None
+    assert cache.get(p, store.read_dict) == {"pcfont": 22}
+
+
+def test_settings_lock_keeps_cached_prefs_and_never_wipes_on_save(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    p = config.settings_path()
+    p.write_text(json.dumps({"order": ["a", "b"], "pcfont": 20, "composer": False}), encoding="utf-8")
+    loaded = settings.settings()
+    assert loaded["pcfont"] == 20 and loaded["composer"] is False and loaded["order"] == ["a", "b"]
+
+    p.write_text(json.dumps({"order": ["a", "b"], "pcfont": 22, "composer": False}), encoding="utf-8")
+    real_read_bytes = store.read_bytes
+    monkeypatch.setattr(store, "read_bytes", lambda path: (_ for _ in ()).throw(PermissionError(13, "locked"))
+                        if path == p else real_read_bytes(path))
+
+    # Readers fall back to the last known good settings instead of defaults.
+    during_lock = settings.settings()
+    assert during_lock["pcfont"] == 20 and during_lock["composer"] is False and during_lock["order"] == ["a", "b"]
+
+    # Writers refuse to overwrite settings.json with an empty fallback.
+    with pytest.raises(PermissionError):
+        settings.save_settings({"order": ["a", "b"]})
+
+    # Once unlocked, the cache picks up the new file cleanly.
+    monkeypatch.setattr(store, "read_bytes", real_read_bytes)
+    after_lock = settings.settings()
+    assert after_lock["pcfont"] == 22 and after_lock["composer"] is False
+
+
+def test_restore_skips_unchanged_and_corrupt_settings(nodes):
+    a = nodes("a")
+    site.become_writer()
+    (a / "settings.json").write_text(json.dumps({"alias": "Deck", "pcfont": 20}), encoding="utf-8")
+    site.bump("settings.json")
+    snap = site.snapshot()
+
+    b = nodes("b")
+    (b / "settings.json").write_text(json.dumps({"led": "#222222", "order": ["a", "b"]}), encoding="utf-8")
+    site.restore(snap)
+    first_mtime = (b / "settings.json").stat().st_mtime_ns
+    site.restore(snap)
+    assert (b / "settings.json").stat().st_mtime_ns == first_mtime
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        bad = b"{broken json"
+        info = tarfile.TarInfo("settings.json")
+        info.size = len(bad)
+        tar.addfile(info, io.BytesIO(bad))
+    assert site.replay_tar(buf.getvalue()) == 0
+    kept = json.loads((b / "settings.json").read_text(encoding="utf-8"))
+    assert kept["alias"] == "Deck" and kept["pcfont"] == 20 and kept["led"] == "#222222"
+
+
+def test_concurrent_save_settings_and_site_restore_never_deadlock(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(site, "_state", {
+        "role": "writer", "rev": 0, "since": 0.0, "misses": {}, "last_seen": {},
+        "caught_up": True, "synced_from": "", "handover_fails": 0,
+    })
+    (tmp_path / "settings.json").write_text(json.dumps({"order": ["a", "b"], "pcfont": 20}), encoding="utf-8")
+
+    def make_tar(font_val: int) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            raw = json.dumps({"order": ["a", "b"], "pcfont": font_val}).encode("utf-8")
+            info = tarfile.TarInfo("settings.json")
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+        return buf.getvalue()
+
+    snaps = [make_tar(20), make_tar(21)]
+    errors: list[Exception] = []
+
+    def saver() -> None:
+        try:
+            for i in range(40):
+                settings.save_settings({"pcfont": 20 + (i % 2)})
+        except Exception as exc:
+            errors.append(exc)
+
+    def replayer() -> None:
+        try:
+            for i in range(40):
+                site.replay_tar(snaps[i % 2])
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=saver)
+    t2 = threading.Thread(target=replayer)
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+    assert not t1.is_alive() and not t2.is_alive(), "deadlock between settings.lock and site._lock"
+    assert not errors, errors

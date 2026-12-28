@@ -16,6 +16,25 @@ KINDS: tuple[CardKind, ...] = get_args(CardKind)
 MAX_TEXT = 20_000
 MIN_SIZE, MAX_SIZE = 0.3, 3.0
 PROJECT_KEYS = ("status-", "leads-")
+_LEAD_SLUG_RE = re.compile(r"\(#([a-zA-Z0-9_.-]+)\)\s*$")
+_LEAD_BULLET_RE = re.compile(r"^[-*•]\s+")
+_LEAD_DONE_RE = re.compile(
+    r"^(?:[-*•]\s*)?(?:"
+    r"\[x\]\s+"
+    r"|\[(?:done|closed|resolved|completed|cancelled|canceled|superseded)\b[^\]]*\]"
+    r"|(?:done|closed|resolved|cancelled|canceled|superseded)(?=[:(\[\s]|$)"
+    r"|run\s+\d+\s+\S+\s+done\b"
+    r")"
+    r"|\[(?:done|closed|resolved|cancelled|canceled|superseded)\]\s*(?:\(#[a-zA-Z0-9_.-]+\))?$",
+    re.I,
+)
+_LEAD_REOPEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^\[x\]\s+", re.I), ""),
+    (re.compile(r"^\[(?:done|closed|resolved|completed|cancelled|canceled|superseded)\b[^\]]*\]\s*(?:[:\-–—]\s*)?", re.I), ""),
+    (re.compile(r"^(?:done|closed|resolved|cancelled|canceled|superseded)(?:\s*[:\-–—])?\s+", re.I), ""),
+    (re.compile(r"^(run\s+\d+\s+\S+)\s+done\b\s*[:\-–—]?\s*", re.I), r"\1 "),
+    (re.compile(r"\s*\[(?:done|closed|resolved|cancelled|canceled|superseded)\](?=\s*(?:\(#[a-zA-Z0-9_.-]+\))?$)", re.I), ""),
+)
 
 
 def path() -> Path:
@@ -90,18 +109,54 @@ def post(raw: dict[str, Any], meta: dict[str, Any] | None = None) -> dict[str, A
         return card
 
 
-def _apply_move(c: dict[str, Any], raw: dict[str, Any]) -> None:
-    for k in ("x", "y", "z"):
-        v = raw.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
-            c[k] = max(0, min(int(v), 100_000))
-    tick = raw.get("tick")
-    if c.get("kind") == "list" and isinstance(tick, int) and not isinstance(tick, bool):
+def _toggle_lead_text(line: str) -> str:
+    s = line.strip()
+    if _LEAD_DONE_RE.search(s):
+        s = _LEAD_BULLET_RE.sub("", s)
+        for pat, repl in _LEAD_REOPEN_PATTERNS:
+            s = pat.sub(repl, s)
+        return s.strip()
+    return f"[x] {_LEAD_BULLET_RE.sub('', s)}"
+
+
+def _find_lead_index(lines: list[str], slug: str, index: int | None) -> int | None:
+    if slug:
+        for i, line in enumerate(lines):
+            m = _LEAD_SLUG_RE.search(line.strip())
+            if m and m.group(1) == slug:
+                return i
+        return None
+    if index is not None and 0 <= index < len(lines):
+        return index
+    return None
+
+
+def _apply_tick(c: dict[str, Any], raw: dict[str, Any]) -> None:
+    tick_raw = raw.get("tick")
+    tick = tick_raw if isinstance(tick_raw, int) and not isinstance(tick_raw, bool) else None
+    slug = str(raw.get("slug") or "").strip()
+    if c.get("kind") == "list" and tick is not None:
         lines = str(c.get("text", "")).split("\n")
         if 0 <= tick < len(lines):
             ln = lines[tick]
             lines[tick] = ln[4:] if ln.startswith("[x] ") else f"[x] {ln}"
             c["text"] = "\n".join(lines)
+        return
+    if not str(c.get("key") or "").startswith("leads-") or (not slug and tick is None):
+        return
+    lines = str(c.get("text", "")).split("\n")
+    idx = _find_lead_index(lines, slug, tick)
+    if idx is not None and lines[idx].strip():
+        lines[idx] = _toggle_lead_text(lines[idx])
+        c["text"] = "\n".join(lines)
+
+
+def _apply_move(c: dict[str, Any], raw: dict[str, Any]) -> None:
+    for k in ("x", "y", "z"):
+        v = raw.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            c[k] = max(0, min(int(v), 100_000))
+    _apply_tick(c, raw)
     s = raw.get("s")
     if isinstance(s, (int, float)) and not isinstance(s, bool) and math.isfinite(s):
         c["s"] = round(max(MIN_SIZE, min(float(s), MAX_SIZE)), 3)

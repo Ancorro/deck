@@ -45,6 +45,8 @@ function places() {
     for (const r of sec.matchAll(/<(?:label|div|button|a|h4)\b[^>]*class="(?:setrow|setsub)[^"]*"[^>]*>([\s\S]*?)(?=<(?:small|select|div|span|output|nav)\b|<\/(?:label|div|button|a|h4)>)/g))
       add(...at, text(r[1]));
   }
+  const pair = dialog('settings').match(/<button[^>]+id="setpair"[^>]*>([^<]+)<\/button>/);
+  if (pair) add(pair[1]);
   const under = (row, names) => { for (const base of [...out].filter((p) => p.endsWith(` → ${row}`))) for (const n of names) out.add(`${base} → ${n}`); };
   under('Devices', [...dialog('devices').matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((b) => b[1]));
   return out;

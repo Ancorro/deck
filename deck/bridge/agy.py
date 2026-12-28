@@ -84,8 +84,9 @@ class Agy(Acp):
 
     def __init__(self, b: Bridge, args: list[str], resume: bool, cwd: str) -> None:
         super().__init__(b, args, resume, cwd)
+        self._orch_split_cache = util.JsonCache(self.b.out_path.parent / ".agy-orchestrator-split.json")
         orch = (util.obj(self.b.prefs["orchestrator"]) if isinstance(self.b.prefs.get("orchestrator"), dict)
-                else util.obj(self._read_base_settings().get("orchestrator")))
+                else self._default_orch_prefs())
         self.orch_planner, self.orch_executor = str(orch.get("planner") or ""), str(orch.get("executor") or "")
         self._spawned_orch = (self.orch_planner, self.orch_executor)
         self._pending_restart = False
@@ -102,6 +103,13 @@ class Agy(Acp):
 
     def _read_base_settings(self) -> Json:
         return util.obj(util.read_json(self.APP_DATA / "settings.json"))
+
+    def _default_orch_prefs(self) -> Json:
+        if not self.b.clean:
+            saved = self._orch_split_cache.load()
+            if isinstance(saved.get("orchestrator"), dict):
+                return util.obj(saved["orchestrator"])
+        return util.obj(self._read_base_settings().get("orchestrator"))
 
     def _orch_prefs(self) -> dict[str, str]:
         return {k: v for k, v in (("planner", self.orch_planner), ("executor", self.orch_executor)) if v}
@@ -378,6 +386,8 @@ class Agy(Acp):
             if not self.is_orchestrator() or (self.orch_planner and target != self.model):
                 self.model = prefs_upd["model"] = target
         self.b.pref(**prefs_upd)
+        if not self.b.clean:
+            self._orch_split_cache.save({"orchestrator": saved})
         self.bar()
         p_txt = self._role_label(self.orch_planner) if self.orch_planner else "preset default"
         e_txt = self._role_label(self.orch_executor) if self.orch_executor else "preset default"

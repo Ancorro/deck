@@ -11,10 +11,9 @@ git clone https://github.com/Ancorro/deck ~/deck
 bash ~/deck/deploy/install.sh
 ```
 
-To use Tailscale too, pass this host's address: `bash ~/deck/deploy/install.sh https://<host>.<tailnet>.ts.net`.
-
-The installer adds system packages, Claude Code, Codex, Pi and the tunnel, and starts the `deck` and `deck-iroh` user
-services. It ends with a list of what is left for you, such as signing in to the agents. You can run it again.
+The installer adds system packages, Claude Code, Codex, Pi, and the `deck-iroh` daemon (started before Deck so the
+local self-mirror port is ready on first launch), then starts the `deck` user service. You can run it again safely.
+No Tailscale is required; passing an optional `https://` URL configures browser access over Tailscale or a reverse proxy.
 
 WSL stops when idle, which stops Deck. To keep it running, add a Windows Task Scheduler task at log on that runs
 `conhost.exe --headless wsl.exe -d Ubuntu --exec /bin/sleep infinity`.
@@ -44,7 +43,13 @@ rm ~/Library/LaunchAgents/dev.deck.*.plist
 
 ## Windows
 
-Needs [Git for Windows](https://git-scm.com).
+One-command install in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Ancorro/deck/main/deploy/install.ps1 | iex
+```
+
+Or manually (needs [Git for Windows](https://git-scm.com)):
 
 1. Get the server code. Do this before unzipping:
    ```bat
@@ -52,28 +57,51 @@ Needs [Git for Windows](https://git-scm.com).
    ```
 2. Download `deck-<version>-windows.zip` from the [latest release](https://github.com/Ancorro/deck/releases/latest) and
    unzip it into `%LOCALAPPDATA%\Deck`. `SHA256SUMS` in the release has its hash.
-3. Start Deck at logon and add it to the Start menu:
+3. Start Deck and the independent `Deck Iroh` scheduled task at logon and add Deck to the Start menu:
    ```bat
    %LOCALAPPDATA%\Deck\deck.exe install
    %LOCALAPPDATA%\Deck\deck.exe shortcut
    ```
 4. Open **Deck** from the Start menu. The first start takes a few minutes.
 
-The log is `%LOCALAPPDATA%\Deck\server.log`. `deck.exe stop` stops Deck and ends its sessions.
+The log is `%LOCALAPPDATA%\Deck\server.log`. `deck.exe stop` stops Deck and ends its sessions (the independent
+`Deck Iroh` scheduled task keeps running).
 
 ## Phone
 
 Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck/releases/latest) (Android 7 or
-later, 64-bit ARM), or open Deck in the phone's browser over Tailscale. Then [pair it](../README.md#3-pair-the-phone).
+later, 64-bit ARM). Then [pair it](../README.md#3-pair-the-phone) by scanning the `deck://pair` code. To open mirrored
+artifacts in external Chrome while Deck is in the background, enable the background tunnel toggle in the app settings.
+
+## Hosting artifacts, sites, and plugins over iroh
+
+Open [deck.localhost](http://deck.localhost/) on a computer running Deck. One list shows local sites
+and sites from connected Iroh peers. Refresh to see new sites.
+
+Deck automatically tries to serve this directory on IPv4 loopback port 80. If another app uses the port
+or your account cannot bind it, use [Sites inside Deck](http://127.0.0.1:8787/mirror/) instead.
+You can disable the short address with `DECK_SITE_DIRECTORY=0` in `~/.config/deck/env` and restart Deck.
+
+No Tailscale is required to host local sites, HTML reports, or plugin web apps:
+
+- **Temporary artifacts:** run `deck-serve --dir /path/to/site --name "My Report"` (or `--proxy http://127.0.0.1:PORT`).
+  On Windows use `deck.exe serve`. The site stays mirrored until the command exits.
+- **Persistent sites:** list ports in `~/.config/deck/sites.json`, mapping each port to `{"proxy": "http://127.0.0.1:PORT", "name": "..."}`
+  or `{"path": "/abs/dir", "mount": "/", "name": "..."}`.
+- **Plugin web apps:** local browser sessions open loopback plugin web apps directly on their own
+  `http://127.0.0.1:<plugin_port>` origin, while remote iroh tunnel and cross-host peer sessions automatically mirror
+  them onto isolated `http://s<port>.localhost:<tunnel_port>` origins.
+- **Optional service forwarding:** configure `[services]` and `allow = ["<peer-key>"]` in `~/.config/deck/iroh.toml`,
+  run `deck-iroh reload`, and connect with `deck-iroh dial <host-or-key> <service>`.
 
 ## Update
 
 | What | How |
 |---|---|
-| Linux or WSL | `git -C ~/deck pull && systemctl --user restart deck`. Sessions keep running. |
-| macOS | `git -C ~/deck pull && launchctl kill INT gui/$(id -u)/dev.deck.server`. Sessions keep running. |
-| Windows server | `git -C %LOCALAPPDATA%\Deck\server pull`, then `deck.exe stop` and open Deck again. This ends running sessions. |
-| All your hosts | `~/deck/deploy/update-all` |
+| Linux or WSL | `git -C ~/deck pull && systemctl --user restart deck` (or `POST /api/update` also upgrades `deck-iroh` safely) |
+| macOS | `git -C ~/deck pull && launchctl kill INT gui/$(id -u)/dev.deck.server` |
+| Windows server | `POST /api/update` (or `deploy/update-all`) pulls code and swaps `deck-iroh.exe` safely; manually run `git -C %LOCALAPPDATA%\Deck\server pull`, then `deck.exe stop` and open Deck again |
+| All your hosts | `~/deck/deploy/update-all` (verifies restarted commits and `deck-iroh` process identifiers) |
 | Phone app | Install the new APK over the old one |
 
 ## Settings file

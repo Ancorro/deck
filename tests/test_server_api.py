@@ -160,6 +160,53 @@ async def test_board_list_ticks_and_link_type(client):
     assert (await client.post("/api/board", json={"kind": "result", "text": "r"})).status == 400
 
 
+async def test_board_lead_toggles_by_slug_and_index(client):
+    initial = "\n".join([
+        "- Check open item (#open-one)",
+        "[x] Already ticked (#ticked-one)",
+        "- [done · Wave-2] Finished tag (#tag-one)",
+        "DONE: Upper done item (#upper-one)",
+        "Trailing marker [done] (#trail-one)",
+        "Untagged lead line",
+    ])
+    card = await (await client.post("/api/board", json={
+        "kind": "note", "key": "leads-demo", "title": "Leads · demo", "text": initial,
+    })).json()
+    cid = card["id"]
+
+    await client.put(f"/api/board/{cid}", json={"tick": 0, "slug": "open-one"})
+    lines = (await (await client.get("/api/board")).json())[0]["text"].split("\n")
+    assert lines[0] == "[x] Check open item (#open-one)"
+
+    for idx, slug, expected in (
+        (1, "ticked-one", "Already ticked (#ticked-one)"),
+        (2, "tag-one", "Finished tag (#tag-one)"),
+        (3, "upper-one", "Upper done item (#upper-one)"),
+        (4, "trail-one", "Trailing marker (#trail-one)"),
+    ):
+        await client.put(f"/api/board/{cid}", json={"tick": idx, "slug": slug})
+        lines = (await (await client.get("/api/board")).json())[0]["text"].split("\n")
+        assert lines[idx] == expected
+
+    # Missing slug must never fall back to index.
+    before = (await (await client.get("/api/board")).json())[0]["text"]
+    await client.put(f"/api/board/{cid}", json={"tick": 0, "slug": "does-not-exist"})
+    assert (await (await client.get("/api/board")).json())[0]["text"] == before
+
+    # Untagged line toggles by index.
+    await client.put(f"/api/board/{cid}", json={"tick": 5})
+    lines = (await (await client.get("/api/board")).json())[0]["text"].split("\n")
+    assert lines[5] == "[x] Untagged lead line"
+
+    # Subsequent board_post merge by slug updates the line in place.
+    merged = await (await client.post("/api/board", json={
+        "kind": "note", "key": "leads-demo", "title": "Leads · demo", "text": "Updated open item (#open-one)",
+    })).json()
+    assert merged["id"] == cid
+    assert merged["text"].split("\n")[0] == "Updated open item (#open-one)"
+    assert "Already ticked (#ticked-one)" in merged["text"]
+
+
 async def test_skills_list_read_and_save(client, tmp_path, monkeypatch):
     src = tmp_path / "skills" / "demo"
     src.mkdir(parents=True)
@@ -627,6 +674,7 @@ async def test_api_update_ensures_acp_only_when_not_restarting(client, monkeypat
         return FakeProc(b"")
 
     monkeypatch.setattr(update, "_running_commit", "abc123")
+    monkeypatch.setattr(update, "maybe_upgrade_iroh", lambda: (False, ""))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(agent_programs, "ensure_acp_adapters_bg", lambda: (bg_calls.append(1), ["codex-acp"])[1])
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -19,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.9.0"
+const version = "0.10.0"
 
 func port() int {
 	if p, err := strconv.Atoi(os.Getenv("DECK_PORT")); err == nil {
@@ -255,6 +256,32 @@ func (w *rotatingWriter) Close() error {
 	return err
 }
 
+func irohDaemonUp(ctlPath string) bool {
+	b, err := os.ReadFile(ctlPath)
+	if err != nil {
+		return false
+	}
+	var ctl struct {
+		Port  int    `json:"port"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(b, &ctl) != nil || ctl.Port <= 0 || ctl.Port > 65535 || ctl.Token == "" {
+		return false
+	}
+	req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/status", ctl.Port), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+ctl.Token)
+	client := http.Client{Timeout: 300 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
 func run() error {
 	root, err := serverRoot()
 	if err != nil {
@@ -298,16 +325,42 @@ func run() error {
 	}
 	waitForPort()
 	setup(root, out)
-	if iroh := findExe("deck-iroh"); iroh != "" {
+	if oldFiles, err := filepath.Glob(filepath.Join(exeDir(), "deck-iroh.exe*.old")); err == nil {
+		for _, old := range oldFiles {
+			_ = os.Remove(old)
+		}
+	}
+	ddir := dataDir()
+	ctlPath := filepath.Join(ddir, "iroh-ctl.json")
+	idPath := filepath.Join(ddir, "iroh.id")
+	keyPath := filepath.Join(ddir, "iroh.key")
+	daemonUp := irohDaemonUp(ctlPath)
+	if !daemonUp && irohTaskRegistered() {
+		startIrohTask()
+		for i := 0; i < 16 && !daemonUp; i++ {
+			time.Sleep(250 * time.Millisecond)
+			daemonUp = irohDaemonUp(ctlPath)
+		}
+	}
+	if daemonUp {
+		log.Print("deck-iroh daemon already running independently")
+	} else if iroh := findExe("deck-iroh"); iroh != "" {
 		go keep("deck-iroh", out, func(int) *exec.Cmd {
-			c := exec.Command(iroh, "serve", "--key", filepath.Join(configDir(), "iroh.key"),
-				"--to", fmt.Sprintf("127.0.0.1:%d", port()+1), "--id-file", filepath.Join(configDir(), "iroh.id"))
-			c.Env = append(childEnv(), "HOME="+home())
+			c := exec.Command(iroh, "daemon", "--key", keyPath,
+				"--to", fmt.Sprintf("127.0.0.1:%d", port()+1), "--id-file", idPath,
+				"--config", filepath.Join(ddir, "iroh.toml"), "--ctl-file", ctlPath)
+			c.Env = append(childEnv(), "HOME="+home(), "DECK_DATA="+ddir)
 			hide(c)
 			return c
 		})
 	} else {
 		log.Print("deck-iroh not found: no iroh tunnel")
+	}
+	for i := 0; i < 12; i++ {
+		if fi, err := os.Stat(idPath); err == nil && fi.Size() > 0 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 	keep("Deck server", out, func(fails int) *exec.Cmd {
 		waitForPort()
@@ -447,8 +500,15 @@ func main() {
 		err = autostart(args[0] == "install")
 	case "shortcut":
 		err = shortcut()
+	case "serve":
+		var root string
+		if root, err = serverRoot(); err == nil {
+			c := python(root, false, append([]string{"deploy/deck-serve"}, os.Args[2:]...)...)
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+			err = c.Run()
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | chrome [#fragment] | run | stop | install | uninstall | shortcut]")
+		fmt.Fprintln(os.Stderr, "usage: deck [open [#fragment] | window [#fragment] | chrome [#fragment] | run | stop | install | uninstall | shortcut | serve [args]]")
 		os.Exit(2)
 	}
 	if err != nil && appBuild() {

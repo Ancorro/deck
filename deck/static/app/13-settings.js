@@ -9,8 +9,7 @@ import { renderPad, setPadOrder } from "./04-pad.js";
 import { loadTabTrash, renderChips, warmHostSettings } from "./05-tabs.js";
 import { termTheme } from "./06-terminal.js";
 import { refreshStatusBar, thinkBlock } from "./07-chat.js";
-import { modelLabel, openModelChoice } from "./09-composer.js";
-import { loadShelf, shelfLive } from "./10-shelf.js";
+import { effortLevels, modelEfforts, modelLabel, modelVariants, openModelChoice } from "./09-composer.js";
 import { loadPlugins } from "./13-plugins.js";
 import { renderCustoms } from "./16-custom.js";
 import { openTempHosts, syncHostsDialog } from "./18-temphosts.js";
@@ -24,6 +23,13 @@ import { openTempHosts, syncHostsDialog } from "./18-temphosts.js";
 /** @typedef {{ id: string; label: string; size: string; mode: string }} SttOption */
 
 const form = $("#setform");
+const wideChat = $("#widechat");
+wideChat.checked = readKey("deck-wide-chat") !== "off";
+$("#app").classList.toggle("widechat", wideChat.checked);
+wideChat.addEventListener("change", () => {
+  $("#app").classList.toggle("widechat", wideChat.checked);
+  writeKey("deck-wide-chat", wideChat.checked ? "on" : "off");
+});
 /** @param {string} name */
 const f = (name) => field(form, name);
 /** @param {string} name */
@@ -80,6 +86,17 @@ function applyHeaderHost() {
   if (document.title !== `${shown} deck`) document.title = `${shown} deck`;
   writeJson("deck-name", { name: shown, led });
 }
+/** @param {HostInfo[]} list */
+function rebuildPeerMirrors(list) {
+  /** @type {Map<string, { name: string; key: string }>} */
+  const map = new Map();
+  for (const x of list) {
+    if (x.current || x.via !== "iroh" || !x.url) continue;
+    const m = /^http:\/\/127\.0\.0\.1:(\d+)$/.exec(x.url.replace(/\/$/, ""));
+    if (m) map.set(m[1], { name: x.name, key: x.iroh || "" });
+  }
+  S.peerMirrors = map;
+}
 async function loadHosts() {
   /** @type {Promise<SiteInfo | null>} */
   const siteAnswer = tryGet("/api/site", null);
@@ -90,6 +107,7 @@ async function loadHosts() {
   const before = hostList.map((x) => x.name).join();
   hostList = info.hosts; hostCurrent = info.current; deckName = info.alias || "";
   S.remoteHost = hostList.find((x) => !x.current && x.url)?.name || "";
+  rebuildPeerMirrors(hostList);
   observeWriter(site);
   if (hostList.map((x) => x.name).join() !== before) { void loadTabTrash(); void loadPlugins(hostList.map((x) => x.name)); warmHostSettings(hostList); }
   setPadOrder(info.pad || []); renderPad();
@@ -215,31 +233,6 @@ function renderMobileBarChips() {
   renderChipRow($("#setmobilebar"), items, (id) => !(S.prefs.hidemobilebar || []).includes(id),
     (on) => ({ hidemobilebar: [...new Set([...(S.prefs.hidemobilebar || []), ...items.map(([k]) => k)])].filter((k) => !on.has(k)) }));
 }
-function projectMains() {
-  /** @type {Map<string, ShelfItem>} */
-  const mains = new Map();
-  for (const it of shelfLive.filter((x) => x.kind === "link" && x.main && x.project).sort((a, b) => (b.main ?? 0) - (a.main ?? 0)))
-    if (it.project && !mains.has(it.project)) mains.set(it.project, it);
-  return [...mains].sort(([a], [b]) => a.localeCompare(b));
-}
-/** @param {ShelfItem} it */
-async function dropMain(it) {
-  try {
-    await api("POST", `/api/shelf/${it.id}/main`, { project: "" });
-    await loadShelf();
-    renderProjects();
-  } catch (err) { toast(errText(err)); }
-}
-function renderProjects() {
-  const mains = projectMains();
-  $("#setprojects").replaceChildren(...(mains.length ? mains.map(([p, it]) =>
-    h("div", { class: "setproject" },
-      h("span", { class: "projname", title: p }, p.split("/").pop()),
-      h("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", title: it.url }, it.title || it.url),
-      h("button", { type: "button", class: "ghost small", title: "Not its main page any more", onclick: () => void dropMain(it) }, "×")))
-    : [h("small", { class: "sethint" }, "none yet: a pinned page's \"Main for …\" on the shelf makes it one")]));
-}
-
 /** @type {ReturnType<typeof setInterval> | number} */
 let loginWatch = 0;
 /** @type {string} */
@@ -788,7 +781,31 @@ function workflowModelText() {
   if (!agent) return `Same (${savedModelLabel(S.prefs.agent || "claude")})`;
   return S.prefs.workflow_model ? modelLabel(agent, S.prefs.workflow_model) : `Same (${savedModelLabel(agent)})`;
 }
+const effortSelect = $("#seteffort");
+/** @param {string} agent @param {string} model */
+function savedEffort(agent, model) {
+  const saved = S.prefs.effort?.[agent] || "";
+  return agent === "agy" ? EFFORT_SUFFIX_RE.exec(model)?.[1].toLowerCase() || saved : saved;
+}
+function syncDefaultEffort() {
+  const agent = S.prefs.agent || "claude", model = savedModel(agent);
+  const variants = agent === "agy" ? modelVariants(agent, model) : [];
+  const levels = variants.length ? variants.map((v) => v.effort) : effortLevels(agent, model);
+  const current = savedEffort(agent, model);
+  $("#seteffortwrap").hidden = !levels.length;
+  effortSelect.replaceChildren(
+    ...(variants.length ? [] : [h("option", { value: "" }, "Agent default")]),
+    ...levels.map((value) => h("option", { value }, value === "xhigh" ? "Extra high" : value[0].toUpperCase() + value.slice(1))));
+  effortSelect.value = levels.includes(current) ? current : "";
+}
+effortSelect.addEventListener("change", () => {
+  const agent = S.prefs.agent || "claude", effort = effortSelect.value;
+  const variant = agent === "agy" && modelVariants(agent, savedModel(agent)).find((v) => v.effort === effort);
+  if (variant) return saveDefaultModel(agent, variant.model);
+  void saveSetting({ effort: { [agent]: effort }, ...(S.prefs.modellast ? { modellast: false } : {}) });
+});
 function syncModelButtons() {
+  syncDefaultEffort();
   for (const [btn, label, name] of /** @type {const} */ ([
     [$("#setmodel"), defaultModelText(), "Default model"], [$("#setworkflowmodel"), workflowModelText(), "Default workflow model"]])) {
     btn.replaceChildren(h("span", {}, label));
@@ -797,10 +814,20 @@ function syncModelButtons() {
   }
 }
 /** @param {string} agent @param {string} model */
+function effortForSelection(agent, model) {
+  const previous = S.prefs.effort?.[agent];
+  if (agent === "agy") {
+    const level = EFFORT_SUFFIX_RE.exec(model)?.[1].toLowerCase();
+    return level || (previous ? "" : undefined);
+  }
+  const supported = modelEfforts(agent, model);
+  return previous && supported.length && !supported.includes(previous) ? "" : undefined;
+}
+/** @param {string} agent @param {string} model */
 function saveDefaultModel(agent, model) {
-  const effort = agent === "agy" ? EFFORT_SUFFIX_RE.exec(model)?.[1].toLowerCase() : "";
+  const effort = effortForSelection(agent, model);
   if (model) prependRecentLocal(agent, model);
-  void saveSetting({ agent, modellast: false, model: { [agent]: model }, ...(effort ? { effort: { [agent]: effort } } : {}) });
+  void saveSetting({ agent, modellast: false, model: { [agent]: model }, ...(effort !== undefined ? { effort: { [agent]: effort } } : {}) });
 }
 $("#setmodel").onclick = () => {
   const agent = S.prefs.agent || "claude";
@@ -849,7 +876,10 @@ function wireMobileDownloadBtn(dl, plug, st) {
 async function loadMobileStt(seq) {
   const plug = dictationPlugin();
   if (!plug) return;
-  applySttModelOptions($("#sttmodels"), MOBILE_STT_OPTIONS);
+  const initial = S.prefs.transcribe
+    ? [...MOBILE_STT_OPTIONS, { id: "hex", label: "Hex [Streaming] — Deck server", mode: "Streaming" }]
+    : MOBILE_STT_OPTIONS;
+  applySttModelOptions($("#sttmodels"), initial);
   const dl = /** @type {HTMLButtonElement | null} */ (document.getElementById("sttdlbtn"));
   if (!mobileSttBound && plug.addListener) {
     mobileSttBound = true;
@@ -863,7 +893,6 @@ async function loadMobileStt(seq) {
     if (seq !== settingsOpenSeq) return;
     mobileSttReady = Boolean(st?.ready);
     if (dl) wireMobileDownloadBtn(dl, plug, st);
-    sttServer = { reachable: true, gpu: false };
     updateSttHint();
   } catch (err) { void err; }
 }
@@ -874,15 +903,21 @@ function fillStt(seq) {
   sel.value = cur;
   updateSttHint();
   if (window.Capacitor?.Plugins?.Dictation) void loadMobileStt(seq);
-  else if (S.prefs.transcribe) void loadSttModels(seq);
+  void loadSttModels(seq);
 }
 /** @param {number} seq */
 async function loadSttModels(seq) {
-  /** @type {{ models?: unknown[]; reachable?: boolean; gpu?: boolean } | null} */
+  /** @type {{ models?: unknown[]; configured?: boolean; reachable?: boolean; gpu?: boolean } | null} */
   const res = await tryGet("/api/transcribe/models", null);
   if (!res || seq !== settingsOpenSeq) return;
-  sttServer = { reachable: res.reachable, gpu: !!res.gpu };
-  if (Array.isArray(res.models) && res.models.length) applySttModelOptions($("#sttmodels"), res.models);
+  if (typeof res.configured === "boolean") S.prefs.transcribe = res.configured;
+  sttServer = res.configured === false ? null : { reachable: res.reachable, gpu: !!res.gpu };
+  if (res.configured === false && dictationPlugin()) {
+    applySttModelOptions($("#sttmodels"), MOBILE_STT_OPTIONS);
+  } else if (Array.isArray(res.models) && res.models.length) {
+    const items = dictationPlugin() ? [...MOBILE_STT_OPTIONS, ...res.models] : res.models;
+    applySttModelOptions($("#sttmodels"), items);
+  }
   updateSttHint();
 }
 function openSettings() {
@@ -904,7 +939,6 @@ function openSettings() {
   renderKeyChips();
   renderMobileTabChips();
   renderMobileBarChips();
-  renderProjects();
   void loadPlugins();
   void renderLogins($("#setlogins"));
   renderAccent();
@@ -920,10 +954,11 @@ function mobileSttNote() {
   return mobileSttReady ? "Ready on device" : "Not downloaded (falls back to system)";
 }
 function sttServerNote() {
-  if (dictationPlugin()) return mobileSttNote();
+  if (dictationPlugin() && ["auto", "system", "parakeet-unified"].includes(selectedSttModel())) return mobileSttNote();
   if (sttServer?.reachable === false) return "STT server offline on this host";
-  if (sttServer?.reachable) return sttServer.gpu ? "GPU active" : "CPU";
-  return "";
+  if (!sttServer?.reachable) return "";
+  if (selectedSttModel() === "hex") return "Hex on Deck server";
+  return sttServer.gpu ? "GPU active" : "CPU";
 }
 function updateSttHint() {
   const list = $("#sttmodels"), cur = selectedSttModel();
@@ -932,7 +967,7 @@ function updateSttHint() {
   const parts = [size && `Size: ${size}`, mode && `Type: ${mode}`, sttServerNote()].filter(Boolean);
   $("#stthint").textContent = parts.length ? parts.join(" · ") : "speech-to-text backend (model size & streaming type)";
   const dl = document.getElementById("sttdlbtn");
-  if (dl && dictationPlugin()) dl.hidden = cur === "system" || mobileSttReady;
+  if (dl && dictationPlugin()) dl.hidden = !["auto", "parakeet-unified"].includes(cur) || mobileSttReady;
 }
 /** @param {unknown} v */
 const text = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
@@ -1156,7 +1191,7 @@ function saveControl(el) {
 }
 form.addEventListener("change", (e) => {
   const el = e.target;
-  if ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement) && el.name && el.name !== "appfailover") void saveControl(el);
+  if ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement) && el.name && el.name !== "appfailover" && el.name !== "appbgtunnel") void saveControl(el);
 });
 form.addEventListener("submit", (e) => { e.preventDefault(); if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
 

@@ -30,11 +30,11 @@ test('Settings → Hosts → Names and colours: every host a name and colour whe
   assert.match(chips, /h\("span", \{ class: "chname" \}, x\?\.aka \|\| host\)/);
 });
 
-test('Settings groups: Deck, Hosts, Logins, New sessions, Chat, Appearance, Projects, Plugins, More, Advanced', () => {
+test('Settings starts with Voice and omits Projects', () => {
   const html = fs.readFileSync(path.join(__dirname, '../deck/static/index.html'), 'utf8');
   const from = html.indexOf('<form id="setform">'), form = html.slice(from, html.indexOf('</form>', from));
   assert.deepEqual([...form.matchAll(/<(?:h3|summary) class="setgroup">([^<]+)</g)].map((m) => m[1]),
-    ['Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Projects', 'Plugins', 'More', 'Advanced']);
+    ['Voice', 'Deck', 'Hosts', 'Logins', 'New sessions', 'Chat', 'Appearance', 'Plugins', 'More', 'Advanced']);
 });
 
 test("in the phone app, Back on a host's page closes a dialog, else leaves the app; Settings can pair with another Deck", () => {

@@ -86,4 +86,11 @@ if cfg.get("spinnerTipsEnabled") is not False:
     tmp = claude_cfg.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, claude_cfg)
+step("Checking deck-iroh")
+try:
+    sys.path.insert(0, str(DECK))
+    from deck.api import update as deck_update
+    deck_update.maybe_upgrade_iroh(install_missing=True)
+except (OSError, ImportError, ValueError, RuntimeError) as e:
+    step(f"Skipping deck-iroh update ({e})")
 step("Done")

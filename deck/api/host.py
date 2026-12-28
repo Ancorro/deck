@@ -4,7 +4,7 @@ from typing import Any
 from aiohttp import web
 
 from ..agents import agent_context, agent_models, agent_programs
-from ..core import config, settings
+from ..core import config, settings, store
 from ..features import chrome_window, custom_ui
 from ..hosts import host_list, temp_hosts, temp_launch
 from . import (
@@ -14,13 +14,18 @@ from . import (
 )
 
 
+def _agy_orchestrator_split() -> dict[str, str]:
+    raw = store.as_dict(store.read_dict(config.CHAT_DIR / ".agy-orchestrator-split.json").get("orchestrator"))
+    return {k: v for k in ("planner", "executor") if isinstance((v := raw.get(k)), str) and v}
+
+
 def _settings_payload() -> dict[str, Any]:
     s = settings.settings()
     return {**s, "fresh": not config.settings_path().exists(),
             "agents": agent_programs.agents_installed(), "agent_specs": agent_models.client_specs(),
             "notesname": config.NOTES.name, "transcribe": bool(config.TRANSCRIBE_URL),
             "custom_uis": custom_ui.listing(), "computer": bool(agent_context.computer_config()),
-            "brain": agent_context.brain_ready(),
+            "brain": agent_context.brain_ready(), "agy_orchestrator": _agy_orchestrator_split(),
             "temphosts": temp_launch.ready()}
 
 

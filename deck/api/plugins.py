@@ -209,14 +209,33 @@ def _str(body: dict[str, Any], key: str) -> str | None:
     return v if isinstance(v, str) else None
 
 
-async def _web_app(request: web.Request, url: str) -> dict[str, str] | None:
+def _matching_mirror_port(url: str, auto_port: int | None, served: dict[int, dict[str, Any]]) -> int | None:
+    if auto_port is not None:
+        return auto_port
+    u = URL(url)
+    site_entry = served.get(u.port or 0)
+    if site_entry and site_entry["host"] == u.host:
+        return u.port
+    return None
+
+
+async def _web_app(request: web.Request, url: str, plugin_name: str = "") -> dict[str, Any] | None:
     """Where this browser loads a plugin's web app from, and the origin its messages come from."""
     if not url:
         return None
-    # A request passed on by a peer Deck comes from a browser that cannot use this host's mirror.
-    direct = identity.via_tunnel(request) and not request.headers.get("X-Deck-Proxy")
-    if direct and (mirrored := await mirror.address(request, url)):
-        return mirrored
+    auto_port = mirror.ensure_plugin_site(url, name=plugin_name)
+    if identity.via_tunnel(request) and not request.headers.get("X-Deck-Proxy"):
+        if mirrored := await mirror.address(request, url):
+            return mirrored
+    elif request.headers.get("X-Deck-Proxy"):
+        mport = _matching_mirror_port(url, auto_port, await mirror.sites())
+        if mport is not None:
+            u = URL(url)
+            return {
+                "url": url,
+                "origin": str(u.origin()),
+                "mirror": {"port": mport, "path": u.raw_path_qs},
+            }
     return {"url": url, "origin": str(URL(url).origin())}
 
 
@@ -229,7 +248,9 @@ async def open_plugin(request: web.Request) -> web.Response:
             arguments=cast(dict[str, Any], args) if isinstance(args, dict) else None,
             fresh=bool(body.get("fresh")), fast=bool(body.get("fast"))))
         raw_web_app = opened.get("webApp")
-        opened["webApp"] = await _web_app(request, raw_web_app if isinstance(raw_web_app, str) else "")
+        pinfo = cast(dict[str, Any], opened.get("plugin") or {})
+        pname = str(pinfo.get("displayName") or request.match_info["id"])
+        opened["webApp"] = await _web_app(request, raw_web_app if isinstance(raw_web_app, str) else "", pname)
         return web.json_response(opened)
     except ValueError as e:
         return bad_request(e)

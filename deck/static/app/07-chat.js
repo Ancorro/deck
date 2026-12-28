@@ -3,7 +3,7 @@ import {
   $, AGENT_NAME, api, closeSocket, copyText, dropDraft, fmtSize, getDraft, h, HOME_HOST, hostBase, hostOf, ICON,
   icon, isDraft, modelTitle, popMenu, readKey, route, S, toast, uiZoom, upsertSession, wide, writeKey, wsPath,
 } from "./01-core.js";
-import { placeHarness, saveState, sessionKey, setPane, syncToolbarVisibility } from "./02-prefs.js";
+import { loadPrefs, placeHarness, saveState, sessionKey, setPane, syncToolbarVisibility } from "./02-prefs.js";
 import { hostHasBrain, materializeDraft, openNew } from "./05-tabs.js";
 import { VIA, detach, openSession, restoreTerminal } from "./06-terminal.js";
 import { chatMarkdown } from "./08-markdown.js";
@@ -725,13 +725,33 @@ function draftEffort(d, model) {
   return !supported.length || supported.includes(raw.toLowerCase()) ? raw : "";
 }
 
+/** @param {string} modelId */
+function agyRoleLabel(modelId) {
+  return modelLabel("agy", modelId).replace(/^(?:Gemini(?:\s+4)?|Claude)\s+/i, "").trim() || modelId;
+}
+
+function draftRoleParts() {
+  const orch = S.prefs.agy_orchestrator;
+  if (!orch) return [];
+  const out = [];
+  if (orch.planner) out.push(`plan: ${agyRoleLabel(orch.planner)}`);
+  if (orch.executor) out.push(`exec: ${agyRoleLabel(orch.executor)}`);
+  return out;
+}
+
+/** @param {Session} d @param {string} model @param {boolean} isOrch */
+function draftStatusParts(d, model, isOrch) {
+  const label = model || AGENT_NAME[d.type] || d.type;
+  if (isOrch) return [label, ...draftRoleParts()];
+  const effort = draftEffort(d, model);
+  return effort ? [label, effort] : [label];
+}
+
 /** @param {Session} d @param {string} model @returns {EventOf<"status">} */
 function draftStatusEvent(d, model) {
   const isOrch = d.type === "agy" && /orchestrator/i.test(model);
-  const effort = isOrch ? "" : draftEffort(d, model);
-  const label = model || AGENT_NAME[d.type] || d.type;
   /** @type {EventOf<"status">} */
-  const ev = { t: "status", parts: effort ? [label, effort] : [label], ...(isOrch ? { orchestrator: true } : {}) };
+  const ev = { t: "status", parts: draftStatusParts(d, model, isOrch), ...(isOrch ? { orchestrator: true } : {}) };
   if (d.type && d.type !== "pi") ev.mode = S.prefs.yolo ? "yolo" : "ask";
   return ev;
 }
@@ -897,7 +917,6 @@ function parseEvents(data) {
 
 /** @param {ChatEvent} ev @param {number} i @param {ReturnType<typeof trackBatchSeen>} idx */
 function shouldSkipBatchEvent(ev, i, idx) {
-  if (ev.t === "delta") return idx.last.has(ev.m);
   if (ev.t === "tool_end") return idx.lastTool.get(ev.id) !== i;
   if (ev.t === "status") return i !== idx.lastStatus;
   return ev.t === "steps" && i !== idx.lastSteps;
@@ -938,6 +957,11 @@ function drawChatBatch(v, data, shown) {
   liveDirty = new Set();
   try {
     evs.forEach((ev, i) => {
+      // A later snapshot replaces the text, but the first delta owns the position and turn.
+      if (ev.t === "delta" && (idx.last.get(ev.m) ?? -1) > i) {
+        if (!v.msgs.has(ev.m)) chatEvent(v, { t: "msg", m: ev.m });
+        return;
+      }
       if (shouldSkipBatchEvent(ev, i, idx)) return;
       chatEvent(v, ev.t === "msg" && idx.last.get(ev.m) !== i ? { t: "msg", m: ev.m } : ev);
     });
@@ -1738,7 +1762,13 @@ const EVENT_HANDLERS = {
   checkpoint() { if (!chatBatch) void refreshGit(); },
   menu(_v, ev) { fillMenu(ev); },
   status: handleStatus,
-  note(v, ev) { if (ev.err) chatFailure(v, ev.text); else v.box.append(h("div", { class: "cnote" }, ev.text)); },
+  note(v, ev) {
+    if (ev.err) chatFailure(v, ev.text);
+    else {
+      v.box.append(h("div", { class: "cnote" }, ev.text));
+      if (!chatBatch && /^Orchestrator split\b/.test(ev.text || "")) void loadPrefs();
+    }
+  },
   name() {},
   ask: handleAsk,
   answered(v, ev) { for (const c of v.box.querySelectorAll(`.cask[data-id="${CSS.escape(ev.id)}"]`)) askDone(/** @type {HTMLElement} */ (c), ev.choice || "", ev.how); },

@@ -30,6 +30,7 @@ WRITES = re.compile(
     r"|plugins/[^/]+/toggle|temp-hosts|linked-hosts" + _PLUGIN_APIS + r")(/|$)"
 )
 SESSION_WRITES = re.compile(r"/api/(sessions|run|agent|bug|build|build-ui|shell|session-trash|move-in)(/|$)")
+_PEER_MIRROR_RE = re.compile(r"^/peer/[^/]+/mirror(/.*)?$")
 COMPRESS = re.compile(r"text/|application/(json|javascript)|image/svg")
 
 
@@ -77,20 +78,44 @@ def _hosting_block(request: web.Request) -> web.Response | None:
 
 
 def _unpaired(request: web.Request) -> web.Response:
-    if request.method == "GET" and (request.path == "/mirror" or request.path.startswith("/mirror/")):
+    if request.method == "GET" and (
+        request.path == "/mirror"
+        or request.path.startswith("/mirror/")
+        or _PEER_MIRROR_RE.fullmatch(request.path)
+    ):
         return mirror.unpaired(request)
     return web.json_response({"error": "this device is not paired", "unpaired": True}, status=401)
+
+
+def _check_self_mirror(request: web.Request) -> None:
+    if not identity.is_self_mirror(request):
+        raise web.HTTPForbidden(text="forwarded headers not allowed on mirror port")
+    if request.path == "/":
+        raise web.HTTPFound(f"http://127.0.0.1:{config.PORT}/?pc")
+    if not (request.method == "GET" and (request.path == "/mirror" or request.path.startswith("/mirror/"))):
+        raise web.HTTPForbidden(text="this port serves site mirrors only")
+
+
+def _open_request(request: web.Request) -> bool:
+    p = request.path
+    norm_static = posixpath.normpath(p).lower() if p.startswith("/static/") else ""
+    is_apk = norm_static == "/static/deck.apk" or p.lower().rstrip("/").endswith("/deck.apk")
+    return (
+        p in OPEN
+        or (p.startswith("/static/") and not is_apk)
+        or auth.is_host(request.headers.get("Authorization"))
+        or (norm_static == "/static/deck.apk" and assets.app_link_ok(request.query.get("t", "")))
+    )
 
 
 @web.middleware
 async def auth_guard(request: web.Request, handler: Handler) -> web.StreamResponse:
     if blocked := _hosting_block(request):
         return blocked
-    p = request.path
-    norm_static = posixpath.normpath(p).lower() if p.startswith("/static/") else ""
-    is_apk = norm_static == "/static/deck.apk" or p.lower().rstrip("/").endswith("/deck.apk")
-    if p in OPEN or (p.startswith("/static/") and not is_apk) or auth.is_host(request.headers.get("Authorization")) \
-            or (norm_static == "/static/deck.apk" and assets.app_link_ok(request.query.get("t", ""))):
+    if identity.on_self_mirror_port(request):
+        _check_self_mirror(request)
+        return await handler(request)
+    if _open_request(request):
         return await handler(request)
     dev = await asyncio.to_thread(auth.device_for, request.cookies.get(auth.COOKIE))
     if dev and not dev.get("pending"):
@@ -99,9 +124,11 @@ async def auth_guard(request: web.Request, handler: Handler) -> web.StreamRespon
         return await handler(request)
     if not dev:
         return _unpaired(request)
-    if dev.get("pending"):
-        return web.json_response({"error": "waiting for approval", "pending": True}, status=403)
-    return await handler(request)
+    return (
+        web.json_response({"error": "waiting for approval", "pending": True}, status=403)
+        if dev.get("pending")
+        else await handler(request)
+    )
 
 
 @web.middleware

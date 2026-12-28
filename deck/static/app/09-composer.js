@@ -314,6 +314,11 @@ function modelEfforts(agent, model, at = "") {
   return [...new Set(raw.map((x) => String(x?.reasoningEffort || "").trim().toLowerCase()).filter(Boolean))];
 }
 /** @param {string} agent @param {string} model */
+function modelVariants(agent, model) {
+  const models = getCachedProviders("")?.providers.find((p) => p.id === agent)?.models;
+  return groupProviderModels(models).find((g) => g.variants?.some((v) => v.model === model))?.variants || [];
+}
+/** @param {string} agent @param {string} model */
 function modelLabel(agent, model) {
   const known = getCachedProviders("")?.providers.find((p) => p.id === agent)?.models?.find((m) => m.model === model);
   return modelTitle(known?.displayName || model);
@@ -1100,7 +1105,11 @@ function draftEffortLevels(draft, target) {
   if (!draft?.type) return [];
   const { type } = draft;
   const model = draft.model || S.prefs.model?.[type] || "";
-  const byModel = modelEfforts(type, model, hostBase(hostOf(target)));
+  return effortLevels(type, model, hostBase(hostOf(target)));
+}
+/** @param {string} type @param {string} model @param {string} [at] */
+function effortLevels(type, model, at = "") {
+  const byModel = modelEfforts(type, model, at);
   return byModel.length ? byModel : AGENTS.find((a) => a.id === type)?.effort || [];
 }
 /** @param {HTMLElement} btn @param {ComposerCtx} c @param {HTMLElement} pop */
@@ -2049,6 +2058,8 @@ function voiceText(m, text) {
 function putDictated(m, text) {
   m.msg.value = text;
   fitMsg(m.msg);
+  // Keep the newest provisional words visible even after the composer stops growing.
+  m.msg.scrollTop = m.msg.scrollHeight;
   onHistoryInput(m.key);
   syncComposerText(m.key);
   keepComposerDraft(m.key);
@@ -2066,9 +2077,9 @@ function bindDictation(m) {
   if (Speech || "getUserMedia" in (navigator.mediaDevices || {})) return bindWebDictation(m);
   return () => {};
 }
-/** @typedef {{ start(o: { language: string; engine?: string }): Promise<unknown>; stop(): Promise<unknown>; cancel?(): Promise<unknown>; modelStatus?(): Promise<{ ready?: boolean; downloading?: boolean; bytes?: number }>; downloadModel?(o?: { baseUrl?: string }): Promise<{ ready?: boolean }>; addListener(name: string, fn: (d: { text?: string; code?: number; message?: string; file?: string; pct?: number }) => void): unknown }} DictationPlugin */
+/** @typedef {{ start(o: { language: string; captureId: string; engine?: string }): Promise<unknown>; stop(): Promise<unknown>; cancel?(): Promise<unknown>; modelStatus?(): Promise<{ ready?: boolean; downloading?: boolean; bytes?: number }>; downloadModel?(o?: { baseUrl?: string }): Promise<{ ready?: boolean }>; addListener(name: string, fn: (d: { captureId?: string; text?: string; code?: number; message?: string; file?: string; pct?: number }) => void): unknown }} DictationPlugin */
 const CapDictation = /** @type {DictationPlugin | undefined} */ (/** @type {unknown} */ (window.Capacitor?.Plugins.Dictation));
-/** @typedef {{ m: Mic; plugin: DictationPlugin; w: ReturnType<typeof newWebMic>; mode: "none" | "web" | "native"; listening: boolean; awaitingFinal: boolean; base: string; done: string; errStreak: number; restartTimer: ReturnType<typeof setTimeout> | undefined; targetSession: string | null }} AppMic */
+/** @typedef {{ m: Mic; plugin: DictationPlugin; captureId: string; w: ReturnType<typeof newWebMic>; mode: "none" | "web" | "native"; listening: boolean; awaitingFinal: boolean; base: string; done: string; errStreak: number; restartTimer: ReturnType<typeof setTimeout> | undefined; targetSession: string | null }} AppMic */
 const SYSTEM_STT = new Set(["system", "android"]), SHERPA_STT = new Set(["auto", "parakeet-unified"]);
 /** @type {Set<number | undefined>} */
 const MIC_FATAL = new Set([9, -1]);
@@ -2086,6 +2097,9 @@ function clearAppRestart(d) { clearTimeout(d.restartTimer); d.restartTimer = und
 function stopAppMic(d, discard) {
   clearAppRestart(d);
   d.errStreak = 0;
+  d.captureId = "";
+  // A second stop can be submit after a normal stop, with a final still pending.
+  if (discard && !d.listening && d.mode === "none") stopWeb(d.w, true);
   if (d.mode === "web" || d.w.listening) {
     d.mode = "none";
     d.listening = false;
@@ -2103,6 +2117,8 @@ function stopAppMic(d, discard) {
 /** @param {AppMic} d @param {number} delayMs */
 function scheduleAppRestart(d, delayMs) {
   if (!nativeOn(d)) return;
+  d.captureId = "";
+  d.m.mic.classList.remove("on");
   clearAppRestart(d);
   d.restartTimer = setTimeout(() => {
     d.restartTimer = undefined;
@@ -2114,14 +2130,16 @@ function backOffAppMic(d) {
   d.errStreak = Math.min(d.errStreak + 1, 5);
   scheduleAppRestart(d, Math.min(1500, 350 * d.errStreak));
 }
+let nativeCaptureSeq = 0;
 /** @param {AppMic} d */
 function startAppNative(d) {
   if (!nativeOn(d)) return;
   clearAppRestart(d);
   d.targetSession = d.m.getSession();
   d.base = sepBase(d.m.msg.value); d.done = ""; d.awaitingFinal = false;
-  void d.plugin.start({ language: navigator.language || "en-US", engine: (S.prefs.stt_model || "auto").trim() }).catch((e) => {
-    if (!nativeOn(d)) return;
+  const captureId = d.captureId = String(++nativeCaptureSeq);
+  void d.plugin.start({ captureId, language: navigator.language || "en-US", engine: (S.prefs.stt_model || "auto").trim() }).catch((e) => {
+    if (!nativeOn(d) || d.captureId !== captureId) return;
     const msg = errText(e);
     if (/denied|permission/i.test(msg)) { toast(`Mic: ${msg}`); stopAppMic(d, true); return; }
     backOffAppMic(d);
@@ -2143,12 +2161,11 @@ async function startAppWeb(d) {
 /** @param {AppMic} d */
 async function startAppMic(d) {
   const engine = (S.prefs.stt_model || "auto").trim(), wantSystem = SYSTEM_STT.has(engine);
-  const ready = !wantSystem && await sherpaReady(d.plugin);
+  const ready = SHERPA_STT.has(engine) && await sherpaReady(d.plugin);
   if (!d.listening) return;
   const useWeb = !wantSystem && !(ready && SHERPA_STT.has(engine));
   if (useWeb && await startAppWeb(d)) return;
   d.mode = "native";
-  d.m.mic.classList.add("on");
   startAppNative(d);
 }
 /** @param {AppMic} d @param {number | undefined} code @param {string} [message] */
@@ -2162,6 +2179,9 @@ function onAppMicError(d, code, message) {
 }
 /** @param {AppMic} d */
 function bindAppMicEvents(d) {
+  d.plugin.addListener("ready", ({ captureId }) => {
+    if (nativeOn(d) && captureId && d.captureId === captureId) d.m.mic.classList.add("on");
+  });
   d.plugin.addListener("partial", ({ text }) => {
     if (!nativeOn(d)) return;
     d.errStreak = 0;
@@ -2183,13 +2203,13 @@ function bindAppMicEvents(d) {
 /** @param {Mic} m @param {DictationPlugin} plugin */
 function bindAppDictation(m, plugin) {
   /** @type {AppMic} */
-  const d = { m, plugin, w: newWebMic(m), mode: "none", listening: false, awaitingFinal: false, base: "", done: "", errStreak: 0, restartTimer: undefined, targetSession: null };
+  const d = { m, plugin, captureId: "", w: newWebMic(m), mode: "none", listening: false, awaitingFinal: false, base: "", done: "", errStreak: 0, restartTimer: undefined, targetSession: null };
   const stop = (discard = false) => stopAppMic(d, discard);
   bindAppMicEvents(d);
   m.mic.onclick = () => {
     if (d.listening || d.w.listening) { stop(false); return; }
     stopOtherDictations(stop);
-    d.listening = true; d.errStreak = 0; m.mic.classList.add("on");
+    d.listening = true; d.errStreak = 0;
     void startAppMic(d);
   };
   bindMicControls(m, stop);
@@ -2260,22 +2280,41 @@ async function streamRecord(w) {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const sock = new WebSocket(`${proto}://${location.host}/ws/transcribe${sttModelQs()}`);
   w.ws = sock;
+  w.keep = true;
+  // Capture during the handshake, including short takes stopped before open.
+  /** @type {ArrayBuffer[]} */
+  const pending = [];
+  try { pipeAudio(w, sock, stream, pending); }
+  catch (e) { stopWeb(w, true); toast(`Mic: ${errText(e)}`); return; }
+  w.m.mic.classList.add("on");
+  const deadline = setTimeout(() => {
+    if (sock.readyState === 0) sock.close();
+  }, 15000);
   let opened = false;
   sock.onopen = () => {
-    if (!stillListening(w, tok, target)) { sock.close(); closeStreamAudio(w); return; }
+    clearTimeout(deadline);
+    if (!stillMine(w, tok, target) || !w.keep) { sock.close(); return; }
     opened = true;
     w.errStreak = 0;
-    pipeAudio(w, sock, stream);
+    for (const frame of pending) sock.send(frame);
+    pending.length = 0;
+    if (!w.listening) sock.send(JSON.stringify({ t: "end" }));
   };
   sock.onmessage = (ev) => { if (stillMine(w, tok, target)) sttMessage(w, String(ev.data), committed); };
   sock.onerror = () => {
-    if (opened || !stillListening(w, tok, target)) return;
+    if (opened || !stillMine(w, tok, target)) return;
+    if (!w.listening) { toast("Voice connection failed before transcription"); return; }
+    toast("Voice connection failed. Please repeat after the mic lights up.");
+    w.m.mic.classList.remove("on");
     w.ws = null;
     closeStreamAudio(w);
     void record(w);
   };
   sock.onclose = () => {
+    clearTimeout(deadline);
+    if (tok !== w.seq) return;
     if (w.ws === sock) w.ws = null;
+    w.m.mic.classList.remove("on");
     closeStreamAudio(w);
     if (opened && stillListening(w, tok, target)) {
       w.errStreak = Math.min(w.errStreak + 1, 5);
@@ -2296,20 +2335,22 @@ function sttClosed(w) {
   setMicBusy(w, false);
   if (w.listening) { w.listening = false; w.m.mic.classList.remove("on"); }
 }
-/** @param {WebMic} w @param {WebSocket} sock @param {MediaStream} stream */
-function pipeAudio(w, sock, stream) {
+/** @param {WebMic} w @param {WebSocket} sock @param {MediaStream} stream @param {ArrayBuffer[]} pending */
+function pipeAudio(w, sock, stream, pending) {
   const AC = window.AudioContext || window.webkitAudioContext || AudioContext;
   /** @type {AudioContext} */
   let ctx;
   try { ctx = new AC({ sampleRate: 16000 }); } catch { ctx = new AC(); }
   w.ctx = ctx;
   if (ctx.state === "suspended") void ctx.resume().catch(() => null);
-  const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), gain = ctx.createGain();
+  const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(1024, 1, 1), gain = ctx.createGain();
   w.proc = proc; w.gain = gain;
   gain.gain.value = 0;
   proc.onaudioprocess = (ev) => {
-    if (!w.listening || sock.readyState !== 1) return;
-    sock.send(downsample16k(ev.inputBuffer.getChannelData(0), ctx.sampleRate).buffer);
+    if (!w.listening || w.ws !== sock || sock.readyState > 1) return;
+    const frame = downsample16k(ev.inputBuffer.getChannelData(0), ctx.sampleRate).buffer;
+    if (sock.readyState === 0) pending.push(frame);
+    else sock.send(frame);
   };
   src.connect(proc);
   proc.connect(gain);
@@ -2350,6 +2391,7 @@ async function record(w) {
     if (w.keep && stillMine(w, tok, target)) void transcribe(w, { tok, target, base, chunks });
   };
   media.start();
+  w.m.mic.classList.add("on");
 }
 /** @param {Blob[]} chunks */
 async function postAudio(chunks) {
@@ -2376,15 +2418,15 @@ function stopWeb(w, send) {
   clearTimeout(w.retryTimer); w.retryTimer = undefined;
   w.rec?.stop();
   w.keep = send !== true;
-  if (!w.keep) { ++w.seq; setMicBusy(w, false); }
+  if (!w.keep) { ++w.seq; clearTimeout(w.flushTimer); setMicBusy(w, false); }
   if (w.media?.state === "recording") w.media.stop();
   const sock = w.ws;
-  w.ws = null;
+  if (!w.keep) w.ws = null;
   closeStreamAudio(w);
   if (!sock) return;
-  if (!w.keep || sock.readyState !== 1) { quietly(() => sock.close()); setMicBusy(w, false); return; }
+  if (!w.keep || sock.readyState > 1) { quietly(() => sock.close()); setMicBusy(w, false); return; }
   setMicBusy(w, true);
-  quietly(() => sock.send(JSON.stringify({ t: "end" })));
+  if (sock.readyState === 1) quietly(() => sock.send(JSON.stringify({ t: "end" })));
   clearTimeout(w.flushTimer);
   w.flushTimer = setTimeout(() => { quietly(() => sock.close()); setMicBusy(w, false); }, 45000);
 }
@@ -2423,8 +2465,8 @@ function bindWebDictation(m) {
     if (w.listening) { stop(); return; }
     if (!S.prefs.transcribe && !Speech) { toast("Mic: no speech recognition in this browser"); return; }
     stopOtherDictations(stop);
-    w.listening = true; m.mic.classList.add("on");
-    if (S.prefs.transcribe) void streamRecord(w); else listen(w);
+    w.listening = true;
+    if (S.prefs.transcribe) void streamRecord(w); else { m.mic.classList.add("on"); listen(w); }
   };
   bindMicControls(m, stop);
   return stop;
@@ -2900,6 +2942,6 @@ function attachQuote(item) {
 export {
   agentEfforts, attachFromShelf, attachItemsOf, attachQuote, cleanHistoryText, closeChat2Palette, closeMenu, editInBox, fillMenu, fitMsg,
   handleHistoryKey, handlePaletteKey, insertSkillIntoChat, invalidateSlashSkills, isBuiltInCommand,
-  keepChat2Draft, migrateComposerKey, modelEfforts, modelLabel, openModelChoice, preloadModels, recordSentMessage, refreshSlashWorkflows, renderAttached,
+  effortLevels, keepChat2Draft, migrateComposerKey, modelEfforts, modelLabel, modelVariants, openModelChoice, preloadModels, recordSentMessage, refreshSlashWorkflows, renderAttached,
   renderChat2Attached, resetHistoryNav, sessionAttaches, stopChat2Dictation, updatePalette, useChat2Draft, useDraft, withAttachedFor, withMentions,
 };

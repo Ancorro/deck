@@ -108,6 +108,14 @@ public class MainActivity extends BridgeActivity {
             String key = uri.getQueryParameter("key");
             if (key == null || key.isEmpty()) return;
             String name = uri.getQueryParameter("name");
+            String host = uri.getHost();
+            if ("open".equals(host)) {
+                String launcher = "https://localhost/#openkey=" + Uri.encode(key)
+                    + "&name=" + Uri.encode(name != null ? name : "");
+                WebView web = getBridge().getWebView();
+                web.post(() -> web.loadUrl(launcher));
+                return;
+            }
             String code = uri.getQueryParameter("code");
             String launcher = "https://localhost/#add=" + Uri.encode(key)
                 + "&name=" + Uri.encode(name != null ? name : "")
@@ -151,6 +159,7 @@ public class MainActivity extends BridgeActivity {
         if (host == null || !("https".equals(scheme) || "http".equals(scheme))) return null;
         String origin = originOf(url);
         if (origin.equals("https://localhost") || trusted.contains(origin)) return null;
+        if (host.endsWith(".localhost")) return null;
         if (host.equals("127.0.0.1") || host.equals("localhost")) return true;
         if (host.endsWith(".ts.net")) {
             if (isDeckHostLink(url)) {

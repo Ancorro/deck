@@ -826,3 +826,51 @@ def test_agy_usage_skips_mid_turn_and_deduplicates_concurrent_fetches(tmp_path, 
     finally:
         b1.out.close()
         b2.out.close()
+
+
+def test_orchestrator_split_persists_to_next_session_and_respects_reset_and_clean(tmp_path, monkeypatch):
+    app_data = tmp_path / "agy-app"
+    app_data.mkdir()
+    (app_data / "settings.json").write_text(
+        json.dumps({"orchestrator": {"planner": "gemini-4-carbon-low"}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(Agy, "APP_DATA", property(lambda _self: app_data))
+    monkeypatch.setattr(Agy, "spawn", lambda self: None)
+
+    b1 = Bridge(str(tmp_path), "agy-orch-1")
+    b2 = Bridge(str(tmp_path), "agy-orch-2")
+    b3 = Bridge(str(tmp_path), "agy-orch-3")
+    b_clean = Bridge(str(tmp_path), "agy-orch-clean")
+    b_clean.clean = True
+    try:
+        a1 = Agy(b1, ["--model", "gemini-pro-orchestrator-neon"], False, str(tmp_path))
+        a1.kill = lambda: None
+        assert a1.orch_planner == "gemini-4-carbon-low" and a1.orch_executor == ""
+
+        a1.set_orchestrator_role("planner", "gemini-4-neon-xhigh")
+        a1.restarting = False
+        a1.set_orchestrator_role("executor", "gemini-4-hydrogen-low")
+
+        a2 = Agy(b2, ["--model", "gemini-pro-orchestrator-neon"], False, str(tmp_path))
+        a2.kill = lambda: None
+        assert a2.orch_planner == "gemini-4-neon-xhigh"
+        assert a2.orch_executor == "gemini-4-hydrogen-low"
+        cli_args = a2._cli_dir_args()
+        assert cli_args[0] == "--cli_dir_name"
+        overlay = json.loads((app_data / cli_args[1] / "settings.json").read_text(encoding="utf-8"))
+        assert overlay["orchestrator"] == {"planner": "gemini-4-neon-xhigh", "executor": "gemini-4-hydrogen-low"}
+
+        a_clean = Agy(b_clean, ["--model", "gemini-pro-orchestrator-neon"], False, str(tmp_path))
+        a_clean.kill = lambda: None
+        assert a_clean.orch_planner == "gemini-4-carbon-low" and a_clean.orch_executor == ""
+        a_clean.set_orchestrator_role("planner", "gemini-4-helium-medium")
+
+        a2.slash_planner("reset")
+        a2.restarting = False
+        a2.slash_executor("reset")
+
+        a3 = Agy(b3, ["--model", "gemini-pro-orchestrator-neon"], False, str(tmp_path))
+        assert a3.orch_planner == "" and a3.orch_executor == "" and a3._cli_dir_args() == []
+    finally:
+        for br in (b1, b2, b3, b_clean):
+            br.out.close()

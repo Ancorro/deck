@@ -3,7 +3,7 @@ import copy
 import re
 from typing import Any, cast
 
-from ..core import settings, store
+from ..core import changes, settings, store
 from . import agent_catalog, agent_models
 
 SAMPLING: dict[str, tuple[float, float]] = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000)}
@@ -205,8 +205,9 @@ def _apply_last_model(s: dict[str, Any], agent: str, model: str = "", effort: st
 
 
 def record_model_use(agent: str, model: str = "", *, effort: str = "", set_default: bool = True) -> dict[str, Any]:
+    changed = False
     with settings.lock:
-        s = settings.load_settings()
+        s = settings.load_for_write()
         clean_model = model.strip()
         clean_effort = effort.strip().lower()
         valid_model = bool(clean_model) and _valid_recent_model(agent, clean_model)
@@ -219,13 +220,17 @@ def record_model_use(agent: str, model: str = "", *, effort: str = "", set_defau
             if set_default:
                 _apply_last_model(s, agent, clean_model if valid_model else "", clean_effort if valid_effort else "")
             if s != before:
-                s = settings.write_locked(s, sync=True)
-        return {
+                s = settings.write_locked(s)
+                changed = True
+        out = {
             "agent": s.get("agent", settings.DEFAULTS["agent"]),
             "model": dict(s.get("model") or {}),
             "effort": dict(s.get("effort") or {}),
             "recent_models": list(s.get("recent_models") or []),
         }
+    if changed:
+        changes.saved("settings.json")
+    return out
 
 
 def _reset_workflow_model(s: dict[str, Any], raw: dict[str, Any]) -> None:

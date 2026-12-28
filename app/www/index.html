@@ -50,7 +50,7 @@
   <div id="waitacts" hidden><button class="primary" id="retry">Try again</button><button class="ghost" id="repair">Pair again</button></div></div>
 <div id="home" hidden>
 <h1><span></span>deck</h1>
-<p>On your PC open Deck → Settings → General → More → Devices → Pair a device, then scan its code here.</p>
+<p>On your PC open Deck → Settings → Pair a device, then scan its code here.</p>
 <button class="scan" id="scanbtn">Scan a pairing code</button>
 <form id="addform">
   <input id="url" placeholder="Pairing link or Deck address" inputmode="url" autocomplete="off" autocapitalize="off">
@@ -328,10 +328,17 @@ function addFromHash() {
     show("pair");
     return true;
   }
-  if (!q.get("add") && !q.get("open")) return false;
+  if (!q.get("add") && !q.get("open") && !q.get("openkey")) return false;
   history.replaceState(null, "", location.pathname);
   let h;
   const key = q.get("iroh") || "";
+  if (q.get("openkey")) {
+    const ok = q.get("openkey");
+    const known = load().find((x) => x.key === ok);
+    h = known || { name: q.get("name") || "host", url: `iroh:${ok}`, key: ok };
+    addAndOpen(h, "");
+    return true;
+  }
   if (q.get("add")) h = { name: q.get("name") || "host", url: `iroh:${q.get("add")}`, key: q.get("add") };
   else {
     try {
@@ -349,10 +356,25 @@ window.addEventListener("hashchange", addFromHash);
   try {
     const seed = await (await fetch("hosts.json")).json();
     const hosts = load();
-    for (const s of seed) if (!hosts.some((x) => x.url === s.url)) hosts.push({ name: s.name, url: s.url, used: 0 });
-    await save(hosts);
+    let changed = false;
+    for (const s of seed) {
+      const existing = hosts.find((x) => x.url === s.url || (s.key && x.key === s.key));
+      if (!existing) {
+        hosts.push({ name: s.name, url: s.url, ...(s.key ? { key: s.key } : {}), used: 0 });
+        changed = true;
+      } else if (s.key && !existing.key) {
+        existing.key = s.key;
+        changed = true;
+      }
+    }
+    if (changed) await save(hosts);
   } catch {  }
   if (Fs) { await loadDeck(); await loadAppPrefs(); }
+  if (Tunnel) {
+    const peerKeys = [...new Set([...(deck?.hosts || []), ...load()].map((x) => x.key).filter(Boolean))];
+    if (peerKeys.length && Tunnel.preopen) Tunnel.preopen({ keys: peerKeys }).catch(() => {});
+    if (appPrefs.bgTunnel === true && Tunnel.setBackground) Tunnel.setBackground({ enabled: true, keys: peerKeys }).catch(() => {});
+  }
   if (!addFromHash() && !openSeq) start();
 })();
 </script>

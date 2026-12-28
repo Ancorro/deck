@@ -300,7 +300,7 @@ test('PC Chat view provides a right-edge thin column that expands into a two-cha
   assert.match(css, /#chat2pane > \.chat2say\.working:not\(\.has-text\) \.msgact button\[type=submit\] \{ display: none; \}/);
   assert.doesNotMatch(css, /activepane|chat2split|pane-focus/);
   assert.match(css, /\.chip\[data-pane\]::after \{/);
-  assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none; width: 30px;/);
+  assert.match(css, /#app:not\(\.review\) #chat2rail \{ display: flex; flex: none;/);
   assert.match(css, /#app\.review :is\([^)]*#chat2pane[^)]*\):not\(\[hidden\]\)/);
   assert.match(prefs, /\$\("#chat2pane"\)\?\.classList\.toggle\("notools", S\.prefs\.chattools === false\)/);
   assert.match(prefs, /chat2:\s*\{[\s\S]*?paneId:\s*"#chat2pane"/);
@@ -373,7 +373,7 @@ test('Mode button and /mode slash command are enabled for all permission-capable
 test('single-pane PC chat view centers the chat column in the window instead of offsetting by the session column', () => {
   const css = read('deck/static/style.css');
 
-  assert.match(css, /#app:not\(\.review\) \.termwrap \{ --padw: 54px; --railw: 30px; \}/);
+  assert.match(css, /#app:not\(\.review\) \.termwrap \{ --padw: 54px; --railw: 0px; \}/);
   assert.match(css, /#app:not\(\.review\)\.padfullshut \.termwrap:has\(> #padcol\.shut\) \{ --padw: 16px; \}/);
   assert.match(css, /#app:not\(\.review\) \.termwrap:has\(> #padcol:not\(\.shut\)\) \{ --padw: var\(--padcolw, 200px\); \}/);
   assert.match(css, /#app:not\(\.review\) #term\.chat \{[\s\S]*--chatshift: calc\(\(var\(--padw\) - var\(--railw\)\) \/ 2\);[\s\S]*--gutter-l: clamp\(28px, calc\(50% - 410px - var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);[\s\S]*--gutter-r: clamp\(28px, calc\(50% - 410px \+ var\(--chatshift\)\), max\(28px, calc\(100% - 848px\)\)\);/);

@@ -367,3 +367,22 @@ test('plain local file paths in inline code and prose become clickable file dial
   assert.doesNotMatch(notFiles, /cfilelink/);
   assert.match(notFiles, /<a href="https:\/\/example\.com\/home\/alice\/report\.pdf"/);
 });
+
+test('fast replies keep their first streamed position and turn across batch boundaries', () => {
+  const events = [
+    { t: 'user', text: 'first' },
+    { t: 'delta', m: 'a', i: 0, kind: 'text', d: 'one' },
+    { t: 'user', text: 'follow up' },
+    { t: 'msg', m: 'b', blocks: [{ kind: 'text', text: 'two' }] },
+    { t: 'msg', m: 'a', blocks: [{ kind: 'text', text: 'one' }] },
+  ];
+  for (const split of [events.length, 2, 3, 4]) {
+    const { drawChatBatch, chatView, box } = loadChatBatchEnv(loadMarkdown());
+    drawChatBatch(chatView, JSON.stringify(events.slice(0, split)), true);
+    if (split < events.length) drawChatBatch(chatView, JSON.stringify(events.slice(split)), true);
+    const a = chatView.msgs.get('a'), b = chatView.msgs.get('b');
+    assert.equal(a.dataset.turn, '1');
+    assert.equal(b.dataset.turn, '2');
+    assert.ok([...box.children].indexOf(a) < [...box.children].indexOf(b));
+  }
+});

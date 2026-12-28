@@ -157,21 +157,6 @@ def note_write(rel: str) -> int:
         return nxt
 
 
-def _merge_settings(data: bytes, p: Path) -> bytes:
-    raw_mine = store.read_json(p, {})
-    mine: dict[str, Any] = cast(dict[str, Any], raw_mine) if isinstance(raw_mine, dict) else {}
-    try:
-        parsed = json.loads(data.decode("utf-8") or "{}")
-    except ValueError:
-        parsed = {}
-    theirs: dict[str, Any] = cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
-    merged = {**{k: v for k, v in theirs.items() if k not in settings.PER_HOST},
-              **{k: mine[k] for k in settings.PER_HOST if k in mine}}
-    if not merged.get("order") and mine.get("order"):
-        merged["order"] = mine["order"]
-    return (json.dumps(merged, indent=2) + "\n").encode("utf-8")
-
-
 def _dir_files() -> list[tuple[str, Path]]:
     out: list[tuple[str, Path]] = []
     for d in DIRS:
@@ -232,10 +217,13 @@ def snapshot() -> bytes:
             for rel, p in _files():
                 if p.is_file():
                     try:
-                        tar.add(str(p), arcname=rel)
-                        files.append(rel)
+                        raw = store.read_bytes(p)
                     except OSError:
                         continue
+                    if rel in WHOLE and not raw:
+                        continue
+                    _add_bytes(tar, rel, raw)
+                    files.append(rel)
             _add_bytes(tar, "rev.txt", str(cur_rev).encode("utf-8"))
             _add_bytes(tar, "manifest.json", json.dumps({"rev": cur_rev, "files": files}).encode("utf-8"))
         out = buf.getvalue()
@@ -278,23 +266,34 @@ def _json_list(data: bytes | None) -> list[str] | None:
     return [str(x).replace("\\", "/") for x in cast(list[Any], parsed)] if isinstance(parsed, list) else None
 
 
-def _apply_staged(staged: list[tuple[str, bytes]]) -> set[str]:
-    written: set[str] = set()
+def _apply_staged(staged: list[tuple[str, bytes]]) -> tuple[set[str], set[str]]:
+    applied: set[str] = set()
+    changed: set[str] = set()
     for rel, data in staged:
         p = config.DATA / rel
         if rel == "settings.json":
-            if not data.strip():
+            res = settings.apply_synced(data)
+            if res is None:
                 continue
-            data = _merge_settings(data, p)
-        store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
-        written.add(rel)
+            applied.add(rel)
+            if res:
+                changed.add(rel)
+        else:
+            try:
+                same = store.read_bytes(p) == data
+            except OSError:
+                same = False
+            if not same:
+                store.write_bytes(p, data, tmp_name=f".{p.name}.{os.getpid()}.sitetmp")
+                changed.add(rel)
+            applied.add(rel)
         _deleted.discard(rel)
         try:
             st = p.stat()
             _seen[rel] = (st.st_size, st.st_mtime_ns)
         except OSError:
             pass
-    return written
+    return applied, changed
 
 
 def restore(body: bytes) -> int:
@@ -303,8 +302,8 @@ def restore(body: bytes) -> int:
         control, staged = _read_tar(body)
         n = int((control.get("rev.txt") or b"0").decode("utf-8").strip() or 0)
         manifest = _json_list(control.get("manifest.json"))
-        written = _apply_staged(staged)
-        keep = set(manifest) if manifest is not None else written
+        applied, changed = _apply_staged(staged)
+        keep = set(manifest) if manifest is not None else applied
         for rel, p in _dir_files():
             if rel not in keep:
                 p.unlink(missing_ok=True)
@@ -313,8 +312,8 @@ def restore(body: bytes) -> int:
         persisted = max(_load_rev(), n)
         if persisted > 0 or _rev_path().exists():
             _save_rev(persisted)
-        changes.synced(written)
-        return n
+    changes.synced(changed)
+    return n
 
 
 def become_writer() -> None:
@@ -437,7 +436,7 @@ def pack_handover() -> bytes | None:
                 continue
             try:
                 if rel in _dirty or p.stat().st_mtime >= since:
-                    data = p.read_bytes()
+                    data = store.read_bytes(p)
                     if rel in WHOLE and not data:
                         continue
                     files.append((rel, data))
@@ -480,8 +479,8 @@ def replay_tar(body: bytes) -> int:
     with _lock:
         control, staged = _read_tar(body)
         deletions = _json_list(control.get("deletions.json")) or []
-        written = _apply_staged(staged)
-        n = len(written)
+        applied, changed = _apply_staged(staged)
+        n = len(applied)
         for rel in deletions:
             if rel.split("/", 1)[0] in DIRS and (p := store.safe_join(config.DATA, rel)) is not None:
                 if p.is_file():
@@ -491,8 +490,8 @@ def replay_tar(body: bytes) -> int:
                 n += 1
         if n:
             bump()
-        changes.synced(written)
-        return n
+    changes.synced(changed)
+    return n
 
 
 async def _step_down(http: Any, ready_above: str, target: dict[str, Any] | None) -> bool:

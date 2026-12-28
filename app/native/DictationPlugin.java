@@ -50,6 +50,13 @@ public class DictationPlugin extends Plugin {
     };
 
     private SpeechRecognizer rec;
+    private volatile PluginCall pendingPermission;
+
+    private void captureReady(String captureId) {
+        JSObject event = new JSObject();
+        event.put("captureId", captureId);
+        notifyListeners("ready", event);
+    }
     private boolean onDevice;
 
     private final ExecutorService sttExec = Executors.newSingleThreadExecutor();
@@ -161,6 +168,7 @@ public class DictationPlugin extends Plugin {
     @PluginMethod
     public void start(PluginCall call) {
         if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            pendingPermission = call;
             requestPermissionForAlias("microphone", call, "micPermission");
             return;
         }
@@ -169,12 +177,15 @@ public class DictationPlugin extends Plugin {
 
     @PermissionCallback
     private void micPermission(PluginCall call) {
+        if (pendingPermission != call) { call.reject("Recording cancelled"); return; }
+        pendingPermission = null;
         if (getPermissionState("microphone") == PermissionState.GRANTED) begin(call, true);
         else call.reject("Microphone permission denied");
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
+        pendingPermission = null;
         if (usingSherpa) {
             stopSherpa(call, false);
             return;
@@ -187,6 +198,7 @@ public class DictationPlugin extends Plugin {
 
     @PluginMethod
     public void cancel(PluginCall call) {
+        pendingPermission = null;
         if (usingSherpa) {
             stopSherpa(call, true);
             return;
@@ -274,13 +286,19 @@ public class DictationPlugin extends Plugin {
         recording.set(true);
         // The thread keeps its own references: stopSherpa clears the fields while read() may still be blocked,
         // and a NullPointerException on this thread would kill the whole app.
+        final String captureId = call.getString("captureId", "");
         recordThread = new Thread(() -> {
+            boolean first = true;
             byte[] tmp = new byte[4096];
             try {
                 while (recording.get()) {
                     int n = ar.read(tmp, 0, tmp.length);
                     if (n > 0) {
                         synchronized (buf) { buf.write(tmp, 0, n); }
+                        if (first && recording.get()) {
+                            first = false;
+                            captureReady(captureId);
+                        }
                     } else if (n < 0) {
                         break;
                     }
@@ -461,6 +479,10 @@ public class DictationPlugin extends Plugin {
     }
 
     private void beginLang(String lang, PluginCall call, boolean tryOnDevice) {
+        beginLang(lang, call, tryOnDevice, call.getString("captureId", ""));
+    }
+
+    private void beginLang(String lang, PluginCall call, boolean tryOnDevice, String captureId) {
         getActivity().runOnUiThread(() -> {
             release();
             onDevice = tryOnDevice && Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext());
@@ -476,7 +498,7 @@ public class DictationPlugin extends Plugin {
             rec.setRecognitionListener(new RecognitionListener() {
                 boolean current() { return rec == mine; }
                 void finished() { notifyListeners("end", new JSObject()); release(); }
-                @Override public void onReadyForSpeech(Bundle b) {}
+                @Override public void onReadyForSpeech(Bundle b) { if (current()) captureReady(captureId); }
                 @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
@@ -502,7 +524,7 @@ public class DictationPlugin extends Plugin {
                     if (onDevice && noModel) {
                         try { mine.triggerModelDownload(intent); }
                         catch (Exception ignored) {}
-                        beginLang(lang, null, false);
+                        beginLang(lang, null, false, captureId);
                         return;
                     }
                     JSObject e = new JSObject();

@@ -276,12 +276,17 @@ test('Deck files list the AGENTS notes and the skills, and open a note in the re
 test('the Skills shelf filters, drags a skill into the chat, and disables one from its menu', async () => {
   await ready;
   answer = (m, url) => (url === '/api/skills' ? SKILLS : undefined);
-  el('#skillshelfhead').click();
+  el('#skillsbtn').click();
+  assert.equal(el('#skillsbtn').getAttribute('aria-expanded'), 'true');
   await tick(10);
   assert.deepEqual(all('#skillshelflist .skitem').map((x) => x.dataset.skill), ['reports', 'zeta']);
   el('#skillshelfq').value = 'style';
   el('#skillshelfq').dispatchEvent(new Ev('input'));
   assert.deepEqual(all('#skillshelflist .skitem').map((x) => x.dataset.skill), ['reports']);
+  assert.equal(all('#skillshelflist .skfile').length, 2);
+  el('#skillshelflist .sktog').click();
+  assert.equal(all('#skillshelflist .skfile').length, 0);
+  el('#skillshelflist .sktog').click();
   assert.equal(all('#skillshelflist .skfile').length, 2);
   el('#skillshelfq').value = '';
   el('#skillshelfq').dispatchEvent(new Ev('input'));

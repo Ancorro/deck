@@ -68,32 +68,31 @@ background service. Then sign in to `claude` and `codex` once.
 **macOS** (experimental, needs [Homebrew](https://brew.sh)): run the same two commands. The installer adds tmux, Node.js,
 the agents and the tunnel, and starts Deck when you log in. No sudo.
 
-**Windows** (no WSL): install [Git](https://git-scm.com), then get the server code:
+**Windows** (no WSL): run `deploy/install.ps1` in PowerShell, or manually install [Git](https://git-scm.com), clone
+`https://github.com/Ancorro/deck` into `%LOCALAPPDATA%\Deck\server`, unzip `deck-<version>-windows.zip` from the
+[latest release](https://github.com/Ancorro/deck/releases/latest) into `%LOCALAPPDATA%\Deck`, and run `deck-app.exe`.
+The executable is not code-signed, so Windows may warn on first run.
 
-```bat
-git clone https://github.com/Ancorro/deck %LOCALAPPDATA%\Deck\server
-```
-
-Download `deck-<version>-windows.zip` from the [latest release](https://github.com/Ancorro/deck/releases/latest), unzip
-it into `%LOCALAPPDATA%\Deck`, and run `deck-app.exe`. The executable is not code-signed, so Windows may warn on first
-run.
-
-Updates, start at logon and settings: [docs/install.md](docs/install.md).
+Updates, start at logon, hosting artifacts, and settings: [docs/install.md](docs/install.md).
 
 ### 2. Get the phone app
 
-Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck/releases/latest), or
-use any phone browser and "Add to Home screen". The app is needed for the no-account tunnel; a browser works over
-Tailscale.
+Install `deck-<version>.apk` from the [latest release](https://github.com/Ancorro/deck/releases/latest). The app
+connects directly over the encrypted peer-to-peer `iroh` tunnel with no account, no Tailscale, and no open ports.
 
 ### 3. Pair the phone
 
-1. On the PC, open `http://127.0.0.1:8787`, tap the Deck name at the top, then Settings → General → More → Devices → Pair a device (or
+1. On the PC, open `http://127.0.0.1:8787`, tap the Deck name at the top, then Settings → Pair a device (or
    run `deck-pair`).
-2. In the app, tap **Scan a pairing code** and scan the QR code.
+2. In the app, tap **Scan a pairing code** and scan the QR code (`deck://pair?...`).
 3. Approve the phone on the PC.
 
 That's it: tap `+` to start an agent.
+
+## Sites
+
+Open [deck.localhost](http://deck.localhost/) on any computer running Deck to browse sites from all connected
+computers. If local port 80 is busy or restricted, use [Deck’s built-in directory](http://127.0.0.1:8787/mirror/).
 
 ## Optional features
 
@@ -101,9 +100,12 @@ Off or hidden until you set them up.
 
 | Feature | What it adds |
 |---|---|
-| Multi-host tab list | Several PCs in one Deck, chats that move between them |
+| Multi-host tab list | Several PCs linked over iroh (`deck-host://` or `inventory.toml`) in one Deck, chats that move between them |
+| Artifact and site hosting | Share local folders or web servers over iroh via `sites.json`, `deck-serve` (or `deck.exe serve`), and `/mirror` |
+| Plugin web apps over iroh | Local plugin web apps are mirrored automatically into isolated origins on this host and across linked iroh peers |
+| Service forwarding (`iroh.toml`) | Optional peer-allowlisted forwarding (such as Secure Shell or internal APIs) via `deck-iroh dial` |
 | Phone alerts | A notification ([ntfy](https://ntfy.sh)) when an agent finishes or asks you something |
-| Tailscale access | Reach Deck from any browser on your tailnet |
+| Tailscale access (optional) | Reach Deck from a plain browser without the Android app |
 | Custom interfaces | Ask an agent to change Deck's look, buttons, tabs or commands, then switch between versions in Settings → Appearance → Interface ([guide](docs/custom-ui.md)) |
 | Scripts | One-tap keys for commands and saved prompts, with optional input fields and file downloads |
 | Skip permissions (YOLO, "you only live once") | Agents run commands without asking; off by default |

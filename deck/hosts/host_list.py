@@ -66,7 +66,7 @@ def inventory_file_hosts() -> dict[str, dict[str, Any]]:
         except (FileNotFoundError, tomllib.TOMLDecodeError):
             inv = {}
         return {n: cast(dict[str, Any], h) for n, h in inv.items()
-                if isinstance(h, dict) and cast(dict[str, Any], h).get("deck_url")}
+                if isinstance(h, dict) and (cast(dict[str, Any], h).get("deck_url") or cast(dict[str, Any], h).get("iroh"))}
     return _INV_CACHE.get(Path(config.INVENTORY), _read, clone=lambda d: {n: dict(h) for n, h in d.items()})
 
 
@@ -103,7 +103,8 @@ def hosts() -> dict[str, Any]:
             x["via"] = "tailscale" if ".ts.net" in web_url else "address" if web_url else ""
             if key := keys.get(x["name"]):
                 x["iroh"] = key
-                if fwd := links.route(key):
+                fwd = links.route(key) if web_url else links.open_url(key)
+                if fwd:
                     x["url"], x["via"] = fwd, "iroh"
         if h.get("linked"):
             x["linked"] = True

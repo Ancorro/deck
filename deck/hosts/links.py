@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -8,7 +9,7 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 
@@ -16,12 +17,23 @@ from ..core import auth, config, store
 
 _fwd: dict[str, dict[str, Any]] = {}
 _fwd_locks: dict[str, asyncio.Lock] = {}
+_ephemeral_refs: dict[str, int] = {}
 _IROH_ID_CACHE: store.FileCache[str] = store.FileCache()
-_reap_tasks: set[asyncio.Task[int]] = set()
+_reap_tasks: set[asyncio.Task[Any]] = set()
 _job: Any = None
+_last_daemon_pid: int | None = None
 ROUTE_POLL = 1.5
 ROUTE_OK = 3
 _route: dict[str, int] = {}
+_KEY_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def preferred_port(key: str) -> int | None:
+    clean = str(key or "").strip().lower()
+    if not _KEY_RE.fullmatch(clean):
+        return None
+    raw = bytes.fromhex(clean)
+    return 20000 + (int.from_bytes(raw[:2], "little") % 20000)
 
 
 def iroh_id() -> str:
@@ -38,6 +50,68 @@ def iroh_exe() -> str | None:
     if config.WINDOWS:
         found.insert(1, os.path.join(os.environ.get("LOCALAPPDATA", ""), "Deck", "deck-iroh.exe"))
     return next((p for p in found if p and os.path.isfile(p)), None)
+
+
+def _read_ctl() -> dict[str, Any] | None:
+    try:
+        raw = json.loads(config.IROH_CTL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    data = cast(dict[str, Any], raw)
+    port = data.get("port")
+    token = data.get("token")
+    pid = data.get("pid")
+    if isinstance(port, int) and 1 <= port <= 65535 and isinstance(token, str) and token and isinstance(pid, int):
+        return data
+    return None
+
+
+async def _daemon_req(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    ctl: dict[str, Any] | None = None,
+    timeout: float = 2.5,
+) -> tuple[int, dict[str, Any]] | None:
+    info = ctl or _read_ctl()
+    if not info:
+        return None
+    url = f"http://127.0.0.1:{info['port']}{path}"
+    headers = {"Authorization": f"Bearer {info['token']}"}
+    try:
+        async with (
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(force_close=True)) as session,
+            session.request(
+                method, url, json=body, headers=headers, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=1.0),
+            ) as r,
+        ):
+            payload = await r.json(content_type=None)
+            return r.status, cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return None
+
+
+async def daemon_info() -> dict[str, Any] | None:
+    ctl = _read_ctl()
+    if not ctl:
+        return None
+    res = await _daemon_req("GET", "/status", ctl=ctl, timeout=1.5)
+    if not res or res[0] != 200:
+        return None
+    return {**res[1], "_ctl": ctl}
+
+
+async def _daemon_ctl() -> dict[str, Any] | None:
+    info = await daemon_info()
+    return cast(dict[str, Any], info["_ctl"]) if info else None
+
+
+async def _daemon_close(key: str) -> None:
+    await _daemon_req("POST", "/close", {"key": key}, timeout=2.0)
 
 
 def _job_handle() -> Any:
@@ -102,13 +176,13 @@ def _die_with_parent() -> Callable[[], None] | None:
 
 
 async def _connect(exe: str, key: str) -> dict[str, Any]:
-    """Start a forwarder; its `url` is filled in once it prints one."""
+    """Start a legacy forwarder subprocess; its `url` is filled in once it prints one."""
     proc = await asyncio.create_subprocess_exec(exe, "connect", key, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.DEVNULL, preexec_fn=_die_with_parent(),
                                                 env={**os.environ, "HOME": str(config.HOME)}, **config.OWN_CONSOLE)
     if config.WINDOWS:
         _end_with_me(proc.pid)
-    f: dict[str, Any] = {"url": None, "proc": proc, "task": None}
+    f: dict[str, Any] = {"url": None, "proc": proc, "task": None, "daemon": False}
 
     async def read_url() -> None:
         if proc.stdout is None:
@@ -124,15 +198,43 @@ async def _connect(exe: str, key: str) -> dict[str, Any]:
 
 
 async def _wait_url(f: dict[str, Any], wait: float) -> str | None:
+    if f.get("daemon"):
+        return str(f["url"]) if f.get("url") else None
     end = time.time() + wait
     while not f["url"] and time.time() < end and f["proc"].returncode is None:
         await asyncio.sleep(0.1)
     return str(f["url"]) if f["url"] else None
 
 
+async def _open_via_daemon(ctl: dict[str, Any], key: str) -> dict[str, Any] | None:
+    res = await _daemon_req("POST", "/open", {"key": key}, ctl=ctl, timeout=5.0)
+    if not res:
+        return None
+    status, data = res
+    if status != 200:
+        return None
+    port = data.get("port")
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        return None
+    return {"url": f"http://127.0.0.1:{port}", "proc": None, "task": None, "daemon": True, "ctl_pid": ctl["pid"]}
+
+
 async def forward(key: str, wait: float = 0) -> str | None:
     async with _fwd_locks.setdefault(key, asyncio.Lock()):
         f = _fwd.get(key)
+        ctl = await _daemon_ctl()
+        if ctl is not None:
+            if f and f.get("daemon") and f.get("ctl_pid") == ctl["pid"] and f.get("url"):
+                return str(f["url"])
+            if f and not f.get("daemon"):
+                await _stop_proc(f.get("proc"), f.get("task"))
+            opened = await _open_via_daemon(ctl, key)
+            if opened is not None:
+                _fwd[key] = opened
+                return str(opened["url"])
+        if f and f.get("daemon"):
+            _fwd.pop(key, None)
+            f = None
         if not f or f["proc"].returncode is not None:
             exe = iroh_exe()
             if not exe:
@@ -143,7 +245,12 @@ async def forward(key: str, wait: float = 0) -> str | None:
 
 def inventory_keys(inv: dict[str, dict[str, Any]]) -> dict[str, str]:
     return {n: str(h["iroh"]) for n, h in inv.items()
-            if n != config.HOST_NAME and re.fullmatch(r"[0-9a-f]{64}", str(h.get("iroh", "")))}
+            if n != config.HOST_NAME and _KEY_RE.fullmatch(str(h.get("iroh", "")))}
+
+
+def open_url(key: str) -> str | None:
+    url = (_fwd.get(key) or {}).get("url")
+    return str(url) if url else None
 
 
 def route(key: str) -> str | None:
@@ -175,21 +282,56 @@ async def _stop_proc(proc: asyncio.subprocess.Process | None, task: asyncio.Task
                 await proc.wait()
 
 
-@contextlib.asynccontextmanager
-async def ephemeral_forward(key: str, wait: float = 6.0) -> AsyncGenerator[str | None]:
-    running = _fwd.get(key)
-    if running and running["proc"].returncode is None and running.get("url"):
-        yield str(running["url"])
-        return
+def _live_forward_url(running: dict[str, Any] | None, ctl: dict[str, Any] | None) -> str | None:
+    if not running or not running.get("url"):
+        return None
+    if running.get("daemon"):
+        return str(running["url"]) if ctl is not None and running.get("ctl_pid") == ctl["pid"] else None
+    proc = running.get("proc")
+    return str(running["url"]) if proc and proc.returncode is None else None
+
+
+async def _acquire_ephemeral(
+    key: str, wait: float,
+) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
+    ctl = await _daemon_ctl()
+    if reused := _live_forward_url(_fwd.get(key), ctl):
+        return reused, None, None
+    if ctl is not None and (opened := await _open_via_daemon(ctl, key)) is not None:
+        _ephemeral_refs[key] = _ephemeral_refs.get(key, 0) + 1
+        return str(opened["url"]), ctl, None
     exe = iroh_exe()
     if not exe:
-        yield None
-        return
-    f = await _connect(exe, key)
+        return None, None, None
+    legacy_proc = await _connect(exe, key)
+    return await _wait_url(legacy_proc, wait), None, legacy_proc
+
+
+async def _release_ephemeral(
+    key: str, lock: asyncio.Lock, ctl: dict[str, Any] | None, legacy_proc: dict[str, Any] | None,
+) -> None:
+    if ctl is not None:
+        async with lock:
+            rem = _ephemeral_refs.get(key, 1) - 1
+            if rem <= 0:
+                _ephemeral_refs.pop(key, None)
+                if key not in _fwd:
+                    await _daemon_req("POST", "/close", {"key": key}, ctl=ctl, timeout=2.0)
+            else:
+                _ephemeral_refs[key] = rem
+    elif legacy_proc is not None:
+        await _stop_proc(legacy_proc["proc"], legacy_proc["task"])
+
+
+@contextlib.asynccontextmanager
+async def ephemeral_forward(key: str, wait: float = 6.0) -> AsyncGenerator[str | None]:
+    lock = _fwd_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        url, used_daemon_ctl, legacy_proc = await _acquire_ephemeral(key, wait)
     try:
-        yield await _wait_url(f, wait)
+        yield url
     finally:
-        await _stop_proc(f["proc"], f["task"])
+        await _release_ephemeral(key, lock, used_daemon_ctl, legacy_proc)
 
 
 async def check(http: aiohttp.ClientSession, name: str, key: str) -> None:
@@ -205,13 +347,30 @@ async def check(http: aiohttp.ClientSession, name: str, key: str) -> None:
     record(key, ok, name)
 
 
+def _track_task(coro: Any) -> None:
+    try:
+        t = asyncio.get_running_loop().create_task(coro)
+    except RuntimeError:
+        coro.close()
+        return
+    _reap_tasks.add(t)
+    t.add_done_callback(_reap_tasks.discard)
+
+
 async def loop(_app: Any, inventory: Callable[[], dict[str, dict[str, Any]]]) -> None:
+    global _last_daemon_pid
     warned = False
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(force_close=True)) as probe:
         while True:
             try:
+                ctl = await _daemon_ctl()
+                cur_pid = int(ctl["pid"]) if ctl else None
+                if cur_pid != _last_daemon_pid:
+                    for k in [k for k, v in _fwd.items() if v.get("daemon")]:
+                        _fwd.pop(k, None)
+                    _last_daemon_pid = cur_pid
                 routed = inventory_keys(inventory())
-                if routed and not iroh_exe():
+                if routed and cur_pid is None and not iroh_exe():
                     if not warned:
                         print("links: the inventory lists iroh keys but deck-iroh isn't here: addresses only", flush=True)
                     warned, routed = True, {}
@@ -232,21 +391,22 @@ def stop(key: str) -> None:
     f = _fwd.pop(key, None)
     if not f:
         return
+    if f.get("daemon"):
+        _track_task(_daemon_close(key))
+        return
     if task := f.get("task"):
         task.cancel()
     proc = f.get("proc")
     if proc and proc.returncode is None:
         proc.kill()
-        try:
-            t = asyncio.get_running_loop().create_task(proc.wait())
-            _reap_tasks.add(t)
-            t.add_done_callback(_reap_tasks.discard)
-        except RuntimeError:
-            return
+        _track_task(proc.wait())
 
 
 async def stop_all() -> None:
-    """Wait for every forwarder to end: one still open when the event loop closes prints a traceback for each pipe."""
+    """Wait for every legacy forwarder to end; leave an independent deck-iroh daemon running."""
     ending = list(_fwd.values())
     _fwd.clear()
-    await asyncio.gather(*(_stop_proc(f.get("proc"), f.get("task")) for f in ending), *_reap_tasks)
+    await asyncio.gather(
+        *(_stop_proc(f.get("proc"), f.get("task")) for f in ending if not f.get("daemon")),
+        *_reap_tasks,
+    )

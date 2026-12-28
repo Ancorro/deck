@@ -19,8 +19,24 @@ def via_tunnel(request: web.Request) -> bool:
     return bool(sock) and int(sock[1]) == config.TUNNEL_PORT
 
 
+def on_self_mirror_port(request: web.Request) -> bool:
+    port = request.app.get("self_mirror_port")
+    if not port:
+        return False
+    sock = request.transport and request.transport.get_extra_info("sockname")
+    return bool(sock) and int(sock[1]) == int(port)
+
+
+def is_self_mirror(request: web.Request) -> bool:
+    return (
+        on_self_mirror_port(request)
+        and request.remote in ("127.0.0.1", "::1")
+        and request.headers.get("X-Forwarded-For") is None
+    )
+
+
 def is_local(request: web.Request) -> bool:
-    if request.remote not in ("127.0.0.1", "::1") or via_tunnel(request):
+    if request.remote not in ("127.0.0.1", "::1") or via_tunnel(request) or on_self_mirror_port(request):
         return False
     xff = request.headers.get("X-Forwarded-For")
     if xff is None:
@@ -33,7 +49,9 @@ def tailnet_device(ip: str) -> str:
     name, at = _WHOIS.get(ip, ("", 0.0))
     if time.time() - at < 3600:
         return name
-    ts = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    ts = shutil.which("tailscale") or (r"C:\Program Files\Tailscale\tailscale.exe" if config.WINDOWS else "")
+    if not ts or not os.path.isfile(ts):
+        return ""
     try:
         out = subprocess.run([ts, "whois", "--json", ip], capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=3, **config.OWN_CONSOLE)

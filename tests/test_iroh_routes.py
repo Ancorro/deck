@@ -157,3 +157,166 @@ gc.collect()
 """
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
     assert (r.returncode, r.stderr) == (0, "")
+
+
+def test_iroh_only_inventory_host_is_included(tmp_path, monkeypatch):
+    p = tmp_path / "inventory.toml"
+    key = "d" * 64
+    p.write_text(f'[hosts.irohonly]\niroh = "{key}"\n')
+    monkeypatch.setattr(config, "INVENTORY", str(p))
+    monkeypatch.setattr(config, "HOST_NAME", "me")
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(links, "_fwd", {})
+    monkeypatch.setattr(links, "_route", {})
+    got = by_name()
+    assert "irohonly" in got and got["irohonly"]["iroh"] == key and got["irohonly"]["web"] == ""
+    assert got["irohonly"]["via"] == "" and got["irohonly"]["url"] == ""
+    links._fwd[key] = {"url": "http://127.0.0.1:22345", "proc": None, "daemon": True}
+    for _ in range(links.ROUTE_OK):
+        links.record(key, True)
+    got = by_name()
+    assert (got["irohonly"]["url"], got["irohonly"]["via"]) == ("http://127.0.0.1:22345", "iroh")
+
+
+async def test_daemon_backed_forward_close_and_ephemeral(tmp_path, monkeypatch, aiohttp_server):
+    import json
+
+    from aiohttp import web
+
+    opened, closed = [], []
+    pid_state = {"pid": 1111}
+
+    async def handle_status(request):
+        if request.headers.get("Authorization") != "Bearer tok":
+            return web.json_response({"error": "unauth"}, status=401)
+        return web.json_response({"pid": pid_state["pid"], "version": "0.2.0"})
+
+    async def handle_open(request):
+        body = await request.json()
+        key = body["key"]
+        opened.append(key)
+        return web.json_response({"port": links.preferred_port(key), "url": f"http://127.0.0.1:{links.preferred_port(key)}"})
+
+    async def handle_close(request):
+        body = await request.json()
+        closed.append(body["key"])
+        return web.json_response({"closed": True})
+
+    ctl_app = web.Application()
+    ctl_app.router.add_get("/status", handle_status)
+    ctl_app.router.add_post("/open", handle_open)
+    ctl_app.router.add_post("/close", handle_close)
+    srv = await aiohttp_server(ctl_app)
+
+    ctl_file = tmp_path / "iroh-ctl.json"
+    ctl_file.write_text(json.dumps({"pid": 1111, "port": srv.port, "token": "tok"}))
+    monkeypatch.setattr(config, "IROH_CTL", ctl_file)
+    monkeypatch.setattr(links, "_fwd", {})
+    monkeypatch.setattr(links, "_route", {})
+
+    url = await links.forward(KX)
+    assert url == f"http://127.0.0.1:{links.preferred_port(KX)}"
+    assert links._fwd[KX]["daemon"] is True and links._fwd[KX]["proc"] is None
+
+    async with links.ephemeral_forward(KY) as eurl:
+        assert eurl == f"http://127.0.0.1:{links.preferred_port(KY)}"
+    assert KY in closed
+
+    links.stop(KX)
+    await links.stop_all()
+    assert KX in closed and KX in opened
+
+
+def test_alerts_and_pair_emit_deck_links_without_deck_url(tmp_path, monkeypatch):
+    from deck import auth as deck_pair
+    from deck.core import auth
+    from deck.features import alerts
+
+    msg = alerts.message({"title": "Chat", "label": "Claude", "state": "your_turn"}, "my-pc", f"deck://open?key={KX}&name=my-pc")
+    assert msg["click"] == f"deck://open?key={KX}&name=my-pc"
+
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(config, "IROH_ID", tmp_path / "iroh.id")
+    monkeypatch.setattr(config, "HOST_NAME", "my-pc")
+    (tmp_path / "iroh.id").write_text(f"{KX}\n")
+    monkeypatch.delenv("DECK_ORIGINS", raising=False)
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    monkeypatch.setattr(deck_pair, "_print_qr", lambda _link: None)
+    monkeypatch.setattr(auth, "new_code", lambda by: {"code": "ABC123", "expires": time.time() + 10})
+    monkeypatch.setattr(auth, "pending", lambda code: {"name": "Phone"})
+    monkeypatch.setattr(auth, "decide", lambda code, by, ok: None)
+    assert deck_pair.main([]) == 0
+    assert any(f"deck://pair?key={KX}&name=my-pc&code=ABC123" in line for line in printed)
+
+
+async def test_ephemeral_forward_refcounts_concurrent_callers_and_checks_ctl_pid(tmp_path, monkeypatch, aiohttp_server):
+    import asyncio
+    import json
+
+    from aiohttp import web
+
+    closed = []
+    state = {"pid": 5555}
+
+    async def handle_status(request):
+        return web.json_response({"pid": state["pid"], "version": "0.2.0"})
+
+    async def handle_open(request):
+        body = await request.json()
+        p = links.preferred_port(body["key"])
+        return web.json_response({"port": p, "url": f"http://127.0.0.1:{p}"})
+
+    async def handle_close(request):
+        body = await request.json()
+        closed.append(body["key"])
+        return web.json_response({"closed": True})
+
+    app = web.Application()
+    app.router.add_get("/status", handle_status)
+    app.router.add_post("/open", handle_open)
+    app.router.add_post("/close", handle_close)
+    srv = await aiohttp_server(app)
+    ctl_file = tmp_path / "iroh-ctl.json"
+    ctl_file.write_text(json.dumps({"pid": 5555, "port": srv.port, "token": "tok"}))
+    monkeypatch.setattr(config, "IROH_CTL", ctl_file)
+    monkeypatch.setattr(links, "_fwd", {})
+    monkeypatch.setattr(links, "_ephemeral_refs", {})
+    monkeypatch.setattr(links, "iroh_exe", lambda: None)
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def first():
+        async with links.ephemeral_forward(KY):
+            entered.set()
+            await release.wait()
+
+    t1 = asyncio.create_task(first())
+    await entered.wait()
+    async with links.ephemeral_forward(KY):
+        assert closed == []
+    assert closed == []
+    release.set()
+    await t1
+    assert closed == [KY]
+
+    # Stale ctl_pid in _fwd must not be reused.
+    links._fwd[KX] = {"url": "http://127.0.0.1:29999", "proc": None, "daemon": True, "ctl_pid": 1111}
+    async with links.ephemeral_forward(KX) as url:
+        assert url == f"http://127.0.0.1:{links.preferred_port(KX)}"
+
+
+def test_iroh_only_host_routes_immediately_when_forward_open(tmp_path, monkeypatch):
+    p = tmp_path / "inventory.toml"
+    key = "f" * 64
+    p.write_text(f'[hosts.onlyiroh]\niroh = "{key}"\n')
+    monkeypatch.setattr(config, "INVENTORY", str(p))
+    monkeypatch.setattr(config, "HOST_NAME", "me")
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(links, "_fwd", {key: {"url": "http://127.0.0.1:24444", "proc": None, "daemon": True}})
+    monkeypatch.setattr(links, "_route", {})
+    h = by_name()["onlyiroh"]
+    assert h["url"] == "http://127.0.0.1:24444" and h["via"] == "iroh"
+

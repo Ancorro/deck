@@ -33,6 +33,15 @@ test("HTML defines vertical separator resize grips for all five PC column bounda
   }
 });
 
+test("desktop session and folder titles stay on one line without ellipses", () => {
+  const css = read("deck/static/style.css");
+  const rule = css.split("#padcol:not(.shut) .chip :is(.csub, .fname) {")[1].split("}")[0];
+  assert.match(rule, /white-space: nowrap/);
+  assert.match(rule, /overflow: hidden/);
+  assert.match(rule, /text-overflow: clip/);
+  assert.doesNotMatch(rule, /font-size|ellipsis/);
+});
+
 test("CSS hides column grips on mobile and shows each grip only when its PC column is open", () => {
   const css = read("deck/static/style.css");
   const phoneCss = outsidePc(css);
@@ -44,7 +53,7 @@ test("CSS hides column grips on mobile and shows each grip only when its PC colu
   assert.match(css, /#app\.review #shelf:not\(\.shut\) \{ width: var\(--shelfw, 268px\); \}/);
   assert.match(css, /#skillshelf:not\(\[hidden\]\) \{ width: var\(--skillw, 256px\); order: 5; \}/);
   assert.match(css, /#codetree \{ flex: none; width: var\(--codetreew, 268px\);/);
-  assert.match(css, /#skillshelf\.shut \{ width: 30px; \}/);
+  assert.match(css, /#skillshelf\.shut \{ display: none; \}/);
   assert.match(css, /#shelf\.shut \{ width: 30px; \}/);
 });
 
@@ -114,4 +123,10 @@ test("saved column widths restore from localStorage on load", async () => {
   assert.equal(app.style.getPropertyValue("--shelfw"), "310px");
   assert.equal(app.style.getPropertyValue("--codetreew"), "330px");
   assert.equal(app.style.getPropertyValue("--skillw"), "290px");
+});
+
+test("folding a visible skill lets chat use all remaining desktop space", () => {
+  const css = read("deck/static/style.css");
+  const selector = "html.pc #app.review:has(#docpane.skillfolded:not([hidden])) #screencol";
+  assert.match(css.split(selector)[1].split("}")[0], /flex-grow: 1;/);
 });

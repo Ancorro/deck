@@ -33,11 +33,13 @@ ROUTE_MODULES = (live, sessions, site_peers, shelf, git, web_proxy, transcribe, 
                  update, assets, terminal, plugins, custom_ui, access, mirror)
 
 
-def make_app() -> web.Application:
+def make_app(*, self_mirror_port: int = 0) -> web.Application:
     app = web.Application(middlewares=[mirror.guard, access.origin_guard, access.auth_guard, access.site_forward,
                                        access.revalidate],
                           client_max_size=32 * 1024 * 1024)
     app["origins"] = access.allowed_origins()
+    app["self_mirror_port"] = self_mirror_port
+    mirror.set_self_mirror_port(self_mirror_port)
     app.add_routes([r for m in ROUTE_MODULES for r in m.routes()])
 
     async def start(app: web.Application) -> None:

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from . import config
+from . import changes, config
 from . import store as jstore
 
 if sys.platform == "win32":
@@ -71,6 +71,7 @@ def store(write: bool = True) -> Generator[dict[str, Any]]:
             return
         jstore.write_json(p, raw, indent=2, mode=0o600)
         _DEV_CACHE.clear()
+        changes.saved("devices.json")
 
 
 def _hash(secret: str) -> str:

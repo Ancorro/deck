@@ -1,5 +1,7 @@
 import asyncio
 import hmac
+import html
+import json
 import os
 import posixpath
 import re
@@ -11,7 +13,7 @@ from typing import Any, cast
 import aiohttp
 from aiohttp import web
 
-from ..core import auth, config
+from ..core import auth, config, store
 from ..hosts import host_list, links, site
 from . import assets, host_only, host_proof, identity, live, read_json_obj, ws_close_timeout, ws_pipe
 
@@ -20,7 +22,8 @@ PEER_POLL = 5
 PEER_FRESH = 15
 PEER_MISSES = 3
 _PEER_INTERNAL = re.compile(
-    r"^api/(site/(role|snapshot|replay|verify)|move-in|sessions/peer|logins/apply|hosts/(test|join-info)|linked-hosts)(/|$)"
+    r"^api/(site/(role|snapshot|replay|verify)|move-in|sessions/peer|logins/apply|"
+    r"hosts/(test|join-info)|linked-hosts|mirror/(ticket|sites))(/|$)"
 )
 _VERIFY_NONCE = re.compile(r"[0-9a-f]{32,64}")
 _VERIFY_PROOF = re.compile(r"[0-9a-f]{64}")
@@ -122,6 +125,173 @@ async def _proxy_ws(request: web.Request, base: str, tail: str, headers: dict[st
     return await ws_pipe(ws, up)
 
 
+async def _mint_peer_mirror(
+    request: web.Request,
+    peer: dict[str, Any],
+    port: int,
+    path: str,
+) -> tuple[int, dict[str, Any]]:
+    if peer.get("via") != "iroh":
+        return 502, {"error": "peer mirror requires an active iroh route"}
+    peer_base = host_list.peer_url(peer, "")
+    parsed = urllib.parse.urlsplit(peer_base)
+    if parsed.hostname != "127.0.0.1" or not parsed.port:
+        return 502, {"error": "peer mirror requires a local iroh tunnel port"}
+    if request.get("device") is not None:
+        ticket_body: dict[str, Any] = {
+            "port": port,
+            "path": path,
+            "device_token": request.cookies.get(auth.COOKIE, ""),
+            "local_caller": False,
+        }
+    elif identity.is_local(request):
+        ticket_body = {"port": port, "path": path, "device_token": "", "local_caller": True}
+    else:
+        return 403, {"error": "authentication required"}
+    try:
+        async with request.app["peer_http"].post(
+            f"{peer_base}/api/mirror/ticket",
+            json=ticket_body,
+            headers=auth.host_headers(),
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=8, sock_connect=3),
+        ) as r:
+            payload = store.as_dict(await r.json(content_type=None))
+            if r.status != 200 or not isinstance(payload.get("enter"), str):
+                return r.status, {"error": str(payload.get("error") or "ticket rejected")}
+            return 200, {
+                "enter": payload["enter"],
+                "where": str(parsed.port),
+                "peerKey": str(peer.get("iroh") or ""),
+            }
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return 502, {"error": f"{peer['name']} is offline"}
+
+
+async def _rewrite_peer_plugin_open(
+    request: web.Request,
+    peer: dict[str, Any],
+    body: bytes,
+) -> bytes:
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(doc, dict):
+        return body
+    webapp = cast(dict[str, Any], doc).get("webApp")
+    if not isinstance(webapp, dict):
+        return body
+    m_spec = cast(dict[str, Any], webapp).pop("mirror", None)
+    if isinstance(m_spec, dict) and peer.get("via") == "iroh":
+        m_dict = cast(dict[str, Any], m_spec)
+        mport = m_dict.get("port")
+        mpath = str(m_dict.get("path") or "/")
+        if isinstance(mport, int) and not isinstance(mport, bool):
+            code, minted = await _mint_peer_mirror(request, peer, mport, mpath)
+            if code == 200:
+                enter, where = minted["enter"], minted["where"]
+                ext_url = f"/peer/{urllib.parse.quote(str(peer['name']), safe='')}/mirror/{mport}{mpath}"
+                cast(dict[str, Any], doc)["webApp"] = {
+                    "url": f"http://s{mport}.localhost:{where}{enter}",
+                    "origin": f"http://s{mport}.localhost:{where}",
+                    "externalUrl": ext_url,
+                    "peerKey": minted["peerKey"],
+                    "mirrorPort": mport,
+                    "enterPath": enter,
+                }
+    return json.dumps(doc).encode("utf-8")
+
+
+async def peer_mirror_list(request: web.Request) -> web.Response:
+    peers = await asyncio.to_thread(host_list.peers)
+    peer = next((h for h in peers if h["name"] == request.match_info["host"]), None)
+    if not peer or not peer.get("url"):
+        raise web.HTTPNotFound()
+    try:
+        async with request.app["peer_http"].get(
+            host_list.peer_url(peer, "/api/mirror/sites"),
+            headers=auth.host_headers(),
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=8, sock_connect=3),
+        ) as r:
+            if r.status != 200:
+                return web.Response(status=502, text=f"{peer['name']} did not list sites")
+            data = store.as_dict(await r.json(content_type=None))
+    except (TimeoutError, aiohttp.ClientError, OSError, ValueError):
+        return web.Response(status=502, text=f"{peer['name']} is offline")
+    sites_map = store.as_dict(data.get("sites"))
+    rows: list[str] = []
+    for port_s, raw in sorted(sites_map.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0):
+        s = store.as_dict(raw)
+        mounts = store.as_dict(s.get("mounts"))
+        mount = min(mounts, key=len) if mounts else "/"
+        label = html.escape(str(s.get("name") or f"{peer['name']}:{port_s}"))
+        rows.append(
+            f"<li><a href='/peer/{html.escape(str(peer['name']))}/mirror/{html.escape(str(port_s))}{html.escape(mount)}'>"
+            f"{label}</a></li>"
+        )
+    title = html.escape(f"{peer.get('aka') or peer['name']} sites over iroh")
+    body = (
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{title}</title><style>body{{font:16px system-ui;max-width:40rem;margin:2rem auto;"
+        "padding:0 1rem;color-scheme:light dark}li{margin:.6rem 0}</style>"
+        f"<h1>{title}</h1><ul><li><a href='/'>Deck</a></li>{''.join(rows)}</ul>"
+    )
+    return web.Response(content_type="text/html", text=body, headers={"Cache-Control": "no-store"})
+
+
+async def peer_mirror_open(request: web.Request) -> web.Response:
+    peers = await asyncio.to_thread(host_list.peers)
+    peer = next((h for h in peers if h["name"] == request.match_info["host"]), None)
+    if not peer or not peer.get("url"):
+        raise web.HTTPNotFound()
+    port = int(request.match_info["port"])
+    parts = request.rel_url.raw_path.split("/", 5)
+    raw_tail = parts[5] if len(parts) > 5 else ""
+    want_json = request.query.get("_deck_format") == "json"
+    query = request.rel_url.without_query_params("again", "_deck_format").raw_query_string
+    path = "/" + raw_tail.lstrip("/") + (f"?{query}" if query else "")
+    code, minted = await _mint_peer_mirror(request, peer, port, path)
+    if code != 200:
+        msg = html.escape(str(minted.get("error") or "site unavailable"))
+        return web.Response(status=code if code in (403, 404) else 502, text=msg, content_type="text/plain")
+    origin = f"http://s{port}.localhost:{minted['where']}"
+    target_url = f"{origin}{minted['enter']}"
+    if want_json:
+        return web.json_response(
+            {
+                "url": target_url,
+                "origin": origin,
+                "mirrorPort": port,
+                "enterPath": minted["enter"],
+                "peerKey": minted["peerKey"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    raise web.HTTPFound(target_url, headers={"Cache-Control": "no-store"})
+
+
+async def _finish_peer_proxy(
+    request: web.Request,
+    peer: dict[str, Any],
+    tail: str,
+    status: int,
+    body: bytes,
+    ctype: str,
+    extra_headers: dict[str, str],
+) -> web.Response:
+    if request.method == "POST" and status == 200 and re.fullmatch(r"api/plugins/[^/]+/open", tail):
+        body = await _rewrite_peer_plugin_open(request, peer, body)
+    if request.method != "GET" and not tail.startswith("api/plugins/"):
+        task = asyncio.get_running_loop().create_task(refresh_peer(request.app, peer))
+        if (bg := request.app.get("bg_tasks")) is not None:
+            bg.add(task)
+            task.add_done_callback(bg.discard)
+    return web.Response(status=status, body=body,
+                        headers={"Content-Type": ctype, "X-Deck-Assets": assets.assets_version(), **extra_headers})
+
+
 async def peer_proxy(request: web.Request) -> web.StreamResponse:
     peers = await asyncio.to_thread(host_list.peers)
     peer, tail = _resolve_peer_target(request, peers)
@@ -155,13 +325,7 @@ async def peer_proxy(request: web.Request) -> web.StreamResponse:
             body, ctype = await r.read(), r.headers.get("Content-Type", "application/json")
     except (TimeoutError, aiohttp.ClientError, OSError):
         return web.json_response({"error": f"{request.match_info['host']} is offline"}, status=502)
-    if request.method != "GET" and not tail.startswith("api/plugins/"):
-        task = asyncio.get_running_loop().create_task(refresh_peer(request.app, peer))
-        if (bg := request.app.get("bg_tasks")) is not None:
-            bg.add(task)
-            task.add_done_callback(bg.discard)
-    return web.Response(status=status, body=body,
-                        headers={"Content-Type": ctype, "X-Deck-Assets": assets.assets_version(), **extra_headers})
+    return await _finish_peer_proxy(request, peer, tail, status, body, ctype, extra_headers)
 
 
 async def site_role(request: web.Request) -> web.Response:
@@ -283,6 +447,10 @@ def routes() -> list[web.RouteDef]:
         web.post("/api/site/snapshot", site_snapshot),
         web.post("/api/site/replay", site_replay),
         web.get("/api/sessions/all", get_all_sessions),
+        web.get("/peer/{host}/mirror", peer_mirror_list),
+        web.get("/peer/{host}/mirror/", peer_mirror_list),
+        web.get(r"/peer/{host}/mirror/{port:\d{1,5}}", peer_mirror_open),
+        web.get(r"/peer/{host}/mirror/{port:\d{1,5}}/{tail:.*}", peer_mirror_open),
         web.route("*", "/peer/{host}", peer_proxy),
         web.route("*", "/peer/{host}/{tail:.*}", peer_proxy),
     ]

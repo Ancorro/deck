@@ -1,9 +1,10 @@
 [Unit]
-Description=Deck over iroh (reach this Deck by its key, no Tailscale needed)
-After=network-online.target deck.service
+Description=Deck over iroh (reach this Deck and allowlisted services by key, no Tailscale needed)
+After=network-online.target
 
 [Service]
-ExecStart=%h/.local/bin/deck-iroh serve
+EnvironmentFile=-%h/.config/deck/env
+ExecStart=%h/.local/bin/deck-iroh daemon
 Restart=always
 RestartSec=5
 

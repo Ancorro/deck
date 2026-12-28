@@ -100,14 +100,24 @@ class FileCache[T]:
                 return clone(self._val) if clone else self._val
         return None
 
+    def last(self, path: Path, *, clone: Callable[[T], T] | None = None) -> T | None:
+        key = str(path)
+        with self._lock:
+            if self._sig is not None and self._sig[0] == key and self._val is not None:
+                return clone(self._val) if clone else self._val
+        return None
+
     def get(self, path: Path, load: Callable[[Path], T], *,
             valid: Callable[[T], bool] | None = None,
             clone: Callable[[T], T] | None = None) -> T:
         with self._lock:
-            if (hit := self.peek(path, valid=valid, clone=clone)) is not None:
-                return hit
+            before = stat_sig(path)
+            if self._sig == before and self._val is not None and (valid is None or valid(self._val)):
+                return clone(self._val) if clone else self._val
             val = load(path)
-            self.set(path, val, clone=clone)
+            if stat_sig(path) == before:
+                self._sig = before
+                self._val = clone(val) if clone else val
             return val
 
     def set(self, path: Path, val: T, *, clone: Callable[[T], T] | None = None) -> None:
@@ -129,13 +139,17 @@ class PathCache[T]:
 
     def get(self, path: Path, load: Callable[[Path], T], *, clone: Callable[[T], T] | None = None) -> T:
         key = str(path)
-        sig = stat_sig(path)
+        before = stat_sig(path)
         with self._lock:
             entry = self._entries.get(key)
-            if entry is not None and entry[0] == sig:
+            if entry is not None and entry[0] == before:
                 return clone(entry[1]) if clone else entry[1]
         val = load(path)
-        self.set(path, val, clone=clone)
+        if stat_sig(path) == before:
+            with self._lock:
+                if key not in self._entries and len(self._entries) >= self._max:
+                    self._entries.pop(next(iter(self._entries)))
+                self._entries[key] = (before, clone(val) if clone else val)
         return val
 
     def set(self, path: Path, val: T, *, clone: Callable[[T], T] | None = None) -> None:
@@ -201,16 +215,31 @@ def _clone_default(default: Any) -> Any:
     return default
 
 
+def read_bytes(path: Path) -> bytes:
+    for i in range(25):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if i == 24:
+                raise
+            time.sleep(0.02)
+    return path.read_bytes()
+
+
+def read_text(path: Path) -> str:
+    return read_bytes(path).decode("utf-8")
+
+
 def read_json(path: Path, default: Any = None) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text(path))
     except (OSError, ValueError):
         return _clone_default(default)
 
 
 def read_json_strict(path: Path, default: Any = None) -> Any:
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = read_text(path)
     except FileNotFoundError:
         return _clone_default(default)
     if not raw.strip():

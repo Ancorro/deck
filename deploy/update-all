@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Update every permanent Deck host: remote peers first, local host last."""
 import json
 import os
 import subprocess
@@ -14,26 +15,139 @@ from deck.hosts import host_list
 
 PORT = os.environ.get("DECK_PORT", "8787")
 HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
-failed = restarted = False
-for h in host_list.hosts()["hosts"]:
-    if h.get("temp"):
-        continue
-    url = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
+
+
+def fetch_hosts() -> list[dict]:
     try:
-        req = urllib.request.Request(f"{url}/api/update", method="POST", headers=HEADERS)
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/hosts", headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return list(json.load(r).get("hosts") or [])
+    except (OSError, ValueError, KeyError):
+        return list(host_list.hosts()["hosts"])
+
+
+def ordered_hosts(hosts: list[dict]) -> list[dict]:
+    permanent = [h for h in hosts if not h.get("temp")]
+    return [h for h in permanent if not h.get("current")] + [h for h in permanent if h.get("current")]
+
+
+def _host_base_url(h: dict) -> str:
+    if h.get("current"):
+        return f"http://127.0.0.1:{PORT}"
+    return str(h.get("url") or "").rstrip("/")
+
+
+def fetch_status(base_url: str) -> dict | None:
+    root = base_url.rstrip("/")
+    try:
+        req = urllib.request.Request(f"{root}/api/update", headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=3) as r:
+            if r.status == 200:
+                data = json.load(r)
+                return data if isinstance(data, dict) else None
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return None
+        try:
+            req = urllib.request.Request(f"{root}/api/site", headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=3) as r:
+                return {"_legacy": True} if r.status == 200 else None
+        except (OSError, ValueError):
+            return None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _status_ready(st: dict, want: dict) -> bool:
+    if st.get("_legacy"):
+        return not want.get("iroh")
+    if want.get("deck"):
+        if want.get("commit") and st.get("commit") != want["commit"]:
+            return False
+        if want.get("old_pid") is not None and st.get("pid") == want["old_pid"]:
+            return False
+    if want.get("iroh") and want.get("old_iroh_pid") is not None:
+        cur_iroh = st.get("iroh_pid")
+        if cur_iroh is None or cur_iroh == want["old_iroh_pid"]:
+            return False
+    return True
+
+
+def wait_until_back(expect: dict[str, dict], timeout: float = 45.0, initial_wait: float | None = None) -> None:
+    wait_s = (4.0 if any(w.get("iroh") for w in expect.values()) else 1.5) if initial_wait is None else initial_wait
+    if wait_s > 0:
+        time.sleep(wait_s)
+    pending = dict(expect)
+    deadline = time.time() + timeout
+    while pending and time.time() < deadline:
+        live = {h["name"]: h for h in fetch_hosts()}
+        for name in list(pending):
+            h = live.get(name)
+            base = _host_base_url(h) if h else ""
+            if not base:
+                continue
+            st = fetch_status(base)
+            if st and _status_ready(st, pending[name]):
+                pending.pop(name, None)
+        if pending:
+            time.sleep(2)
+    expect.clear()
+    expect.update(pending)
+
+
+def _update_host(h: dict) -> tuple[bool, dict | None]:
+    url = f"http://127.0.0.1:{PORT}" if h["current"] else h.get("url", "")
+    if not url:
+        print(f"{h['name']}: FAILED no reachable URL")
+        return False, None
+    raw_before = fetch_status(url)
+    before = {} if (not raw_before or raw_before.get("_legacy")) else raw_before
+    try:
+        req = urllib.request.Request(f"{url.rstrip('/')}/api/update", method="POST", headers=HEADERS)
         with urllib.request.urlopen(req, timeout=60) as r:
             res = json.load(r)
-        restarted |= bool(res["restarting"])
         what = f"{res['old']} -> {res['new']}, restarting" if res["restarting"] else f"up to date ({res['new']})"
+        if res.get("iroh_restarting"):
+            what += ", deck-iroh restarting"
+        if note := res.get("iroh_note"):
+            what += f" ({note})"
         if installing := res.get("installing_acp"):
             what += f", installing {', '.join(installing)}"
         print(f"{h['name']}: {what}")
+        if res.get("restarting") or res.get("iroh_restarting"):
+            return True, {
+                "deck": bool(res.get("restarting")),
+                "commit": str(res.get("new") or ""),
+                "old_pid": before.get("pid"),
+                "iroh": bool(res.get("iroh_restarting")),
+                "old_iroh_pid": before.get("iroh_pid"),
+            }
+        return True, None
     except (OSError, ValueError, KeyError) as e:
         body = e.read().decode() if isinstance(e, urllib.error.HTTPError) else ""
         print(f"{h['name']}: FAILED {e} {body}".rstrip())
-        failed = True
-if restarted:
-    time.sleep(25)
-print("Speed after the update:", flush=True)
-speed = subprocess.run([sys.executable, str(Path(__file__).with_name("speed-check"))], check=False)
-sys.exit(1 if failed else speed.returncode)
+        return False, None
+
+
+def main() -> int:
+    failed = False
+    restarting: dict[str, dict] = {}
+    for h in ordered_hosts(fetch_hosts()):
+        ok, expect = _update_host(h)
+        if not ok:
+            failed = True
+        elif expect is not None:
+            restarting[h["name"]] = expect
+    if restarting:
+        wait_until_back(restarting)
+        if restarting:
+            print(f"Timed out waiting for restart: {', '.join(sorted(restarting))}")
+            failed = True
+    print("Speed after the update:", flush=True)
+    speed = subprocess.run([sys.executable, str(Path(__file__).with_name("speed-check"))], check=False)
+    return 1 if failed else speed.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

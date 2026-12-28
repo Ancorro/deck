@@ -44,7 +44,7 @@ cp "$DECK/deploy/agents/deck-keys/settings.json" "$HOME/work/deck-keys/.claude/s
 if [ ! -d "$HOME/work/deck-keys/.git" ]; then
   (cd "$HOME/work/deck-keys" && git init -q -b main && printf '.claude/settings.local.json\n' > .gitignore && git add -A && git commit -qm "Deck key builder workspace")
 fi
-for tool in deck-key deck-notes deck-pair; do
+for tool in deck-key deck-notes deck-pair deck-serve; do
   ln -sf "$DECK/deploy/$tool" "$HOME/.local/bin/$tool"
 done
 python3 "$DECK/deploy/agents/trust.py" "$HOME/work" "$HOME/work/deck-keys"
@@ -67,39 +67,58 @@ done < "$ENVF"
 step "Agent settings"
 python3 -c 'import json, pathlib; p = pathlib.Path.home() / ".claude" / "settings.json"; p.parent.mkdir(parents=True, exist_ok=True); d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}; d.setdefault("spinnerTipsEnabled", False); p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")'
 
-step "Service"
+step "iroh tunnel (encrypted peer-to-peer access, no Tailscale needed)"
+WANT_IROH=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$DECK/tunnel/Cargo.toml" | head -n 1)
+HAVE_IROH=$("$HOME/.local/bin/deck-iroh" --version 2>/dev/null | awk '{print $2}' || true)
+if [ -z "${DECK_BUILD_TUNNEL:-}" ] && [ -n "$WANT_IROH" ] && [ "$HAVE_IROH" = "$WANT_IROH" ]; then
+  echo "deck-iroh $HAVE_IROH already up to date"
+else
+  REL="https://github.com/Ancorro/deck/releases/latest/download"; BIN="deck-iroh-linux-$(uname -m)"; TMP="$(mktemp -d)"
+  PREBUILT_OK=0
+  if [ -z "${DECK_BUILD_TUNNEL:-}" ] && curl -fsSL -o "$TMP/$BIN" "$REL/$BIN" && curl -fsSL -o "$TMP/SHA256SUMS" "$REL/SHA256SUMS" \
+     && (cd "$TMP" && grep " $BIN\$" SHA256SUMS | sha256sum -c --quiet); then
+    chmod 755 "$TMP/$BIN"
+    GOT_VER=$("$TMP/$BIN" --version 2>/dev/null | awk '{print $2}' || true)
+    if [ -z "$WANT_IROH" ] || [ "$GOT_VER" = "$WANT_IROH" ]; then
+      install -m 755 "$TMP/$BIN" "$HOME/.local/bin/deck-iroh"
+      PREBUILT_OK=1
+    else
+      echo "Latest release deck-iroh ($GOT_VER) does not match $WANT_IROH; building from source"
+    fi
+  fi
+  if [ "$PREBUILT_OK" -eq 0 ]; then
+    echo "Building deck-iroh (no matching prebuilt binary for $(uname -m), or DECK_BUILD_TUNNEL set)"
+    [ -x "$HOME/.cargo/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
+    (cd "$DECK/tunnel" && "$HOME/.cargo/bin/cargo" build -q --release --bin deck-iroh)
+    install -m 755 "$DECK/tunnel/target/release/deck-iroh" "$HOME/.local/bin/deck-iroh"
+  fi
+  rm -rf "$TMP"
+fi
 mkdir -p "$HOME/.config/systemd/user"
+cp "$DECK/deploy/deck-iroh.service" "$HOME/.config/systemd/user/deck-iroh.service"
+systemctl --user daemon-reload
+systemctl --user enable -q deck-iroh
+systemctl --user restart deck-iroh
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -s "$HOME/.config/deck/iroh.id" ] && break
+  sleep 0.5
+done
+
+step "Service"
 sed "s|^WorkingDirectory=.*|WorkingDirectory=$DECK|" "$DECK/deploy/deck.service" > "$HOME/.config/systemd/user/deck.service"
 systemctl --user daemon-reload
 systemctl --user enable -q deck
 systemctl --user restart deck
 sleep 1 && curl -fsS -o /dev/null http://127.0.0.1:8787/ && echo "Deck running on 127.0.0.1:8787"
 
-step "iroh tunnel (phone app on any network)"
-REL="https://github.com/Ancorro/deck/releases/latest/download"; BIN="deck-iroh-linux-$(uname -m)"; TMP="$(mktemp -d)"
-if [ -z "${DECK_BUILD_TUNNEL:-}" ] && curl -fsSL -o "$TMP/$BIN" "$REL/$BIN" && curl -fsSL -o "$TMP/SHA256SUMS" "$REL/SHA256SUMS" \
-   && (cd "$TMP" && grep " $BIN\$" SHA256SUMS | sha256sum -c --quiet); then
-  install -m 755 "$TMP/$BIN" "$HOME/.local/bin/deck-iroh"
-else
-  echo "Building deck-iroh (no prebuilt binary for $(uname -m), or DECK_BUILD_TUNNEL set)"
-  [ -x "$HOME/.cargo/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal
-  (cd "$DECK/tunnel" && "$HOME/.cargo/bin/cargo" build -q --release --bin deck-iroh)
-  install -m 755 "$DECK/tunnel/target/release/deck-iroh" "$HOME/.local/bin/deck-iroh"
-fi
-rm -rf "$TMP"
-cp "$DECK/deploy/deck-iroh.service" "$HOME/.config/systemd/user/deck-iroh.service"
-systemctl --user daemon-reload
-systemctl --user enable -q deck-iroh
-systemctl --user restart deck-iroh
-
 step "Left for you"
 command -v claude >/dev/null && { claude auth status 2>/dev/null | grep -q '"loggedIn": true' || echo "- run: claude   (log in)"; }
 [ -f "$HOME/.codex/auth.json" ] || echo "- run: codex login"
 [ -s "$HOME/.pi/agent/auth.json" ] || grep -qs defaultProvider "$HOME/.pi/agent/settings.json" || echo "- run: pi, then /login (or /model)"
-echo "- pair your phone: run deck-pair and scan the code (only paired devices get in)"
+echo "- pair your phone: run deck-pair and scan the code in the Deck Android app"
+echo "- host local web artifacts over iroh: run deck-serve --dir /path/to/site (or --proxy http://127.0.0.1:PORT)"
+echo "- connect another PC: open Deck -> Hosts -> Connect host (uses deck-host:// or your 64-char iroh key)"
 is_wsl && echo "- keep WSL running after logon"
 if [ -n "$URL" ]; then
-  if is_wsl; then echo "- Tailscale access: in Windows PowerShell, tailscale serve --bg 8787"; else echo "- Tailscale access: sudo tailscale serve --bg 8787"; fi
-  echo "- several Deck hosts: give each a deck_url (\"$URL\" for this one) in the notes' inventory.toml; the host switcher reads it"
-  echo "- host key: copy ~/.config/deck/host-key (mode 600) from one of your hosts, or run deck-pair here first"
+  if is_wsl; then echo "- optional Tailscale access: in Windows PowerShell, tailscale serve --bg 8787"; else echo "- optional Tailscale access: sudo tailscale serve --bg 8787"; fi
 fi

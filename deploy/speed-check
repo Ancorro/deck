@@ -3,13 +3,14 @@
 
 deploy/update-all runs it after an update. Each run is added to speed.jsonl in Deck's data folder.
 """
+import http.client
 import json
 import os
 import statistics
 import sys
 import time
-import http.client
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,6 +22,15 @@ PORT = os.environ.get("DECK_PORT", "8787")
 PATHS = ("/api/site", "/api/settings", "/api/sessions/all")
 LIMIT_MS = int(os.environ.get("DECK_SPEED_LIMIT_MS", "500"))
 HEADERS = {"Authorization": f"Bearer {auth.host_key()}"} if auth.host_key() else {}
+
+
+def fetch_hosts() -> list[dict]:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/hosts", headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return list(json.load(r).get("hosts") or [])
+    except (OSError, ValueError, KeyError):
+        return list(host_list.hosts()["hosts"])
 
 
 def median_ms(conn: http.client.HTTPConnection, path: str) -> int:
@@ -38,7 +48,9 @@ def median_ms(conn: http.client.HTTPConnection, path: str) -> int:
 
 
 def measure(h: dict) -> dict:
-    base = f"http://127.0.0.1:{PORT}" if h["current"] else h["url"]
+    base = f"http://127.0.0.1:{PORT}" if h["current"] else h.get("url", "")
+    if not base:
+        return {"host": h["name"], "error": "no reachable URL"}
     url = urllib.parse.urlsplit(base)
     connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = connect(url.netloc, timeout=15)
@@ -50,7 +62,7 @@ def measure(h: dict) -> dict:
         conn.close()
 
 
-hosts = [h for h in host_list.hosts()["hosts"] if not h.get("temp")]
+hosts = [h for h in fetch_hosts() if not h.get("temp")]
 with ThreadPoolExecutor(len(hosts) or 1) as pool:
     rows = list(pool.map(measure, hosts))
 slow = False

@@ -102,6 +102,91 @@ test('a new Board list card keeps its lines trimmed, without blank ones; a link 
   assert.deepEqual(asked('POST', /^\/api\/board$/).at(-1).body, { kind: 'link', title: '', url: 'https://example.com' });
 });
 
+test('Leads tab groups open and finished leads, filters by search, excludes leads from Notes, and toggles rows', async () => {
+  await ready;
+  const cards = [
+    {
+      id: 'l1', key: 'leads-alpha', kind: 'note', title: 'Leads · alpha', at: 30,
+      text: [
+        '- Open lead 1 (#a1)',
+        '- Open lead 2 (#a2)',
+        'Open lead 3 (#a3)',
+        'Open lead 4 (#a4)',
+        'Open lead 5 (#a5)',
+        'Open lead 6 (#a6)',
+        'Open lead 7 (#a7)',
+        '[x] Finished lead (#a8)',
+        'DONE: Old lead (#a9)',
+      ].join('\n'),
+    },
+    { id: 'l2', key: 'leads-beta', kind: 'note', title: 'Leads · beta', at: 20, text: '[done] Only finished (#b1)' },
+    { id: 'n1', kind: 'note', title: 'Regular note', text: 'hello world', at: 10 },
+  ];
+  const puts = [];
+  answer = (m, url, body) => {
+    if (url === '/api/plugins') return { plugins };
+    if (url === '/api/board' && m === 'GET') return structuredClone(cards);
+    if (m === 'PUT' && url === '/api/board/l1') {
+      puts.push(body);
+      const lines = cards[0].text.split('\n');
+      const idx = lines.findIndex((ln) => ln.endsWith(`(#${body.slug})`));
+      if (idx >= 0) lines[idx] = lines[idx].startsWith('[x] ') ? lines[idx].slice(4) : `[x] ${lines[idx].replace(/^- /, '')}`;
+      cards[0].text = lines.join('\n');
+      return {};
+    }
+    return undefined;
+  };
+  openBoard();
+  await tick(10);
+
+  el('#boardfilters [data-f="note"]').click();
+  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['n1']);
+  assert.equal(el('#boardfilters [data-f="leads"]').textContent, 'Leads 2');
+
+  el('#boardfilters [data-f="leads"]').click();
+  assert.equal(el('#view-board').classList.contains('mode-leads'), true);
+  assert.equal(el('#boardleadbar').hidden, false);
+  assert.equal(el('#boardleadsum').textContent, '7 open · 3 finished');
+  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['l1']);
+  assert.equal(el('#boardcards [data-id="l1"] .boardh').textContent, 'alpha');
+  assert.equal(el('#boardcards [data-id="l1"] .boardcounts').textContent, '7 open · 2 done');
+  assert.equal(all('#boardcards [data-id="l1"] .leadrow').length, 6);
+  assert.equal(el('#boardcards [data-id="l1"] .leadslug').textContent, '#a1');
+
+  button(el('#boardcards [data-id="l1"]'), 'Show 1 more').click();
+  assert.equal(all('#boardcards [data-id="l1"] .leadrow').length, 7);
+  button(el('#boardcards [data-id="l1"]'), 'Show 2 finished').click();
+  assert.equal(all('#boardcards [data-id="l1"] .leadrow').length, 9);
+
+  el('#boardleadstate [data-s="done"]').click();
+  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['l1', 'l2']);
+  el('#boardleadstate [data-s="all"]').click();
+  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['l1', 'l2']);
+
+  el('#boardsearch').value = 'lead 7';
+  el('#boardsearch').dispatchEvent(new Ev('input'));
+  assert.deepEqual(all('#boardcards .boardcard').map((c) => c.dataset.id), ['l1']);
+  assert.equal(all('#boardcards [data-id="l1"] .leadrow').length, 1);
+  assert.equal(el('#boardcards [data-id="l1"] .leadslug').textContent, '#a7');
+
+  el('#boardsearch').value = '';
+  el('#boardsearch').dispatchEvent(new Ev('input'));
+  el('#boardleadstate [data-s="open"]').click();
+  el('#boardcards [data-id="l1"] .boardh-btn').click();
+  assert.equal(el('#boardread').open, true);
+  assert.equal(all('#boardreadbody .leadrow').length, 9);
+  el('#boardreadbody .leadrow .boardtick').click();
+  await tick(10);
+  assert.deepEqual(puts.at(-1), { tick: 0, slug: 'a1' });
+  assert.equal(el('#boardcards [data-id="l1"] .boardcounts').textContent, '6 open · 3 done');
+  assert.match(el('#boardreadbody .boardreadsec h3').textContent, /^Open \(6\)$/);
+
+  el('#boardread').close();
+  el('#boardfilters [data-f="all"]').click();
+  assert.equal(el('#boardleadbar').hidden, true);
+  assert.equal(el('#view-board').classList.contains('mode-leads'), false);
+});
+
 test('turning Board off removes its menu entry, page, styles and dialogs; turning it on brings them back', async () => {
   await ready;
   answer = (m, url) => (url === '/api/plugins' ? { plugins } : undefined);

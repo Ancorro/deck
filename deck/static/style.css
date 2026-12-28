@@ -285,11 +285,11 @@ a { color: var(--link); }
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint, var(--accent)) 36%, var(--frame-line)), 0 1px 2px #0000001f; color: var(--frame-text); font-weight: 500; }
 .chip.lifted { z-index: 2; opacity: .9; box-shadow: 0 0 0 2px var(--accent), 0 8px 14px #0006; }
 .chip.off { opacity: .45; }
-.cidle { display: none; position: absolute; right: 10px; top: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--tint, var(--accent)) 28%, transparent);
-  border-top-color: var(--tint, var(--accent)); pointer-events: none; animation: cspin .85s linear infinite; }
+.cidle { display: none; position: absolute; right: 10px; top: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-top-color: var(--accent); border-right-color: var(--accent); pointer-events: none; animation: cspin 1s linear infinite; }
 .chip.c-working .cidle { display: block; }
 @keyframes cspin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .cidle { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .cidle { animation: none; background: var(--accent); border: 0; } }
 #padcol.shut .chip { justify-content: center; padding: 0; gap: 0; border-radius: 0; background: none; box-shadow: none; }
 #padcol.shut .chip.on { background: color-mix(in srgb, var(--tint, var(--accent)) 16%, var(--frame-2)); box-shadow: inset 2px 0 0 var(--tint, var(--accent)); }
 #padcol.shut .chip .ctext { display: none; }
@@ -390,7 +390,12 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
   #padcol .chip { height: 36px; min-height: 36px; padding: 0 10px; gap: 9px; font-size: var(--fs); }
   #padcol .chip.newchip { height: 30px; min-height: 30px; }
   #padcol .chip.tabfolder { height: 30px; min-height: 30px; }
-  #padcol .chip .cicon { font-size: .82em; }
+  #padcol:not(.shut) .chip:is([data-name], .tabfolder) { padding: 0 6px; gap: 5px; }
+  #padcol:not(.shut) .chip.c-working[data-name] { padding-right: 20px; }
+  #padcol:not(.shut) .chip .cidle { right: 5px; }
+  #padcol:not(.shut) .chip .cicon, #padcol:not(.shut) .tabfolder .fchev { width: 11px; font-size: .74em; }
+  #padcol:not(.shut) .chip .cicon :is(.logo, svg, img) { width: 11px; height: 11px; }
+  #padcol:not(.shut) .chip :is(.csub, .fname) { white-space: nowrap; overflow: hidden; text-overflow: clip; }
   #padcol.shut .chip { height: 36px; min-height: 36px; padding: 0; border-radius: var(--r-s); margin: 0 5px; }
   #padcol.shut .chip.newchip { height: 30px; min-height: 30px; margin: 0 5px 4px; font-size: var(--fs); }
   #padcol.shut .chip.tabfolder { height: 30px; min-height: 30px; }
@@ -406,7 +411,7 @@ dialog.trashdlg > form { display: flex; flex-direction: column; gap: 10px; max-h
 #term.chat, #chat2pane { flex-direction: column; padding: 0; touch-action: auto; font: var(--fs-chat)/1.62 var(--prose); --gutter: clamp(20px, 5%, 48px); }
 :where(html.pc) {
   #term.chat, #chat2pane { --gutter: max(28px, calc(50% - 410px)); }
-  #app:not(.review) .termwrap { --padw: 54px; --railw: 30px; }
+  #app:not(.review) .termwrap { --padw: 54px; --railw: 0px; }
   #app:not(.review).padfullshut .termwrap:has(> #padcol.shut) { --padw: 16px; }
   #app:not(.review) .termwrap:has(> #padcol:not(.shut)) { --padw: var(--padcolw, 200px); }
   #app:not(.review) #term.chat {
@@ -1040,8 +1045,8 @@ html.pc .cturnacts :is(button, .cts) { font-size: var(--fs-sm); }
 .msgrow { display: flex; align-items: flex-end; gap: 6px; min-width: 0; }
 .msgact { display: flex; align-items: center; gap: 4px; flex: none; }
 .msgact:empty { display: none; }
-.stopbtn { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: var(--r-s); background: var(--ink); color: var(--paper); transition: opacity var(--quick), background var(--quick); }
-.stopbtn:hover { background: var(--c-text-2); }
+.stopbtn { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: var(--r-s); background: none; color: var(--c-text); transition: opacity var(--quick), background var(--quick); }
+.stopbtn:hover { background: var(--wash-2); }
 .stopbtn[hidden] { display: none; }
 .msgfield :is(#msg, #chat2msg) { flex: 1 0 auto; }
 #msg, #chat2msg { min-width: 0; padding: 5px 10px; border: none; outline: none; resize: none; background: transparent; color: var(--c-text); font: 400 var(--fs-chat)/1.36 var(--ui);
@@ -1118,6 +1123,8 @@ html.pc .cturnacts :is(button, .cts) { font-size: var(--fs-sm); }
 .statusring.danger .sring-fg, #statusring.danger .sring-fg { stroke: var(--danger); }
 .keybar .msgmenu { bottom: calc(100% + 4px); }
 
+.chattoolsbar { display: none; }
+html:not(.pc) #settings #widechatwrap { display: none; }
 #docpane, #docgrip, .colgrip, #codepane, #codetree, #chat2pane, #chat2rail, .tabbar button[data-view=code] { display: none; }
 #webpane[hidden], #skillshelf[hidden] { display: none; }
 #skillshelf:not([hidden]) { position: relative; display: flex; flex: none; margin: 0; flex-direction: column; min-height: 0;
@@ -1152,6 +1159,14 @@ html.pc .cturnacts :is(button, .cts) { font-size: var(--fs-sm); }
 .skrow:active { cursor: grabbing; }
 .sktog { flex: none; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 0; border-radius: var(--r-xs); background: transparent;
   color: var(--frame-text-3); font: 400 11px/1 var(--ui); display: grid; place-items: center; cursor: pointer; }
+#skillshelflist .sktog:not(.empty) { width: 32px; height: 32px; font-size: 19px; background: var(--wash); }
+html:not(.pc) #skillfold { display: none; }
+html.pc #app.review:has(#docpane.skillfolded:not([hidden])) #screencol { flex-grow: 1; }
+html.pc #app.review #docpane.skillfolded:not([hidden]) { flex: 0 0 40px; }
+html.pc #docpane.skillfolded .dochead { padding: 4px; }
+html.pc #docpane.skillfolded :is(#docbody, .dochead > :not(#skillfold)),
+html.pc #app:has(#docpane.skillfolded:not([hidden])) #docgrip { display: none !important; }
+#skillfold { order: 1; font-size: 22px; width: 32px; height: 32px; padding: 0; }
 .sktog:hover { background: var(--wash-2); color: var(--frame-text); }
 .sktog.empty { visibility: hidden; pointer-events: none; }
 .skinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1174,15 +1189,25 @@ html.pc .cturnacts :is(button, .cts) { font-size: var(--fs-sm); }
   .tabbar button[data-view=code] { display: flex; }
   #app.review :is(#docpane, #codepane, #webpane, #pluginpane, #custompane, #pagepane, #chat2pane, #view-screen):not([hidden]) { display: flex; flex-direction: column; flex: var(--docfr, 1) 1 0; min-width: 0; order: 2; border-radius: 0;
     background: var(--pane); color: var(--pane-text); box-shadow: inset 1px 0 0 var(--frame-line); overflow: hidden; }
-  #app:not(.review) #chat2rail { display: flex; flex: none; width: 30px; order: 4; margin: 0; flex-direction: column; min-height: 0;
-    background: var(--frame); color: var(--frame-text-3); box-shadow: inset 1px 0 0 var(--frame-line); }
-  #chat2rail #chat2head { flex: 1; writing-mode: vertical-rl; gap: 8px; padding: 12px 0; height: auto; width: 100%; }
-  #chat2rail #chat2head:hover { background: var(--wash); color: var(--frame-text); }
-  #chat2rail .chat2label { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); }
+  #app:not(.review) #chat2rail { display: flex; flex: none; }
+  #app:has(#skillshelf[hidden]) #skillsbtn { display: none; }
+  #app:not(.review) .brand .chattoolsbar { display: flex; align-items: center; gap: 2px; padding-inline: 5px; border-inline: 1px solid var(--frame-line); }
+  .chattoolsbar button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; white-space: nowrap;
+    border-radius: var(--r-xs); font: 500 var(--fs-sm)/1 var(--ui); color: var(--frame-text-2); }
+  .chattoolsbar button:hover { background: var(--wash); color: var(--frame-text); }
+  .chattoolsbar button:is([aria-pressed=true], [aria-expanded=true]) { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .chattoolsbar svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+  @media (max-width: 1399px) {
+    .chattoolsbar button span { display: none; }
+    .chattoolsbar button { padding: 0 5px; }
+  }
+  #app.widechat :is(#term.chat, #chat2pane) {
+    --gutter: clamp(16px, 2.5%, 44px); --gutter-l: var(--gutter); --gutter-r: var(--gutter);
+  }
   #chat2rail.dropchat { background: color-mix(in srgb, var(--accent) 14%, var(--frame)); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
   #chat2pane.dropchat { box-shadow: inset 0 0 0 2px var(--accent); }
   #skillshelf:not([hidden]) { width: var(--skillw, 256px); order: 5; }
-  #skillshelf.shut { width: 30px; }
+  #skillshelf.shut { display: none; }
   #docbody:has(> .doceditor) { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
   .doceditor { flex: 1; width: 100%; min-height: 0; box-sizing: border-box; padding: 16px 20px; border: 0; outline: none; resize: none;
     background: var(--pane); color: var(--pane-text); font: 400 calc(var(--fs-chat) * var(--doczoom, 1))/1.55 var(--mono); tab-size: 2; }
@@ -1657,7 +1682,13 @@ dialog.hostsdlg { width: min(620px, calc(100vw / var(--uizoom, 1) - 28px)); max-
 #setaccentwheel { position: relative; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; background: var(--c);
   box-shadow: 0 0 0 2px var(--pane), 0 0 0 3px var(--frame-line); }
 #setaccentwheel input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; padding: 0; cursor: pointer; }
-.sethead button { margin-left: auto; }
+html.pc #settings { width: min(960px, calc(100vw / var(--uizoom, 1) - 32px)); }
+.sethead #setpair { margin-left: auto; white-space: nowrap; }
+@media (max-width: 480px) {
+  #settings .sethead { gap: 6px; flex-wrap: wrap; }
+  #settings .sethead #setpair { padding: 6px 8px; font-size: var(--fs-sm); }
+  #settings .sethead #setsaved { position: absolute; top: 1px; font-size: 10px; }
+}
 #settings .sethead #setclose { min-width: 78px; padding: 6px 16px; border-radius: var(--r-s); font-size: var(--fs); }
 #setsaved { font: var(--label); letter-spacing: var(--label-tracking); text-transform: var(--label-case); color: var(--ok); opacity: 0; transition: opacity .3s; }
 #setsaved.on { opacity: 1; transition: none; }
@@ -1716,7 +1747,6 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
 .sethostname input { width: 100%; margin-top: 0; }
 .sethostname .sethint { display: block; margin: 2px 0 0; }
 .setorder .sethost button[disabled] { opacity: .3; }
-.setprojects { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .setlogins { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .logintoolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
 .loginsummary { font: 500 var(--fs-sm)/1.3 var(--ui); color: var(--frame-text-3); }
@@ -1764,9 +1794,6 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
 .loginflow-lbl { flex: 1 1 100px; min-width: 0; }
 .loginflow-prov { flex: none; }
 #loginask { max-width: 520px; }
-.setproject { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.setproject .projname { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs-sm)/1.3 var(--mono); color: var(--frame-text-2); }
-.setproject a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--frame-text); }
 :where(html:not(.pc)) {
   dialog { padding: 18px; width: min(420px, calc(100vw / var(--uizoom, 1) - 16px)); }
   #settings { width: calc(100vw / var(--uizoom, 1) - 16px); padding: 0 14px 18px; }
@@ -1775,7 +1802,7 @@ details[open] > summary.setgroup::after { transform: rotate(90deg); }
   #setform { gap: 12px; }
   .setsec { padding: 6px 14px 10px; border-radius: var(--r-m); background: none; box-shadow: inset 0 0 0 1px var(--frame-line); }
   .setsec[data-sec=look] { order: 1; } .setsec[data-sec=more] { order: 2; } .setsec[data-sec=chat] { order: 3; } .setsec[data-sec=new] { order: 4; }
-  .setsec[data-sec=deck] { order: 5; } .setsec[data-sec=hosts] { order: 5; } .setsec[data-sec=projects] { order: 6; } .setsec[data-sec=advanced] { order: 7; } #seterr { order: 8; }
+  .setsec[data-sec=deck] { order: 5; } .setsec[data-sec=hosts] { order: 5; } .setsec[data-sec=advanced] { order: 7; } #seterr { order: 8; }
   #setform .setgroup { margin: 8px 0 6px; padding: 0; border: none; font-size: var(--fs); }
   .setsec[data-sec=more] > .setgroup { display: none; }
   #settings .setrow { padding: 12px 0; }

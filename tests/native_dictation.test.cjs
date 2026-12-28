@@ -47,3 +47,12 @@ test('voice corrections are literal, longest first, scoped and non-recursive', (
   assert.equal(correct('Research atlas.', 'deck', ''), 'Research atlas.');
   assert.equal(correct('research atlas', 'research-atlas', 'research atlas => Atlas'), 'Atlas');
 });
+
+test('native ready is emitted on first captured samples or current system readiness', () => {
+  const local = body('private void startSherpa(');
+  assert.match(local, /ar\.startRecording\(\)[\s\S]*ar\.read\([\s\S]*if \(n > 0\)[\s\S]*if \(first && recording\.get\(\)\)[\s\S]*first = false;\s*captureReady\(captureId\)/);
+  assert.equal(local.match(/captureReady\(/g).length, 1);
+  assert.match(body('public void onReadyForSpeech('), /if \(current\(\)\) captureReady\(captureId\)/);
+  assert.match(body('private void micPermission('), /pendingPermission != call[\s\S]*return;[\s\S]*begin\(call/);
+  for (const method of ['stop', 'cancel']) assert.match(body('public void ' + method + '('), /pendingPermission = null/);
+});

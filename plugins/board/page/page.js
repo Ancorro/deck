@@ -1,9 +1,11 @@
 // @ts-check
 // The Board: cards that the user and agents post. Deck loads this while the plugin is on (plugins/README.md).
 
-/** @typedef {{ "#boardfilters": "div"; "#boardadd": "button"; "#boardtrash": "button"; "#boardtrashn": "span"; "#boardbody": "div"; "#boardcards": "div"; "#boardempty": "p"; "#boardnew-dlg": "dialog"; "#boardform": "form"; "#boardftype": "div"; "#boardftitle": "input"; "#boardftext": "textarea"; "#boardfurl": "input"; "#boardferr": "p"; "#boardfcancel": "button"; "#boardread": "dialog"; "#boardreadh": "h2"; "#boardreadbody": "div"; "#boardbin": "dialog"; "#boardbinlist": "div" }} BoardIds */
+/** @typedef {{ "#view-board": "section"; "#boardfilters": "div"; "#boardbar": "div"; "#boardsearch": "input"; "#boardleadbar": "div"; "#boardleadstate": "div"; "#boardleadsum": "span"; "#boardadd": "button"; "#boardtrash": "button"; "#boardtrashn": "span"; "#boardbody": "div"; "#boardcards": "div"; "#boardempty": "p"; "#boardnew-dlg": "dialog"; "#boardform": "form"; "#boardftype": "div"; "#boardftitle": "input"; "#boardftext": "textarea"; "#boardfurl": "input"; "#boardferr": "p"; "#boardfcancel": "button"; "#boardread": "dialog"; "#boardreadh": "h2"; "#boardreadbody": "div"; "#boardbin": "dialog"; "#boardbinlist": "div" }} BoardIds */
 /** @typedef {"note" | "link" | "list" | "status" | "alert"} BoardKind */
+/** @typedef {"open" | "all" | "done"} LeadState */
 /** @typedef {{ id: string; key?: string; kind: BoardKind; title?: string; text?: string; url?: string; session?: string; at: number; deleted?: number; meta?: { host?: string } }} BoardCard */
+/** @typedef {{ index: number; text: string; slug: string; done: boolean; raw: string }} LeadItem */
 
 const VIEW = `
   <div class="dochead boardhead">
@@ -12,11 +14,23 @@ const VIEW = `
       <button type="button" role="tab" data-f="all" class="on" aria-selected="true">All</button>
       <button type="button" role="tab" data-f="alert" aria-selected="false">Alerts</button>
       <button type="button" role="tab" data-f="status" aria-selected="false">Status</button>
+      <button type="button" role="tab" data-f="leads" aria-selected="false">Leads</button>
       <button type="button" role="tab" data-f="note" aria-selected="false">Notes</button>
     </div>
     <div class="boardacts">
       <button type="button" id="boardadd" class="primary small" aria-label="New card" title="New card">+ Card</button>
       <button type="button" id="boardtrash" class="ghost small boardtrash" aria-label="Trash" title="Trash: restore removed cards">Trash<span id="boardtrashn" class="boardtrashn" hidden></span></button>
+    </div>
+  </div>
+  <div id="boardbar" class="boardbar">
+    <input id="boardsearch" class="boardsearch" type="search" placeholder="Filter cards or leads…" aria-label="Filter cards or leads" autocomplete="off">
+    <div id="boardleadbar" class="boardleadbar" hidden>
+      <div id="boardleadstate" class="boardfilters boardleadstate" role="tablist" aria-label="Lead status">
+        <button type="button" role="tab" data-s="open" class="on" aria-selected="true">Open</button>
+        <button type="button" role="tab" data-s="all" aria-selected="false">All</button>
+        <button type="button" role="tab" data-s="done" aria-selected="false">Finished</button>
+      </div>
+      <span id="boardleadsum" class="boardleadsum"></span>
     </div>
   </div>
   <div id="boardbody" class="boardbody">
@@ -54,6 +68,11 @@ const DIALOGS = `
 </dialog>
 `;
 const ICON = "M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z";
+const EMPTY_DEFAULT = "Nothing here yet. Agents post cards with POST /api/board, or add one with + Card.";
+const LEAD_SLUG_RE = /\(#([a-zA-Z0-9_.-]+)\)\s*$/;
+const LEAD_BULLET_RE = /^[-*•]\s+/;
+const LEAD_TICK_RE = /^\[x\]\s+/i;
+const LEAD_DONE_RE = /^(?:[-*•]\s*)?(?:\[x\]\s+|\[(?:done|closed|resolved|completed|cancelled|canceled|superseded)\b[^\]]*\]|(?:done|closed|resolved|cancelled|canceled|superseded)(?=[:([\s]|$)|run\s+\d+\s+\S+\s+done\b)|\[(?:done|closed|resolved|cancelled|canceled|superseded)\]\s*(?:\(#[a-zA-Z0-9_.-]+\))?$/i;
 
 /** @type {DeckPage} */
 let deck;
@@ -70,17 +89,69 @@ function $(sel) {
 
 /** @type {BoardCard[]} */
 let boardCards = [];
-let boardStamp = "", boardFilter = "all", boardLoadSeq = 0;
+let boardStamp = "", boardFilter = "all", boardSearch = "", readingCardId = "", boardLoadSeq = 0;
+/** @type {LeadState} */
+let boardLeadState = "open";
+/** @type {Set<string>} */
+const expandedLeads = new Set();
+/** @type {Set<string>} */
+const showDoneLeads = new Set();
 /** @type {Map<string, { deleted: number; until: number }>} */
 const boardPending = new Map();
 const BOARD_SETTLE_MS = 8000;
 /** @type {Record<BoardKind, number>} */
-const KIND_ORDER = { alert: 0, status: 1, list: 2, link: 3, note: 4 };
+const KIND_ORDER = { alert: 0, status: 1, list: 3, link: 4, note: 5 };
 /** @type {Record<BoardKind, string>} */
 const KIND_LABEL = { alert: "Alert", status: "Status", list: "List", link: "Link", note: "Note" };
+
+/** @param {BoardCard} c */
+const isLeads = (c) => Boolean(c.key?.startsWith("leads-"));
+/** @param {BoardCard} c */
+function leadsProject(c) {
+  const title = (c.title || "").replace(/^Leads\s*[·:-]\s*/, "").trim();
+  return title || (c.key || "").slice(6) || "Leads";
+}
+/** @param {string} raw @returns {LeadItem[]} */
+function parseLeads(raw) {
+  const out = [];
+  const lines = raw.split("\n");
+  for (let index = 0; index < lines.length; index++) {
+    const trimmed = lines[index].trim();
+    if (!trimmed) continue;
+    const match = LEAD_SLUG_RE.exec(trimmed);
+    const slug = match ? match[1] : "";
+    const withoutSlug = match ? trimmed.slice(0, match.index).trim() : trimmed;
+    const text = withoutSlug.replace(LEAD_BULLET_RE, "").replace(LEAD_TICK_RE, "").trim();
+    out.push({ index, text: text || withoutSlug, slug, done: LEAD_DONE_RE.test(trimmed), raw: trimmed });
+  }
+  return out;
+}
+/** @param {BoardCard} c @param {string} q @returns {LeadItem[]} */
+function matchingLeads(c, q) {
+  const items = parseLeads(c.text || "");
+  if (!q) return items;
+  if (`${leadsProject(c)} ${c.key || ""}`.toLowerCase().includes(q)) return items;
+  return items.filter((item) => item.raw.toLowerCase().includes(q));
+}
 /** @param {BoardCard} c @param {string} f */
-const matchesFilter = (c, f) => f === "all" || (f === "note" ? c.kind !== "alert" && c.kind !== "status" : c.kind === f);
-const boardCardsStamp = () => JSON.stringify([boardFilter, ...boardCards.map((c) => [c.id, c.at, c.deleted ? 1 : 0, c.kind, c.title, c.text, c.url])]);
+function matchesFilter(c, f) {
+  if (f === "all") return true;
+  if (f === "leads") return isLeads(c);
+  if (f === "note") return !isLeads(c) && c.kind !== "alert" && c.kind !== "status";
+  return c.kind === f;
+}
+/** @param {BoardCard} c @param {string} q */
+function matchesCard(c, q) {
+  if (isLeads(c)) return !q || matchingLeads(c, q).length > 0;
+  if (!q) return true;
+  return `${c.title || ""}\n${c.text || ""}\n${c.key || ""}\n${c.url || ""}`.toLowerCase().includes(q);
+}
+const boardCardsStamp = () => JSON.stringify([
+  boardFilter, boardSearch, boardLeadState,
+  [...expandedLeads].sort((a, b) => a.localeCompare(b)),
+  [...showDoneLeads].sort((a, b) => a.localeCompare(b)),
+  ...boardCards.map((c) => [c.id, c.at, c.deleted ? 1 : 0, c.key, c.kind, c.title, c.text, c.url]),
+]);
 /** @param {number} n */
 const countText = (n) => (n > 99 ? "99+" : String(n));
 /** @param {string} id @param {number} deleted */
@@ -117,11 +188,59 @@ async function loadBoard() {
 function renderBoardAndBin() {
   renderBoard();
   if ($("#boardbin").open) renderBin();
+  if (!$("#boardread").open || !readingCardId) return;
+  const active = boardCards.find((c) => c.id === readingCardId && !c.deleted);
+  if (active) boardRead(active);
+  else { readingCardId = ""; $("#boardread").close(); }
 }
 const cardFrom = (/** @type {BoardCard} */ c) => (c.meta?.host && c.session ? `${c.meta.host}/${c.session}` : c.session || "");
 const filterBtns = () => $("#boardfilters").querySelectorAll("button");
+const leadStateBtns = () => $("#boardleadstate").querySelectorAll("button");
+/** @param {BoardCard[]} active @param {string} q */
+function updateLeadBar(active, q) {
+  const leadsMode = boardFilter === "leads";
+  $("#view-board").classList.toggle("mode-leads", leadsMode);
+  $("#boardleadbar").hidden = !leadsMode;
+  if (!leadsMode) return;
+  let openTotal = 0, doneTotal = 0;
+  for (const c of active.filter(isLeads)) {
+    for (const item of matchingLeads(c, q)) {
+      if (item.done) doneTotal++; else openTotal++;
+    }
+  }
+  $("#boardleadsum").textContent = `${openTotal} open · ${doneTotal} finished`;
+  for (const b of leadStateBtns()) {
+    const on = b.dataset.s === boardLeadState;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+}
+/** @param {BoardCard} c @param {string} q */
+function cardMatchesLeadState(c, q) {
+  if (boardFilter !== "leads" || boardLeadState === "all") return true;
+  const items = matchingLeads(c, q);
+  if (boardLeadState === "open") return items.some((x) => !x.done);
+  return items.some((x) => x.done);
+}
+/** @param {BoardCard} a @param {BoardCard} b @param {string} q */
+function compareLeadCards(a, b, q) {
+  if (boardLeadState === "all") {
+    const aOpen = Number(!matchingLeads(a, q).some((x) => !x.done));
+    const bOpen = Number(!matchingLeads(b, q).some((x) => !x.done));
+    if (aOpen !== bOpen) return aOpen - bOpen;
+  }
+  return (b.at || 0) - (a.at || 0);
+}
+/** @param {BoardCard} a @param {BoardCard} b @param {string} q */
+function compareCards(a, b, q) {
+  if (boardFilter === "leads") return compareLeadCards(a, b, q);
+  const rankA = isLeads(a) ? 2 : KIND_ORDER[a.kind];
+  const rankB = isLeads(b) ? 2 : KIND_ORDER[b.kind];
+  return (rankA - rankB) || ((b.at || 0) - (a.at || 0));
+}
 function renderBoard() {
   boardStamp = boardCardsStamp();
+  const q = boardSearch.trim().toLowerCase();
   const active = boardCards.filter((c) => !c.deleted);
   const binned = boardCards.length - active.length;
   $("#boardtrashn").hidden = !binned;
@@ -133,9 +252,14 @@ function renderBoard() {
     b.setAttribute("aria-selected", String(on));
     b.textContent = count ? `${b.dataset.label} ${count}` : b.dataset.label ?? "";
   }
-  const shown = active.filter((c) => matchesFilter(c, boardFilter)).sort((a, b) => (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || ((b.at || 0) - (a.at || 0)));
-  $("#boardempty").hidden = shown.length > 0;
-  $("#boardcards").replaceChildren(...shown.map(boardCard));
+  updateLeadBar(active, q);
+  const shown = active
+    .filter((c) => matchesFilter(c, boardFilter) && matchesCard(c, q) && cardMatchesLeadState(c, q))
+    .sort((a, b) => compareCards(a, b, q));
+  const empty = $("#boardempty");
+  empty.hidden = shown.length > 0;
+  empty.textContent = active.length ? "No matching cards or leads." : EMPTY_DEFAULT;
+  $("#boardcards").replaceChildren(...shown.map((c) => boardCard(c, q)));
   markCutCards();
 }
 function markCutCards() {
@@ -165,11 +289,40 @@ function renderBin() {
     deck.h("button", { type: "button", class: "ghost", onclick: () => void setCardDeleted(c, 0) }, "Restore")));
   $("#boardbinlist").replaceChildren(...(rows.length ? rows : [deck.h("p", { class: "hint" }, "Empty.")]));
 }
+/** @param {BoardCard} c @param {LeadItem} item */
+async function toggleLead(c, item) {
+  const body = item.slug ? { tick: item.index, slug: item.slug } : { tick: item.index };
+  await deck.api("PUT", `/api/board/${c.id}`, body).catch((e) => deck.toast(deck.errText(e)));
+  await loadBoard();
+}
+/** @param {BoardCard} c @param {LeadItem} item */
+function leadRow(c, item) {
+  const tick = deck.h("button", {
+    type: "button", class: "boardtick", "aria-pressed": String(item.done),
+    "aria-label": item.done ? "Mark lead open" : "Mark lead finished",
+    onclick: () => void toggleLead(c, item),
+  });
+  const body = deck.h("div", { class: "leadbody" },
+    deck.h("span", { class: "leadtext" }, item.text),
+    item.slug ? deck.h("span", { class: "leadslug" }, `#${item.slug}`) : null);
+  return deck.h("li", { class: item.done ? "leadrow done" : "leadrow" }, tick, body);
+}
 /** @param {BoardCard} c */
 function boardRead(c) {
-  $("#boardreadh").textContent = c.title || KIND_LABEL[c.kind];
-  $("#boardreadbody").innerHTML = deck.markdown(c.text || "");
-  $("#boardread").showModal();
+  readingCardId = c.id;
+  if (isLeads(c)) {
+    const items = parseLeads(c.text || "");
+    const open = items.filter((x) => !x.done), done = items.filter((x) => x.done);
+    const sections = [];
+    if (open.length) sections.push(deck.h("section", { class: "boardreadsec" }, deck.h("h3", {}, `Open (${open.length})`), deck.h("ul", { class: "boardleads" }, ...open.map((x) => leadRow(c, x)))));
+    if (done.length) sections.push(deck.h("section", { class: "boardreadsec" }, deck.h("h3", {}, `Finished (${done.length})`), deck.h("ul", { class: "boardleads" }, ...done.map((x) => leadRow(c, x)))));
+    $("#boardreadh").textContent = leadsProject(c);
+    $("#boardreadbody").replaceChildren(...(sections.length ? sections : [deck.h("p", { class: "hint" }, "No leads.")]));
+  } else {
+    $("#boardreadh").textContent = c.title || KIND_LABEL[c.kind];
+    $("#boardreadbody").innerHTML = deck.markdown(c.text || "");
+  }
+  if (!$("#boardread").open) $("#boardread").showModal();
 }
 /** @param {string} text */
 function mdDiv(text) {
@@ -212,6 +365,51 @@ function cardBody(c) {
     case "note": case "status": case "alert": return [head, c.text ? noteText(c, c.text) : null];
   }
 }
+/** @param {Set<string>} set @param {string} id */
+function toggleSet(set, id) {
+  if (set.has(id)) set.delete(id); else set.add(id);
+  renderBoard();
+}
+/** @param {number} open @param {number} done */
+function leadCountLabel(open, done) {
+  if (open === 0 && done > 0) return `All ${done} done`;
+  return done ? `${open} open · ${done} done` : `${open} open`;
+}
+/** @param {LeadItem[]} open @param {LeadItem[]} done */
+function selectPrimaryLeads(open, done) {
+  if (boardFilter === "leads" && boardLeadState === "done") return { primary: done, showGlobal: true };
+  if (boardFilter === "leads" && boardLeadState === "all") return { primary: [...open, ...done], showGlobal: true };
+  return { primary: open, showGlobal: false };
+}
+/** @param {string} id @param {number} shownCap @param {number} primaryLen @param {number} doneLen */
+function leadActions(id, shownCap, primaryLen, doneLen) {
+  const actions = [];
+  const hiddenCount = primaryLen - shownCap;
+  if (hiddenCount > 0) {
+    actions.push(deck.h("button", { type: "button", class: "ghost small", onclick: () => toggleSet(expandedLeads, id) }, `Show ${hiddenCount} more`));
+  } else if (expandedLeads.has(id) && primaryLen > (boardFilter === "leads" ? 6 : 4)) {
+    actions.push(deck.h("button", { type: "button", class: "ghost small", onclick: () => toggleSet(expandedLeads, id) }, "Show fewer"));
+  }
+  if (doneLen > 0) {
+    const label = showDoneLeads.has(id) ? "Hide finished" : `Show ${doneLen} finished`;
+    actions.push(deck.h("button", { type: "button", class: "ghost small", onclick: () => toggleSet(showDoneLeads, id) }, label));
+  }
+  return actions.length ? deck.h("div", { class: "leadmore" }, ...actions) : null;
+}
+/** @param {BoardCard} c @param {string} q */
+function leadCardContent(c, q) {
+  const items = matchingLeads(c, q);
+  const open = items.filter((x) => !x.done), done = items.filter((x) => x.done);
+  const { primary, showGlobal } = selectPrimaryLeads(open, done);
+  const baseLimit = boardFilter === "leads" ? 6 : 4;
+  const limit = q || expandedLeads.has(c.id) ? primary.length : baseLimit;
+  const rows = primary.slice(0, limit).map((x) => leadRow(c, x));
+  const extraDone = !showGlobal && showDoneLeads.has(c.id) ? done.map((x) => leadRow(c, x)) : [];
+  const list = deck.h("ul", { class: "boardleads" }, ...rows, ...extraDone);
+  const foot = leadActions(c.id, limit, primary.length, showGlobal ? 0 : done.length);
+  const head = deck.h("button", { type: "button", class: "boardh boardh-btn", onclick: () => boardRead(c) }, leadsProject(c));
+  return { counts: leadCountLabel(open.length, done.length), body: [head, list, foot] };
+}
 /** @param {BoardCard} c */
 function cardFoot(c) {
   const from = cardFrom(c);
@@ -222,13 +420,19 @@ function cardFoot(c) {
     title: s ? `${label} · ${from.slice(0, at)}: open session` : `${from} (ended)`,
     onclick: () => deck.open(from) }, label));
 }
-/** @param {BoardCard} c */
-function boardCard(c) {
+/** @param {BoardCard} c @param {string} q */
+function boardCard(c, q) {
+  const leads = isLeads(c);
   const remove = deck.h("button", { type: "button", class: "boardx", "aria-label": "Remove card", title: "Remove (restorable from Trash for 30 days)",
     onclick: (/** @type {MouseEvent} */ e) => { e.stopPropagation(); void setCardDeleted(c, Date.now() / 1000); } }, "×");
-  const top = deck.h("div", { class: "boardtop" }, deck.h("span", { class: `boardkind k-${c.kind}` }, KIND_LABEL[c.kind]),
-    c.at ? deck.h("span", { class: "boardage" }, deck.since(c.at)) : null, remove);
-  return deck.h("article", { class: `boardcard k-${c.kind}`, "data-id": c.id }, top, ...cardBody(c), cardFoot(c));
+  const info = leads ? leadCardContent(c, q) : null;
+  const top = deck.h("div", { class: "boardtop" },
+    deck.h("span", { class: `boardkind k-${leads ? "leads" : c.kind}` }, leads ? "Leads" : KIND_LABEL[c.kind]),
+    info ? deck.h("span", { class: "boardcounts" }, info.counts) : null,
+    c.at ? deck.h("span", { class: "boardage" }, deck.since(c.at)) : null,
+    remove);
+  const body = info ? info.body : cardBody(c);
+  return deck.h("article", { class: `boardcard k-${leads ? "leads" : c.kind}`, "data-id": c.id }, top, ...body, cardFoot(c));
 }
 let boardType = "note";
 /** @param {string} k */
@@ -263,6 +467,14 @@ function connect() {
     b.dataset.label = b.textContent?.trim();
     b.onclick = () => { boardFilter = b.dataset.f ?? "all"; renderBoard(); };
   }
+  for (const b of leadStateBtns()) {
+    b.onclick = () => {
+      const s = b.dataset.s;
+      if (s === "open" || s === "all" || s === "done") { boardLeadState = s; renderBoard(); }
+    };
+  }
+  $("#boardsearch").oninput = () => { boardSearch = $("#boardsearch").value; renderBoard(); };
+  $("#boardread").addEventListener("close", () => { readingCardId = ""; });
   for (const b of $("#boardftype").querySelectorAll("button")) b.onclick = () => setBoardType(b.dataset.k ?? "note");
   $("#boardadd").onclick = openNewCard;
   $("#boardfcancel").onclick = () => $("#boardnew-dlg").close();
@@ -280,7 +492,8 @@ export default function start(page) {
   const dialogs = [...box.querySelectorAll("dialog")];
   roots = [el, ...dialogs];
   document.body.append(...dialogs);
-  boardStamp = "";
+  boardStamp = ""; boardFilter = "all"; boardSearch = ""; boardLeadState = "open"; readingCardId = "";
+  expandedLeads.clear(); showDoneLeads.clear();
   connect();
   return {
     el, icon: ICON,

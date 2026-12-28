@@ -140,15 +140,46 @@ test('a host busy syncing (503, retry) gets the save once more', async () => {
   answer = () => undefined;
 });
 
-test('Settings has no Default model or Default effort areas and fetches no model lists on open', async () => {
+test('Settings uses a single effort selector and fetches no model lists on open', async () => {
   const from = window.fetches.length;
   await openWith({ agents: ['claude', 'pi'], model: { pi: 'old' }, effort: { claude: 'high' } });
+  assert.ok(el('#seteffort'));
   assert.equal(el('#setmodels'), null);
   assert.equal(el('#setefforts'), null);
   assert.equal(el('#setform input[name=modellast]'), null);
   assert.equal(document.querySelectorAll('#setform select').filter((x) => x.name.startsWith('model-') || x.name.startsWith('effort-')).length, 0);
   const asked = window.fetches.slice(from).filter((x) => x.url.startsWith('/api/models/'));
   assert.equal(asked.length, 0);
+});
+
+test('Wide chat lives in Chat settings and updates both panes locally', async () => {
+  await openWith({});
+  const box = el('#setform #widechat'), count = puts().length;
+  assert.equal(box.checked, true);
+  for (const on of [false, true]) {
+    box.checked = on;
+    change(box);
+    assert.equal(el('#app').classList.contains('widechat'), on);
+    assert.equal(window.localStorage.getItem('deck-wide-chat'), on ? 'on' : 'off');
+  }
+  assert.equal(puts().length, count);
+});
+
+test('Default effort saves per agent, clears and rolls back on refusal', async () => {
+  await openWith({ agent: 'codex', modellast: false, model: {}, effort: { claude: 'high' } });
+  const select = el('#seteffort');
+  assert.ok(select.children.some((o) => o.value === 'xhigh'));
+  const choose = async (v) => { select.value = v; change(select); await tick(8); };
+  await choose('xhigh');
+  assert.deepEqual(puts().at(-1), { effort: { codex: 'xhigh' } });
+  assert.equal(S.prefs.effort.claude, 'high');
+  answer = (m, url) => m === 'PUT' && url === '/api/settings' ? { __status: 400, error: 'bad effort' } : undefined;
+  await choose('low');
+  assert.equal(select.value, 'xhigh');
+  answer = () => undefined;
+  await choose('');
+  assert.deepEqual(puts().at(-1), { effort: { codex: '' } });
+  assert.equal(S.prefs.effort.codex, undefined);
 });
 
 test('Default workflow agent renders near Default agent, inherits it by default, saves, clears, and rolls back', async () => {
@@ -190,7 +221,7 @@ test('Default workflow agent renders near Default agent, inherits it by default,
 
 test('Default model and Default workflow model each open the chat model picker and save agent and model together', async () => {
   const providers = [
-    { id: 'claude', name: 'Claude', models: [{ model: 'opus', displayName: 'Opus 5.6' }, { model: 'haiku', displayName: 'Haiku 5.5' }] },
+    { id: 'claude', name: 'Claude', models: [{ model: 'opus', displayName: 'Opus 5.6' }, { model: 'haiku', displayName: 'Haiku 5.5', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] },
     { id: 'agy', name: 'Gemini', models: [{ model: 'neon-low', displayName: 'Neon (Low)' }, { model: 'neon-high', displayName: 'Neon (High)' }] },
   ];
   answer = (m, url) => (url === '/api/models' ? { providers } : undefined);
@@ -208,6 +239,7 @@ test('Default model and Default workflow model each open the chat model picker a
   assert.equal(el('#modeldlg').open, false);
   assert.deepEqual(puts().at(-1), { agent: 'claude', modellast: false, model: { claude: 'haiku' } });
   assert.match(el('#setmodel').textContent, /Haiku/);
+  assert.deepEqual(el('#seteffort').children.map((o) => o.value), ['', 'low', 'high']);
 
   await open('#setworkflowmodel');
   document.querySelectorAll('#modelpop .mprailbtn').find((b) => b.getAttribute('aria-label') === 'Gemini').click();
@@ -227,6 +259,15 @@ test('Default model and Default workflow model each open the chat model picker a
   change(el('#setworkflowagent'));
   await tick(10);
   assert.deepEqual(puts().at(-1), { workflow_agent: 'claude', workflow_model: '' });
+  await settings.saveSetting({ agent: 'agy', model: { agy: 'neon-low' } });
+  const effort = el('#seteffort');
+  assert.deepEqual(effort.children.map((o) => o.value), ['low', 'high']);
+  assert.equal(effort.value, 'low');
+  effort.value = 'high';
+  change(effort);
+  await tick(10);
+  assert.equal(S.prefs.model.agy, 'neon-high');
+  assert.equal(S.prefs.effort.agy, 'high');
   answer = () => undefined;
 });
 
@@ -383,4 +424,60 @@ test('an old preferences response cannot undo a newer UI text size', async () =>
   await old;
   assert.equal(S.prefs.pcuitext, 125);
   answer = () => undefined;
+});
+
+test('opening Settings refreshes STT models and syncs S.prefs.transcribe from res.configured', async () => {
+  answer = (m, url) => (url === '/api/transcribe/models' ? {
+    configured: true,
+    reachable: true,
+    gpu: true,
+    models: [
+      { id: 'auto', label: 'Auto', size: '0.6B', streaming: false, mode: 'Not streaming' },
+      { id: 'hex', label: 'Hex [Streaming] — Parakeet Unified English (vulkan)', size: 'Parakeet Unified English', streaming: true, mode: 'Streaming' },
+    ],
+  } : undefined);
+  await openWith({ transcribe: false, stt_model: 'auto' });
+  assert.equal(S.prefs.transcribe, true);
+  assert.ok(el('#sttmodels').children.some((o) => o.value === 'hex'));
+  assert.match(el('#stthint').textContent, /GPU active/);
+
+  answer = (m, url) => (url === '/api/transcribe/models' ? { configured: false, reachable: false, models: [] } : undefined);
+  await openWith({ transcribe: true, stt_model: 'auto' });
+  assert.equal(S.prefs.transcribe, false);
+  assert.doesNotMatch(el('#stthint').textContent, /STT server offline/);
+  answer = () => undefined;
+});
+
+test('phone keeps native choices and offers live Hex without an on-device download', async () => {
+  window.Capacitor = { Plugins: { Dictation: { modelStatus: async () => ({ ready: false }) } } };
+  answer = (m, url) => url === '/api/transcribe/models' ? {
+    configured: true, reachable: true, models: [{ id: 'hex', label: 'Hex', streaming: true }, 'parakeet-unified'],
+  } : undefined;
+  try {
+    await openWith({ stt_model: 'hex', transcribe: false });
+    const list = el('#sttmodels');
+    assert.deepEqual(list.children.map(o => o.value), ['parakeet-unified', 'system', 'hex', 'auto']);
+    assert.equal(list.value, 'hex');
+    assert.equal(S.prefs.transcribe, true);
+    assert.match(el('#stthint').textContent, /Hex on Deck server/);
+    assert.equal(el('#sttdlbtn').hidden, true);
+  } finally {
+    delete window.Capacitor;
+    answer = () => undefined;
+  }
+});
+
+test('pairing opens from the settings header without going through More', async () => {
+  await openWith({});
+  assert.equal(el('#setprojects'), null);
+  answer = (m, url) => url === '/api/devices' ? [] : url === '/api/pair/start' ? { code: 'test-only', name: 'desk' } : undefined;
+  try {
+    el('#setpair').click();
+    await tick(10);
+    assert.equal(el('#devices').open, true);
+    assert.equal(el('#pairbox').hidden, false);
+  } finally {
+    el('#devclose').click();
+    answer = () => undefined;
+  }
 });

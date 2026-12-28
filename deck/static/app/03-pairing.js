@@ -114,11 +114,19 @@ async function startPairing() {
     /** @type {{ code: string; iroh: string | null; name: string; url: string | null }} */
     const { code, iroh, name, url } = await api("POST", "/api/pair/start");
     shownCode = code;
-    const origin = url && /^(127\.|localhost$|\[::1\]$)/.test(location.hostname) ? url.replace(/\/$/, "") : location.origin;
-    const link = `${origin}/#pair=${code}${iroh ? `&iroh=${iroh}&name=${encodeURIComponent(name)}` : ""}`;
+    const hasPublicUrl = Boolean(url && /^https:\/\//i.test(url));
+    const onLocal = /^(127\.|localhost$|\[::1\]$)/.test(location.hostname);
+    const origin = (hasPublicUrl && onLocal ? /** @type {string} */ (url) : location.origin).replace(/\/$/, "");
+    const link = (!hasPublicUrl && onLocal && iroh)
+      ? `deck://pair?key=${iroh}&name=${encodeURIComponent(name)}&code=${code}`
+      : `${origin}/#pair=${code}${iroh ? `&iroh=${iroh}&name=${encodeURIComponent(name)}` : ""}`;
     $("#pairqr").src = `/api/pair/qr.svg?url=${encodeURIComponent(link)}`;
     $("#pairlink").href = link; $("#pairlink").textContent = link;
-    $("#pairlink").onclick = (e) => { e.preventDefault(); location.hash = link.split("#")[1]; };
+    $("#pairlink").onclick = (e) => {
+      if (link.startsWith("deck://")) return;
+      e.preventDefault();
+      location.hash = link.split("#")[1];
+    };
     $("#pairask").textContent = "Waiting for the new device to scan…";
     $("#pairbox").hidden = false;
     clearInterval(pairPoll);
@@ -131,11 +139,15 @@ async function startPairing() {
   } catch (e) { toast(errText(e)); }
 }
 $("#pairnew").onclick = startPairing;
+function pairDevice() {
+  openDevices();
+  void startPairing();
+}
+$("#setpair").onclick = pairDevice;
 function devicesPairFromHash() {
   if (location.hash !== "#devices-pair") return;
   history.replaceState(null, "", "/");
-  openDevices();
-  void startPairing();
+  pairDevice();
 }
 window.addEventListener("hashchange", devicesPairFromHash);
 devicesPairFromHash();

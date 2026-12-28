@@ -8,7 +8,17 @@ VERSION="${DECK_APP_VERSION:-}"
 if [ -n "$VERSION" ]; then echo "[]" > www/hosts.json; else PYTHONPATH=.. python3 -c '
 import json
 from deck.hosts import host_list
-print(json.dumps([{"name": h["name"], "url": h["url"]} for h in host_list.hosts()["hosts"]]))' > www/hosts.json; fi
+rows = []
+for h in host_list.hosts()["hosts"]:
+    web = h.get("web") or h.get("url") or ""
+    key = h.get("iroh") or ""
+    url = web if web.startswith("https://") else (f"iroh:{key}" if key else web)
+    if url:
+        row = {"name": h["name"], "url": url}
+        if key:
+            row["key"] = key
+        rows.append(row)
+print(json.dumps(rows))' > www/hosts.json; fi
 
 [ -d node_modules ] || npm install --no-audit --no-fund -s
 [ -d android ] || npx cap add android
@@ -36,11 +46,16 @@ grep -q 'android.permission.CAMERA' "$M" || sed -i 's|<uses-permission android:n
 grep -q 'android.hardware.camera' "$M" || sed -i 's|<uses-permission android:name="android.permission.CAMERA" />|<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />|' "$M"
 grep -q 'android:host="\*.ts.net"' "$M" || sed -i '0,/<\/intent-filter>/s||</intent-filter>\n            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="https" android:host="*.ts.net" />\n            </intent-filter>|' "$M"
 grep -q 'android:scheme="deck"' "$M" || sed -i '0,/<\/intent-filter>/s||</intent-filter>\n            <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="deck" />\n            </intent-filter>|' "$M"
+grep -q 'FOREGROUND_SERVICE_SPECIAL_USE' "$M" || sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />|' "$M"
+grep -q 'android:name=".TunnelService"' "$M" || sed -i 's|</application>|    <service android:name=".TunnelService" android:exported="false" android:foregroundServiceType="specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local encrypted iroh tunnel proxy for mirrored web sites" />\n        </service>\n    </application>|' "$M"
 mkdir -p android/app/src/main/res/xml
 cat > android/app/src/main/res/xml/network_security_config.xml <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
 </network-security-config>
 XML
 grep -q 'networkSecurityConfig' "$M" || sed -i 's|<application|<application android:networkSecurityConfig="@xml/network_security_config"|' "$M"
@@ -61,6 +76,13 @@ cat > android/app/src/main/res/drawable/ic_launcher_foreground.xml <<'XML'
     <path android:fillColor="#b3afa6" android:pathData="M37.2,39.6H70.8A7.2,7.2 0 0 1 78,46.8V64.8A7.2,7.2 0 0 1 70.8,72H37.2A7.2,7.2 0 0 1 30,64.8V46.8A7.2,7.2 0 0 1 37.2,39.6Z" />
     <path android:fillColor="#ff4f12" android:pathData="M37.2,50.4H70.8A7.2,7.2 0 0 1 78,57.6V72A7.2,7.2 0 0 1 70.8,79.2H37.2A7.2,7.2 0 0 1 30,72V57.6A7.2,7.2 0 0 1 37.2,50.4Z" />
     <path android:fillColor="#141414" android:pathData="M36,60a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0z" />
+</vector>
+XML
+cat > android/app/src/main/res/drawable/ic_stat_deck.xml <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5,4h14a2,2 0 0 1 2,2v3H3V6a2,2 0 0 1 2,-2zM3,11h18v3H3v-3zM3,16h18v2a2,2 0 0 1 -2,2H5a2,2 0 0 1 -2,-2v-2z" />
 </vector>
 XML
 for icon in ic_launcher ic_launcher_round; do

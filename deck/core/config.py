@@ -90,6 +90,8 @@ TRANSCRIBE_WS_URL = os.environ.get("DECK_TRANSCRIBE_WS_URL", "").strip()
 TRANSCRIBE_CMD = os.environ.get("DECK_TRANSCRIBE_CMD", "").strip()
 TEMP_HOST_CMD = os.environ.get("DECK_TEMP_HOST_CMD", "").strip()
 IROH_ID = DATA / "iroh.id"
+IROH_CTL = DATA / "iroh-ctl.json"
+SITES_FILE = DATA / "sites.json"
 REPO = Path(__file__).resolve().parent.parent.parent
 
 

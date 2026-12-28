@@ -329,6 +329,8 @@ function setSkillShelfOpen(open) {
 }
 /** @type {Set<string>} */
 const skillShelfExpanded = new Set();
+/** @type {Set<string>} */
+const foldedMatches = new Set();
 let skillShelfQuery = "";
 const disabledSkillsSet = () => new Set(Array.isArray(S.prefs.disabled_skills) ? S.prefs.disabled_skills
   : (deckSkills?.skills ?? []).filter((x) => x.disabled).map((x) => x.name));
@@ -376,7 +378,13 @@ const skillToggle = (s, isOpen) => h("button", { type: "button", class: `sktog${
   "aria-label": isOpen ? "Collapse files" : "Expand files", "aria-expanded": String(isOpen),
   onclick: (/** @type {MouseEvent} */ e) => {
     e.stopPropagation();
-    if (skillShelfExpanded.has(s.name)) skillShelfExpanded.delete(s.name); else skillShelfExpanded.add(s.name);
+    if (isOpen) {
+      skillShelfExpanded.delete(s.name);
+      foldedMatches.add(s.name);
+    } else {
+      foldedMatches.delete(s.name);
+      skillShelfExpanded.add(s.name);
+    }
     renderSkillShelf();
   } }, isOpen ? "▾" : "▸");
 /** @param {Skill} s @param {boolean} off */
@@ -384,7 +392,7 @@ const skillTitle = (s, off) => `${s.name}${off ? " (disabled)" : ""}${s.descript
 /** @param {Skill} s @param {boolean} off @param {string} q */
 function skillItem(s, off, q) {
   const files = s.files, mainPath = skillMain(s);
-  const isOpen = skillShelfExpanded.has(s.name) || (!!q && files.some((f) => f.toLowerCase().includes(q)));
+  const isOpen = skillShelfExpanded.has(s.name) || (!!q && !foldedMatches.has(s.name) && files.some((f) => f.toLowerCase().includes(q)));
   const row = h("div", { class: "skrow", "data-skill": s.name, "data-path": mainPath, title: skillTitle(s, off),
     onclick: (/** @type {MouseEvent} */ e) => {
       if (wide.matches || closestEl(e.target, ".sktog")) return;
@@ -408,6 +416,7 @@ function skillItem(s, off, q) {
 const skEmpty = (text) => h("div", { class: "skempty" }, text);
 function renderSkillShelf() {
   const listEl = $("#skillshelflist");
+  $("#skillsbtn").setAttribute("aria-expanded", String(skillShelfOpen));
   $("#skillshelf").classList.toggle("shut", !skillShelfOpen);
   if (skillShelfOpen && !deckSkills) {
     listEl.replaceChildren(skEmpty("Loading skills…"));
@@ -421,6 +430,7 @@ function renderSkillShelf() {
   listEl.replaceChildren(...(matched.length ? matched.map((s) => skillItem(s, off.has(s.name), q))
     : [skEmpty(all.length ? "No matching skills" : "No skills (DECK_SKILLS)")]));
 }
+$("#skillsbtn").addEventListener("click", () => setSkillShelfOpen(!skillShelfOpen));
 $("#skillshelfhead").addEventListener("click", () => setSkillShelfOpen(!skillShelfOpen));
 wide.addEventListener("change", () => { if (!wide.matches && skillShelfOpen) setSkillShelfOpen(false); });
 $("#skillshelfreload").addEventListener("click", () => {
@@ -428,6 +438,7 @@ $("#skillshelfreload").addEventListener("click", () => {
   void loadDeckFiles();
 });
 $("#skillshelfq").addEventListener("input", () => {
+  foldedMatches.clear();
   skillShelfQuery = $("#skillshelfq").value;
   renderSkillShelf();
 });

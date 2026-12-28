@@ -86,15 +86,28 @@ def stat_sig(path: Path) -> tuple[str, int, int]:
         return (str(path), -1, -1)
 
 
+def _file_sig(path: Path) -> tuple[str, int, int, object]:
+    # Two settings writes can share a timestamp and size on Windows. Compare
+    # the actual settings bytes before reusing a parsed value or caching a load.
+    sig = stat_sig(path)
+    if path.name == "settings.json" and sig[2] >= 0:
+        try:
+            return (*sig, path.read_bytes())
+        except OSError:
+            # A failed probe must not match another failed probe.
+            return (*sig, object())
+    return (*sig, None)
+
+
 class FileCache[T]:
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._sig: tuple[str, int, int] | None = None
+        self._sig: tuple[str, int, int, object] | None = None
         self._val: T | None = None
 
     def peek(self, path: Path, *, valid: Callable[[T], bool] | None = None,
              clone: Callable[[T], T] | None = None) -> T | None:
-        sig = stat_sig(path)
+        sig = _file_sig(path)
         with self._lock:
             if self._sig == sig and self._val is not None and (valid is None or valid(self._val)):
                 return clone(self._val) if clone else self._val
@@ -111,18 +124,18 @@ class FileCache[T]:
             valid: Callable[[T], bool] | None = None,
             clone: Callable[[T], T] | None = None) -> T:
         with self._lock:
-            before = stat_sig(path)
+            before = _file_sig(path)
             if self._sig == before and self._val is not None and (valid is None or valid(self._val)):
                 return clone(self._val) if clone else self._val
             val = load(path)
-            if stat_sig(path) == before:
+            if _file_sig(path) == before:
                 self._sig = before
                 self._val = clone(val) if clone else val
             return val
 
     def set(self, path: Path, val: T, *, clone: Callable[[T], T] | None = None) -> None:
         with self._lock:
-            self._sig = stat_sig(path)
+            self._sig = _file_sig(path)
             self._val = clone(val) if clone else val
 
     def clear(self) -> None:

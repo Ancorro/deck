@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tarfile
 
 import pytest
@@ -374,8 +375,11 @@ def test_store_read_bytes_retries_transient_lock_and_cache_skips_racing_write(tm
 
     cache: store.FileCache[dict[str, int]] = store.FileCache()
 
+    stamp = p.stat().st_mtime_ns
+
     def racing_load(path):
         path.write_text('{"pcfont": 22}', encoding="utf-8")
+        os.utime(path, ns=(stamp, stamp))  # Equal size and timestamp, different content.
         return {}
 
     assert cache.get(p, racing_load) == {}
@@ -387,10 +391,12 @@ def test_settings_lock_keeps_cached_prefs_and_never_wipes_on_save(tmp_path, monk
     monkeypatch.setattr(config, "DATA", tmp_path)
     p = config.settings_path()
     p.write_text(json.dumps({"order": ["a", "b"], "pcfont": 20, "composer": False}), encoding="utf-8")
+    stamp = p.stat().st_mtime_ns
     loaded = settings.settings()
     assert loaded["pcfont"] == 20 and loaded["composer"] is False and loaded["order"] == ["a", "b"]
 
     p.write_text(json.dumps({"order": ["a", "b"], "pcfont": 22, "composer": False}), encoding="utf-8")
+    os.utime(p, ns=(stamp, stamp))
     real_read_bytes = store.read_bytes
     monkeypatch.setattr(store, "read_bytes", lambda path: (_ for _ in ()).throw(PermissionError(13, "locked"))
                         if path == p else real_read_bytes(path))

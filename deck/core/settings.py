@@ -93,7 +93,8 @@ def load_settings() -> dict[str, Any]:
 
 
 def load_for_write() -> dict[str, Any]:
-    return _SETTINGS_CACHE.get(config.settings_path(), _read_settings, clone=copy.deepcopy)
+    # Never overwrite a locked or changed file using the last readable snapshot.
+    return _read_settings(config.settings_path())
 
 
 def apply_synced(data: bytes) -> bool | None:

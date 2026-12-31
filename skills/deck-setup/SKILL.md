@@ -38,7 +38,7 @@ Before you install, tell the user what will change and get their agreement:
 git clone https://github.com/Ancorro/deck ~/deck && bash ~/deck/deploy/install.sh
 ```
 
-If `~/deck` already exists, the clone stops there. Check that the folder is an unmodified clone of
+If `~/deck` already has files in it, the clone stops there. Check that the folder is an unmodified clone of
 `https://github.com/Ancorro/deck` before you run its `deploy/install.sh`. If it is anything else, ask the user.
 
 Linux asks for the sudo password. If you cannot show that prompt, clone and check the folder yourself, then give the
@@ -85,6 +85,7 @@ These steps need the user. Give them one at a time.
 ## Keep it safe
 
 Anyone who gets into Deck has a shell on the computer. Leave pairing on, leave **Skip permissions** off unless the
-user asks for it, and do not open or forward port 8787. Let the user approve each device themselves.
+user asks for it, and do not open or forward port 8787. Let the user approve each device themselves. Tell the user
+that Pi runs commands without asking, whatever that setting is.
 
 End with a short summary: what was installed, what you checked, and any step still left for the user.

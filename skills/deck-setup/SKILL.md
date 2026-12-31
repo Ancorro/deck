@@ -15,26 +15,35 @@ Deck is reached.
 
 ## 1. Check the computer
 
+- Ask whether the user is the only person with an account on this computer. Any other account on it can open a shell
+  through Deck without pairing, so do not install Deck on a shared computer.
 - Find the operating system, and whether a Linux shell is running inside WSL.
 - Open `http://127.0.0.1:8787/api/me`. If Deck answers, it is already installed: skip to step 3.
 - Linux and WSL need Ubuntu 24.04 or later, systemd and sudo. macOS support is experimental and needs
   [Homebrew](https://brew.sh). Windows does not need WSL.
 - If you are in WSL, ask whether the user wants Deck in WSL or directly on Windows.
 
-Tell the user what the installer adds before you run it: Deck, its encrypted tunnel, a service that starts at login,
-and on Linux and macOS also tmux, Node.js, Claude Code, Codex and Pi.
+Before you install, tell the user what will change and get their agreement:
+
+- Deck, its encrypted tunnel, and a background service or task that starts them.
+- Claude Code, Codex and Pi, if missing. On Windows this happens the first time Deck opens, and Codex needs npm.
+- System packages such as tmux and Node.js on Linux and macOS, or Git on Windows, if missing.
+- A `~/work` folder, which Claude Code and Codex are set to trust without asking.
 
 ## 2. Install
 
 **Linux, WSL or macOS**
 
 ```bash
-git clone https://github.com/Ancorro/deck ~/deck
-bash ~/deck/deploy/install.sh
+git clone https://github.com/Ancorro/deck ~/deck && bash ~/deck/deploy/install.sh
 ```
 
-Linux asks for the sudo password. If you cannot show that prompt, give the user the second command to run in their
-own terminal, and never ask for the password in chat. On macOS, run it without sudo.
+If `~/deck` already exists, the clone stops there. Check that the folder is an unmodified clone of
+`https://github.com/Ancorro/deck` before you run its `deploy/install.sh`. If it is anything else, ask the user.
+
+Linux asks for the sudo password. If you cannot show that prompt, clone and check the folder yourself, then give the
+user the `bash` command to run in their own terminal. Never ask for the password in chat. On macOS, run it without
+sudo.
 
 **Windows**, in PowerShell
 
@@ -44,7 +53,8 @@ irm https://raw.githubusercontent.com/Ancorro/deck/main/deploy/install.ps1 | iex
 
 The Windows programs are not code-signed, so Windows may show a warning. Let the user decide whether to continue.
 
-The installers can be run again safely. If one fails, read its output and the log, fix the cause and rerun it.
+If an installer fails, read its output and the log, fix the cause and run it again. On Windows, running it again stops
+Deck and ends its open sessions, so check with the user first if they have any.
 
 ## 3. Check that it runs
 
@@ -66,7 +76,10 @@ These steps need the user. Give them one at a time.
 2. For an Android phone, install the `.apk` file from the
    [latest release](https://github.com/Ancorro/deck/releases/latest). In Deck on the computer, open **Settings** and
    choose **Pair a device**. In the app, tap **Scan a pairing code**, then approve the phone on the computer.
-   A code lasts five minutes. For an iPhone, the browser route needs Tailscale; follow the guide.
+   A code lasts five minutes.
+   An iPhone uses its browser instead, which needs an `https://` address for Deck through Tailscale or a reverse
+   proxy. Read [security.md](https://github.com/Ancorro/deck/blob/main/docs/security.md) and agree on one with the
+   user before setting it up.
 3. Tap `+` to start an agent.
 
 ## Keep it safe

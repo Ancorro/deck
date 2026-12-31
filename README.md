@@ -53,6 +53,17 @@ the phone app reaches your PCs through an encrypted peer-to-peer tunnel.
 You need a computer to run Deck (Linux, Windows Subsystem for Linux (WSL), macOS or Windows) and an Android phone or any
 phone browser.
 
+### Let an agent set it up
+
+Paste this into a coding agent on the computer that will run Deck:
+
+```text
+Read https://raw.githubusercontent.com/Ancorro/deck/main/skills/deck-setup/SKILL.md and follow it to set up Deck on this computer.
+```
+
+The agent follows the [setup skill](skills/deck-setup/SKILL.md): it installs Deck, checks that it runs, and tells you
+when to sign in and pair your phone. To do it yourself, follow the steps below.
+
 ### 1. Install Deck on a PC
 
 **Linux or WSL** (Ubuntu 24.04 or later):

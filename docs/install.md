@@ -1,6 +1,6 @@
 # Install and update
 
-Quick start: [README](../README.md#get-started). Access rules: [security.md](security.md).
+Quick start: [README](../README.md#get-started). For an agent: [setup skill](../skills/deck-setup/SKILL.md). Access rules: [security.md](security.md).
 
 ## Linux or WSL
 

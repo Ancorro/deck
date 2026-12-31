@@ -1,4 +1,4 @@
-﻿# One-command Windows installer for Deck (iroh-first, no Tailscale required).
+# One-command Windows installer for Deck (iroh-first, no Tailscale required).
 $ErrorActionPreference = "Stop"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "Deck"
@@ -96,4 +96,4 @@ for ($i = 0; $i -lt 10; $i++) {
 
 Write-Step "Starting Deck"
 Start-Process -FilePath (Join-Path $InstallDir "deck-app.exe")
-Write-Host "Deck is starting. Open Settings → General → More → Devices to pair your phone, or use deck.exe serve to share local sites over iroh." -ForegroundColor Green
+Write-Host "Deck is starting. Open Settings and choose Pair a device to pair your phone, or use deck.exe serve to share local sites over iroh." -ForegroundColor Green
